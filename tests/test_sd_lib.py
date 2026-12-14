@@ -164,6 +164,13 @@ class RepoRootTests(Fixture):
 
     def test_a_repeated_origin_question_asks_git_once_until_the_config_moves(self) -> None:
         """pack sd:14184: `registered_base` asked `remote get-url` 28 times a test; a changed remote is read again."""
+        # The key stamps the global git config: a real one, touched by another process mid-test, would add a read.
+        home = self.tmp / "home"
+        home.mkdir()
+        isolated = unittest.mock.patch.dict(os.environ, {"HOME": str(home)})
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        os.environ.pop("XDG_CONFIG_HOME", None)
         root = self.make_repo()
         worktree = self.add_worktree(root)
         self.git(root, "remote", "add", "origin", "https://github.com/example/one.git")
@@ -201,6 +208,31 @@ class RepoRootTests(Fixture):
         place.mkdir()
         self.git(place, "init", "-b", "main")
         self.assertEqual(sd_lib.main_worktree_root(place), place)
+
+    def test_a_rewritten_gitdir_file_is_read_again(self) -> None:
+        """pack sd:14184: a linked worktree's `.git` file names its git dir; a new name is a new main checkout."""
+        first, second = self.make_repo("first"), self.make_repo("second")
+        worktree = self.add_worktree(first, "wt")
+        other = self.add_worktree(second, "other")
+        self.assertEqual(sd_lib.main_worktree_root(worktree), first.resolve())
+        pointer = worktree / ".git"
+        pointer.write_text((other / ".git").read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(sd_lib.main_worktree_root(worktree), second.resolve())
+        pointer.write_text(f"gitdir: {first / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+        self.assertEqual(sd_lib.main_worktree_root(worktree), first.resolve())
+
+    def test_a_replaced_gitdir_target_is_read_again(self) -> None:
+        """pack sd:14184: the `.git` file's text stays, the folder it names is replaced by one with another common dir."""
+        first, second = self.make_repo("first"), self.make_repo("second")
+        worktree = self.add_worktree(first, "wt")
+        self.assertEqual(sd_lib.git_dirs(worktree)[0], (first / ".git").resolve())
+        target = first / ".git" / "worktrees" / "wt"
+        aside = first / ".git" / "worktrees" / "wt-aside"
+        target.rename(aside)  # the old folder lives on, so the new one cannot reuse its inode
+        shutil.copytree(aside, target, symlinks=True)
+        (target / "commondir").write_text(f"{second / '.git'}\n", encoding="utf-8")
+        self.assertEqual(sd_lib.git_dirs(worktree), ((second / ".git").resolve(), target.resolve()))
+        self.assertEqual(sd_lib.main_worktree_root(worktree), worktree)
 
     def test_a_layout_git_gave_no_answer_for_is_asked_again(self) -> None:
         """pack sd:14184: a timed-out read is unknown, so the fallback it returns is never kept."""
