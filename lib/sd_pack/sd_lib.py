@@ -111,6 +111,25 @@ def lead_review_key(repository: str, branch: str) -> str:
     return f"review:v1:{repository}:{branch}"
 
 
+def lead_record(root: pathlib.Path, database: pathlib.Path | None, home: str | None) -> tuple[dict | None, str]:
+    """`root`'s branch's newest lead record (`lead_review_key`), None when none is its own, and HEAD (sd:14158)."""
+    owner, name, head = github_head(root) or ("", "", "")
+    branch = git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root) or ""
+    library = import_sd_db().module
+    with contextlib.closing(library.connect(database or library.default_path(home), write=False)) as connection:
+        row = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+                                 "AND key = ?)", (lead_review_key(f"{owner}/{name}", branch),)).fetchone()
+    record = json.loads(row["body"]) if row else None
+    mine = isinstance(record, dict) and (record.get("repository"), record.get("branch")) == (f"{owner}/{name}", branch)
+    return (record if mine and head else None), head
+
+
+def is_test_file(path: str) -> bool:
+    """A test file, by a `test`/`tests` folder or its name: a test-only fix is verified as a fix (sd:14158)."""
+    *folders, name = pathlib.PurePosixPath(path).parts or ("",)
+    return bool({"test", "tests"} & set(folders)) or re.match(r"test_|.+[._](test|spec)\.", name) is not None
+
+
 #: The `bindings.source` of a rebuttal `sd-ship adjudicate` recorded from that branch review, not a ship one:
 #: the lead's ruling, which holds a reworded or cited repeat at its line until the line changes (sd:10926).
 LEAD_REVIEW_SOURCE = "lead-review"
