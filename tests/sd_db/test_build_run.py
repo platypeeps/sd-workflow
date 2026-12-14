@@ -6784,6 +6784,27 @@ class ItemCap(Case):
                 self.assertEqual(needs_sweep.cap_unruled(asked, f"Ruling on note #9: {ruling}"), missing)
         self.assertEqual(needs_sweep.cap_unruled("Which store?\nOption: a (Recommended)\nOption: b", ""), [])
         self.assertEqual(needs_sweep.cap_unruled(asked.split("\n")[0], "FIX 1"), [], "no blocker lines")
+        self.assertEqual(needs_sweep.cap_count(asked), 5)
+        self.assertEqual(needs_sweep.cap_count("Which store?"), 0)
+
+    def test_blocker_rulings_with_no_count_rules_only_named_numbers(self):
+        """pack sd:14157: the Metrics share reads decisions that answer no round-cap question; `each` has no
+        count to rule there, and a number of any size rules one blocker, never a range."""
+        huge = "9" * 400
+        cases = {
+            ("fix each blocker", None): {},
+            (f"fix each; FIX {huge}", None): {int(huge): "fix"},
+            ("FIX 0; REJECT -1", None): {},
+            ("FIX 1; FIX 1 and 1", None): {1: "fix"},
+            ("FIX ١", None): {},
+            ("reject all", 0): {},
+            ("reject all", 2): {1: "reject", 2: "reject"},
+            ("FIX 3", 2): {},
+            ("", None): {},
+        }
+        for (ruling, count), expected in cases.items():
+            with self.subTest(ruling=ruling[:40], count=count):
+                self.assertEqual(needs_sweep.blocker_rulings(ruling, count), expected)
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""

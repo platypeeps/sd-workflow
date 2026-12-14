@@ -163,10 +163,6 @@ REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.
 ACCURACY_DAYS = 30
 #: Local weeks of blocker rulings `blocker_rulings` reads, this one included (pack sd:14157).
 RULING_WEEKS = 4
-#: A ruling on a review blocker as a lead writes it in a decision: FIX, REJECT or FILE in capitals, then how many
-#: when it says: `both`, `all <n>`, or the blocker numbers (`1`, `1 and 2`, `1, 2 and 3`); else one.
-RULING = re.compile(r"\b(FIX|REJECT|FILE)\b(?:[ \t]+(?:(both)\b|all[ \t]+([0-9]{1,2})\b|"
-                    r"([0-9]{1,2}(?:[ \t]*(?:,|and|&)[ \t]*[0-9]{1,2})*)\b))?")
 #: A build run's ruling comment (`build_run_review.rule`): one blocker, its ruling in capitals.
 BUILD_RULING = re.compile(r"\ABuild run \S+ ruling [0-9]+ at [0-9a-f]+: (FIX|REJECT|FILE)\b")
 
@@ -1284,16 +1280,17 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
                         for key, day in sorted(days.items())]}
 
 
-def rulings_in(body: str) -> Counter:
-    """The blocker rulings one note states, by `fix`, `reject` and `file` (pack sd:14157): a build run's comment is
-    one; a decision counts each capitalised ruling word (`RULING`) as the blockers it names. Lower case is prose."""
-    found: Counter = Counter()
+def rulings_in(body: str, asked: str | None = None, *, decision: bool = True) -> Counter:
+    """The blocker rulings one note states, by `fix`, `reject` and `file` (pack sd:14157): a build run's ruling is
+    one; another comment none. A decision rules its blockers by the workflow's own grammar
+    (`needs_sweep.blocker_rulings`), with the count of the round-cap question it answers, `asked`; else only
+    the blocker numbers it names."""
     if built := BUILD_RULING.match(body):
-        found[built[1].lower()] += 1
-        return found
-    for word, both, every, numbers in RULING.findall(body):
-        found[word.lower()] += 2 if both else int(every) if every else len(re.findall(r"[0-9]+", numbers)) or 1
-    return found
+        return Counter([built[1].lower()])
+    if not decision:
+        return Counter()
+    count = needs_sweep.cap_count(asked or "") if needs_sweep.CAP_QUESTION.match(asked or "") else None
+    return Counter(needs_sweep.blocker_rulings(body, count).values())
 
 
 def blocker_rulings(connection, *, now: str, zone=None) -> dict:
@@ -1316,13 +1313,10 @@ def blocker_rulings(connection, *, now: str, zone=None) -> dict:
         if BUILD_RULING.match(row["body"] or ""):
             built[row["item"]] = max(built.get(row["item"], 0), row["id"])
     for row in rows:
-        body = row["body"] or ""
-        if row["kind"] == "comment":
-            found = rulings_in(body) if BUILD_RULING.match(body) else Counter()
-        elif needs_sweep.CAP_QUESTION.match(row["asked"] or "") and built.get(row["item"], 0) > row["id"]:
-            found = Counter()
+        if needs_sweep.CAP_QUESTION.match(row["asked"] or "") and built.get(row["item"], 0) > row["id"]:
+            found: Counter = Counter()
         else:
-            found = rulings_in(body)
+            found = rulings_in(row["body"] or "", row["asked"], decision=row["kind"] == "decision")
         if not found or (at := _seconds(row["timestamp"])) is None:
             continue
         day = datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date()

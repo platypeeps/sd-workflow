@@ -271,18 +271,36 @@ def cap_unruled(question: str, ruling: str) -> list[int]:
     number ruled two ways is unruled: no order says which the lead meant."""
     if not CAP_QUESTION.match(question or ""):
         return []
+    count = cap_count(question)
+    ruled = blocker_rulings(ruling, count)
+    return [number for number in range(1, count + 1) if number not in ruled]
+
+
+def cap_count(question: str) -> int:
+    """How many blockers round-cap `question` names: its numbered lines and the count its overflow line names;
+    0 for any other question."""
+    if not CAP_QUESTION.match(question or ""):
+        return 0
     numbers = [int(found) for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
     more = re.search(r"^([0-9]+) more in the ", question, re.M)
-    count = max(numbers, default=0) + (int(more[1]) if more else 0)
+    return max(numbers, default=0) + (int(more[1]) if more else 0)
+
+
+def blocker_rulings(ruling: str, count: int | None) -> dict[int, str]:
+    """Each blocker number `ruling` rules exactly once, to `fix`, `file` or `reject` (`cap_unruled`'s grammar).
+    `count` is how many blockers its question names: `fix each blocker` rules 1..count, and a number past it rules
+    nothing. None (no question names a count): only the numbers the ruling names, as `each` has none to rule."""
     text = RULING.sub("", ruling or "", count=1)
     ruled: dict[int, set[str]] = {}
-    for word in _CAP_EACH.findall(text):
-        for number in range(1, count + 1):
-            ruled.setdefault(number, set()).add(word.lower())
+    if count is not None:
+        for word in _CAP_EACH.findall(text):
+            for number in range(1, count + 1):
+                ruled.setdefault(number, set()).add(word.lower())
     for word, listed in _CAP_NUMBERS.findall(text):
         for number in re.findall(r"[0-9]+", listed):
-            ruled.setdefault(int(number), set()).add(word.lower())
-    return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
+            if 1 <= int(number) and (count is None or int(number) <= count):
+                ruled.setdefault(int(number), set()).add(word.lower())
+    return {number: next(iter(words)) for number, words in ruled.items() if len(words) == 1}
 
 
 def cap_waits(connection: sqlite3.Connection, question: int) -> str:

@@ -587,26 +587,32 @@ class TheBlockerRulings(Fixture):
             (item, at, kind, body, TheOperatorAttention.LEAD)).lastrowid
 
     def test_rulings_in_counts_each_blocker_a_ruling_names(self):
+        """The workflow's grammar (`needs_sweep.blocker_rulings`): with no round-cap question, only the numbers a
+        decision names; `each`, `all` and `both` name no count, so they rule nothing."""
         for body, expected in (
-                ("Lead ruling (round 1): FIX all 4. Class: a second gate path.", {"fix": 4}),
-                ("Lead ruling (round 10): REJECT both. (1) deliberate", {"reject": 2}),
+                ("Lead ruling (round 1): FIX all 4. Class: a second gate path.", {}),
+                ("Lead ruling (round 10): REJECT both. (1) deliberate", {}),
                 ("Ruling on note #132072: FILE 1 and FILE 2 (secrets_import.py:509 ...)", {"file": 2}),
                 ("Ruling on note #132807: FIX 1 and 2 by narrowing the rule", {"fix": 2}),
-                ("(1) REJECT decisions.py:152 (reason); (2) FIX queue_screen.py:629; FILE 3", {"reject": 1, "fix": 1, "file": 1}),
+                ("(1) REJECT 1 decisions.py:152 (reason); (2) FIX 2 queue_screen.py:629; FILE 3",
+                 {"reject": 1, "fix": 1, "file": 1}),
                 ("Round 3: FIX 1, 2 and 3, recorded per the round-3 rule.", {"fix": 3}),
-                ("FILE 2026-12-14 as sd:9", {"file": 1}),
+                ("FIX blockers 1+2+3; reject 4 & 5", {"fix": 3, "reject": 2}),
+                ("FIX 1; REJECT 1", {}),  # ruled two ways: unruled, as `cap_unruled` reads it
+                ("FIX 0 and 99999999999999999999999", {"fix": 1}),
                 ("Build run 3e9b1774 ruling 2 at 0123456789ab: REJECT, out of scope; FIX all 9 later. Blocker: x", {"reject": 1}),
                 ("Operator 2026-12-14: build next; fix the prefix and file it later.", {}),
                 ("PREFIX and REFILE and FIXED are no rulings", {})):
             with self.subTest(body=body):
                 self.assertEqual(dict(metrics_screen.rulings_in(body)), expected)
+        self.assertEqual(dict(metrics_screen.rulings_in("FIX 1 and 2: a comment", decision=False)), {})
 
     def test_the_share_per_repo_and_week_counts_reject_and_file_over_every_ruling(self):
         """Three of four ended REJECT or FILE in system's week of 08-31; pack's week before fixed its one; a ruling
         older than the weeks read and a plain comment count nothing."""
         system, pack = self.item("S", repo=self.repo()), self.item("P", repo=self.repo("/repos/pack"))
         built = self.item("B", repo=self.repo())
-        self.written(system, "2026-09-01T10:00:00+00:00", "decision", "Lead ruling: REJECT both, FIX 3.")
+        self.written(system, "2026-09-01T10:00:00+00:00", "decision", "Lead ruling: REJECT 1 and 2, FIX 3.")
         self.written(built, "2026-09-02T10:00:00+00:00", "comment",
                      "Build run abc ruling 4 at 0123456789ab: FILE as sd:9, not caused here. Blocker: y")
         self.written(system, "2026-09-02T11:00:00+00:00", "comment", "FIX all 9: a comment is no ruling")
@@ -674,6 +680,26 @@ class TheBlockerRulings(Fixture):
         self.connection.commit()
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
         self.assertEqual((found["rulings"], found["fix"], found["reject"]), (6, 3, 3))
+
+    def test_a_round_cap_answer_rules_every_blocker_its_question_names(self):
+        """Lane review of 0f2b3febe95c, blocker 2: the metric's own grammar read nothing in the recommended answer
+        and 1 in `FIX blockers 1+2+3+4+5`; the workflow takes both as ruling the question's 5 blockers."""
+        for answer, expected in (("Fix each blocker in the next build (Recommended)", {"fix": 5}),
+                                 ("FIX blockers 1+2+3+4+5", {"fix": 5}),
+                                 ("Reject each blocker and deliver", {"reject": 5}),
+                                 ("FIX 1; REJECT 2 and 3; FILE 4 & 5; FIX 6", {"fix": 1, "reject": 2, "file": 2})):
+            with self.subTest(answer):
+                self.assertEqual(dict(metrics_screen.rulings_in(f"Ruling on note #9: {answer}", self.CAP)), expected)
+        system = self.item("S", repo=self.repo())
+        asked = self.written(system, "2026-09-01T09:00:00+00:00", "question", self.CAP)
+        self.written(system, "2026-09-01T10:00:00+00:00", "decision",
+                     f"Ruling on note #{asked}: Fix each blocker in the next build (Recommended)")
+        other = self.item("O", repo=self.repo())
+        self.written(other, "2026-09-01T10:00:00+00:00", "decision",  # another item's question counts no `each`
+                     f"Ruling on note #{asked}: Fix each blocker in the next build (Recommended)")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["fix"]), (5, 5))
 
     def test_no_ruling_reads_no_share_and_a_failed_read_is_the_parts_error(self):
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
