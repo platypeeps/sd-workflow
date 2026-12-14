@@ -1506,7 +1506,11 @@ def queue_revision(entries: list[dict[str, Any]]) -> str:
     a revision it already holds still compares equal.
     """
     pending = [[row.get("item"), bool(row.get("held"))] for row in entries if row.get("status") == "pending"]
-    return hashlib.sha256(json.dumps(pending).encode()).hexdigest()[:16]
+    # A tripped entry by id and head: Release and Cancel pick it by item, so a read of an earlier trip must not
+    # match a newer one (lead review of pack sd:13602). With none, the digest is the one older readers hold.
+    tripped = [[row.get("item"), row.get("id"), row.get("expected_head")] for row in entries
+               if row.get("status") == "tripped"]
+    return hashlib.sha256(json.dumps([pending, tripped] if tripped else pending).encode()).hexdigest()[:16]
 
 
 def check_revision(entries: list[dict[str, Any]], expected: str | None) -> None:

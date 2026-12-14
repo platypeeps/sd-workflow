@@ -1450,6 +1450,7 @@ class CircuitBreaker(Lane):
     only once the lead splits the item or releases it (`lane release`), which makes it pending once."""
 
     FAILED = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+    repo_name = "sd-workflow"  # a repository that takes a hotfix mark (`workflow.HOTFIX_REPOS`)
 
     def setUp(self) -> None:
         super().setUp()
@@ -1589,7 +1590,8 @@ class CircuitBreaker(Lane):
         self.assertNotIn(tripped["status"], ("pending", *reads.LANE_LIVE, *today.LANDING_LANE))
         entries = self.entries()
         self.assertFalse(sd_lane.runnable(tripped))
-        self.assertEqual(sd_lane.queue_revision(entries), sd_lane.queue_revision(entries[:-1]))
+        # The revision names it by id and head (lead review): a Release read on it binds to it.
+        self.assertNotEqual(sd_lane.queue_revision(entries), sd_lane.queue_revision(entries[:-1]))
 
     def test_a_hold_of_a_tripped_entry_is_refused_and_a_second_release_finds_none(self) -> None:
         """A hold of a tripped entry names the breaker; the release makes it pending once, and a second
@@ -1604,6 +1606,59 @@ class CircuitBreaker(Lane):
         with self.assertRaises(sd_lane.LaneError) as again:
             sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
         self.assertIn("is not held", str(again.exception))
+
+    def test_a_released_hotfix_is_placed_by_its_mark_as_a_pending_entry_is(self) -> None:
+        """Lead review of pack sd:13602: the trip skipped `place_marked`, and the release changed only the status,
+        so a hot item's released entry stayed behind ordinary work, unmarked. The release places it as an
+        enqueue places a pending one: by its item's mark, read now."""
+        import sd_db
+        from sd_db import workflow
+        self.fail_rounds(5, by_retry=True)
+        other = self.worktree("other")
+        sd_lane.enqueue_entry(other, 99, "fix: two", self.body, self.environ, claim="deliver")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            workflow.edit_item(connection, self.item, {"hotfix": "hot"}, who="t")
+        finally:
+            connection.close()
+        sd_lane.retry(self.repo, self.item, self.environ)
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        pending = [(row["item"], row.get("hotfix")) for row in sorted(self.entries(), key=lambda row: row["position"])
+                   if row["status"] == "pending"]
+        self.assertEqual(pending, [(self.item, "hot"), (99, None)])
+
+    def test_a_release_or_cancel_read_against_an_earlier_trip_is_refused(self) -> None:
+        """Lead review of pack sd:13602: the revision left tripped entries out, and a release picks the trip by
+        item, so a Release read on trip six released trip seven at another head. The revision names each
+        tripped entry's id and head: the stale write is refused and changes nothing."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        seen = sd_lane.queue_revision(self.entries())
+        sd_lane.cancel(self.repo, self.item, self.environ)
+        git(self.feature, "commit", "-q", "--allow-empty", "-m", "fix: again")
+        sd_lane.enqueue_entry(self.feature, self.item, "fix: one", self.body, self.environ, claim="deliver")
+        self.assertEqual(self.entries()[-1]["status"], "tripped")
+        for write in (lambda: sd_lane.set_hold(self.repo, self.item, self.environ, held=False,
+                                               expected_revision=seen),
+                      lambda: sd_lane.cancel(self.repo, self.item, self.environ, expected_revision=seen)):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                write()
+            self.assertEqual(caught.exception.code, sd_lane.STALE_REVISION)
+        self.assertEqual(self.entries()[-1]["status"], "tripped")
+        self.assertEqual(sd_lane.queue_revision([row for row in self.entries() if row["status"] != "tripped"]),
+                         sd_lane.queue_revision([row for row in self.entries() if row["status"] == "pending"]),
+                         "with no tripped entry the digest is the one older readers hold")
+
+    def test_a_cancel_of_a_tripped_entry_waits_on_its_unsettled_train(self) -> None:
+        """The class pass: a tripped entry takes its item's unsettled train at enqueue, as a pending one does,
+        and a cancel refused for the pending one is refused for it too."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        sd_lane.update(self.store(), lambda rows: rows[-1].update({sd_lane.TRAIN_SENT: "sd-train/abc"}))
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.cancel(self.repo, self.item, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.TRAIN_MERGING)
+        self.assertEqual(self.entries()[-1]["status"], "tripped")
 
     def test_a_move_of_a_tripped_entry_is_refused_and_moves_nothing(self) -> None:
         """`lane move` reorders pending entries; a tripped one has no place in that order until released."""
