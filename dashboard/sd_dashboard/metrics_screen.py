@@ -1297,8 +1297,17 @@ def blocker_rulings(connection, *, now: str, zone=None) -> dict:
     since = (datetime(monday.year, monday.month, monday.day, tzinfo=zone) if zone
              else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
     cells: dict[tuple[str, str], Counter] = {}
-    for row in reads.blocker_ruling_notes(connection, since.isoformat(timespec="seconds")):
-        found = rulings_in(row["body"] or "")
+    rows = reads.blocker_ruling_notes(connection, since.isoformat(timespec="seconds"))
+    # A build run writes one comment per blocker it rules, a lead ruling it applies included: where an item has
+    # those, they are its count, and its decision notes would count the same blockers again. A comment that is not
+    # one of them (a run's report, a filing note) counts nothing (lead review of build/sd-14157-review).
+    built = {row["item"] for row in rows if row["kind"] == "comment" and BUILD_RULING.match(row["body"] or "")}
+    for row in rows:
+        body = row["body"] or ""
+        if row["kind"] == "comment":
+            found = rulings_in(body) if BUILD_RULING.match(body) else Counter()
+        else:
+            found = Counter() if row["item"] in built else rulings_in(body)
         if not found or (at := _seconds(row["timestamp"])) is None:
             continue
         day = datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date()

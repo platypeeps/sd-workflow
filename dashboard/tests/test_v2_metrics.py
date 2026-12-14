@@ -597,8 +597,9 @@ class TheBlockerRulings(Fixture):
         """Three of four ended REJECT or FILE in system's week of 08-31; pack's week before fixed its one; a ruling
         older than the weeks read and a plain comment count nothing."""
         system, pack = self.item("S", repo=self.repo()), self.item("P", repo=self.repo("/repos/pack"))
+        built = self.item("B", repo=self.repo())
         self.written(system, "2026-09-01T10:00:00+00:00", "decision", "Lead ruling: REJECT both, FIX 3.")
-        self.written(system, "2026-09-02T10:00:00+00:00", "comment",
+        self.written(built, "2026-09-02T10:00:00+00:00", "comment",
                      "Build run abc ruling 4 at 0123456789ab: FILE as sd:9, not caused here. Blocker: y")
         self.written(system, "2026-09-02T11:00:00+00:00", "comment", "FIX all 9: a comment is no ruling")
         self.written(pack, "2026-08-26T10:00:00+00:00", "decision", "FIX 1: fail-first test added.")
@@ -611,6 +612,23 @@ class TheBlockerRulings(Fixture):
             {"week": "2026-08-31", "repo": "system", "fix": 1, "reject": 2, "file": 1, "rulings": 4, "share": 0.75},
             {"week": "2026-08-24", "repo": "pack", "fix": 1, "reject": 0, "file": 0, "rulings": 1, "share": 0.0}])
         self.assertEqual(self.doc()["rulings"]["rulings"], 5)
+
+    def test_a_build_runs_ruling_comments_are_its_items_count_and_other_comments_count_nothing(self):
+        """Lead review of build/sd-14157-review: a run that applies a lead's `FIX 1; REJECT 2` writes one comment per
+        blocker, so the decision counted the same two blockers again; a run's filing note or report counted its
+        capital words."""
+        system = self.item("S", repo=self.repo())
+        self.written(system, "2026-09-01T10:00:00+00:00", "decision", "FIX 1; REJECT 2, the pin is checked in b.py:9")
+        self.written(system, "2026-09-01T11:00:00+00:00", "comment",
+                     "Build run abc ruling 1 at 0123456789ab: FIX, a test. Blocker: x")
+        self.written(system, "2026-09-01T11:00:01+00:00", "comment",
+                     "Build run abc ruling 2 at 0123456789ab: REJECT, checked in b.py:9. Blocker: y")
+        self.written(system, "2026-09-01T11:00:02+00:00", "comment",
+                     "Build run abc's ruling round filed this review blocker, not caused by its change (REJECT): "
+                     "FIX missing")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["fix"], found["reject"], found["file"]), (2, 1, 1, 0))
 
     def test_no_ruling_reads_no_share_and_a_failed_read_is_the_parts_error(self):
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
