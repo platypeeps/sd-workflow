@@ -8379,6 +8379,163 @@ roles:
         self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a head the lead's verify pass covers")
 
+    def blocked_lead_branch(self) -> tuple[pathlib.Path, str]:
+        """sd:14158. A lead-reviewed branch whose recorded pass blocks on src.py, as a reader found it."""
+        calls = self.lead_reviewed_branch()
+        self.rewrite_lead_record(status="blocking", findings=[
+            {"path": "src.py", "line": 1, "severity": "high", "summary": "defect", "disposition": "blocking"}])
+        return calls, _git(self.root, "rev-parse", "HEAD")
+
+    def commit_files(self, files: dict[str, str], message: str = "fix") -> str:
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+            _git(self.root, "add", name)
+        _git(self.root, "commit", "-q", "-m", f"{message}\n\nAuthored-with: human")
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def test_a_fix_in_a_finding_s_file_gets_a_fix_verification_the_lane_reuses(self):
+        """sd:14158: a fix commit touching only the file a lead blocker names is verified, not re-read whole."""
+        calls, reviewed = self.blocked_lead_branch()
+        head = self.commit_files({"src.py": "value = 3\n"})
+        verified = self.lead_review()
+        self.assertEqual(verified["subject"]["base"], reviewed, "the lead re-reviewed the whole branch")
+        self.assertIsNotNone(verified["verification_report_digest"])
+        self.assertEqual(verified["check"]["status"], "not_run", "a lead's fix verification ran the gate")
+        self.assertEqual((self.lead_record()["head"], self.lead_record()["status"]), (head, "clean"))
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's fix verification covers")
+
+    def test_a_fix_verification_stopped_before_its_record_runs_again_from_the_same_pass(self):
+        """sd:14158, failure table: a run killed between the review and its record leaves the older pass newest."""
+        _calls, reviewed = self.blocked_lead_branch()
+        older = self.lead_record()
+        head = self.commit_files({"src.py": "value = 3\n"})
+        self.lead_review()
+        self.rewrite_lead_record(**older)  # the record write the stopped run never made
+        self.assertEqual(self.lead_review()["subject"]["base"], reviewed)
+        self.assertEqual(self.lead_record()["head"], head)
+
+    def test_a_lead_pass_of_a_head_the_branch_does_not_hold_gets_the_full_review(self):
+        """sd:14158: a recorded head outside this branch's history is another subject's pass, no base."""
+        self.blocked_lead_branch()
+        self.remote.commit_on("main", "elsewhere\n\nAuthored-with: human", files={"far.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        self.rewrite_lead_record(head=_git(self.root, "rev-parse", "origin/main"))
+        self.commit_files({"src.py": "value = 3\n"})
+        full = self.lead_review()
+        self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+        self.assertIsNone(full["verification_report_digest"])
+
+    def test_a_fix_that_touches_another_file_gets_the_full_lead_review(self):
+        """sd:14158: a change outside the findings' files is new code, read whole."""
+        self.blocked_lead_branch()
+        self.commit_files({"src.py": "value = 3\n", "other.py": "other = 1\n"})
+        full = self.lead_review()
+        self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+        self.assertIsNone(full["verification_report_digest"])
+
+    def test_a_test_only_commit_after_a_gate_failure_gets_a_fix_verification(self):
+        """sd:14158: the lead pass was clean, the lane's gate failed, and the fix adds a test alone."""
+        self.tiered_branch({"src.py": "value = 2\n"}, check="exit 1")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal):
+            self.prepare()
+        head = self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        verified = self.lead_review()
+        self.assertEqual(verified["subject"]["base"], reviewed, "a test-only fix re-read the whole branch")
+        self.assertEqual(self.lead_record()["head"], head)
+
+    def assert_full_lead_review(self) -> None:
+        """sd:14158, round 2: the plain lead review read the whole branch, not a fix delta."""
+        full = self.lead_review()
+        self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+        self.assertIsNone(full["verification_report_digest"], "the lead narrowed to a fix verification")
+
+    def test_a_lead_pass_resting_on_a_rebuttal_gets_the_full_review(self):
+        """Round 2 (a): the clean pass rests on a rebuttal that judged its head alone."""
+        from sd_db.writes import record_state
+        self.tiered_branch({"src.py": "value = 2\n"})
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        raw = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+               "instances": ["src.py:1"], "summary": "fixture finding", "disposition": "blocking"}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed}, "findings": [{
+                    "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                    "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertEqual(self.lead_record().get("rebuttals"), 1)
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_build_s_settled_lead_pass_gets_the_full_review(self):
+        """Round 2 (a): `build_run_review.lead_pass` marks a pass settled on rulings `head_only`."""
+        self.lead_reviewed_branch()
+        self.rewrite_lead_record(head_only=True, settled_by="build run fixture")
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_ruled_lead_blocker_gets_the_full_review(self):
+        """Round 2 (a): an adjudication of the lead's blocking pass is a ruling the delta does not re-check."""
+        from sd_db.writes import record_state
+        _calls, reviewed = self.blocked_lead_branch()
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:fixture", body={
+            "decision": "accepted", "proposal": {"bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed, "source": "lead-review"},
+                "findings": []}})
+        self.commit_files({"src.py": "value = 3\n"})
+        self.assert_full_lead_review()
+
+    def test_an_early_record_newer_than_the_lead_pass_gets_the_full_review(self):
+        """Round 2 (b): the lane's early review of the landing, recorded after the lead pass, may block it."""
+        from sd_db.writes import record_state
+        self.lead_reviewed_branch()
+        record_state(self.connection, "checkpoint", key=self.LEAD_KEY + ":early", body={
+            "status": "blocking", "findings": [{"disposition": "blocking", "summary": "caller breaks"}]})
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_lane_review_after_the_lead_pass_gets_the_full_review(self):
+        """Round 2 (b): the lane reviewed a later head itself; its blockers are no lead finding."""
+        calls, _reviewed = self.blocked_lead_branch()
+        self.commit_files({"src.py": "value = 3\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(calls.exists(), "the lane did not review the head itself")
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_clean_merge_of_main_after_the_lead_pass_gets_the_full_review(self):
+        """Round 2 (c): main's new callers sit outside the fix delta, so a merge of main reads in full."""
+        self.blocked_lead_branch()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        self.commit_files({"src.py": "value = 3\n"})
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_lead_review()
+
+    def test_a_conflicted_merge_of_main_after_the_lead_pass_gets_the_full_review(self):
+        """sd:14158: a merge of main whose resolution edits the branch's file is no fix verification."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"src.py": "value = 1\n"})
+        self.tiered_branch({"src.py": "value = 2\n"})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.rewrite_lead_record(status="blocking", findings=[
+            {"path": "src.py", "line": 1, "severity": "high", "summary": "defect", "disposition": "blocking"}])
+        self.remote.commit_on("main", "main edit\n\nAuthored-with: human", files={"src.py": "value = 5\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "origin/main"], cwd=self.root, capture_output=True, check=False,
+                       env=clean_environment(HOME=os.environ["HOME"], XDG_CONFIG_HOME=os.environ["XDG_CONFIG_HOME"]))
+        self.commit_files({"src.py": "value = 7\n"}, "Merge origin/main")
+        self.assertEqual(_git(self.root, "rev-list", "--count", "--merges", "HEAD^..HEAD"), "1")
+        full = self.lead_review()
+        self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+        self.assertIsNone(full["verification_report_digest"])
+
     def test_a_code_commit_after_the_lead_review_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         (self.root / "src.py").write_text("value = 3\n")
