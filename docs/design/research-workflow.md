@@ -18,7 +18,7 @@ enforces it lives beside it as `bin/sd-research-kit`.
 
 They sit together deliberately. A standard versioned in one repository and
 enforced from another drifts the moment either moves — which is exactly why the
-kit stopped living in this repository on 2026-09-03.
+kit left the system checkout for the pack on 2026-09-03.
 
 Print the standard's path at any time:
 
@@ -182,8 +182,8 @@ decision someone will act on, get a second reader who was not involved in
 writing it.
 
 **That second reader is a CLI, not a plugin.** Its stance, four-part finding
-format and confidence tags live in `local-adversarial-gate/core.md` in this
-repository, shared with the writing pack.
+format and confidence tags live in `local-adversarial-gate/core.md` in the
+system checkout, shared with the writing pack.
 
 ```sh
 adversarial-gate render --lens research-brief   # the focus text
@@ -196,8 +196,8 @@ adversarial-gate run --lens research-brief \
 ## The dependency runs both ways
 
 The pack is public and its research skill tells readers to run
-`adversarial-gate` — a command that lives *here*, in this repository. So
-this repository owes the pack a `local-bin-links` row, added after the move
+`adversarial-gate` — a command that lives in the system checkout. So
+the system checkout owes the pack a `local-bin-links` row, added after the move
 shipped an instruction nothing on any machine could execute.
 
 The general rule: when a document moves, check what it tells the reader to

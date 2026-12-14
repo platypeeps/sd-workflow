@@ -127,8 +127,8 @@ same thing:
   in CI on every pull request and push to `main`. See
   [The coding workflow](coding-workflow.html).
 - **`adversarial-gate`** is the prose lane — the independent second reader for
-  research and writing. Its stance and finding format live in
-  `local-adversarial-gate/core.md`. See
+  research and writing. Its stance and finding format live in the system
+  checkout's `local-adversarial-gate/core.md`. See
   [The research workflow](research-workflow.html).
 
 ## Status

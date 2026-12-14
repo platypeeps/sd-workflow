@@ -11,8 +11,10 @@ The dashboard, the runner and every session on this machine read that row
 without a network call. One command files it, from the repository's checkout:
 
 ```sh
-sd task add "<title>"
+sd task add "<title>" --priority 3
 ```
+
+It refuses a task with no `--priority`: 1 is most urgent, 3 the usual.
 
 A **folder** under `docs/work/` is optional: an item that moves state in
 steps gets one, holding a single `design.md`. The folder never makes a row.
@@ -71,13 +73,14 @@ never posts to GitHub. The full detail lives in
 
 **`make check`** is the merge gate. `sd-ship merge` runs it through `sd-check`
 and posts `sd/local-gate`, the one required check; GitHub Actions CI is off.
-It runs `tests/check.sh`: one preflight, then the legs in parallel, plus the
+What it runs is each repository's own. In the system checkout it runs
+`tests/check.sh`: one preflight, then the legs in parallel, plus the
 macOS-only suites on a Mac; the first failed job stops the others. The
 preflight runs once, before any leg:
 
 1. `sd-docs-lint`, from the repository root with no `--work-dir`
-2. `tests/test_jev_contract.py`
-3. `tests/test_product_name.py`, which fails naming each tracked line that
+2. the system checkout's `tests/test_jev_contract.py`
+3. its `tests/test_product_name.py`, which fails naming each tracked line that
    names an employer's product outside the folders kept for it
 4. a guard that enumerates `*/tests/test_*.py` from the filesystem and fails
    naming any folder no `run_suite` line names
@@ -127,20 +130,20 @@ So the gate checks spelling. It does not check truth.
 
 ## Where this fits
 
-The pack's own `docs/coding-to-release.md` is the outer loop: the generic
-sequence of inspect, plan, isolate, check, review, ship, record, close out,
-with the owner and exit condition for each step. This document is how *this*
-repository fills those steps in — its `docs/work` layout, its runner, its four
-check legs, its row-based tracking.
-
-The pack also has a `docs/work/` of its own, governed by its own guide. It is
-not the one described here.
+The pack's `WORKFLOW.md` holds the overview of the whole workflow and its
+glossary, and `docs/workflow-reference.md` holds each rule once. This document
+is how those steps look in practice: the `docs/work` layout, the runner, the
+check legs, the row-based tracking.
 
 ## Status
 
-**Verified in this build.** The status list and the refusal of a direct write
-to `done`; the `Work:` line grammar and that an absent line passes; the
-preflight steps and the unwired-suite guard.
+**Verified when this page moved to the pack (sd:13545).** That `sd task add`
+refuses a task with no `--priority`; that each pack command named here
+exists; that merge permission is `repo.runner_merge`.
+
+**Carried over, not verified again.** The status list and the refusal of a
+direct write to `done`; the `Work:` line grammar; the system checkout's
+preflight steps and its unwired-suite guard.
 
 **Not verified here.** Whether any individual repository currently sets
 `repo.runner_merge` to `auto` — that is a per-repository database value, not a

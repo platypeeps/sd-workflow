@@ -1444,8 +1444,59 @@ def citation_problems(root):
             for hit in re.findall(r"[\w./-]+\.(?:py|sh|js|yml):\d+", path.read_text())]
 
 
+def paragraphs(path):
+    """Each paragraph of a source with its first line number; a fenced block is one paragraph."""
+    found: list[tuple[int, str]] = []
+    lines: list[str] = []
+    start, fenced = 1, False
+    for number, line in enumerate(path.read_text().split("\n") + [""], 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if line.strip() or fenced:
+            if not lines:
+                start = number
+            lines.append(line)
+        elif lines:
+            found.append((start, "\n".join(lines)))
+            lines = []
+    return found
+
+
+#: The checkout the documents came from, whose tools they still describe (sd:13545).
+ELSEWHERE = "system checkout"
+#: A backticked repo-relative file or folder: a slash, then a name with an extension, or a trailing slash.
+PATH_SPAN = re.compile(r"`((?:\.?[\w-]+/)+(?:[\w.-]+\.[a-z]+|))[`\s]")
+
+
+def command_problems(root):
+    """A work-item filing the reader copies must run: `sd task add` refuses a task with no priority."""
+    return [f"{path.name}:{start} files a work item with no --priority"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            for line in text.split("\n")
+            if re.search(r"sd task add [\"<-]", line) and "--kind idea" not in line
+            and not re.search(r"--priority [1-4N]\b", line)]
+
+
+def path_problems(root):
+    """A path this checkout does not hold is named with the checkout that does; a research repo's numbered
+    folder (`10-sources/`) is no path of this checkout."""
+    return [f"{path.name}:{start} names {span}, which this checkout does not hold"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            for span in PATH_SPAN.findall(text)
+            if not (root / span).exists() and not span.startswith(("docs/dashboard/", "docs/work/"))
+            and not re.match(r"(\d\d|NN)-", span)
+            and ELSEWHERE not in " ".join(text.split())]
+
+
+def place_problems(root):
+    """`this repository` is this pack: a paragraph about a system tool names the system checkout."""
+    return [f"{path.name}:{start} says this repository beside a system checkout tool"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            if re.search(r"[Tt]his\s+repository", text) and re.search(r"local-[a-z]|adversarial-gate", text)]
+
+
 CHECKS = (title_problems, status_problems, leak_problems, diagram_problems, link_problems,
-          citation_problems)
+          citation_problems, command_problems, path_problems, place_problems)
 
 
 class TheShippedDocuments(unittest.TestCase):
@@ -1484,7 +1535,9 @@ class PlantedDocumentFaults(unittest.TestCase):
         (self.design / name).write_text(text)
 
     def test_a_clean_tree_has_no_problem(self):
-        self.doc("good.md", "---\ntitle: Good\n---\n\n# Good\n\nProse.\n\n@jobs\n\n## Status\n\nChecked.\n")
+        self.doc("good.md", "---\ntitle: Good\n---\n\n# Good\n\nProse.\n\n@jobs\n\n"
+                 "Run `sd task add \"<title>\" --priority 3`; `sd task add` files it.\n\n"
+                 "The system checkout runs `tests/gone.sh`.\n\n## Status\n\nChecked.\n")
         for check in CHECKS:
             with self.subTest(check=check.__name__):
                 self.assertEqual(check(self.root), [])
@@ -1501,7 +1554,13 @@ class PlantedDocumentFaults(unittest.TestCase):
                 ("c.md", "---\ntitle: C\n---\n\nSee tool.sh:42 for it.\n\n## Status\n", citation_problems,
                  "c.md cites tool.sh:42; cite an anchor instead"),
                 ("m.md", "---\ntitle: M\n---\n\nA **never closed.\n\n## Status\n", leak_problems,
-                 "m.md leaks bold markers into the rendered page")):
+                 "m.md leaks bold markers into the rendered page"),
+                ("a.md", "---\ntitle: A\n---\n\n```sh\nsd task add \"<title>\"\n```\n\n## Status\n",
+                 command_problems, "a.md:5 files a work item with no --priority"),
+                ("p.md", "---\ntitle: P\n---\n\nIt runs `tests/gone.sh` first.\n\n## Status\n",
+                 path_problems, "p.md:5 names tests/gone.sh, which this checkout does not hold"),
+                ("w.md", "---\ntitle: W\n---\n\n`local-bin-links` links this\nrepository's tools.\n",
+                 place_problems, "w.md:5 says this repository beside a system checkout tool")):
             with self.subTest(name=name):
                 for old in self.design.glob("*.md"):
                     old.unlink()

@@ -14,13 +14,13 @@ dashboard, the runner.
 gets done with: `sd`, `sd-review`, `sd-check`, `sd-ship`, `sd-status`,
 `sd-docs-lint`, `sd-research-kit`, and the skills and standards they enforce.
 
-Neither is copied into the other. `local-bin-links` symlinks this repository's
+Neither is copied into the other. `local-bin-links` symlinks the system checkout's
 tools onto `PATH`; the pack's installer links the pack's commands, and
 `local-bin-links` sweeps any older link of its own into the pack checkout.
 
 The dependency runs **both** ways, which is the part that surprises people. The
 pack tells its readers to run `adversarial-gate`, and that command lives
-in this repository. When a document moves, check what it tells the
+in the system checkout. When a document moves, check what it tells the
 reader to *run*, not only what it says.
 
 @diagram system-overview
@@ -32,7 +32,7 @@ everything: the dashboard, the runner, the scheduled jobs, and every `sd`
 command. No network call is needed to answer "what is the state of this".
 
 That is why tracking moved into it. This repository has no GitHub issues and is
-to keep it that way — work is captured with `sd task add --here`, and
+to keep it that way — work is captured with `sd task add --here --priority N`, and
 `docs/work/.status-source` says `row`. Pull requests are still how code lands
 and how review happens; it is *tracking* that moved.
 

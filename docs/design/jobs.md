@@ -31,7 +31,7 @@ step belongs in `JOB_COMMAND`, and only work that needs an agent belongs in
 
 ## Which machine runs which job
 
-The repository ships no installed jobs. `local-cron-jobs/examples/` is a
+The system checkout ships no installed jobs. Its `local-cron-jobs/examples/` is a
 *catalogue*: copy the jobs every machine should run into
 `<config>/cron-jobs/jobs/`, and the jobs one machine runs into
 `<config>/cron-jobs/jobs/<host>/`. `<host>` is `hostname -s` lower-cased, or
@@ -83,7 +83,8 @@ is a symlink into a versioned Caskroom folder that each upgrade moves. A
 version flip between two runs is then readable from the log rather than
 inferred. macOS attributes a privacy grant to that versioned binary, so after
 the move to the cask, and after a cask upgrade, the operator may need to
-re-grant Full Disk Access to the new binary (`.claude/rules/macos-tcc.md`).
+re-grant Full Disk Access to the new binary (the system checkout's
+`.claude/rules/macos-tcc.md`).
 
 Prompt jobs run with `SD_HANDOFF_RESTORE=0` on that one command. A session-start
 hook restores a pending handoff packet into whatever session starts in that
