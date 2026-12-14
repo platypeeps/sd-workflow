@@ -578,6 +578,35 @@ class TheLibrarySelection(TreeCase):
         self.assertIn("tests.test_every_command", self.select("bin/sd_beta.py") or [])
         self.assertNotIn("tests.test_every_command", self.select("dashboard/collect.py") or [])
 
+    def test_an_unmapped_new_or_deleted_path_still_selects_the_full_run(self) -> None:
+        """Lane review round 4 of build/sd-13588-speed: the Makefile hands
+        new and deleted paths to the selector, and the tests that run
+        every command, or run `bin/sd`, selected 39 modules for a new
+        `bin/sd-new-tool` no test names. A runner joins a selection; it
+        never makes one."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/test_every_command.py").write_text(
+            "import subprocess\nBIN = ROOT / 'bin'\n"
+            "RUNS = [subprocess.run([path, '--help']) for path in BIN.iterdir()]\n" + FIXTURE_TEST)
+        (self.root / "tests/test_bin_name.py").write_text(
+            'BIN = ROOT / "bin"\nARGV = [str(BIN / "sd"), "repo", "detect"]\n' + FIXTURE_TEST)
+        (self.root / "bin/sd-new-tool").write_text("import sd_beta\n")
+        (self.root / "bin/sd-imports-new").write_text("import sd_new_helper\n")
+        (self.root / "bin/sd_new_helper.py").write_text("VALUE = 8\n")
+        (self.root / "dashboard/new_page.py").write_text("VALUE = 9\n")
+        cases = {
+            "new bin command": "bin/sd-new-tool",
+            "deleted bin command": "bin/sd-gone",
+            "new module only a new command imports": "bin/sd_new_helper.py",
+            "new non-bin file": "dashboard/new_page.py",
+            "deleted non-bin file": "dashboard/gone.py",
+        }
+        for case, path in cases.items():
+            with self.subTest(case=case):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection, reason)
+                self.assertEqual(reason, f"no test module names {path}")
+
     def test_a_package_file_selects_by_the_package_name(self) -> None:
         """`__main__` is in every `if __name__ == "__main__"`: as a name,
         `dashboard/sd_dashboard/v2/__main__.py` selected 325 of 428 modules."""

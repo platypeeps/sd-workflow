@@ -75,7 +75,9 @@ that write its name. A change that reaches a `bin/` command also selects
 the tests that run it without its name: one that lists `bin/` or every
 tracked file and runs what it finds, and, for `bin/sd`, one that builds
 its path from a bin folder and `"sd"` or calls a test helper that does
-(lane review of build/sd-13588-speed). A test that reaches a file without
+(lane review of build/sd-13588-speed). Such a test joins a selection and
+never makes one: a new, deleted or unmapped command no test names still
+selects the full suite. A test that reaches a file without
 naming it -- a walk of a whole directory it only reads, a command a source
 runs as a child, a name the package re-exports used by a source rather than a test,
 an `import_module` whose name holds no literal -- is not selected unless it
@@ -703,14 +705,19 @@ def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str],
         for importer in found:
             names |= sources.names(importer)
         reached |= found
-    own |= script_runners(root, set(filter(is_script, reached)), modules, tokens)
     simple = {name for name in names if TOKEN_RUN.fullmatch(name)}
     rest = sorted(names - simple, key=len, reverse=True)
     pattern = (re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, rest)) + r")(?![\w-])")
                if rest else None)
-    return own | {module for module, text in modules.items()
-                  if not simple.isdisjoint(tokens[module])
-                  or (pattern is not None and pattern.search(text))}
+    specific = own | {module for module, text in modules.items()
+                      if not simple.isdisjoint(tokens[module])
+                      or (pattern is not None and pattern.search(text))}
+    # A runner joins a selection and never makes one: a new, deleted or
+    # unmapped command no test names keeps the full-suite fallback
+    # (lane review round 4 of build/sd-13588-speed).
+    if not specific:
+        return specific
+    return specific | script_runners(root, set(filter(is_script, reached)), modules, tokens)
 
 
 def test_importers(modules: dict[str, str], chosen: set[str]) -> set[str]:
