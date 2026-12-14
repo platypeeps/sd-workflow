@@ -166,6 +166,8 @@ After the switch:
 - Protection for such a repository should require `sd/local-gate`; `sd ci local` sets that.
   A merge path of the repository's own (a Dependabot merge, a script that merges) gets no status from `sd-ship merge`.
   Have it run `sd gate post --head SHA` first, or its required check never reports.
+  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, runs no check and posts no status.
+  A slot once held is never taken back, so a running check ends on its own; with no flag the wait is as long as it takes.
   After a switch, grep the repository for such automation, such as a script that polls check runs.
   `sd-status` reports it as the one produced context, so a required workflow context shows as not produced.
 - Under a declared gap, a head that already carries a failed check run still refuses: a workflow that ran before the switch, or a billing-blocked one.
@@ -536,13 +538,13 @@ sentence.
 The provider registry maps roles to providers.
 Reusable skill procedures name roles; operator policy owns preferred entries.
 
-Cheap, standard, and deep changes ask two local reviews, run at once.
-The readers are the first two eligible entries on the reviewer order: with the shipped order, codex and agy.
+Deep changes ask two local reviews, run at once; cheap and standard changes ask one: a second reader pays off only on the riskiest tier.
+The readers are the first eligible entries on the reviewer order: with the shipped order, codex, then agy.
 Depth is best effort: the findings are unioned, and the review passes when every reader that answered passes.
 A reader that fails gives its slot to the next entry; the receipt keeps the registry order.
 With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
-Skip requires none; planning, lensed and challenged reviews ask the same two readers.
+Skip requires none; planning, lensed and challenged reviews ask at least one reader at any tier.
 A head whose only new commits merge main into branch files asks one reader, the two primaries in turn.
 Tier selection still follows repository policy; the tier never adds a third reader.
 Complete local review before any Copilot request; [Standing authorization](#standing-authorization) holds the policy.

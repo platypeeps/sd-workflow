@@ -58,7 +58,7 @@ class RouteTests(unittest.TestCase):
             40,
             False,
             "cheap",
-            2,
+            1,
             "docs",
         )
         self.assertIn("never-skip deny-list", plan.reason)
@@ -67,7 +67,7 @@ class RouteTests(unittest.TestCase):
         self.assert_plan(["src/app.py"], 801, False, "deep", 2, None)
 
     def test_a_change_at_the_line_threshold_does_not_escalate(self) -> None:
-        self.assert_plan(["src/app.py"], 800, False, "standard", 2, None)
+        self.assert_plan(["src/app.py"], 800, False, "standard", 1, None)
 
     def test_a_sensitive_glob_escalates(self) -> None:
         plan = self.assert_plan(
@@ -82,7 +82,7 @@ class RouteTests(unittest.TestCase):
 
     def test_a_draft_plans_the_cheapest_reviewing_tier(self) -> None:
         plan = self.assert_plan(
-            [".github/workflows/ci.yml"], 5000, True, "cheap", 2, None
+            [".github/workflows/ci.yml"], 5000, True, "cheap", 1, None
         )
         self.assertIn("draft pull request", plan.reason)
 
@@ -101,7 +101,7 @@ class RouteTests(unittest.TestCase):
         """
 
         plan = self.assert_plan(
-            ["src/greet.py", "README.md"], 50, False, "standard", 2, None
+            ["src/greet.py", "README.md"], 50, False, "standard", 1, None
         )
         self.assertIn("no category matched", plan.reason)
         # The same code alone routes identically -- adding documentation to a
@@ -149,7 +149,7 @@ class RouteTests(unittest.TestCase):
         self.assertIn("category installer", plan.reason)
 
     def test_an_unmatched_change_falls_back_to_the_default_tier(self) -> None:
-        plan = self.assert_plan(["src/app.py"], 10, False, "standard", 2, None)
+        plan = self.assert_plan(["src/app.py"], 10, False, "standard", 1, None)
         self.assertIn("no category matched", plan.reason)
 
     def test_a_star_does_not_reach_across_directory_separators(self) -> None:
@@ -161,7 +161,7 @@ class RouteTests(unittest.TestCase):
     def test_an_empty_policy_still_produces_a_usable_plan(self) -> None:
         plan = sd_route.route(["src/app.py"], 10, False, {})
         self.assertEqual(plan.tier, "deep")
-        # Missing policy still requires review: two readers, as every reviewing tier (sd:12530).
+        # Missing policy plans deep: two readers (sd:13592).
         self.assertEqual(plan.depth, 2)
         self.assertIsNone(plan.category)
 

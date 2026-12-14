@@ -45,6 +45,7 @@ from sd_lane_base import (
     on_hub,
     publish_git,
     read_queue,
+    refresh_waiting,
     require_sd_db,
     runnable,
     runner_write,
@@ -802,6 +803,9 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     for row in members[1:]:
         if clock() >= deadline:
             record[row["id"]] = {"status": "skipped", "reason": OUT_OF_BUDGET}
+            break
+        if waiting := refresh_waiting(queue.environ):  # each member is a prepare the refresh waits out (sd:13983)
+            record[row["id"]] = {"status": "skipped", "reason": waiting}
             break
         renewed()
         row, placed, why = prepared_member(row, queue, ship, logs, renewed, deadline)

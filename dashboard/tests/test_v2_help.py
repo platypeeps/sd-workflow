@@ -156,6 +156,92 @@ class TheLiveValues(ScreenCase):
             {"kind": "li", "parts": [{"text": "one <i>é</i> two "}, {"code": "a<b"}]}]}])
 
 
+def section(title: str) -> str:
+    body = help_screen.HELP.read_text(encoding="utf-8")
+    return body.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
+
+
+class TheSetup(unittest.TestCase):
+    """sd:13918: Help names each repository a full install uses, the config folder, and the controls."""
+
+    def test_each_repository_has_a_role_a_clone_path_and_an_update_path(self):
+        text = section("The repositories")
+        for name in ("`sd-workflow`", "`system`", "`sd-plugins`", "`sd-writing`", "`ui-design`",
+                     "`SYSTEM_TOOLS_CONFIG`"):
+            line = next((line for line in text.splitlines() if name in line), "")
+            self.assertIn("cloned", line, name)
+            self.assertIn("moves", line, name)
+        for word in ("`.env`", "cron", "profiles", "`agent-prompt/local.md`", "repo-sync", "push",
+                     "machine-setup's repos stage", "~/.local/share/sd-ai-command-pack", "hub-pin"):
+            self.assertIn(word, text, word)
+
+    def test_no_account_or_host_names_the_setup(self):
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"/Users/|\bsol\b", body))
+
+    def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
+        text = section("Pauses and exemptions")
+        self.assertNotIn("{item:10848}", text)
+        self.assertIn("`sd builds pickup off --belongs-to PATH`", text)
+        self.assertIn("`sd builds pickup off`", text)
+        load = section("Load and capacity")
+        self.assertIn("`sd builds pickup on|off`", load)
+        self.assertIn("bare `sd builds pickup`", load.lower())
+
+    def test_the_global_switch_is_not_called_a_pause_of_queued_builds(self):
+        # Review of sd:13918: `pickup` (build_claim) only queues ready items while on; the claim still starts
+        # queued builds with it off. Only a repository pause holds queued builds (`is_paused` in the claim).
+        for title in ("Pauses and exemptions", "Load and capacity"):
+            text = section(title)
+            self.assertNotIn("Pause every repository", text, title)
+            self.assertNotIn("claims ready items", text, title)
+        self.assertIn("builds already queued still start", section("Pauses and exemptions"))
+        self.assertIn("queues ready items", section("Load and capacity"))
+
+    def test_the_lane_names_precheck_and_the_teammate_run(self):
+        text = section("The lane and gates")
+        for word in ("`make precheck`", "`sd builds beat --start", "--worktree PATH", "--branch NAME",
+                     "--budget MINUTES", "`teammate_held`", "--end`"):
+            self.assertIn(word, text, word)
+
+    def test_a_cap_answer_rules_every_blocker(self):
+        self.assertIn("partial answer is refused", section("What blocks a review, what is advisory"))
+
+    def test_hub_and_satellites_names_the_prompt_and_the_failover(self):
+        text = section("Hub and satellites")
+        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd-db fence`",
+                     "promote --undo`"):
+            self.assertIn(word, text, word)
+
+
+#: sd:12649: Help's top-level groups, in order, and the sections each holds.
+HELP_GROUPS = {
+    "Getting started": ["Say this to a session", "Pages", "Item kinds"],
+    "Installation": ["Machines", "The repositories", "Plugins"],
+    "Configuration": ["Hub and satellites", "Load and capacity"],
+    "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
+    "Tips and tricks": ["Status of the fixes", "Pauses and exemptions"],
+    "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],
+    "References": ["Where answers live"],
+}
+
+
+class TheGroups(unittest.TestCase):
+    """sd:12649: help.md groups its sections under seven standard headings; every section survives in one."""
+
+    def test_help_md_groups_every_section_under_the_standard_headings_in_order(self):
+        text = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertEqual([line[2:] for line in text.splitlines() if line.startswith("# ")], list(HELP_GROUPS))
+        found = help_screen.sections(text, lambda token, name: {"live": f"{token}:{name}", "value": "x"})
+        self.assertEqual([(section.get("group"), section["title"]) for section in found],
+                         [(group, title) for group, titles in HELP_GROUPS.items() for title in titles])
+
+    def test_a_group_heading_names_the_group_of_each_section_under_it(self):
+        found = help_screen.sections("## Loose\n\nw\n\n# G\n\n## A\n\nx\n\n## B\n\ny\n", lambda token, name: {})
+        self.assertEqual([(section.get("group"), section["title"]) for section in found],
+                         [(None, "Loose"), ("G", "A"), ("G", "B")])
+
+
 class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
         # Lane review: [Health](/health) opened the server's probe, not the Health page.
@@ -170,7 +256,7 @@ class TheLinks(unittest.TestCase):
 
 
 DOC = {"phrases": [{"phrase": "triage", "does": "d", "budget": "b", "mode": "acts"}],
-       "sections": [{"title": "Load and capacity", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
+       "sections": [{"title": "Load and capacity", "group": "Configuration", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
                                                              {"kind": "img", "src": "/ui/help/lane-gates.svg",
                                                               "alt": "The lane <b>"}]}],
        "problems": [], "read": "2026-11-26T00:00:00Z"}
@@ -198,6 +284,8 @@ class TheScript(unittest.TestCase):
         drawn = [key for key, value in out["html"].items() if value and "Load and capacity" in value]
         self.assertEqual(len(drawn), 1, drawn)
         self.assertIn(f'id="{drawn[0]}"', (V2 / "help.html").read_text(encoding="utf-8"))
+        # sd:12649: a group is the h2 over its sections' h3s.
+        self.assertRegex(out["html"][drawn[0]], r"<h2[^>]*>Configuration</h2>.*<h3[^>]*>Load and capacity</h3>")
         # sd:11226: a figure draws as an image with its caption; the caption stays text.
         self.assertIn('<figure class="help-figure"><img src="/ui/help/lane-gates.svg" alt="The lane &lt;b&gt;">'
                       '<figcaption>The lane &lt;b&gt;</figcaption></figure>', out["html"][drawn[0]])

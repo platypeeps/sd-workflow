@@ -942,6 +942,174 @@ class Enqueue(Lane):
                 self.assertEqual(mine, [(a, None), (b, "hot"), (c, None)], "a move after a requeue holds")
                 sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
 
+    def test_a_requeued_entry_moved_ahead_of_a_hotfix_keeps_the_move_past_a_newer_one(self) -> None:
+        """sd:13593: B is hot, an operator moves A ahead of it, A runs and D is marked Hot meanwhile; A is
+        requeued. D was marked while A ran, so it goes ahead of A; B was not, so A keeps the move:
+        [D, A, B, C], not [B, D, A, C]."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(4)
+                a, b, c, d = items
+                queue = self.store()
+                for number, item in enumerate((b, c, a, d)):
+                    sd_lane.add_entry(queue, {"id": f"n{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                self.mark_hot(b)
+                sd_lane.move(self.repo, a, "top", self.environ)
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                self.mark_hot(d)
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def hot_ran_ahead(self, how: str, tag: str, count: int = 4) -> tuple[Any, dict[str, Any], list[int]]:
+        """sd:13593's queue: B hot, an operator moves A ahead of it, A runs, D is marked Hot meanwhile.
+        Items [A, B, C, D, ...]; the pending order is then [B, D, C, ...]."""
+        items = self.register_items(count)
+        a, b, c, d, *more = items
+        queue = self.store()
+        for number, item in enumerate((b, c, a, d, *more)):
+            sd_lane.add_entry(queue, {"id": f"{tag}{how}{number}", "status": "pending", "item": item,
+                                      "branch": f"b{item}", "expected_head": "h"})
+        self.mark_hot(b)
+        sd_lane.move(self.repo, a, "top", self.environ)
+        claimed = sd_lane.claim_entry(queue, "mine")
+        self.assertEqual(claimed["item"], a)
+        self.mark_hot(d)
+        return queue, claimed, items
+
+    def test_a_requeue_keeps_the_operators_later_order_of_the_hotfixes(self) -> None:
+        """Review of sd:13593 (requeue path): while A runs an operator moves D to the top, then B to the top:
+        B before D is their latest order. The requeue placed D ahead of A and B again, [D, A, B, C]; it now
+        places only A, behind D: [B, D, A, C]."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                queue, claimed, items = self.hot_ran_ahead(how, "o")
+                a, b, c, d = items
+                sd_lane.move(self.repo, d, "top", self.environ)
+                sd_lane.move(self.repo, b, "top", self.environ)
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(b, "hot"), (d, "hot"), (a, None), (c, None)])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_a_requeue_keeps_the_operators_order_past_a_newer_hotfix(self) -> None:
+        """Review of sd:13593 (new hotfix path): the operator set B before D while A ran, then E was marked Hot
+        and went behind them. A requeue keeps B before D and goes behind E: [B, D, E, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "e", 5)
+        a, b, c, d, e = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        self.mark_hot(e)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (e, "hot"), (a, None), (c, None)])
+
+    def test_a_requeue_keeps_an_operators_move_of_the_newer_hotfix_to_the_top(self) -> None:
+        """Review of sd:13593 (move path): D moved to the top while A ran stays there, and A keeps its move
+        ahead of B: [D, A, B, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "t")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+
+    def test_a_move_below_the_hotfixes_keeps_the_requeue_ahead_of_the_older_one(self) -> None:
+        """Review of sd:13593 (move path): a move among the ordinary entries leaves the hotfixes' order as
+        placed, so the requeue still puts D ahead of A and keeps A ahead of B: [D, A, B, F, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "f", 5)
+        a, b, c, d, f = items
+        sd_lane.move(self.repo, f, "up", self.environ)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (f, None), (c, None)])
+
+    def cancel_all(self) -> None:
+        sd_lane.update(self.store(), lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_a_hotfix_marked_again_after_a_move_is_placed_anew_for_the_requeue(self) -> None:
+        """Review of sd:13593 (new hotfix path, a re-mark): the operator moved D to the top while A ran, then D
+        was set Off and Hot again, which places it anew behind B. No move set that order, so the requeue moves
+        D ahead of A again and A keeps its move ahead of B: [D, A, B, C]. With B moved too, A stays behind B,
+        which the operator moved while it ran (review at 1f27e52f8): [B, D, A, C]."""
+        for moved, expected in (("d", "dabc"), ("db", "bdac")):
+            self.cancel_all()  # a failed subtest leaves its entries
+            with self.subTest(moved=moved):
+                queue, claimed, items = self.hot_ran_ahead("put_back", f"m{moved}")
+                a, b, c, d = items
+                names = {"a": a, "b": b, "c": c, "d": d}
+                for name in moved:
+                    sd_lane.move(self.repo, names[name], "top", self.environ)
+                self.mark_hot(d, mark="off")
+                self.mark_hot(d)
+                self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None)])
+                self.requeue_claimed(queue, claimed, "put_back")
+                self.assertEqual([item for item, _mark in self.pending()], [names[name] for name in expected])
+
+    def test_a_requeue_never_passes_a_hotfix_moved_while_it_ran_whenever_marked(self) -> None:
+        """Review of sd:13593 at 1f27e52f8: B was Hot before A ran and A was moved ahead of it. While A runs, the
+        operator moves B to the top, then D is marked Hot and goes behind B: [B, D, C]. The move's record
+        skipped B, as it was marked before A ran, so the requeue gave [D, A, B, C] and passed B. It keeps the
+        operator's move: [B, D, A, C]. B moved once (C to the top, then B), or twice (down, then the top)."""
+        for moves in (("c", "top"), ("b", "down")):
+            self.cancel_all()  # a failed subtest leaves its entries
+            with self.subTest(first=moves):
+                items = self.register_items(4)
+                a, b, c, d = items
+                queue = self.store()
+                for number, item in enumerate((b, c, a, d)):
+                    sd_lane.add_entry(queue, {"id": f"w{moves[0]}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                self.mark_hot(b)
+                sd_lane.move(self.repo, a, "top", self.environ)
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                sd_lane.move(self.repo, {"c": c, "b": b}[moves[0]], moves[1], self.environ)
+                self.assertEqual(self.pending(), [(c, None), (b, "hot"), (d, None)])
+                sd_lane.move(self.repo, b, "top", self.environ)
+                self.mark_hot(d)
+                self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None)])
+                self.requeue_claimed(queue, claimed, "put_back")
+                self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (a, None), (c, None)])
+
+    def test_a_hotfix_moved_while_the_entry_ran_then_marked_again_stays_ahead(self) -> None:
+        """Review of sd:13593 at 1f27e52f8 (re-marked after a move): B, Hot before A ran, is moved below D while
+        A runs, then set Off and Hot again, which places it anew: the requeue still puts A behind both, in the
+        order they stand: [D, B, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "x")
+        a, b, c, d = items
+        sd_lane.move(self.repo, b, "down", self.environ)
+        self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (c, None)])
+        self.mark_hot(b, mark="off")
+        self.mark_hot(b)
+        self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (c, None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (a, None), (c, None)])
+
+    def test_a_requeue_marked_hot_while_it_ran_keeps_the_operators_order(self) -> None:
+        """Review of sd:13593 (requeue with a mark change): A marked Hot while it ran goes behind the leading
+        hot entries in the order the operator set: [B, D, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "h")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        self.mark_hot(a)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (a, "hot"), (c, None)])
+
+    def test_a_retried_entry_keeps_the_operators_order_of_the_hotfixes(self) -> None:
+        """Review of sd:13593 (retry path): A failed after the operator set B before D; its retry is a new entry,
+        which `retry` appends through `add_entry`, so it goes last and the order holds: [B, D, C, A]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "r")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        sd_lane.update(queue, lambda entries: [row.update(status="failed") for row in entries
+                                               if row["id"] == claimed["id"]])
+        sd_lane.add_entry(queue, {"id": "rretry", "status": "pending", "item": a, "branch": f"b{a}",
+                                  "expected_head": "h"})
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None), (a, None)])
+
     def test_a_requeued_entry_whose_mark_held_keeps_its_place(self) -> None:
         """sd:12767: a requeue with no mark change moves nothing, an operator's move included."""
         items = self.register_items(3)
@@ -3222,6 +3390,23 @@ class TrainLanding(Trees):
         # Each member ends at the commit its landing reconcile named, with no second prepare (sd:10105).
         self.assertEqual([entries[index]["merge_commit"] for index in (1, 2)], ["merged-2", "merged-3"])
 
+    def test_a_refresh_waiting_during_a_train_prepares_no_further_member(self) -> None:
+        """sd:13983: a train prepared every member while a refresh waited, so the refresh waited a whole queue."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        refresh = open(self.root / "refresh.lock", "a", encoding="utf-8")
+        self.addCleanup(refresh.close)
+        self.on_join[2] = lambda: fcntl.flock(refresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.queue_three()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        prepared = [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "prepare"]
+        self.assertNotIn(3, prepared, "a member was prepared while a refresh waited")
+        self.assertNotIn(3, [item for item, _ in self.joins])
+        self.assertEqual(len(self.landed), 1, "the members joined before the refresh still land")
+        third = self.entries()[2]
+        self.assertEqual(third["status"], "pending")
+        self.assertIn("a refresh waits for the lanes", third["train"]["reason"])
+        self.assertIn("a refresh waits for the lanes", answer["stopped"])
+
     def test_a_member_reconciled_at_the_landing_ends_merged_with_its_branch_gone(self) -> None:
         """sd:10105: a member's reconcile answered merged at the train's landing, and its next claim still
         needed a checkout: with its branch gone it ended skipped, though the train had delivered it. A
@@ -4413,6 +4598,25 @@ class DepthTwo(Trees):
         self.assert_ended("second", "third")
         self.assertEqual(answer["speculative_gate"], "cancelled")
         self.assertIn("budget", answer["stopped"])
+        self.assertEqual([entry["status"] for entry in self.entries()], ["merged", "pending", "pending"])
+
+    def test_a_refresh_waiting_after_an_entry_waits_for_no_next_gate(self) -> None:
+        """sd:13983: the runner waited out the next entry's gate before it saw the refresh, so the refresh waited."""
+        self.queue_all(3)
+        self.root.mkdir(parents=True, exist_ok=True)
+        refresh = open(self.root / "refresh.lock", "a", encoding="utf-8")
+        self.addCleanup(refresh.close)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            self.wait_for_gates("second", "third")
+            if argv[2] == "merge":  # the drain holds it, then waits for runner locks
+                fcntl.flock(refresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self.ship(argv, log)
+        started = time.monotonic()
+        answer = sd_lane.run_lane(self.repo, self.environ, ship, self.endless, deadline=sd_lane.clock() + 600)
+        self.assertLess(time.monotonic() - started, 30, "the run waited on a gate while a refresh waited")
+        self.assert_ended("second", "third")
+        self.assertIn("a refresh waits for the lanes", answer["stopped"])
         self.assertEqual([entry["status"] for entry in self.entries()], ["merged", "pending", "pending"])
 
     def test_a_sigterm_mid_prepare_ends_both_gates_first(self) -> None:
@@ -12417,6 +12621,40 @@ class HostedOrder(Lane):
         with patch_family(sd_lane, "run_lane", recorded):
             sd_lane.run_hosted(self.environ, self.ship)
         self.assertEqual(order, [later, self.repo])
+
+    def test_a_lane_that_ran_last_tick_starts_after_one_that_did_not(self) -> None:
+        """sd:13939. A lane with an older entry led each tick and took the free room, so the other lane,
+        deferred tick after tick, waited 80 min with a hot entry. A lane whose runner ended since the
+        last tick now goes after a lane that did not run, whatever its wait."""
+        later = self.tmp / "zeta"
+        later.mkdir()
+        git(later, "init", "-q", "-b", "main")
+        git(later, "remote", "add", "origin", "https://github.com/example/zeta.git")
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for path, remote in ((self.repo, "pack"), (later, "zeta")):
+                sd_db.upsert_repo(connection, str(path), remote=f"https://github.com/example/{remote}.git", managed=1)
+        finally:
+            connection.close()
+        for checkout, item, stamp in ((self.repo, 1, "2026-10-12T21:00:00Z"), (later, 2, "2026-10-12T20:35:00Z")):
+            sd_lane.add_entry(sd_lane.queue_for(checkout, self.environ),
+                              {"id": f"e{item}", "item": item, "status": "pending", "enqueued_at": stamp})
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        folder = sd_lane.lane_dir(later, self.environ) / sd_lane.RUNNER_ANSWERS
+        folder.mkdir(parents=True)
+        (folder / f"{ended.pid}-feed.out").write_text(json.dumps({"ok": True, "ran": []}))
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship)
+        self.assertEqual(order, [self.repo, later])
+        self.assertIn({"path": str(later), "runner": ended.pid, "ran": []},
+                      [{key: value for key, value in row.items() if key != sd_lane.TAKEN} for row in answer["lanes"]])
 
     def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
         """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
