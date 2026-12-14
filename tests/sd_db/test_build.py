@@ -5889,13 +5889,44 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT status FROM build"), "queued", "skipped, not blocked")
 
     def retried(self, run):
-        """`run`'s bundle ended blocked and released, and queued again as Retry does."""
+        """`run`'s bundle ended blocked and released, and queued again as Retry does. A run still at its claim
+        step built: one that ended there holds no work on any host (sd:13965)."""
         stamp = build.clock()
+        self.db.execute("UPDATE runner_run SET step = 'building' WHERE id = ? AND step = 'claimed'", (run["id"],))
         self.db.execute("UPDATE runner_run SET outcome = 'blocked', released_at = ? WHERE id = ?", (stamp, run["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, run["id"]))
         self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (run["build"],))
         self.db.execute("UPDATE item SET status = 'ready' WHERE id = (SELECT item FROM build WHERE id = ?)",
                         (run["build"],))
+
+    def test_a_retry_whose_runs_never_had_a_worktree_follows_a_lane_move(self):
+        """sd:13965: the hub ran a build that was lost at step worktree; then the repository's lane moved to a
+        satellite. No run had a worktree, so no host holds work: the Retry routes by the lane as it reads now,
+        not to the hub that ran the empty claim, and Build by item retries it there."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        first = self.claim(hosts=HUB)
+        lead = first["build"]
+        self.db.execute("UPDATE runner_run SET step = 'worktree' WHERE id = ?", (first["id"],))
+        self.retried(first)
+        self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = (SELECT repo FROM item WHERE id = ?)",
+                        (item,))
+        self.assertEqual(build._route(self.db, "work", lead), "work")
+        self.assertTrue(build._resumes(self.db, "work", lead))
+        self.assertIsNone(self.claim(hosts=HUB), "the hub holds no work of it")
+        self.assertEqual(self.claim(hosts=WORK)["build"], lead, "the new lane host claims the Retry")
+
+    def test_a_blocked_build_whose_runs_never_had_a_worktree_is_not_stranded(self):
+        """sd:13965: a run lost before its worktree leaves nothing on its host, so a lane move strands nothing."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        first = self.claim(hosts=HUB)
+        self.retried(first)
+        self.db.execute("UPDATE runner_run SET step = 'claimed' WHERE id = ?", (first["id"],))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (first["build"],))
+        self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = (SELECT repo FROM item WHERE id = ?)",
+                        (item,))
+        self.assertFalse(build._stranded(self.db, self.lane_row(first["build"])))
 
     def checkout(self):
         """The satellite repository, checked out on this disk too; its path."""

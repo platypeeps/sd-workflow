@@ -79,6 +79,7 @@ from .build_base import (
     _route,
     _strays,
     _work_repo,
+    _worked,
     beside,
     branch,
     design_waits,
@@ -1430,7 +1431,7 @@ def _stranded(connection, row) -> bool:
     lead = _lead(row)
     if lead is None:
         return False
-    if connection.execute("SELECT 1 FROM runner_run WHERE build = ?", (lead,)).fetchone() is not None:
+    if _worked(connection, lead) is not None:
         held = _ran_on(connection, lead)
     else:
         lead_row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()

@@ -435,6 +435,14 @@ def _holder(connection, lead: int, before: int | None = None):
     return rows.fetchone()
 
 
+def _worked(connection, lead: int):
+    """`_holder` of the bundle `lead` leads, or None when its every run recorded a step before the worktree
+    existed: such a bundle holds no work on any host, so it routes as one that never ran (sd:13965). A run
+    with no step recorded may predate step tracking and counts as holding work, as before."""
+    held = _holder(connection, lead)
+    return None if held is None or held["step"] in _NO_WORK else held
+
+
 def _home(connection, lane: str | None, lead: int | None) -> bool:
     """Whether the bundle `lead` leads, built by the hub under the overload fallback for the satellite lane `lane`,
     goes back to that lane host now (sd:10143): its work's last run reached the lane, which pushed its head
@@ -463,7 +471,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
     lane = lane_of(connection, lane_host)
     if lane is None or lead is None:
         return lane
-    held = _holder(connection, lead)
+    held = _worked(connection, lead)
     if held is None:
         row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
         kept = _kept_host(connection, row) if row is not None else None
@@ -476,7 +484,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
 def _resumes(connection, lane_host: str | None, lead: int) -> bool:
     """Whether the host a claim of the bundle `lead` leads routes to can resume its work: the host that holds it
     (`_ran_on`), or the lane host a pushed fallback bundle goes home to (`_home`)."""
-    return (_ran_on(connection, lead) == _route(connection, lane_host, lead)
+    return (_worked(connection, lead) is None or _ran_on(connection, lead) == _route(connection, lane_host, lead)
             or _home(connection, lane_of(connection, lane_host), lead))
 
 
