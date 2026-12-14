@@ -82,6 +82,24 @@ def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = No
     return {**result, "inputs": inputs}
 
 
+def replayed_gate(api: Any, root: pathlib.Path, head: str, replayed: str, *, base: str | None = None,
+                  database: pathlib.Path | None = None) -> dict[str, Any]:
+    """Keep-head's merge gate (sd:13039): `sd-check` at `replayed`, the branch as GitHub's rebase lands it,
+    posted as `sd/local-gate` on `head`, the pull request's head GitHub checks.
+
+    The run must have checked `replayed` itself; the status names the replay, so a reader sees the
+    pass is for that tree, not `head`'s own."""
+    inputs = gate_inputs(root, replayed)
+    result = merge_gate_run(root, replayed, base, database)
+    if result.get("head") != replayed:
+        raise Refusal(f"the local gate checked {str(result.get('head'))[:12]}, not the replay {replayed[:12]}; "
+                      "no status is posted", code="local_gate_mismatch", boundary="ci", state="retryable_failure",
+                      next_action="Retry merge from the reviewed head.")
+    summary = f"replay {replayed[:12]}: {result.get('summary') or result.get('status')}"
+    post_gate_status(api, head, {**result, "head": head, "summary": summary}, inputs)
+    return {**result, "inputs": inputs, "replay": replayed}
+
+
 def merge_gate_run(root: pathlib.Path, head: str, base: str | None, database: pathlib.Path | None) -> dict[str, Any]:
     """The merge gate's `check_in_worktree`: it reads receipts and records none."""
     try:

@@ -105,7 +105,9 @@ class MergeSteps(ShipState):
         # The remedy is a merge, not a rebase, as in `assert_current_base`:
         # a rebase rewrites the reviewed commits (sd:2034).
         unstrict = any(gap.get("id") == "strict" for gap in protection.get("accepted_gaps") or [])
-        if (unchecked(protection) or unstrict) and self.api.commits_behind(base, head) != 0:
+        # Keep-head checks the exact base its landing commit names instead (`keep_head_base`, sd:13039).
+        if (unchecked(protection) or unstrict) and not self.keep_head_receipt(head) \
+                and self.api.commits_behind(base, head) != 0:
             raise Refusal(f"the default branch advanced after the readiness check; merge origin/{base} "
                           "into the branch and re-review", code="base_moved", boundary="ci",
                           state="retryable_failure",
@@ -225,6 +227,7 @@ class MergeSteps(ShipState):
         method = self.merge_method()
         if not base or base != self.state["base"] or metadata.get(ALLOW_FIELD[method]) is not True:
             raise Refusal(f"default branch changed or {method} merging is disabled")
+        self.keep_head_hold(base, head, method)  # before the gate: a moved base needs a fresh branch (sd:13039)
         protection = self.api.gate(base, head)  # the object, or the declared gap at this head (sd:1110)
         self.merge_rules(base, observed["number"], head, protection)
         # `repo.ci = local` (sd:1843): no Actions run, so the checks run here,
@@ -253,6 +256,7 @@ class MergeSteps(ShipState):
         self.merge_authority()
         self.check_held(self.co_delivered())  # a teammate run may have started during the gate (pack sd:7221)
         self.still_allowed(base, observed["number"], head, protection)
+        self.keep_head_hold(base, head, method)  # the last read before the `PUT` (sd:13039)
         if train:
             return self.join_train(train, head, body, observed["number"], closes)
         # `row_authorized_merge` is written here, with the phase that says a
@@ -349,6 +353,8 @@ class MergeSteps(ShipState):
 
     def landing_message(self, method: str, observed: dict, head: str, reviewed: str) -> tuple[str, dict]:
         """The message the merge lands: the prepared rebase tip's, else the squash or merge commit's (sd:6790)."""
+        if method == "rebase" and self.keep_head_receipt(head):
+            return self.keep_head_landing(head)  # the tip's own message; no `rebase_tip` exists (sd:13039)
         if method == "rebase":
             return self.prepared_tip(head, reviewed)
         # The live title is the squash subject; it closes nothing (sd:3704).
@@ -821,7 +827,8 @@ class MergeSteps(ShipState):
         # takes minutes: name it first (sd:2023).
         refuse_behind(observed, base)
         # Prepare ran this same gate and left a receipt at this head; a
-        # matching one answers instead of a second run (sd:2041).
-        gate = sd_local_gate.local_gate(self.api, self.root, head, base=base, database=self.database)
+        # matching one answers instead of a second run (sd:2041). Keep-head gates the replay (sd:13039).
+        gate = (self.keep_head_gate(base, head) if self.keep_head_receipt(head) else
+                sd_local_gate.local_gate(self.api, self.root, head, base=base, database=self.database))
         self.save(local_gate=gate)
         sd_local_gate.refuse_failure(gate, head, f"the ship receipt's local_gate; `{self.observe_command()}` prints it")

@@ -2249,6 +2249,467 @@ roles:
             self.delivering()
         self.assertEqual(self.remote.pull_requests, {})
 
+    # -- keep-head landing on a rebase-only base (sd:13039) -----------------
+    #
+    # The base's org ruleset requires linear history and bans force pushes on
+    # every branch, the head too. Prepare keeps the pushed head: it checks the
+    # landed trailers, replays the branch, gates the replay and pushes only
+    # forward (docs/work/2026-12-13-org-repo-landing/design.md, failure table).
+
+    def keep_head(self, *, banned: bool = True, gate: dict | None = None) -> list[str]:
+        """The rebase policy and the org rules; `adjudicated_check` records the commits it gated."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
+        self.double.rules = [{"type": "required_linear_history", "ruleset_id": 77}] + (
+            [{"type": "non_fast_forward", "ruleset_id": 77}] if banned else [])
+        self.double.rulesets = {77: {"id": 77, "name": "org", "enforcement": "active", "bypass_actors": []}}
+        gated: list[str] = []
+        answer = gate or {"status": "pass"}
+
+        def check(root, head, *args, **kwargs):
+            gated.append(head)
+            return dict(answer)
+        for patcher in (patch.object(sys.modules["sd_ship_review"], "adjudicated_check", check),
+                        # As under `repo.ci = local`, for sd-ship's own gate only: no review child gates.
+                        patch.object(sys.modules["sd_ship_review"].sd_lib, "remote_ci", lambda *a, **k: None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return gated
+
+    def kept_branch(self, *, landing: bool = True) -> str:
+        """The fixture commit citing the item, published as `lane enqueue` publishes it; the landing commit on top."""
+        _git(self.root, "commit", "--amend", "-q", "-m", f"change\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        onto = _git(self.root, "rev-parse", "origin/main")
+        if landing:
+            self.landing_commit(onto, 2)
+        return onto
+
+    def landing_commit(self, onto: str, landed: int, *, delivers: tuple = (), extra: str = "") -> str:
+        """An empty commit whose trailer block delivers the claim on `onto` for `landed` commits."""
+        items = delivers or (self.item,)
+        base = f"{onto} ~{landed}" if landed > 1 else onto
+        trailers = "".join(f"Delivers: sd:{n}\n" for n in items) + f"Reviewed-base: {base}\n{extra}"
+        _git(self.root, "commit", "--allow-empty", "-q", "-m",
+             f"chore: land sd:{self.item}\n\n{trailers}Authored-with: human")
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def kept_receipt(self) -> dict:
+        return receipts.read(self.connection, receipts.receipt_key(self.remote.slug, "topic", self.item))[1]
+
+    def refused_code(self, call) -> ship.Refusal:
+        with self.assertRaises(ship.Refusal) as caught:
+            call()
+        return caught.exception
+
+    def assert_kept(self, head: str) -> None:
+        """The pushed head is the local head as the builder wrote it: nothing rewrote or forced it."""
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), head)
+        receipt = self.kept_receipt()
+        self.assertIsNone(receipt.get("rebase_tip"))
+        self.assertEqual(receipt["keep_head"]["head"], head)
+
+    def test_keep_head_first_publish(self):
+        """Row 7 push, the item's check: no remote branch yet; a plain push publishes the head unchanged."""
+        gated = self.keep_head()
+        onto = self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        _git(self.remote.path, "update-ref", "-d", "refs/heads/topic")
+        self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assert_kept(head)
+        receipt = self.kept_receipt()
+        self.assertEqual(receipt["keep_head"]["onto"], onto)
+        self.assertEqual(gated, [receipt["keep_head"]["replay"]])
+        self.assertEqual(receipt["keep_head"]["gate"], "pass")
+
+    def test_keep_head_fast_forwards_a_trailer_commit(self):
+        """Row 7 push: the builder added the landing commit above the published head; a plain push, no lease."""
+        self.keep_head()
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        pushes = []
+        prepare = sys.modules["sd_ship_cli_prepare"]
+        real = prepare.git
+
+        def recording(root, *args):
+            if args and args[0] == "push":
+                pushes.append(args)
+            return real(root, *args)
+        with patch.object(prepare, "git", recording):
+            self.delivering()
+        self.assert_kept(head)
+        self.assertEqual(len(pushes), 1)
+        self.assertFalse([arg for arg in pushes[0] if "force" in arg], pushes)
+
+    def test_keep_head_pushes_nothing(self):
+        """Row 7 push: the remote already holds the head; prepare pushes nothing and opens the pull request."""
+        self.keep_head()
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        _git(self.root, "push", "-q", "origin", "topic")
+        pushes = []
+        prepare = sys.modules["sd_ship_cli_prepare"]
+        real = prepare.git
+
+        def recording(root, *args):
+            if args and args[0] == "push":
+                pushes.append(args)
+            return real(root, *args)
+        with patch.object(prepare, "git", recording):
+            self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assertEqual(pushes, [])
+        self.assert_kept(head)
+        self.assertEqual([pull.head for pull in self.remote.pull_requests.values()], ["topic"])
+
+    def test_keep_head_refuses_a_moved_remote(self):
+        """Row 7 push: someone pushed to the branch; refuse head_moved before the review, nothing pushed."""
+        self.keep_head()
+        self.kept_branch()
+        moved = self.remote.commit_on("topic", f"other\n\nRefs: sd:{self.item}\nAuthored-with: human",
+                                      files={"other.py": "x = 1\n"})
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "head_moved")
+        self.assertIn("never by force", str(refused))
+        self.assertEqual(refused.details["passes_spent"], 0)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), moved)
+
+    def test_keep_head_when_branch_rules_unread(self):
+        """Row 1: the head branch's rules do not answer; treated as banned, so the head is kept, not forced."""
+        self.keep_head()
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        route = self.double._route
+
+        def unread(method, path, body):
+            if method == "GET" and "/rules/branches/topic" in path:
+                raise RemoteRefusal(403, "Resource not accessible by integration")
+            return route(method, path, body)
+        with patch.object(self.double, "_route", unread), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.delivering()
+        self.assert_kept(head)
+        self.assertIn("treats force pushes as banned", err.getvalue())
+
+    def test_keep_head_refuses_a_merge_commit(self):
+        """Row 2: a merge commit in the range refuses rebase_merge_commit; the branch is unchanged."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        self.remote.commit_on("main", "later main work\n\nAuthored-with: human", files={"main.py": "x = 1\n"})
+        _git(self.root, "fetch", "-q", "origin", "main")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", f"Merge main\n\nRefs: sd:{self.item}", "origin/main")
+        self.landing_commit(_git(self.root, "rev-parse", "origin/main"), 3)
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "rebase_merge_commit")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_keep_head_needs_the_tip_trailers(self):
+        """Row 3: the tip delivers nothing; refuse keep_head_trailers naming the landing commit to add."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertIn("Add an empty landing commit", refused.workflow["next_action"])
+        self.assertIn(f"Delivers: sd:{self.item}; Reviewed-base: {onto} ~2", refused.workflow["next_action"])
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_keep_head_refuses_closes_without_delivers(self):
+        """Row 3: the tip says Closes, not Delivers; refuse before any push."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "commit", "--allow-empty", "-q", "-m",
+             f"chore: land\n\nCloses: sd:{self.item}\nReviewed-base: {onto} ~2\nAuthored-with: human")
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertIn(f"Closes: sd:{self.item}", str(refused))
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+
+    def test_keep_head_refuses_a_closing_trailer_below_the_tip(self):
+        """Row 3: a published earlier commit carries Delivers for an item the claim does not hold; refuse
+        naming it, and the published one needs a fresh branch."""
+        self.keep_head()
+        _git(self.root, "commit", "--amend", "-q", "-m", "change\n\nDelivers: sd:43\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        below = _git(self.root, "rev-parse", "HEAD")
+        self.landing_commit(_git(self.root, "rev-parse", "origin/main"), 2)
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertEqual(refused.details["commit"], below)
+        self.assertTrue(refused.details["published"])
+        self.assertIn("fresh branch", refused.workflow["next_action"])
+
+    def test_keep_head_refuses_delivers_outside_the_claim(self):
+        """Row 3: the tip delivers an item the claim does not close."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        self.landing_commit(onto, 2, delivers=(self.item, 43))
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertIn("Delivers: sd:43", str(refused))
+
+    def test_keep_head_refuses_a_tip_closes(self):
+        """Row 3: a right Delivers beside any Closes refuses; `_closed_by` reads Closes as delivery."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        self.landing_commit(onto, 2, extra="Closes: sd:44\n")
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertIn("Closes: sd:44", str(refused))
+
+    def test_keep_head_refuses_a_commit_above_a_published_landing_commit(self):
+        """Row 3: a review fix above a published landing commit puts its Delivers below the tip; fresh branch."""
+        self.keep_head()
+        self.kept_branch()
+        landing = _git(self.root, "rev-parse", "HEAD")
+        _git(self.root, "push", "-q", "origin", "topic")
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: review\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertEqual(refused.details["commit"], landing)
+        self.assertIn("fresh branch", refused.workflow["next_action"])
+
+    def test_keep_head_needs_reviewed_base(self):
+        """Row 3: a missing Reviewed-base, a wrong base or a wrong count refuses."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        below = _git(self.root, "rev-parse", "HEAD")
+        older = below  # any commit but the base
+        for name, trailer in (("missing", ""), ("base", f"Reviewed-base: {older} ~2\n"),
+                              ("count", f"Reviewed-base: {onto} ~3\n")):
+            with self.subTest(name):
+                _git(self.root, "reset", "-q", "--hard", below)
+                _git(self.root, "commit", "--allow-empty", "-q", "-m",
+                     f"chore: land\n\nDelivers: sd:{self.item}\n{trailer}Authored-with: human")
+                refused = self.refused_code(self.delivering)
+                self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+
+    def test_keep_head_refuses_strict_checks_when_behind(self):
+        """Row 4: strict required checks and a head behind the base; refuse, nothing pushed."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        self.remote.commit_on("main", "later main work\n\nAuthored-with: human", files={"main.py": "x = 1\n"})
+        _git(self.root, "fetch", "-q", "origin", "main")
+        self.landing_commit(_git(self.root, "rev-parse", "origin/main"), 2)
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "strict_checks_keep_head")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+
+    def test_keep_head_strict_checks_up_to_date_goes_on(self):
+        """Row 4: strict checks with a head that contains the base go on."""
+        self.keep_head()
+        self.assertTrue(self.remote.protection["required_status_checks"]["strict"])
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assert_kept(head)
+
+    def behind_base(self, files: dict[str, str]) -> str:
+        """Strict checks off and the base moved on by `files`; the fetched base."""
+        self.remote.protection["required_status_checks"]["strict"] = False
+        self.remote.commit_on("main", "later main work\n\nAuthored-with: human", files=files)
+        _git(self.root, "fetch", "-q", "origin", "main")
+        return _git(self.root, "rev-parse", "origin/main")
+
+    def test_keep_head_replay_conflict_with_clean_merge(self):
+        """Row 5: A to B to C on the branch, C on the base: the endpoint merge is clean, the replay conflicts
+        at the first commit; refuse rebase_conflict naming it and leave no replay worktree."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        (self.root / "value.txt").write_text("b\n")
+        _git(self.root, "add", "value.txt")
+        _git(self.root, "commit", "-q", "-m", f"fix: b\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        first = _git(self.root, "rev-parse", "HEAD")
+        (self.root / "value.txt").write_text("c\n")
+        _git(self.root, "commit", "-q", "-am", f"fix: c\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        onto = self.behind_base({"value.txt": "c\n"})
+        self.landing_commit(onto, 4)
+        _git(self.root, "merge-tree", "--write-tree", onto, "HEAD")  # exits 0: the endpoint merge is clean
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "rebase_conflict")
+        self.assertEqual(refused.details["commit"], first)
+        self.assertFalse(self.operation().replay_folder().exists())
+        self.assertNotIn("sd-keep-head-replay", _git(self.root, "worktree", "list"))
+
+    def test_keep_head_replays_an_empty_landing_commit(self):
+        """Row 5: the trailer-only landing commit replays, so the replay holds the N commits ~N counts."""
+        self.keep_head()
+        onto = self.kept_branch()
+        self.delivering()
+        kept = self.kept_receipt()["keep_head"]
+        self.assertEqual(kept["landed"], 2)
+        self.assertEqual(_git(self.root, "rev-list", "--count", f"{onto}..{kept['replay']}"), "2")
+
+    def test_keep_head_replay_leftover_removed(self):
+        """Row 5: a crash left the replay worktree; the next prepare removes it and replays afresh."""
+        self.keep_head()
+        self.kept_branch()
+        folder = self.operation().replay_folder()
+        _git(self.root, "worktree", "add", "--detach", "-q", str(folder), "origin/main")
+        (folder / "half.txt").write_text("a crash stopped here\n")
+        self.delivering()
+        self.assertFalse(folder.exists())
+        self.assertNotIn("sd-keep-head-replay", _git(self.root, "worktree", "list"))
+
+    def test_keep_head_gates_the_replayed_tree(self):
+        """Row 6: the gate runs on the replay onto the moved base, not on head; a failed gate leaves no pass
+        on the receipt and pushes nothing, and the next prepare runs it again."""
+        gated = self.keep_head(gate={"status": "fail", "summary": "sd-check fail"})
+        self.kept_branch(landing=False)
+        onto = self.behind_base({"main.py": "x = 1\n"})
+        head = self.landing_commit(onto, 2)
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "ci_not_passing")
+        self.assertEqual(self.kept_receipt()["keep_head"]["gate"], "fail")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+        replay = gated[-1]
+        self.assertNotEqual(_git(self.root, "rev-parse", f"{replay}^{{tree}}"), _git(self.root, "rev-parse", "HEAD^{tree}"))
+        self.assertEqual(_git(self.root, "show", f"{replay}:main.py"), "x = 1")
+        patch.object(sys.modules["sd_ship_review"], "adjudicated_check",
+                     lambda root, commit, *a, **k: gated.append(commit) or {"status": "pass"}).start()
+        self.addCleanup(patch.stopall)
+        self.delivering()
+        self.assert_kept(head)
+        kept = self.kept_receipt()["keep_head"]
+        self.assertEqual((kept["gate"], kept["replay"]), ("pass", gated[-1]))
+        self.assertEqual(kept["replay_tree"], _git(self.root, "rev-parse", f"{gated[-1]}^{{tree}}"))
+
+    def fresh_branch(self, name: str, onto: str) -> str:
+        """The design's recovery: `name` from `onto` with the branch's commits below its landing commit, each
+        closing trailer turned into `Refs:`, and a new landing commit; the item's row follows the branch."""
+        below = [commit for commit in _git(self.root, "rev-list", "--reverse", "origin/main..topic").split()
+                 if not ship.sd_lib.trailer_block(_git(self.root, "show", "-s", "--format=%B", commit)).count(
+                     "Reviewed-base:")]
+        _git(self.root, "checkout", "-q", "-b", name, onto)
+        for commit in below:
+            _git(self.root, "cherry-pick", "--allow-empty", commit)
+            message = ship.without_closes(_git(self.root, "show", "-s", "--format=%B", "HEAD"))
+            _git(self.root, "commit", "--amend", "-q", "--allow-empty", "-m", message)
+        self.connection.execute("UPDATE item SET branch = ? WHERE id = ?", (name, self.item))
+        self.connection.commit()
+        return self.landing_commit(onto, len(below) + 1)
+
+    def test_keep_head_fresh_branch_from_close_by_citation(self):
+        """Row 3 fresh branch: published commits carry Closes (the citation form); prepare refuses, and a
+        fresh branch with those turned into Refs and a new landing commit prepares clean."""
+        self.keep_head()
+        _git(self.root, "commit", "--amend", "-q", "-m", f"change\n\nCloses: sd:{self.item}\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        self.landing_commit(_git(self.root, "rev-parse", "origin/main"), 2)
+        refused = self.refused_code(self.delivering)
+        self.assertEqual((refused.workflow["blocker"]["code"], refused.details["published"]),
+                         ("keep_head_trailers", True))
+        head = self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"))
+        self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic-2"), head)
+        self.assertNotIn("Closes:", _git(self.root, "log", "--format=%B", "origin/main..HEAD"))
+
+    def test_keep_head_merge_refuses_a_moved_base(self):
+        """Row 8 merge check: the base moved past the landing commit's Reviewed-base; refuse before the PUT."""
+        self.keep_head()
+        self.kept_branch()
+        self.delivering()
+        self.remote.commit_on("main", "later main work\n\nAuthored-with: human", files={"main.py": "x = 1\n"})
+        with patch.object(ship.time, "sleep"):
+            refused = self.refused_code(self.merge)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_base_moved")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+
+    def test_keep_head_fresh_branch_after_a_moved_base_lands(self):
+        """Row 8 recovery: a fresh branch naming the current base prepares, merges and delivers."""
+        self.keep_head()
+        self.kept_branch()
+        self.delivering()
+        self.remote.commit_on("main", "later main work\n\nAuthored-with: human", files={"main.py": "x = 1\n"})
+        with patch.object(ship.time, "sleep"):
+            self.refused_code(self.merge)
+        _git(self.root, "fetch", "-q", "origin", "main")
+        head = self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"))
+        self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(_git(self.remote.path, "show", "-s", "--format=%B", "main").strip(),
+                         _git(self.root, "show", "-s", "--format=%B", head).strip())
+        self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id = ?", (self.item,)).fetchone()[0],
+                         "done")
+
+    def test_keep_head_merge_gates_the_replay_and_posts_on_head(self):
+        """Merge under `repo.ci = local`: the gate runs on the replay onto the landing commit's base, and
+        `sd/local-gate` goes on head, the commit GitHub checks; the status names the replay."""
+        self.keep_head()
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.delivering()
+        checked = []
+
+        def gate(root, commit, **kwargs):
+            checked.append(commit)
+            return {"head": commit, "status": "success", "summary": "sd-check pass"}
+        with patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local"), \
+                patch.object(ship.sd_local_gate, "check_in_worktree", gate), patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        kept = self.kept_receipt()["keep_head"]
+        self.assertEqual(checked, [kept["replay"]])
+        self.assertNotEqual(kept["replay"], head)
+        [post] = [call for call in self.remote.calls if call.method == "POST" and "/statuses/" in call.path]
+        self.assertTrue(post.path.endswith(f"/statuses/{head}"), post.path)
+        self.assertIn(f"replay {kept['replay'][:12]}", post.body["description"])
+
+    def kept_and_merged(self, *, before_put=None) -> dict:
+        """Prepare under keep-head and merge; `before_put` runs just before GitHub's merge."""
+        self.keep_head()
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.delivering()
+        self.assert_kept(head)
+        dispatch = ship.Ship.dispatch_merge
+
+        def put(operation, *args, **kwargs):
+            if before_put:
+                before_put()
+            return dispatch(operation, *args, **kwargs)
+        with patch.object(ship.Ship, "dispatch_merge", put), patch.object(ship.time, "sleep"):
+            return self.merge()
+
+    def test_keep_head_merge_lost_answer(self):
+        """Row 8 PUT: the merge answer is lost; reconcile reads the pull request and delivers the tip as written."""
+        self.double.lose_merge = True
+        result = self.kept_and_merged()
+        self.assertEqual(result["phase"], "merged")
+        landed = _git(self.remote.path, "show", "-s", "--format=%B", "main")
+        self.assertNotIn("Item:", landed)
+        self.assertIn(f"Delivers: sd:{self.item}", landed)
+        self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id = ?", (self.item,)).fetchone()[0],
+                         "done")
+
+    def moved_at_put(self) -> None:
+        self.remote.commit_on("main", "raced main work\n\nAuthored-with: human", files={"raced.py": "x = 1\n"})
+
+    def test_keep_head_hold_when_base_moved(self):
+        """Row 9: the base moved between the merge check and the PUT; the landed tip's ~N names another base,
+        so reconcile holds delivery."""
+        result = self.kept_and_merged(before_put=self.moved_at_put)
+        self.assertIn("base_advanced_at_merge", json.dumps(result))
+        self.assertNotEqual(self.connection.execute("SELECT status FROM item WHERE id = ?",
+                                                    (self.item,)).fetchone()[0], "done")
+
+    def test_keep_head_git_reader_sees_the_hold(self):
+        """Row 9 git reader: after the held merge, `_closed_by` on the base reports the item not delivered."""
+        self.kept_and_merged(before_put=self.moved_at_put)
+        _git(self.root, "fetch", "-q", "origin", "main")
+        self.assertIn(f"Delivers: sd:{self.item}", _git(self.root, "show", "-s", "--format=%B", "origin/main"))
+        self.assertFalse(ship.sd_lib._closed_by(self.root, "origin/main", f"sd:{self.item}"))
+
+    def test_keep_head_reconcile_twice(self):
+        """Row 9: a reconcile after the one merge ran records delivery once."""
+        self.assertEqual(self.kept_and_merged()["phase"], "merged")
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        notes = self.connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change'",
+                                        (self.item,)).fetchall()
+        self.assertEqual(sum("delivered at" in row[0] for row in notes), 1)
+
     def test_a_merge_policy_lands_a_merge_commit_carrying_the_trailers(self):
         """sd:6790. merge_method merge sends a merge commit whose message carries Item: and Delivers:."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "merge"})

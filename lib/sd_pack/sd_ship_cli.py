@@ -91,6 +91,7 @@ from sd_ship_history import completed_depth as completed_depth
 from sd_ship_history import digest as digest
 from sd_ship_history import review_history as review_history
 from sd_ship_item import ItemIdentity
+from sd_ship_keep_head import KeepHeadSteps
 from sd_ship_remote import GitHub, Refusal, git, slug
 from sd_ship_remote import completed_process as completed_process
 from sd_ship_remote import run as run
@@ -100,7 +101,8 @@ from sd_ship_review import SharedReview as SharedReview
 from sd_ship_workflow import BUILD_FAULTS, failure, is_hub_fault
 
 
-class Ship(RenewalSteps, CopilotSteps, GateSteps, PrepareSteps, CloseSteps, MergeSteps, ObserveSteps):
+class Ship(RenewalSteps, CopilotSteps, GateSteps, PrepareSteps, CloseSteps, KeepHeadSteps, MergeSteps,
+           ObserveSteps):
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args):
         from sd_db import ship

@@ -146,6 +146,11 @@ class PrepareSteps(ShipState):
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
+        # sd:13039: a rebase-only base whose head branch bans force pushes keeps the pushed head.
+        keep = rebase and self.keep_head_mode(base)
+        if keep and getattr(self.args, "catch_up", False):
+            print(f"sd-ship: {self.branch} keeps its pushed head on {base}; --catch-up is ignored, and the "
+                  "replay onto the base is gated instead", file=sys.stderr)
         if getattr(self.args, "catch_up", False) and not rebase:
             dropped = self.dropped_catch_ups(base, head)
             if dropped or not self.current_with(base, head):
@@ -202,7 +207,14 @@ class PrepareSteps(ShipState):
             fields, self.publishing = {"pending": fields}, True
         self.save(base=base, invoker=self.invoker(), **fields)
         pushed_from = head
-        if rebase:
+        kept: dict | None = None
+        if keep:
+            kept = self.keep_head_prepare(base, head)
+            self.keep_head_push(head)  # a remote this head does not extend refuses before the review
+            # No gate pass yet: a gate that fails or is killed leaves none, and the next prepare reruns it.
+            self.save(rebase_tip=None, landed_commits=kept["landed"],
+                      keep_head={key: kept[key] for key in ("head", "onto", "replay", "replay_tree", "landed")})
+        elif rebase:
             head = self.rebase_branch(base, head)
             self.assert_current_base(base, head)
             if closing is not None and self.publishing:
@@ -241,14 +253,17 @@ class PrepareSteps(ShipState):
             if self.planning_artifacts(f"origin/{base}", head):
                 raise Refusal("guest destination cannot receive local planning artifacts")
         self.check_review(head)
+        if kept is not None:
+            self.keep_head_prepare_gate(kept)
         if head != pushed_from:  # a rebase can bring in a new template; check the head it pushes (sd:12012)
             self.contribution_hold(body, head)
         if current_head(self.root) != head:
             raise Refusal("HEAD moved before push")
-        lease = self.lease(head, pushed_from) if rebase else []
+        lease = self.lease(head, pushed_from) if rebase and not keep else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
         fork = self.head_repo()[1]
-        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
+        if not keep or self.keep_head_push(head):  # keep-head: forward only, never forced (sd:13039)
+            git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
         # Only an open pull request binds. A merged or closed one that once
