@@ -1844,8 +1844,9 @@ def rule_question(
 def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expected_revision: str, who: str) -> dict:
     """Reverse ruling `note` of `item`: note the reversal and reopen the question it answered (pack sd:6015).
 
-    Reversing a `Close it` on the sweep's wait question also reopens the followup it closed (sd:13023); the state
-    carries the reversal note as `reversal`.
+    The item's status stays as it is: a followup the sweep's `Close it` closed stays done, and the operator
+    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). The state carries the
+    reversal note as `reversal`.
     """
     from .writes import reopen_note
 
@@ -1867,11 +1868,6 @@ def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expe
                              body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
         reopen_note(connection, asked["id"])
         state = item_state(connection, item)
-        held = state["item"]
-        if held["kind"] == "followup" and held["status"] == "done" and closes_sweep_wait(asked["body"], ruled[2] if ruled else ""):
-            change_status(connection, item, "ready", who=who, expected_revision=state["revision"],
-                          reason=f"ruling #{note} was reversed; the wait is open again")
-            state = item_state(connection, item)
         state["reversal"] = done["note"]
         return state
 

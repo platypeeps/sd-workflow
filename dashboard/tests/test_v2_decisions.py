@@ -287,11 +287,12 @@ class TheSweepWaitAnswer(ScreenCase):
             self.post("Close it (Recommended)")
         self.assertEqual(tuple(self.connection.iterdump()), before)
 
-    def test_reversing_close_it_reopens_the_question_and_the_followup(self):
+    def test_reversing_close_it_reopens_the_question_and_leaves_the_status(self):
+        # A forced reopen undid a later cancel or park (sd:13023 rounds 9-10): the operator reopens by hand.
         ruling = self.post("Close it (Recommended)")["ruling"]["id"]
         revision = workflow.item_state(self.connection, self.wait)["revision"]
         decisions.reverse(self.connection, self.wait, ruling, expected_revision=revision, who="dashboard")
-        self.assertEqual(self.status(), "ready")
+        self.assertEqual(self.status(), "done")
         self.assertIsNone(self.question()["resolved_at"])
 
     def test_reversing_keep_waiting_leaves_the_status(self):
