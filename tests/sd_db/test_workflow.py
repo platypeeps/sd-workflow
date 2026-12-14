@@ -346,7 +346,31 @@ class StatusGuards(WorkflowCase):
         row = item_by_id(self.db, item)
         assert row is not None
         fields = json.loads(row["fields"] or "{}")
-        self.assertEqual(fields.get("completion"), delivered)
+        self.assertEqual({key: value for key, value in fields["completion"].items() if key != "reopened"},
+                         delivered)
+
+    def test_a_plain_done_after_reopen_is_no_delivery(self):
+        # sd:13589: the receipt a reopen keeps proved the earlier landing,
+        # not the next done; a plain done must not read it as delivered.
+        from sd_db.progress import completion_record
+        upsert_repo(self.db, "/repos/work")
+        item = create_item(self.db, kind="task", title="A converted work row", repo="/repos/work")
+        change_status(self.db, item, "done", who="operator")
+        shipped = "2026-01-02T03:04:05+00:00"
+        delivered = {"outcome": "delivered", "item": item, "repo": "/repos/work", "at": shipped,
+                     "who": "operator", "commit": "a" * 40, "verified_tip": "b" * 40,
+                     "verified_ref": "refs/heads/main", "shipped_at": shipped}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered}, shipped_at=shipped)
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertEqual(completion_record(row), delivered)
+        change_status(self.db, item, "planning", who="operator")
+        change_status(self.db, item, "done", who="operator")
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertIsNone(completion_record(row))
+        self.assertEqual(json.loads(row["fields"])["completion"]["commit"], "a" * 40)
 
     def test_cancelling_a_reopened_former_work_row_keeps_its_delivery_receipt(self):
         # The receipt a reopen keeps is not overwritten by a cancel either
@@ -362,7 +386,8 @@ class StatusGuards(WorkflowCase):
             cancel_work(self.db, item, reason="stop it", who="operator", guard=task_guard)
         row = item_by_id(self.db, item)
         assert row is not None
-        self.assertEqual(json.loads(row["fields"] or "{}").get("completion"), delivered)
+        kept = json.loads(row["fields"] or "{}")["completion"]
+        self.assertEqual({key: value for key, value in kept.items() if key != "reopened"}, delivered)
         self.assertEqual(row["status"], "planning")
 
     def test_reopening_a_cancelled_task_drops_its_cancel_receipt(self):

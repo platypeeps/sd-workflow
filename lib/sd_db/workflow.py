@@ -1558,7 +1558,9 @@ def change_status(
             # with; a reopened task drops it, so a later plain `done` is not
             # read as cancelled. A delivered receipt, which migration 060 kept
             # on a former work row, records a landed change: it stays
-            # (sd:11977). Unreadable fields are left for their repair.
+            # (sd:11977), marked `reopened`, so a later plain `done` is not
+            # read as delivered (sd:13589). Unreadable fields are left for
+            # their repair.
             try:
                 held = json.loads(row["fields"]) if row["fields"] else {}
             except ValueError:
@@ -1566,9 +1568,14 @@ def change_status(
             if isinstance(held, dict):
                 receipt = held.get("completion")
                 cancel = isinstance(receipt, dict) and receipt.get("outcome") == "cancelled"
-                if cancel or KEPT_FOLLOWUPS in held:
+                landed = (receipt if isinstance(receipt, dict) and receipt.get("outcome") == "delivered"
+                          and "reopened" not in receipt else None)
+                if cancel or landed is not None or KEPT_FOLLOWUPS in held:
                     if cancel:
                         held.pop("completion")
+                    if landed is not None:
+                        from .writes import now  # noqa: PLC0415
+                        held["completion"] = {**landed, "reopened": now()}
                     held.pop(KEPT_FOLLOWUPS, None)
                     set_item_fields(connection, item, fields=held)
         if target == "done":

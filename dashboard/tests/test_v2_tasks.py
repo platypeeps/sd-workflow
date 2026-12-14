@@ -1420,6 +1420,11 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         self.assertIn('<select id="det-repo" class="fld" disabled title="This item belongs to the checkout its folder '
                       'is in.">', html)
         self.assertRegex(html, r'<select id="det-p" class="fld">')
+        # sd:13589: and no repo-less kind, whose save would clear the repo edit_item keeps.
+        kind = re.search(r'<select id="det-kind".*?</select>', html, re.S)
+        assert kind is not None, "the Details drew no kind select"
+        self.assertNotIn('value="idea"', kind.group(0))
+        self.assertIn('value="followup"', kind.group(0))
 
     def test_a_landing_task_s_status_field_reads_landing_not_blocked(self):
         """sd:12696: the Details status select shows a Landing task (blocked, held by a live lane entry) as
