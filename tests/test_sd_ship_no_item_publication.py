@@ -91,6 +91,24 @@ class NoItemPublication(unittest.TestCase):
         self.assertNotIn("Authored-with:", body)
         self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 1)
 
+    def test_keep_head_takes_an_itemless_tip(self):
+        """After cbc603f65 (sd:13039): a keep-head prepare of an itemless record ran the landing-commit check
+        on the tip, which refuses a message naming no item. An itemless tip carries no claim; the replay,
+        the gate and the base checks stay."""
+        self.double.rules = [{"type": "non_fast_forward", "ruleset_id": 77}]
+        self.double.rulesets = {77: {"id": 77, "name": "org", "enforcement": "active", "bypass_actors": []}}
+        with patch.object(ship.Ship, "merge_method", lambda operation: "rebase"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        _revision, state = receipts.read(self.connection, self.key)
+        self.assertEqual((state["keep_head"]["head"], state["keep_head"]["gate"]), (self.head, "pass"))
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), self.head)
+        with patch.object(ship.Ship, "merge_method", lambda operation: "rebase"), \
+                patch.object(ship.time, "sleep"), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(_git(self.remote.path, "show", "-s", "--format=%B", "main").strip(),
+                         _git(self.root, "show", "-s", "--format=%B", self.head).strip())
+
     def test_observe_is_read_only_after_checkout_moves_and_becomes_dirty(self):
         self.prepare()
         before = list(self.connection.iterdump())

@@ -107,9 +107,12 @@ class KeepHeadSteps(ShipState):
                           code="rebase_merge_commit", boundary="input", state="operator_decision",
                           next_action="Make a fresh branch from origin/<base> holding the branch's own commits, "
                                       "no merge commit, then prepare it under a new branch name.")
-        for commit in commits:
+        # An itemless record's tip carries no claim, so neither check applies to it; the commits below it
+        # are checked as `rebase_branch` checks them.
+        itemless = bool(getattr(self.args, "no_item", False))
+        for commit in commits[:-1] if itemless else commits:
             self.refuse_landing_commit(commit)
-        self.keep_head_trailers(base, onto, commits)
+        self.keep_head_trailers(base, onto, commits[:-1] if itemless else commits, claims=not itemless)
         self.refuse_strict_behind(base, head)
         replayed, tree = self.replay_onto(onto, commits)
         return {"head": head, "onto": onto, "replay": replayed, "replay_tree": tree, "landed": len(commits)}
@@ -190,7 +193,7 @@ class KeepHeadSteps(ShipState):
         remote = self.remote_tip()
         return set(git(self.root, "rev-list", remote).split()) if remote else set()
 
-    def keep_head_trailers(self, base: str, onto: str, commits: list[str]) -> None:
+    def keep_head_trailers(self, base: str, onto: str, commits: list[str], claims: bool = True) -> None:
         """Refuse a range whose landed trailers would not say exactly what this claim delivers, and where.
 
         Keep-head cannot rewrite a commit, so every trailer in the range lands as permanent delivery
@@ -198,7 +201,7 @@ class KeepHeadSteps(ShipState):
         other, by `Delivers:` alone, and names the base its review covered with `~N`.
         """
         published = self.published_commits()
-        for commit in commits[:-1]:
+        for commit in commits[:-1] if claims else commits:
             closing = closing_lines(git(self.root, "show", "-s", "--format=%B", commit))
             if not closing:
                 continue
@@ -211,6 +214,8 @@ class KeepHeadSteps(ShipState):
                                        f"Reword {commit[:12]} so it cites its item with `Refs:`, then prepare "
                                        "again; only the tip's `Delivers:` closes."),
                           details={"commit": commit, "published": fresh})
+        if not claims:
+            return  # an itemless record: `commits` are the ones below its tip, which carries no claim
         tip = commits[-1]
         message = git(self.root, "show", "-s", "--format=%B", tip)
         expected, problems = self.landing_trailers(onto, len(commits)), []

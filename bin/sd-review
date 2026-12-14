@@ -2899,7 +2899,9 @@ def review(
     unmanaged = sd_lib.unmanaged(root, warn=False, database=getattr(args, "database", None))  # sd:5953: every gate road refuses it
     # Legacy runner rows lack before-check/runtime identity and never grant reuse.
     # Read first: a receipt at this head stands for the gate whatever the review says.
-    reused = (sd_check_receipts.reuse_checked_result(root, env, getattr(args, "database", None)) if getattr(args, "reuse_check", False) and not unmanaged else None)
+    # sd:13039: a receipt binds HEAD; with `--gate-at` the gate checks another commit, whose own receipt answers there.
+    reused = (sd_check_receipts.reuse_checked_result(root, env, getattr(args, "database", None))
+              if getattr(args, "reuse_check", False) and not unmanaged and not getattr(args, "gate_at", None) else None)
     if not (slot := sd_lib.review_slot(result, env, root, SETUP_TIMEOUT_SECONDS)):
         return result
 

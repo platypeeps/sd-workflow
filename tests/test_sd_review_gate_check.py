@@ -370,6 +370,19 @@ class BranchReviewCheck(ReviewFixture):
                 self.assertEqual(self.trace.read_text().split(), ["committed"])
                 self.assertEqual(report["check"]["status"], "pass")
 
+    def test_a_gate_at_review_reuses_no_receipt_of_head(self) -> None:
+        """After cbc603f65 (sd:13039): `--reuse-check` bound its receipt to HEAD and returned it before the gate
+        ran at `--gate-at`, so a kept head's replay went ungated. With `--gate-at` the gate runs there; only
+        its own receipt, keyed to that commit, can answer for it."""
+        root = self.repo()
+        replay = git(root, "rev-parse", "HEAD~1")
+        receipt = {"status": "pass", "exit_code": 0, "detail": "", "checks": [], "source": "receipt"}
+        with mock.patch.object(sd_review.sd_check_receipts, "reuse_checked_result", lambda *args: dict(receipt)):
+            report = sd_review.review(root, namespace(scope="branch", reuse_check=True, gate_at=replay),
+                                      self.runner(), self.environment(), self.chatgpt_home())
+        self.assertNotEqual(report["check"].get("source"), "receipt", json.dumps(report.get("check"))[:2000])
+        self.assertEqual(report["check"]["head"], replay)
+
     def test_a_worktree_review_still_checks_the_live_checkout(self) -> None:
         """The uncommitted change is a worktree review's subject, so its check runs where it is."""
         root = self.repo()
