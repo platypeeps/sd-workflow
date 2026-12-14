@@ -91,6 +91,21 @@
     GROUPS.find(([g]) => g === 'Places')[1].splice(placeAt++, 0, [r.label, r.place, '']);
   }
   // places:end
+  // plugins:start
+  // sd:12383: the rail and the palette are built from GROUPS, so a plugin page (SHELL_PLUGINS, /ui/sections.js) joins
+  // a Plugins group before Fleet, with no g key; it was reachable by URL alone. A label the rail already lists, one with
+  // a quote or a backslash, and a route that is not a path on this origin are left out.
+  const listed = new Set(GROUPS.flatMap(([, items]) => items.map(([n]) => n)));
+  const plugged = [];
+  for (const p of window.SHELL_PLUGINS || []) {
+    if (!p || typeof p.label !== 'string' || typeof p.route !== 'string' || !p.label || listed.has(p.label)
+      || /["\\]/.test(p.label) || !/^\/(?![/\\])/.test(p.route)) continue;
+    listed.add(p.label);
+    PAGES[p.label] = p.route;
+    plugged.push([p.label, 'package', '']);
+  }
+  if (plugged.length) GROUPS.splice(GROUPS.findIndex(([g]) => g === 'Fleet'), 0, ['Plugins', plugged]);
+  // plugins:end
   const hrefOf = name => PAGES[name];
   const body = document.body;
   const page = body.dataset.page;
@@ -135,15 +150,19 @@
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', skipFirst) : skipFirst();
 
   // A page sets window.PAGE_ATTENTION = { state, n, what } and calls shell.attention() when it changes.
+  // attention:start
   const attention = a => {
     if (a) window.PAGE_ATTENTION = a;
     a = window.PAGE_ATTENTION;
     const link = rail.querySelector(`[data-section="${page}"]`);
     if (!a || !link) return;
     link.querySelector('.count')?.remove();
-    put(link.querySelector('kbd'), badge(a), 'before');
+    // sd:12383: a link with no g key (a plugin page, a realm place) has no <kbd>; its badge goes last, as the rail draws it.
+    const kbd = link.querySelector('kbd');
+    kbd ? put(kbd, badge(a), 'before') : put(link, badge(a), 'append');
     titleCount(a.state === 'warning' ? a.n : 0);
   };
+  // attention:end
   // Warnings show in the tab: "(3) Today · system" and a count drawn on the favicon (patterns.md, Density).
   // A token is a light-dark() pair, which a canvas refuses; a probe element resolves it to the colour the theme shows.
   function tok(name) {
