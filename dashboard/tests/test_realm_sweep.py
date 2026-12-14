@@ -637,5 +637,14 @@ class Run(unittest.TestCase):
         self.assertEqual(json.loads(self.sweep("status", "personal", "--json").stdout)["state"], "never")
 
 
+class Startup(unittest.TestCase):
+    def test_the_cli_starts_with_no_library_on_the_path(self):
+        # sd:13023 round 12: the sd_db import ran before the entry point put the pack's lib/ on the path.
+        env = {"HOME": os.environ.get("HOME", "/tmp"), "PATH": "/usr/bin:/bin"}
+        done = subprocess.run([sys.executable, "-m", "sd_dashboard.realm_sweep", "--help"], cwd=DASHBOARD,
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotIn("ModuleNotFoundError", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

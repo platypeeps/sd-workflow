@@ -70,7 +70,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sd_db.workflow import SWEEP_WAIT_QUESTION
+try:
+    from sd_db.workflow import SWEEP_WAIT_QUESTION
+except ModuleNotFoundError:  # run as `python3 -m sd_dashboard.realm_sweep`: the pack's lib/ is not on the path yet
+    from . import pack_library
+
+    sys.path.insert(0, str(pack_library()))
+    from sd_db.workflow import SWEEP_WAIT_QUESTION
 
 from .claude_env import SHELL_ENV
 from .sweep import DASHBOARD, _held, state_dir
