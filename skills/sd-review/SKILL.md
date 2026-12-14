@@ -183,7 +183,7 @@ The report must name that exact base.
 Changed default-branch code remains within the reviewed tree diff.
 This evidence does not authorize replacing a ship receipt with a claimed reviewed head.
 
-A plain `--scope branch` review after fix commits runs that fix verification itself (sd:14158).
+A plain `--scope branch` review after fix commits runs that fix verification itself.
 It verifies from the branch's last recorded lead pass when each file changed since is a file its blockers name, or a test.
 It runs no gate, and it records a pass of the new head that lane prepare reuses.
 Any other file, a merge of main that changed the branch's files, a moved review binding, or no lead pass gets the full review.
