@@ -138,6 +138,80 @@ class RepoRootTests(Fixture):
         self.assertNotEqual(sd_lib.repo_root(worktree), root.resolve())
         self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
 
+    def git_calls(self) -> tuple[Any, list[list[str]]]:
+        """A pass-through `subprocess.run` that records each `git` argv: real git still answers."""
+        calls: list[list[str]] = []
+        real = subprocess.run
+
+        def run(argv: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(argv, list) and argv[:1] == ["git"]:
+                calls.append(argv[1:])
+            return real(argv, *args, **kwargs)
+        return unittest.mock.patch.object(sd_lib.subprocess, "run", run), calls
+
+    def test_a_repeated_layout_question_asks_git_once(self) -> None:
+        """pack sd:14184: a ship test asked `rev-parse` 84 times; the answer is kept per root while `.git` stays put."""
+        root = self.make_repo()
+        worktree = self.add_worktree(root)
+        door, calls = self.git_calls()
+        with door:
+            for _ in range(3):
+                self.assertEqual(sd_lib.main_worktree_root(root), root.resolve())
+                self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
+            self.git(worktree, "commit", "--allow-empty", "-m", "a moved HEAD moves no layout")
+            self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
+        self.assertEqual(len([call for call in calls if call[0] == "rev-parse"]), 2)
+
+    def test_a_repeated_origin_question_asks_git_once_until_the_config_moves(self) -> None:
+        """pack sd:14184: `registered_base` asked `remote get-url` 28 times a test; a changed remote is read again."""
+        root = self.make_repo()
+        worktree = self.add_worktree(root)
+        self.git(root, "remote", "add", "origin", "https://github.com/example/one.git")
+        door, calls = self.git_calls()
+        with door:
+            self.assertEqual([sd_lib.origin_url(worktree) for _ in range(3)], ["https://github.com/example/one.git"] * 3)
+            self.git(worktree, "commit", "--allow-empty", "-m", "a moved HEAD")
+            self.assertEqual(sd_lib.origin_url(worktree), "https://github.com/example/one.git")
+            self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 1)
+            self.git(root, "remote", "set-url", "origin", "https://github.com/example/two.git")
+            self.assertEqual(sd_lib.origin_url(worktree), "https://github.com/example/two.git")
+            # A rewrite the global config makes, through the environment git reads it from.
+            rewrite = self.tmp / "global.gitconfig"
+            rewrite.write_text('[url "https://github.com/example/three"]\n\tinsteadOf = https://github.com/example/two\n',
+                               encoding="utf-8")
+            with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(rewrite)}):
+                self.assertEqual(sd_lib.origin_url(worktree), "https://github.com/example/three.git")
+            self.git(root, "remote", "remove", "origin")
+            self.assertIsNone(sd_lib.origin_url(worktree))
+            self.assertIsNone(sd_lib.origin_url(worktree))
+        self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 5)
+
+    def test_a_checkout_replaced_at_the_same_path_is_read_again(self) -> None:
+        """pack sd:14184: the key is `.git` itself, so a main checkout turned linked worktree reads its new main."""
+        first, second = self.make_repo("first"), self.make_repo("second")
+        self.assertEqual(sd_lib.main_worktree_root(first), first)
+        place = self.tmp / "place"
+        self.git(first, "worktree", "add", "-b", "one", str(place))
+        self.assertEqual(sd_lib.main_worktree_root(place), first)
+        self.git(first, "worktree", "remove", "--force", str(place))
+        self.git(second, "worktree", "add", "-b", "two", str(place))
+        self.assertEqual(sd_lib.main_worktree_root(place), second)
+        shutil.rmtree(place)
+        self.git(second, "worktree", "prune")
+        place.mkdir()
+        self.git(place, "init", "-b", "main")
+        self.assertEqual(sd_lib.main_worktree_root(place), place)
+
+    def test_a_layout_git_gave_no_answer_for_is_asked_again(self) -> None:
+        """pack sd:14184: a timed-out read is unknown, so the fallback it returns is never kept."""
+        root = self.make_repo()
+        worktree = self.add_worktree(root)
+        stalled = subprocess.TimeoutExpired(["git"], sd_lib.GIT_TIMEOUT_SECONDS)
+        with unittest.mock.patch.object(sd_lib.subprocess, "run", side_effect=stalled):
+            self.assertEqual(sd_lib.main_worktree_root(worktree), worktree)
+            self.assertIsNone(sd_lib.origin_url(worktree))
+        self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
+
     def test_a_missing_directory_is_not_a_repository(self) -> None:
         self.assertIsNone(sd_lib.repo_root(self.tmp / "nowhere" / "deeper"))
 
