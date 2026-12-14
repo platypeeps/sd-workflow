@@ -1167,7 +1167,6 @@ class TheBuildLogs(PruneCase):
         self.assertTrue(link.is_symlink() and target.exists())
 
 
-@hub_only
 class TheLaneLogs(PruneCase):
     """sd:13650: a lane's logs under `<lane root>/<repo>/lane/logs/` age out after 30 days unless their item
     is open or an open lane entry or an open item's note cites them; a name the lane does not write stays."""
@@ -1199,6 +1198,7 @@ class TheLaneLogs(PruneCase):
             (folder / file).write_bytes(b"png")
         return self.aged(folder, days)
 
+    @hub_only
     def test_an_old_landed_log_goes_and_an_open_cited_young_or_foreign_one_stays(self):
         done, item = self.done, self.item
         gone = [self.log(f"prepare-{done}-20260801T010203.log", days=40),
@@ -1226,6 +1226,7 @@ class TheLaneLogs(PruneCase):
         report = self.db.execute("SELECT body FROM item WHERE id=?", (pruned.report,)).fetchone()
         self.assertIn("5 old lane log(s) removed", json.loads(report["body"])["text"])
 
+    @hub_only
     def test_a_symlink_stays_and_its_target_too(self):
         target = self.root / "elsewhere.log"
         target.write_text("not a lane log\n")
@@ -1240,6 +1241,7 @@ class TheLaneLogs(PruneCase):
         self.assertEqual(pruned.counts["lane_logs"], 0)
         self.assertTrue(link.is_symlink() and target.exists())
 
+    @hub_only
     def test_a_lane_entry_that_does_not_read_keeps_every_lane_log(self):
         old = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
         self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
@@ -1251,6 +1253,7 @@ class TheLaneLogs(PruneCase):
         self.assertTrue(old.exists())
         self.assertEqual(pruned.counts["lane_logs"], 0)
 
+    @hub_only
     def test_only_what_the_lane_writes_goes(self):
         """Review of build/sd-3758: a loose step pattern, a folder named like a log, a PNG no shots run names,
         and a lane folder of another repository were each removed though the lane never wrote them."""
@@ -1294,6 +1297,7 @@ class TheLaneLogs(PruneCase):
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertTrue(real.exists())
 
+    @hub_only
     def test_a_log_of_an_item_this_database_does_not_hold_stays(self):
         stranger = self.log("prepare-99999-20260801T010203.log", days=40)
 
@@ -1309,6 +1313,7 @@ class TheLaneLogs(PruneCase):
         self.assertEqual(lane_log_root({"HOME": home, "SD_LANE_ROOT": "/lanes"}), Path("/lanes"))
         self.assertEqual(lane_log_root({"HOME": home, "XDG_STATE_HOME": "/state"}), Path("/state/sd/lanes"))
 
+    @hub_only
     def test_a_missing_lane_root_removes_nothing(self):
         pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.root / "unmounted")
 
