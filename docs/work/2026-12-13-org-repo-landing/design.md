@@ -118,9 +118,11 @@ Merge in keep-head mode:
 
 - `landing_message` reads the tip's own message; `prepared_tip` is
   not called, since no `rebase_tip` exists.
-- Refuse the merge when the fetched `origin/<base>` is not the tip's
-  `Reviewed-base:` sha, code `keep_head_base_moved`, before any
-  `PUT`. The gated proof no longer matches the base, and keep-head
+- Refuse the merge when the fetched `origin/<base>` is not the
+  receipt's `onto`, the base prepare replayed and gated, or not the
+  tip's `Reviewed-base:` sha, code `keep_head_base_moved`, before
+  any `PUT`. An associate-only head names no `Reviewed-base:`, so
+  `onto` alone holds it. The gated proof no longer matches the base, and keep-head
   cannot rewrite the tip's trailer. Recovery: a fresh branch (step
   3) whose new landing commit names the current base, then prepare
   (replay, gate, first publish, approval).
