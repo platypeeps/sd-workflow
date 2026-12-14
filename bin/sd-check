@@ -883,6 +883,21 @@ def install_node_packages(scratch: pathlib.Path, packages: list[str], timeout: i
     return ""
 
 
+def node_changed_sources(root: pathlib.Path, fork: str) -> list[str] | None:
+    """The sources to lint as `./path`: the working tree against the fork (committed, staged and
+    unstaged edits) plus untracked ones; None when git cannot list them.
+
+    The lead's ruling on sd:13223: a diff of two commits left an uncommitted syntax error unlinted.
+    """
+    listings = [["diff", "--name-only", "--diff-filter=ACMR", "-z", fork],
+                ["ls-files", "--others", "--exclude-standard", "-z"]]
+    found = [sd_lib.git_output(listing, root) for listing in listings]
+    if any(names is None for names in found):
+        return None
+    paths = sorted({path for names in found for path in (names or "").split("\0")})
+    return [f"./{path}" for path in paths if path.endswith(NODE_SOURCES) and (root / path).is_file()]
+
+
 def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, packages: list[str]) -> list[str]:
     """The check's argv: `NODE_LINT_SCRIPT` with eslint, commitlint, the fork point and the changed sources.
 
@@ -902,8 +917,9 @@ def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, pack
     if missing or not (eslint.exists() or commitlint is not None):
         return ["sh", "-c", NODE_LINT_FAILED, "sd-check",
                 f"the scratch install gave no {' or '.join(missing or ['eslint', 'commitlint'])} command"]
-    changed = (sd_lib.git_output(["diff", "--name-only", "--diff-filter=ACMR", "-z", fork, "HEAD"], root) or "")
-    files = [f"./{path}" for path in changed.split("\0") if path.endswith(NODE_SOURCES) and (root / path).is_file()]
+    files = node_changed_sources(root, fork)
+    if files is None:  # an unread listing is an unknown, never a pass
+        return ["sh", "-c", NODE_LINT_FAILED, "sd-check", f"git could not list the changes since {fork}"]
     return ["sh", "-c", NODE_LINT_SCRIPT, "sd-check", str(eslint) if eslint.exists() else "",
             str(commitlint or ""), fork, *files]
 

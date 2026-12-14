@@ -764,8 +764,11 @@ sys.exit(1 if empty else 0)
 class NodeLintTests(CheckFixture):
     """sd:13223. A repository whose CI is GitHub's, with no node_modules, ran no lint before a push."""
 
-    def node_repo(self, line: str, body: str) -> pathlib.Path:
+    def node_repo(self, line: str, body: str, seeded: str = "") -> pathlib.Path:
+        """`seeded` names a source the base commit already holds: the branch's own diff never lists it."""
         root = self.make_repo()
+        if seeded:
+            (root / seeded).write_text("const seeded = 1;\n", encoding="utf-8")
         (root / "package.json").write_text(json.dumps({"devDependencies": {
             "eslint": "^10.16.0", "eslint-config-example": "^8.0.1", "@private/commitlint-config": "^1.1.1",
             "@example/commitlint-config": "^1.0.0", "eslint-plugin-local": "file:../plugin", "left-pad": "^1"}}),
@@ -881,6 +884,45 @@ class NodeLintTests(CheckFixture):
         result, _ = self.check(root, "--timeout", "300", policy={"ci": {"provider": "github"}, "base": "main"})
         [check] = [record for record in result["checks"] if record["name"] == "check"]
         self.assertIn("max-len ./app.js:1", check["stdout"], check)
+
+    def uncommitted_long_line(self, edited: str, stage: bool) -> None:
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.", seeded="seeded.js")
+        (root / edited).write_text("const value = '" + "x" * 80 + "';\n", encoding="utf-8")
+        if stage:
+            subprocess.run(["git", "add", edited], cwd=root, check=True, capture_output=True,
+                           env=clean_environment())
+        result, _ = self.check(root)
+        self.assertEqual(result["status"], "fail", result)
+        [check] = [record for record in result["checks"] if record["name"] == "check"]
+        self.assertIn(f"max-len ./{edited}:1", check["stdout"], check)
+
+    def test_a_staged_edit_is_linted(self) -> None:
+        """Review of sd:13223, ruling on the scratch check: its source diff compared two commits, so an
+        edit not yet committed was never linted and the check passed where the configured one failed."""
+        self.uncommitted_long_line("seeded.js", stage=True)
+
+    def test_an_unstaged_edit_is_linted(self) -> None:
+        self.uncommitted_long_line("seeded.js", stage=False)
+
+    def test_an_untracked_source_is_linted(self) -> None:
+        self.uncommitted_long_line("new.js", stage=False)
+
+    def test_a_file_deleted_in_the_working_tree_is_not_linted(self) -> None:
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        (root / "app.js").unlink()
+        result, _ = self.check(root)
+        self.assertEqual(result["status"], "pass", result)
+
+    def test_a_failed_change_listing_fails_the_check(self) -> None:
+        """A failed git read is an unknown result, never a pass."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        real = SD_CHECK_MODULE.sd_lib.git_output
+        broken = lambda args, where: None if args[:1] == ["diff"] else real(args, where)  # noqa: E731
+        with unittest.mock.patch.object(SD_CHECK_MODULE.sd_lib, "git_output", broken):
+            result, _ = self.check(root)
+        self.assertEqual(result["status"], "fail", result)
+        [check] = [record for record in result["checks"] if record["name"] == "check"]
+        self.assertIn("could not list", check["stderr"])
 
     def test_the_scratch_lint_keeps_the_repository_tests_and_precheck(self) -> None:
         """Review of sd:13223, round 5: the lint replaced every command, so a repository whose
