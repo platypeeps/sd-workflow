@@ -490,10 +490,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const pullNo = url => { const m = /\/pull\/(\d+)\/?$/.exec(String(url || '')); return m ? Number(m[1]) : null; };
   // Round 4: the lead's PR wait is its current pull request and the link its row offers, so it alone answers while
   // there is one; a run's receipt can still name the draft it replaced. A lead with no wait answers from its runs.
+  // sd:13216: and from its current lane entries' `pull` (the entry's receipt, as a run's): a lead in the lane has no
+  // PR wait, and once its run ends no run either.
   const leadPulls = id => { const nums = urls => new Set(urls.map(pullNo).filter(n => n != null));
     const waits = (((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && Number(p.item) === Number(id));
+    const entries = (QV.lanes ? QV.lanes.lanes || [] : []).flatMap(l => l.rows || []).filter(r => ['merging', 'next', 'blocked'].includes(r.state)
+      && (Number(r.item) === Number(id) || (r.closes || []).some(c => Number(c) === Number(id))));
     return waits.length ? nums(waits.map(p => p.url))
-      : nums((QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => Number(m.item) === Number(id))).map(r => r.pull)); };
+      : nums([...(QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => Number(m.item) === Number(id))), ...entries].map(r => r.pull)); };
   const foldable = id => { if (riderLeads().has(Number(id))) return [];
     const pulls = leadPulls(id); return (riderRows()[String(id)] || []).filter(r => pulls.has(Number(r.pr))); };
   const riderFold = id => { const rows = foldable(id);

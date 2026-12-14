@@ -386,6 +386,16 @@ class TheSections(TodayCase):
         self.assertEqual(today.riders(self.connection),
                          {lead: [{"id": r, "title": f"Rider {n}", "pr": 60} for n, r in enumerate(rides)]})
 
+    def test_a_rider_its_own_old_prepared_entry_holds_still_rides(self):
+        """sd:13216: a rider whose own pull request closed into the lead's draft keeps its old prepared lane
+        entry, which holds it; `blocked` leaves it out as landing, so it folded under no lead."""
+        lead = self.item("Lead", repo=APP)
+        rider = self.item("Rider", repo=APP)
+        transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead})")
+        self.lane("example-owner/app", f"e-{rider}", item=rider, status="prepared", step="prepare")
+        self.assertEqual(today.blocked(self.connection), [])
+        self.assertEqual(today.riders(self.connection), {lead: [{"id": rider, "title": "Rider", "pr": 60}]})
+
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
         work = self.item("Work", due="2026-09-30")

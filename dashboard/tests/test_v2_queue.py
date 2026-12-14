@@ -287,6 +287,22 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual((rows[4]["shots_warning"], "shots" in rows[4], "shots" in rows[7]),
                          ("shots: no Chrome found", False, False))
 
+    def test_a_current_lane_row_carries_its_branchs_pull_request(self):
+        """sd:13216: a merging, next or blocked row names the pull request its branch's ship receipt holds, as a
+        build run's row does; an entry with no branch, or no receipt, names none."""
+        upsert_repo(self.connection, str(self.checkout), remote="https://github.com/example/system.git", managed=1)
+        url = "https://github.com/example/system/pull/60"
+        ship.save(self.connection, ship.receipt_key("example/system", "build/sd-12", 12), 0, {
+            "repository": "example/system", "branch": "build/sd-12", "item": 12,
+            "pull_request": {"number": 60, "repository": "example/system", "base": "main", "url": url}})
+        self.list([{**e, "branch": "build/sd-12"} if e["item"] == 12 else e for e in self.entries()])
+        # A GitHub remote reads the store's lane in process; this lane is the fixture's.
+        with mock.patch.object(queue_screen, "in_process", return_value=None):
+            rows = self.doc()["lanes"][0]["rows"]
+        pulls = {(r["state"], r.get("item")): r["pull"] for r in rows if "pull" in r}
+        self.assertEqual(pulls, {("merging", 3): "", ("next", 9): "", ("next", 12): url,
+                                 ("blocked", 5): "", ("blocked", 4): ""})
+
     def test_each_of_the_six_states_has_its_row(self):
         rows = self.doc()["lanes"][0]["rows"]
         self.assertEqual([(row["state"], row.get("item") or row.get("builder")) for row in rows], [
@@ -3974,6 +3990,23 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         for rider in riders:
             self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
         self.assertNotIn("riders on #60", out["R"]["html"])
+
+    def test_riders_fold_under_a_lead_whose_one_row_is_its_lane_entry(self):
+        """sd:13216: a lead in the lane has no PR wait (the lane row stands for it) and, once its run ends, no
+        run: its riders kept their rows. Its entry's `pull`, the branch's receipt, names the draft they ride."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        nxt = next(r for r in doc["lanes"][0]["rows"] if r["state"] == "next")
+        for pull, folds in (("https://github.com/example/system/pull/60", True),
+                            ("https://github.com/example/system/pull/61", False), ("", False)):
+            with self.subTest(pull=pull):
+                doc["lanes"][0]["rows"] = [{**nxt, "item": lead, "title": "Lead of the PR", "pull": pull}]
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                rows = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (pull, rider))
+                self.assertEqual("2 riders on #60" in out["R"]["html"], folds, pull)
 
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
