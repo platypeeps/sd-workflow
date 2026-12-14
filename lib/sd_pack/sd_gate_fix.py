@@ -49,8 +49,11 @@ import time
 from contextlib import closing
 from typing import Any, Callable, Mapping
 
+import sd_gate_cache
 import sd_gate_receipts
+import sd_gate_slots
 import sd_lib
+import sd_tmpdisk
 
 FAILURE_PREFIX = "sd-gate-failure:v1:"
 WRITER = "sd-local-gate-failure"
@@ -255,6 +258,41 @@ def fix_plan(database: pathlib.Path | None, gated: Any, identity: Mapping[str, A
         return None if row is None else fix_shards(gated, row, identity)
     except Exception:  # noqa: BLE001 -- a read that fails is no plan: the full gate runs
         return None
+
+
+def checked_gate(gated: Any, identity: Mapping[str, Any] | None, parent: Any, *, database: pathlib.Path | None,
+             handover: pathlib.Path | None, run: Any, timeout: int, slot_timeout: int, speculative: bool, reuse: bool,
+             record: bool, only: str | None) -> tuple[str, dict[str, Any]]:
+    """`sd_gate_run.check_in_worktree`'s `sd-check` children in `gated.tree`, and what they leave: `(the head the
+    tree held after, the reading)`. A pass at the gated head leaves a receipt and a hold, a failure its record.
+    After a gate failed only in tests, a test-only fix runs the precheck, then `make test` on the failed and
+    touched test files through the runner's own selection (`fix_plan`). Here, not in `sd_gate_run`, to keep the
+    review lane under its line cap."""
+    import sd_gate_run  # noqa: PLC0415 -- it imports this module
+
+    tree, temporary = gated.tree, sd_gate_cache.check_temporary(parent)  # one folder for every child the gate starts
+
+    def checked_run(argv: list[str], extra: Mapping[str, str]) -> dict[str, Any]:
+        """One `sd-check` child in the worktree, `extra` added to its environment only, as `check_reading` reads it."""
+        with sd_gate_cache.cargo_environment(gated.root, tree, gated.environment) as child:
+            marked = {sd_gate_slots.SPECULATIVE_VARIABLE: "1"} if speculative else {}
+            code, output, errors = (run or sd_gate_run.run_child)(
+                argv, {**child, "TMPDIR": temporary, **marked, **extra}, tree,
+                timeout + slot_timeout + sd_gate_run.REPORT_GRACE_SECONDS)
+        return sd_gate_run.check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
+
+    def argv(base: str | None, slots: int, check: str | None) -> list[str]:
+        return sd_gate_run.check_argv(tree, gated.own, timeout, base, slots, check)
+
+    scoped = fix_plan(database, gated, identity, reuse=reuse, only=only)
+    reading = checked_run(argv(*fix_scope(scoped, gated.base, slot_timeout, only)), {})
+    reading = fix_reading(scoped, identity, reading, lambda extra: checked_run(argv(None, slot_timeout, TEST_CHECK), extra))
+    checked = sd_gate_run.gate_git(tree, "rev-parse", "HEAD")
+    if record and database and identity and reading["status"] == "success" and checked == gated.head:
+        sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
+        sd_gate_receipts.hold(handover, gated, identity, reading)
+    record_failure(database, gated, identity, reading, scoped, record=record, checked=checked)
+    return checked, reading
 
 
 def fix_scope(scoped: Mapping[str, Any] | None, base: str | None, slot_timeout: int,

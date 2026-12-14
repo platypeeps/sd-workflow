@@ -54,7 +54,6 @@ import sd_gate_fix
 import sd_gate_receipts
 import sd_gate_slots
 import sd_lib
-import sd_tmpdisk
 
 BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 #: GitHub truncates nothing and refuses a description past 140 characters.
@@ -211,27 +210,9 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
             answer, miss, refused = sd_gate_receipts.standing_pass(database, handover, gated, identity, reuse=reuse)
             if answer is not None:
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
-            temporary = sd_gate_cache.check_temporary(parent)  # one folder for every child the gate starts
-
-            def checked_run(argv: list[str], extra: Mapping[str, str]) -> dict[str, Any]:
-                """One `sd-check` child in the worktree, `extra` added to its environment only, as `check_reading` reads it."""
-                with sd_gate_cache.cargo_environment(root, tree, env) as child:
-                    marked = {sd_gate_slots.SPECULATIVE_VARIABLE: "1"} if speculative else {}
-                    code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": temporary, **marked, **extra},
-                                                              tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
-                return check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
-
-            # sd:14153: after a gate failed only in tests, a test-only fix runs the precheck, then `make test` on the
-            # failed and touched test files through the runner's own selection (`sd_gate_fix`).
-            scoped = sd_gate_fix.fix_plan(database, gated, identity, reuse=reuse, only=only)
-            reading = checked_run(check_argv(tree, own, timeout, *sd_gate_fix.fix_scope(scoped, base, slot_timeout, only)), {})
-            reading = sd_gate_fix.fix_reading(scoped, identity, reading, lambda extra: checked_run(
-                check_argv(tree, own, timeout, None, slot_timeout, sd_gate_fix.TEST_CHECK), extra))
-            checked = gate_git(tree, "rev-parse", "HEAD")
-            if record and database and identity and reading["status"] == "success" and checked == head:
-                sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
-                sd_gate_receipts.hold(handover, gated, identity, reading)
-            sd_gate_fix.record_failure(database, gated, identity, reading, scoped, record=record, checked=checked)
+            checked, reading = sd_gate_fix.checked_gate(
+                gated, identity, parent, database=database, handover=handover, run=run, timeout=timeout,
+                slot_timeout=slot_timeout, speculative=speculative, reuse=reuse, record=record, only=only)
         finally:
             # The administrative entry goes with the directory; the temporary
             # directory's own cleanup removes whatever the removal left.
