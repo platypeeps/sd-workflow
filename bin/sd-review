@@ -907,10 +907,10 @@ def _bounded(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
-def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], tuple[str, ...] | None, str, str | None, str]]]:
+def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tuple[str, ...], str | None, str, str | None, str]]]:
     """The receipt head and (path, summary, line, disposition, reason, `path:line` instances, ruled, test, lead) per
-    accepted finding; malformed: none. `lead`: the evidence the lead's review cited, "" none (sd:10926). `ruled`: each evidence a
-    build's ruling round judged (`judged`), () for none, when that round wrote the row (sd:10286); None from
+    accepted finding; malformed: none. `lead`: the evidence the lead's review cited, "" none (sd:10926). `ruled`: the evidence a
+    build's ruling round judged, as recorded, "" for none, when that round wrote the row (sd:10286); None from
     `sd-ship adjudicate`, which cannot mark one. Never folded: the build clears only the exact evidence, and
     `-k ABC` is another repro than `-k abc` (night triage, sd:10286)."""
     try:
