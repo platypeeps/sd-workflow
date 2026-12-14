@@ -2,8 +2,8 @@
   "schema_version": 1,
   "diagram_type": "workflow",
   "meta": {
-    "title": "A change, from folder to merged commit",
-    "subtitle": "docs/work, a database row, the gates, and a squash-merge",
+    "title": "A change, from row to merged commit",
+    "subtitle": "a database row, docs/work, the gates, and a squash-merge",
     "quality_profile": "showcase",
     "views": [
       {
@@ -11,10 +11,9 @@
         "label": "Plan it",
         "focus": [
           "prd",
-          "row",
-          "unreadable"
+          "row"
         ],
-        "note": "A folder on disk is not tracked work until a row exists."
+        "note": "The row is the tracked work; a folder only holds its design."
       },
       {
         "id": "build",
@@ -98,8 +97,8 @@
       "lane": "author",
       "col": 0,
       "type": "frontend",
-      "label": "prd.md",
-      "sublabel": "docs/work item"
+      "label": "design.md",
+      "sublabel": "docs/work, when it moves in steps"
     },
     {
       "id": "row",
@@ -107,7 +106,7 @@
       "col": 1,
       "type": "database",
       "label": "item row",
-      "sublabel": "sd work register",
+      "sublabel": "sd task add",
       "tag": "the tracker"
     },
     {
@@ -151,14 +150,6 @@
       "type": "database",
       "label": "done",
       "sublabel": "squash-merge, verified"
-    },
-    {
-      "id": "unreadable",
-      "lane": "stop",
-      "col": 1,
-      "type": "security",
-      "label": "unreadable",
-      "sublabel": "no row was made"
     },
     {
       "id": "blocked",
@@ -216,15 +207,6 @@
       "toSide": "top"
     },
     {
-      "from": "prd",
-      "to": "unreadable",
-      "variant": "dashed",
-      "role": "error",
-      "route": "drop",
-      "fromSide": "bottom",
-      "toSide": "top"
-    },
-    {
       "from": "gates",
       "to": "blocked",
       "variant": "security",
@@ -239,9 +221,9 @@
       "dot": "emerald",
       "title": "Two things track one change",
       "items": [
-        "A folder under docs/work holds the thinking",
-        "A database row holds the status",
-        "Writing the folder does not create the row"
+        "A database row is the work item and holds its status",
+        "A folder under docs/work holds a design, when needed",
+        "The row, not the folder, holds the status"
       ]
     },
     {
@@ -255,11 +237,11 @@
     },
     {
       "dot": "cyan",
-      "title": "Two separate permissions",
+      "title": "One merge permission",
       "items": [
-        "sd.merge_authorization gates the assistant",
-        "repo.merge_policy gates the unattended runner",
-        "Branch protection overrides neither"
+        "repo.runner_merge: manual or auto, per repository",
+        "auto merges only through sd-ship",
+        "Branch protection overrides it"
       ]
     }
   ]

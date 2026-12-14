@@ -1,53 +1,35 @@
 ---
 title: The coding workflow
 eyebrow: How work gets built here
-stand: A change starts as a folder, becomes a row in a database, and reaches done only when a remote merge is confirmed. This is what happens in between, and where it stops.
+stand: A change starts as a row in a database, and reaches done only when a remote merge is confirmed. This is what happens in between, and where it stops.
 ---
 
 ## Start here
 
-Two things track one change, and they are easy to confuse.
-
-A **folder** under `docs/work/` holds the thinking: `prd.md`, and optionally
-`design.md` and `implement.md`. The optional two are written only when asked
-for. Planning is explicit that it will not generate them to look
-thorough.
-
-A **row** in the shared `sd` database holds the status. The dashboard, the
-runner and every session on this machine read that row without a network call.
-
-The trap is that writing the folder does not create the row. Nothing creates
-it for you. So a folder written today has no row and no readable status
-until you run, from the repository root:
+A **row** in the shared `sd` database is the work item and holds its status.
+The dashboard, the runner and every session on this machine read that row
+without a network call. One command files it, from the repository's checkout:
 
 ```sh
-$SD_PACK_ROOT/bin/sd-db work register docs/work/<item>/prd.md
+sd task add "<title>"
 ```
 
-Skip it and `sd-status` reports the item as `status-unreadable`. That is not
-hypothetical: `2026-09-10-held-bumps-watch-their-blockers` cost a hand-written
-`INSERT` into the shared database to undo.
+A **folder** under `docs/work/` is optional: an item that moves state in
+steps gets one, holding a single `design.md`. The folder never makes a row.
 
 @diagram coding-pipeline
 
 ## The row and what moves it
 
-Registration takes the title and date from the prd's frontmatter and the
-commit from git, and files the item as `planning`. It resolves the repository
-by the checkout's `git remote get-url origin` rather than by disk path, so a
-runner clone of the same repository maps to the same row. It is idempotent —
-running it twice reports the row that already exists.
-
-It records `branch:` only when the checkout is on a branch that is not the
-default and not detached. Otherwise `branch` stays NULL until
-`sd work register` sets it. It never writes `origin/main`; that was
-a real bug, and repairing it meant fixing 65 rows.
+`sd task add` files the item as `planning`, in the repository of the
+checkout it runs from; `--belongs-to <path>` files it for another. The row
+carries no `branch` until a build claims the item.
 
 A work item moves through six statuses:
 
 | Status | What it means | What moves it there |
 |---|---|---|
-| `planning` | The item exists; no branch, no work | `work register`, always |
+| `planning` | The item exists; no branch, no work | `sd task add`, always |
 | `ready` | Acceptance criteria stated, no open `BLOCKING:` line | `sd task status N ready`, as a deliberate promotion |
 | `in_progress` | Work started; the row carries a `branch:` | Branch created |
 | `ready_to_send` | An author session finished cleanly | The runner, never a person |
@@ -95,8 +77,8 @@ preflight runs once, before any leg:
 
 1. `sd-docs-lint`, from the repository root with no `--work-dir`
 2. `tests/test_jev_contract.py`
-3. `tests/test_product_name.py`, which fails naming each tracked line outside
-   a `mezmo-*` folder that names the product
+3. `tests/test_product_name.py`, which fails naming each tracked line that
+   names an employer's product outside the folders kept for it
 4. a guard that enumerates `*/tests/test_*.py` from the filesystem and fails
    naming any folder no `run_suite` line names
 
@@ -107,22 +89,19 @@ a list, so it cannot drift behind the tree.
 A skipped test fails the check. That is deliberate, and `run_suite` refuses both a
 `skipped=` count above zero and a missing `Ran N tests` summary line.
 
-## Two permissions, commonly conflated
+## One permission, and what it cannot override
 
-Merging without a human clicking merge depends on two independent switches,
-plus a third thing neither can override.
+Merging without a human clicking merge depends on one setting, plus a thing
+it cannot override.
 
-- **`sd.merge_authorization`** is the *assistant's* grant, read with
-  `sd config get`. `controlled` permits assistant merges for active, in-scope
-  pull request work in repositories the user controls.
-- **`repo.merge_policy`** is the *runner's* switch, a per-repository database
-  column defaulting to `manual`. Only `auto` lets the unattended runner queue
-  a merge assignment without a person triggering it.
-- **Branch protection** on GitHub is neither of those, and nothing local
+- **`repo.runner_merge`** is a per-repository database column, `manual` by
+  default, the last field of `sd db repo list`. Only `auto` lets a session
+  merge in-scope work without asking, and only through `sd-ship prepare`
+  then `sd-ship merge`.
+- **Branch protection** on GitHub is not that setting, and nothing local
   overrides it.
 
-Read the two settings; never infer merge permission from prose. They answer
-different questions, and a document that says otherwise is wrong.
+Read the setting; never infer merge permission from prose.
 
 ## What a pull request must say
 
@@ -164,5 +143,5 @@ to `done`; the `Work:` line grammar and that an absent line passes; the
 preflight steps and the unwired-suite guard.
 
 **Not verified here.** Whether any individual repository currently sets
-`repo.merge_policy` to `auto` — that is a per-repository database value, not a
+`repo.runner_merge` to `auto` — that is a per-repository database value, not a
 property of this document. Read it rather than assuming.

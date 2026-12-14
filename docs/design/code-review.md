@@ -108,17 +108,14 @@ restrictive:
 
 ## Authorization is read, never inferred
 
-Two settings, answering two different questions, plus a third thing neither can
-override:
+One setting, plus a thing it cannot override:
 
-- **`sd.merge_authorization`** — the assistant's grant, read with
-  `sd config get`.
-- **`repo.merge_policy`** — the unattended runner's switch, a per-repository
-  column defaulting to `manual`.
+- **`repo.runner_merge`** — a per-repository column, `manual` by default, the
+  last field of `sd db repo list`; `auto` lets a session merge in-scope work
+  through `sd-ship` without asking.
 - **Branch protection** on GitHub, which nothing local overrides.
 
-`--explain --json` reports the authorization path, policy and source, so the
-answer is readable rather than assumed. Never infer merge permission from
+Read the setting, so the answer is readable rather than assumed. Never infer merge permission from
 prose — including from this page.
 
 ## The other reviewers
