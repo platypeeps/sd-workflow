@@ -1100,6 +1100,33 @@ class PriorVerdictTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(held(prior, *verdicts), kept)
 
+    def test_a_hold_reads_the_raised_repro_after_a_reopen_replaced_the_evidence(self) -> None:
+        """Last round of build/sd-3839, the class: a reader of a prior blocker's `evidence` that takes it for
+        the repro the blocker was raised with. A reopen now replaces `evidence`, so a ruling or a lead's
+        rejection of the reopen's text matched it and cleared a blocker raised with a repro neither judged.
+        Every such reader takes the raised repro and this head's evidence together."""
+        raised, cited = "python3 t.py --empty: IndexError", REPRO
+        [row] = sd_review.carried([dict(PRIOR[0], evidence=raised)], [answer("one", verdicts=[verdict("open", cited)])], ())
+        self.assertEqual((row["evidence"], row["raised_evidence"]), (cited, raised))
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0]["raw_finding"]["evidence"] = cited
+        ruling, lead = json.loads(json.dumps(body)), json.loads(json.dumps(body))
+        ruling["proposal"]["findings"][0]["ruled"] = True
+        lead["proposal"]["bindings"]["source"] = "lead-review"
+        for label, rebutted in (("a ruling on the reopen's text", listed(json.dumps(ruling))),
+                                ("a lead rejection of the reopen's text", listed(json.dumps(lead)))):
+            for said, verdicts in (("silent", ()), ("open, uncited", [verdict("open", "")]),
+                                   ("open, citing the reopen's text", [verdict("open", cited)])):
+                with self.subTest(label=label, said=said):
+                    kept = sd_review.carried([row], [answer("one", verdicts=verdicts)], rebutted)
+                    self.assertEqual([one["prior_blocker"] for one in kept], ["B1"])
+        self.assertEqual(sd_review.judged_evidence(row), f"{raised}\n{cited}")
+        self.assertEqual(sd_review.judged_evidence(PRIOR[0]), REPRO)
+        whole = dict(body["proposal"]["findings"][0], ruled=True, raw_finding=row)
+        both = listed(json.dumps({**body, "proposal": {**body["proposal"], "findings": [whole]}}))
+        self.assertEqual(sd_review.carried([row], [answer("one", verdicts=[verdict("open", "")])], both), [],
+                         "a ruling that judged the whole row, both repros, no longer holds it")
+
     def test_a_reopened_blocker_quotes_only_the_reviewed_head(self) -> None:
         """sd:12636. A lane round at a fix head re-raised a blocker whose first paragraph was the prior
         head's evidence verbatim, though a commit had fixed it; only an appended paragraph was new. A

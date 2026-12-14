@@ -66,6 +66,14 @@ from .errors import SdDbError
 from .writes import add_note, create_item, record_state
 
 
+def ruled_evidence(row: dict) -> dict:
+    """The evidence a ruling on `row` judged, for its rebuttal: `evidence`, and the repro a carried blocker was
+    raised with, which a reopen keeps apart (`raised_evidence`). With `evidence` alone the ruling judged less
+    than the row holds, so the lane held nothing back and the run enqueued what the lane blocks."""
+    first = row.get("raised_evidence")
+    return {"evidence": row.get("evidence"), **({"raised_evidence": first} if isinstance(first, str) else {})}
+
+
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
 
@@ -660,7 +668,9 @@ class ReviewSteps:
         def evidence(row: dict) -> str:
             # The failing input the builder rules on, as a JSON string: one line, its own whitespace kept
             # (class pass on sd:10286); a cut one says so, never a shorter input passed off as the whole.
-            text = row["evidence"] if isinstance(row.get("evidence"), str) else ""
+            # A carried blocker's raised repro first: the ruling judges both, as `ruled_evidence` records.
+            text = "\n".join(part for part in (row.get("raised_evidence"), row.get("evidence"))
+                             if isinstance(part, str) and part.strip())
             if not text.strip():
                 return ""
             cut = f", its first {EVIDENCE_MAX} of {len(text)} characters" if len(text) > EVIDENCE_MAX else ""
@@ -840,7 +850,7 @@ class ReviewSteps:
         Its file, as the worktree spells it, and its line, words, class, instances and evidence as recorded,
         types included: a finding that differs in any is another claim and blocks, fail closed."""
         return json.dumps([self.locations(row)[0][0], *(row.get(key) for key in (
-            "line", "summary", "family", "instances", "evidence"))], sort_keys=True, default=str)
+            "line", "summary", "family", "instances", "evidence", "raised_evidence"))], sort_keys=True, default=str)
 
     def settled(self, answer: dict, head: str) -> dict:
         """The review after the ruling round, less each blocker that repeats one ruled REJECT or FILE at `head`
@@ -935,7 +945,7 @@ class ReviewSteps:
             # Its evidence too: the lane holds back a cited repeat of that evidence alone, never a fresh one.
             if ruling in ("reject", "file") and finding:
                 raw = {"path": self.locations(row)[0][0], "summary": row.get("summary"), "line": row.get("line"),
-                       "evidence": row.get("evidence"),
+                       **ruled_evidence(row),
                        "instances": [str(entry) for entry in row.get("instances") or []] + sorted(changed or ())}
                 record_state(self.db, "checkpoint", key=f"ship-adjudication:build-run:{self.ident}:ruling:{head}:{number}",
                              body={"decision": "accepted", "proposal": {

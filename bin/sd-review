@@ -908,8 +908,21 @@ def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tu
 
 
 def _said(raw: dict) -> str:
-    """A recorded finding's evidence as recorded, "" unless text: never folded (sd:10286)."""
-    return raw["evidence"] if isinstance(raw.get("evidence"), str) else ""
+    """A recorded finding's evidence as recorded, "" unless text: never folded (sd:10286). A carried row's is
+    `judged_evidence`: the repro it was raised with and this head's, so a ruling judged both or holds neither."""
+    return judged_evidence(raw) or (raw["evidence"] if isinstance(raw.get("evidence"), str) else "")
+
+
+def judged_evidence(row: Mapping[str, Any]) -> str | None:
+    """What a hold must have judged to clear the prior blocker `row`: its `evidence`, as recorded, and before it
+    the repro it was raised with once a reopen replaced that (`raised`); None with neither. Every reader of a
+    saved blocker's evidence takes this: read alone, `evidence` was the reopen's text, and a ruling or a lead's
+    rejection of that text cleared a blocker raised with a repro neither judged (last round of build/sd-3839)."""
+    first, now = row.get("raised_evidence"), row.get("evidence")
+    now = now if isinstance(now, str) and now.strip() else None
+    if not isinstance(first, str) or not first.strip() or now is not None and first.strip() == now.strip():
+        return now
+    return first if now is None else f"{first}\n{now}"
 
 
 def _test_text(test: Any) -> str:
@@ -2054,7 +2067,7 @@ def lead_holds(lead: Rebuttal, record: Rebuttal | None, row: Mapping[str, Any], 
     (`_evidence`), its lines one run, in order, of the stored ones (ponytail: a run inside one repro holds; `shared`'s cut none)."""
     def _run(text: str | None) -> list[str]:
         return [line.strip() for line in (text or "").splitlines() if line.strip()]
-    saved = row.get("evidence") if verdict and isinstance(row.get("evidence"), str) and row["evidence"].strip() else None
+    saved = judged_evidence(row) if verdict else None
     forms, seen = (saved,) if cited is None else (cited, _evidence(cited)) if verdict else (cited,), _run(lead.lead)
     return getattr(record, "listed", False) if forms == (None,) else lead.listed and any(
         said and any(seen[at:at + len(said)] == said for at in range(len(seen) - len(said) + 1)) for said in map(_run, forms))
@@ -2085,7 +2098,7 @@ def is_rebutted(rebutted: Sequence[Rebuttal], row: Mapping[str, Any], cited: str
         tested = record is worded and bool(getattr(record, "test", "")) and not verdict
         return (cited is None or tested) and getattr(record, "listed", False)
     def _judged(old: Mapping[str, Any]) -> bool:
-        kept = old.get("evidence") if isinstance(old.get("evidence"), str) and old["evidence"].strip() else None
+        kept = judged_evidence(old)
         return kept == ruled if kept is not None else summary_key(old.get("summary")) == summary_key(row.get("summary"))
     def _places(one: Mapping[str, Any]) -> list[tuple[str, Any]]:  # its own place, then each `path:line` instance
         named = filter(None, map(instance_place, one["instances"] if isinstance(one.get("instances"), list) else ()))
@@ -2169,7 +2182,7 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         return [given for given in row.verdicts if (key := given["id"].strip().upper()) == name or key not in names and given["verdict"] == "open"]
     def _rebuts(old: Mapping[str, Any], opened: Sequence[Any]) -> bool:  # the saved evidence, and each `open` one as a citation
         raw = [text for text in opened if isinstance(text, str) and text.strip()]
-        cites, judged = [None, *map(str.strip, raw)], list(map(str.rstrip, str(old.get("evidence") or "").rstrip().lstrip("\n").splitlines()))
+        cites, judged = [None, *map(str.strip, raw)], list(map(str.rstrip, (judged_evidence(old) or "").rstrip().lstrip("\n").splitlines()))
         # anything but what it answered, line for line in order, indent kept: a shorter, reordered or dedented repro is fresh (build/sd-2446 r5, lead r8, r9)
         fresh = [text for text in raw if list(map(str.rstrip, text.rstrip().lstrip("\n").splitlines())) != judged]
         # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
