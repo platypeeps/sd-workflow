@@ -1323,10 +1323,6 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
                          ("dashboard", "lib", "dashboard/tests"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReviewKindSwitch(unittest.TestCase):
     """Review of build/sd-3728 at dc9ec1cb2: a lane pass that switched review kind, plain to a lens or back, ran
     full with `--resume-report` but carried no full-branch marker, so the history read it as a fix verification
@@ -1396,3 +1392,7 @@ class ReviewKindSwitch(unittest.TestCase):
         review, argv = self.switched("research-brief", "research-brief")
         self.assertIn("--verify-report", argv)
         self.assertNotIn("review_kind_switch", review.state["passes"][-1])
+
+
+if __name__ == "__main__":
+    unittest.main()
