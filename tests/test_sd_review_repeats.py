@@ -886,7 +886,7 @@ class PriorVerdictTests(unittest.TestCase):
         failed = answer("one", verdicts=[verdict("open", "python3 t.py: still 2")], status=sd_review.UNAVAILABLE)
         result = verified(failed, answer("two", verdicts=[verdict()]))
         self.assertEqual((result["status"], [row["evidence"] for row in result["findings"]]),
-                         ("blocking", [f"{REPRO}\npython3 t.py: still 2"]))
+                         ("blocking", ["python3 t.py: still 2"]))
         parsed = sd_review.parse_findings(json.dumps({"findings": [], "verdicts": [verdict("open")]}))
         self.assertEqual(sd_review._answer("one", sd_review.Completed(1, "", ""), parsed).verdicts, (verdict("open"),))
         bad_findings = sd_review.parse_findings(json.dumps({"findings": [{"path": "src.py"}], "verdicts": [verdict("open")]}))
@@ -923,7 +923,7 @@ class PriorVerdictTests(unittest.TestCase):
         # Review of build/sd-2205 (bin/sd-review:1902): a pass with no completed reader carried nothing, so its
         # report, the next resume's input, lost each prior blocker and a failed reader's `open` evidence.
         for label, verdicts, evidence in (("silent", (), REPRO),
-                                          ("open", [verdict("open", "python3 t.py: still 2")], f"{REPRO}\npython3 t.py: still 2"),
+                                          ("open", [verdict("open", "python3 t.py: still 2")], "python3 t.py: still 2"),
                                           ("fixed", [verdict()], REPRO)):
             with self.subTest(label):
                 result = verified(answer("one", status=sd_review.UNAVAILABLE, verdicts=verdicts))
@@ -944,7 +944,7 @@ class PriorVerdictTests(unittest.TestCase):
                                                  (), repro=True, prior=full)
                 [row] = result["findings"]
                 self.assertIn("input A fails", row["evidence"])
-                self.assertIn("x" * 100, row["evidence"])
+                self.assertNotIn("x" * 100, row["evidence"], "the prior head's evidence beside this head's (sd:12636)")
                 self.assertLessEqual(len(row["evidence"]), sd_review.EVIDENCE_CHARS)
 
     def test_a_rebutted_prior_blocker_is_not_carried(self) -> None:
@@ -1100,11 +1100,21 @@ class PriorVerdictTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(held(prior, *verdicts), kept)
 
-    def test_the_carried_row_keeps_its_place_and_adds_the_open_evidence(self) -> None:
+    def test_a_reopened_blocker_quotes_only_the_reviewed_head(self) -> None:
+        """sd:12636. A lane round at a fix head re-raised a blocker whose first paragraph was the prior
+        head's evidence verbatim, though a commit had fixed it; only an appended paragraph was new. A
+        reopened blocker now carries the reviewers' evidence at this head; a silent pass keeps the saved."""
+        [row] = verified(answer("one", verdicts=[verdict("open", "python3 t.py at the fix head: still 2")]))["findings"]
+        self.assertEqual(row["evidence"], "python3 t.py at the fix head: still 2")
+        self.assertNotIn(REPRO, row["evidence"], "the prior head's evidence was re-raised verbatim")
+        [silent] = verified(answer("one", status=sd_review.UNAVAILABLE))["findings"]
+        self.assertEqual(silent["evidence"], REPRO)
+
+    def test_the_carried_row_keeps_its_place_with_the_open_evidence(self) -> None:
         [row] = verified(answer("one", verdicts=[verdict("open", "python3 t.py: still 2")]))["findings"]
         self.assertEqual({key: row[key] for key in ("path", "line", "summary", "disposition", "evidence")},
                          {"path": "src.py", "line": 10, "summary": "Empty input crashes", "disposition": "blocking",
-                          "evidence": f"{REPRO}\npython3 t.py: still 2"})
+                          "evidence": "python3 t.py: still 2"})
 
     def test_the_parser_reads_verdicts_and_refuses_a_malformed_one(self) -> None:
         parsed = sd_review.parse_findings(json.dumps({"findings": [], "verdicts": [verdict()]}))
