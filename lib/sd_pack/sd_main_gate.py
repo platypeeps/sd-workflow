@@ -41,6 +41,11 @@ def gate_post(args: argparse.Namespace) -> int:
     own (`sd_local_gate.post_head`). Prints the result as JSON and exits 0
     when it posted `success`, 1 when it posted `failure`; a refusal posts
     nothing, prints no JSON and exits 1.
+
+    With `--slot-timeout`, a wait for a gate slot that outlasts it exits
+    `sd_gate_slots.RUN_NO_SLOT` (75), as `sd gate run --max-wait` does: no
+    check ran, nothing is posted, no JSON is printed. A slot once held is
+    never taken back, so the check that holds one runs to its end (pack sd:13837).
     """
     import sd_local_gate  # the GitHub client and the gate load only for this verb
     from sd_ship_remote import Refusal as ShipRefusal
@@ -48,9 +53,12 @@ def gate_post(args: argparse.Namespace) -> int:
     if root is None:
         raise Refusal("cwd is not inside a Git repository")
     try:
-        result = sd_local_gate.post_head(root, args.head, base=args.base)
+        result = sd_local_gate.post_head(root, args.head, base=args.base, slot_timeout=args.slot_timeout)
     except ShipRefusal as refusal:
         raise Refusal(str(refusal)) from None
+    except sd_local_gate.SlotRanOut as error:
+        print(f"error: {error} (exit {sd_gate_slots.RUN_NO_SLOT})", file=sys.stderr)
+        return sd_gate_slots.RUN_NO_SLOT
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("status") == "success" else 1
 

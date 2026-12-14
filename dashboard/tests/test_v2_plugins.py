@@ -63,6 +63,15 @@ class ThePluginPages(BrowserSession):
         self.assertEqual((status, body), (200, "window.ex = 1;\n"))
         self.assertEqual(v2.SECTIONS["Example"], "/ex")
 
+    def test_sections_js_names_each_plugin_page_for_the_rail_and_no_core_page(self):
+        """sd:12383: the rail and the palette are built from shell.js's GROUPS, which had no plugin entry, so a plugin
+        page was reachable by URL alone. `/ui/sections.js` names each plugin page as `SHELL_PLUGINS`."""
+        status, _, body = self.request("/ui/sections.js", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn('window.SHELL_PLUGINS = [{"label": "Example", "route": "/ex"}];', body)
+        plugins.install([])
+        self.assertIn("window.SHELL_PLUGINS = [];", v2.sections().decode())
+
     def test_a_static_name_with_a_space_or_non_ascii_serves_at_its_encoded_address(self):
         """sd:12382: the browser asks for `/ui/<name>` percent-encoded, and the lookup took it raw, so it 404ed."""
         folder = Path(plugins.LOADED[0]["root"]) / "pages" / "static"
