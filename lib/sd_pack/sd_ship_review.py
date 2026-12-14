@@ -2331,8 +2331,10 @@ FLAKE_TESTS = 5
 #: refuses, and an unexpected success, which fails the run.
 FAILING_OUTCOME = re.compile(r"skipped=[1-9]|unexpected successes=[1-9]|^UNEXPECTED SUCCESS:", re.M)
 #: A fault of the gate's runner, not a test, outside every shard block: `run-tests.sh`'s `error:` lines
-#: (a log it could not assemble, results it could not publish) and `make test`'s skip refusal.
-RUNNER_FAULT = re.compile(r"^(?:error: |fatal: |Tests skipped locally)", re.M)
+#: (a log it could not assemble, results it could not publish), its gh guard's `real gh calls:` (sd:12842),
+#: and `make test`'s skip refusal and its scoped-run refusals (sd:14153).
+RUNNER_FAULT = re.compile(r"^(?:error: |fatal: |Tests skipped locally|real gh calls:|Lane gate: |"
+                          r"Changed-files fast path)", re.M)
 #: A constant guard `run-tests.sh` exports to its shards: Jev off, git maintenance off.
 RUNNER_GUARD = re.compile(r"^export ((?:JEV|GIT_CONFIG)_\w+)=([\w.-]*)$", re.M)
 #: A shard's start and complete end lines in `run-tests.sh` output; unittest exits 1 when a test failed.

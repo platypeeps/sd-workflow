@@ -1331,6 +1331,32 @@ from tests import test_sd_local_gate as local_gate_tests  # noqa: E402 -- after 
 
 #: The failed gate's output: shard tests.test_other passed, tests.test_example failed in one test (sd:14153).
 FIX_BASE = "refs/remotes/origin/main"
+#: The failed run's whole output once `run-tests.sh` assembled its log, as a real failed gate leaves it.
+ASSEMBLED_OUTPUT = OUTPUT.replace("make: ***", "\nslowest shards:\n  shard tests.test_example: 4s exit=1\n\nmake: ***")
+#: Every guard `run-tests.sh` and `make test` write outside a shard when they fail the run (sd:14153 round 3).
+RUNNER_GUARDS = {
+    "PYTHON_BIN": "error: PYTHON_BIN must resolve to an executable (got 'x')",
+    "TEST_WORKERS": "error: TEST_WORKERS must be a positive integer (got 'x')",
+    "temporary directory": "error: cannot create a temporary directory for test shards",
+    "no modules": "error: no test modules found under tests/",
+    "split-module fixture": "error: tests.test_x is in SPLIT_MODULES, but a split by test id would run these once",
+    "interrupted": "error: test run interrupted; shard processes terminated.",
+    "launcher exited": "error: the process that started this test run exited; terminating the run and its shards.",
+    "SD_GATE_SLOTS": "error: SD_GATE_SLOTS must be a non-negative integer (got 'x')",
+    "slot helper": "error: the gate slot helper failed (exit 3)",
+    "log assembly": "error: could not assemble this run's log under /tmp/x; nothing was published.",
+    "publish": "error: could not publish this run's results to /tmp/x; the files there are not this run's.",
+    "gh guard": "real gh calls: each test below must put its own gh stub first on PATH\n  gh api (from tests.t)",
+    "skip gate": "Tests skipped locally; install required tools or make the skip explicit.",
+    "scoped nightly": "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing",
+    "fast path": "Changed-files fast path: coverage combine and the installer gate were not run.",
+}
+#: What `make test`'s post-test checks read (coverage combine, the installer gate) and what the selector runs in
+#: full for, each changed anywhere in the branch before the failed head.
+FULL_INPUTS = {"bin/sd_install.py": "I = 1\n", ".coveragerc": "[run]\n",
+               ".github/scripts/check-installer-coverage.sh": "exit 0\n",
+               ".github/scripts/check-coverage-include.py": "X = 1\n", "tests/test_sd_install_more.py": "I = 1\n",
+               "Makefile": "check:\n\t@true\ntest:\n\t@true\n# moved\n"}
 
 
 class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
@@ -1343,12 +1369,12 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
              "tests/test_third.py": "C = 1\n", "tests/test_far.py": "from tests import test_other\n",
              "tests/test_near.py": "D = 1\n", "tests/test_sd_install.py": "I = 1\n",
              "tests/test_always.py": "# select-tests: always-run\n",
-             **{f"tests/test_f{n}.py": f"F = {n}\n" for n in range(8)}}
+             "tests/test_f0.py": "# lib/x.py\n", **{f"tests/test_f{n}.py": f"F = {n}\n" for n in range(1, 8)}}
 
     def setUp(self) -> None:
         super().setUp()
         self.log = self.root.parent / "check.log"
-        self.log.write_text(OUTPUT, encoding="utf-8")
+        self.log.write_text(ASSEMBLED_OUTPUT, encoding="utf-8")
         self.full, self.tests, self.nightly = 0, [], True
         self.answer = (0, json.dumps({"status": "pass", "checks": [{"name": "test", "status": "pass"}]}), "")
         selector = pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/select-tests.py"
@@ -1487,6 +1513,34 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
 
     def test_a_fix_that_deletes_a_test_file_runs_the_full_gate(self) -> None:
         self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}, deleted=("tests/test_near.py",)))
+
+    def test_a_failed_run_with_any_runner_guard_takes_the_full_gate(self) -> None:
+        """Lead review of sd:14153 round 3 (a): a guard outside the shards failed the run too, so its tests alone
+        passing proves nothing. One case per guard `run-tests.sh` and `make test` write."""
+        for name, line in {**RUNNER_GUARDS, "skipped test": None, "unassembled log": ""}.items():
+            with self.subTest(name):
+                if line is None:
+                    text = ASSEMBLED_OUTPUT.replace("Ran 3 tests\nFAILED (failures=1)", "Ran 3 tests\nFAILED (failures=1, skipped=1)")
+                elif line == "":
+                    text = OUTPUT
+                else:
+                    text = ASSEMBLED_OUTPUT.replace("make: ***", f"{line}\nmake: ***")
+                self.log.write_text(text, encoding="utf-8")
+                self.full = 0
+                self.assert_full(self.write({"tests/test_example.py": f"A = {name!r}\n"}))
+
+    def test_a_branch_that_touches_a_post_test_input_takes_the_full_gate(self) -> None:
+        """Lead review of sd:14153 round 3 (b): coverage combine and the installer gate never ran in the failed run
+        and do not run in a scoped one, so a branch that changed what they read, before the failed head, runs the
+        full gate."""
+        for path, text in FULL_INPUTS.items():
+            with self.subTest(path):
+                local_gate_tests.git(self.root, "checkout", "-q", "-B", f"b{abs(hash(path))}", FIX_BASE)
+                self.write({path: text})
+                self.failed = self.write({"lib/x.py": "X = 2\n"})
+                self.assertEqual(self.gate_at(self.failed)["status"], "failure")
+                self.full = 0
+                self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
 
     def test_a_moved_binding_runs_the_full_gate(self) -> None:
         fixed = self.write({"tests/test_example.py": "A = 2\n"})

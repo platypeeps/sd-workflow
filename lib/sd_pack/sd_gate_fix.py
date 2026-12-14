@@ -25,10 +25,14 @@ the installer gate, which the nightly run answers for), a failure that was
 not tests alone (`sd_ship_review.failed_tests`, which reads the whole output,
 so a removed output file is no record), a changed path that is not a
 `test_*.py` module under `tests/` or `dashboard/tests/` (lib/, bin/,
-dashboard/, a helper, the Makefile, a main merge that brings code), an
-installer test (`INSTALLER_TEST`: its coverage gate needs the full suite), a
+dashboard/, a helper, the Makefile, a main merge that brings code), a
 deleted test file, a tree with no selector or a selector that answers `full`,
-or a git read that fails. Every fault is "no plan".
+or a git read that fails. So does any doubt about the failed run itself
+(`trusted`): a run that never assembled its log, a runner guard such as the
+gh guard, or a branch whose whole range since the base selects the full
+suite or touches what `make test`'s post-test checks read
+(`INSTALLER_INPUT`), since a failing test stops `make test` before coverage
+combine and the installer gate. Every fault is "no plan".
 """
 
 from __future__ import annotations
@@ -55,8 +59,15 @@ HEAD_FIELDS = frozenset({"head", "tree", "fork", "inputs", "scope", "range"})
 #: A test module a shard runs alone: `tests/**/test_*.py` or `dashboard/tests/**/test_*.py`.
 TEST_FILE = re.compile(r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 PASSED_SHARD = re.compile(r"^shard (\S+): \d+s exit=0$", re.MULTILINE)
-#: A test the installer's coverage gate reads, which only the full suite meets (`check-installer-coverage.sh`).
-INSTALLER_TEST = re.compile(r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_sd_install[A-Za-z0-9_]*\.py")
+#: What `make test`'s post-test checks read, which only a full run reaches: `coverage combine` (`.coveragerc`) and
+#: `check-installer-coverage.sh` (the installer, its include check, the installer's tests). A failing test stops
+#: `make test` before both, so the failed run never ran them either (sd:14153 round 3).
+INSTALLER_INPUT = re.compile(r"bin/sd_install[A-Za-z0-9_]*\.py|\.coveragerc|"
+                             r"\.github/scripts/(?:check-installer-coverage\.sh|check-coverage-include\.py)|"
+                             r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_sd_install[A-Za-z0-9_]*\.py")
+#: The line `run-tests.sh` writes once every shard ended and its log is assembled, before its gh guard reads the
+#: calls the shards made: a failed run without it stopped before that guard.
+ASSEMBLED = re.compile(r"^slowest shards:$", re.MULTILINE)
 #: The runner's own selection of test modules for a list of changed paths.
 SELECTOR = ".github/scripts/select-tests.py"
 #: The `sd-check` entrypoint a scoped gate runs after the precheck.
@@ -162,7 +173,7 @@ def fix_shards(gated: Any, row: Mapping[str, Any], identity: Mapping[str, Any]) 
     if identity.get("nightly") is not True or not tests or not paths:
         return None
     changed = sorted(set(paths) | {f"{sd_ship_review.test_suite(test).replace('.', '/')}.py" for test in tests})
-    if not all(TEST_FILE.fullmatch(path) and not INSTALLER_TEST.fullmatch(path) for path in changed):
+    if not all(TEST_FILE.fullmatch(path) for path in changed) or not trusted(gated, checks):
         return None
     if any(sd_lib.git_output(["cat-file", "-e", f"{gated.head}:{path}"], gated.root) is None for path in changed):
         return None  # a deleted test module may be one another shard imports
@@ -173,6 +184,26 @@ def fix_shards(gated: Any, row: Mapping[str, Any], identity: Mapping[str, Any]) 
               for match in PASSED_SHARD.finditer(sd_ship_review.whole_output(check))}
     reused = sorted(shard for shard in passed if re.split(r"[:]", shard)[0] not in rerun)
     return {"from": failed, "changed": changed, "rerun": rerun, "reused": reused}
+
+
+def trusted(gated: Any, checks: list) -> bool:
+    """Whether the failed full run answers for every check but the tests that failed (sd:14153 round 3).
+
+    (a) Every failing row's whole output reached log assembly (`ASSEMBLED`); `failed_tests` has already refused
+    any runner fault outside the shards (`sd_ship_review.RUNNER_FAULT`, the gh guard included), a skip and an
+    unexpected success. (b) The whole branch since its merge base with the base selects no full-suite path in
+    the tree's selector and touches nothing `make test`'s post-test checks read (`INSTALLER_INPUT`): those
+    never ran in the failed run, and the scoped run skips them too."""
+    import sd_ship_review  # noqa: PLC0415
+
+    failing = [row for row in checks if isinstance(row, dict) and row.get("status") == "fail"]
+    if not failing or not all(ASSEMBLED.search(sd_ship_review.whole_output(row)) for row in failing):
+        return False
+    fork = sd_lib.git_output(["merge-base", gated.head, gated.base], gated.root)
+    branch = changed_paths(gated.root, fork, gated.head) if fork else None
+    if branch is None or any(INSTALLER_INPUT.fullmatch(path) for path in branch):
+        return False
+    return not branch or selected_modules(gated.tree, branch) is not None
 
 
 def fix_plan(database: pathlib.Path | None, gated: Any, identity: Mapping[str, Any] | None, *, reuse: bool,
