@@ -2327,6 +2327,20 @@ shellRun(move, C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await fl
         self.assertEqual((moved["status"], "restore" in moved), ("ready", False))
         self.assertEqual((back["status"], back["restore"]), ("parked", left))
 
+    def test_the_undo_of_a_reopen_posts_the_receipt_mark_the_reopen_left(self):
+        # sd:13589 review: a reopen marks a delivered receipt and answers with the
+        # mark as `left_receipt`; the Undo posts it back as `restore`.
+        plan = self.ids["plan"]
+        self.row("plan")["status"] = "done"
+        left = {"reopened": "2026-09-01T02:00:00+00:00"}
+        answer = """(path, body) => { const id = +path.split('/')[3];
+          return [200, { item: { id, status: body.status, priority: 4, due: null, recurrence: null, parked: null },
+                         notes: [], revision: String(id % 10).repeat(64), ...(body.status === 'planning' ? { left_receipt: LEFT } : {}) }]; }""".replace("LEFT", json.dumps(left))
+        out = self.run_page(f"""shellRun(cmd('item.status.planning'), C.get('{plan}')); await flush(); OUT.toasts[0].undo(); await flush();""", answer)
+        (first, moved, _), (second, back, _) = out["posts"]
+        self.assertEqual((moved["status"], "restore" in moved), ("planning", False))
+        self.assertEqual((back["status"], back.get("restore")), ("done", left))
+
     def test_the_undo_of_a_done_move_from_a_park_posts_the_park_the_close_left(self):
         # sd:12301: Done keeps a closed park, so an Undo that posts `parked` alone from done is refused: only an
         # open item parks. The close answers with `left_park`, and the Undo posts it back as `restore`.

@@ -1475,6 +1475,8 @@ def change_status(
 
     A move out of a park answers with it as `left_park`; the Undo of that move sends it back as `restore`, with the
     target `parked`, so Unpark returns the status the first park left (sd:11275).
+    A reopen that marks a delivered receipt answers with the mark as `left_receipt`; its
+    Undo sends it back as `restore`, with the target `done`, and the mark goes (sd:13589).
 
     A move to ready lands while an item `fields.blocked_by` names is not done, and its result's `waits`
     names that wait (`build.waiting_on`, sd:12261): the press and auto-pickup hold the build until it is
@@ -1492,7 +1494,13 @@ def change_status(
         raise WorkflowError("resolve_actions must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
-    if restore is not None and target != PARKED:
+    if restore is not None and target == "done":
+        # The Undo of a reopen: the mark the reopen wrote on a delivered
+        # receipt, its answer's `left_receipt` (sd:13589 review).
+        if (not isinstance(restore, dict) or set(restore) != {"reopened"}
+                or not isinstance(restore["reopened"], str) or not restore["reopened"].strip()):
+            raise TransitionRefused("a restored receipt is {\"reopened\": <the reopen's stamp>}")
+    elif restore is not None and target != PARKED:
         raise TransitionRefused("a restored park goes with a move to parked")
     if not isinstance(target, str) or target not in STATUSES:
         # sd:2741: 'dropped' or 'cancelled' is a close; name the verbs that record one.
@@ -1504,6 +1512,8 @@ def change_status(
         row = state["item"]
         # The park a move out of one ends, for the Undo that returns it (sd:11275).
         left_park = park_record(row) if target != PARKED else None
+        # The mark a reopen writes on a delivered receipt, for the Undo that clears it (sd:13589 review).
+        left_receipt = None
         # Before the same-status no-op below, on purpose: criterion 7's clause
         # 7.19 refuses *every* status write while the runner owns the row,
         # and a write of the current status is a write. The only callers are
@@ -1575,7 +1585,8 @@ def change_status(
                         held.pop("completion")
                     if landed is not None:
                         from .writes import now  # noqa: PLC0415
-                        held["completion"] = {**landed, "reopened": now()}
+                        left_receipt = {"reopened": now()}
+                        held["completion"] = {**landed, **left_receipt}
                     held.pop(KEPT_FOLLOWUPS, None)
                     set_item_fields(connection, item, fields=held)
         if target == "done":
@@ -1621,7 +1632,11 @@ def change_status(
                 add_note(connection, item, "comment", line, session=session or who)
         else:
             transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
+        if target == "done" and restore is not None:
+            _unmark_receipt(connection, item, restore["reopened"])
         left = {"left_park": left_park} if left_park is not None else {}
+        if left_receipt is not None:
+            left["left_receipt"] = left_receipt
         if target == "ready":
             # After the move, so a reopen's dropped cycle entry (`reopen_waits`) names nothing. A warning, not
             # a refusal: triage sets such items ready, and the press and auto-pickup hold their build (sd:12261
@@ -1636,6 +1651,22 @@ def change_status(
         spawned, ended = _next_occurrence(connection, row, who=who)
         return {**item_state(connection, item), **left, "next_occurrence": spawned,
                 "next_occurrence_reason": ended}
+
+
+def _unmark_receipt(connection: sqlite3.Connection, item: int, stamp: str) -> None:
+    """Drop the `reopened` mark from `item`'s delivered receipt when it is the one
+    `stamp` names: the Undo of that reopen. Any other mark stays, so a stale or
+    foreign restore proves no delivery (sd:13589 review)."""
+    row = item_by_id(connection, item)
+    try:
+        held = json.loads(row["fields"]) if row is not None and row["fields"] else {}
+    except ValueError:
+        return
+    receipt = held.get("completion") if isinstance(held, dict) else None
+    if (isinstance(receipt, dict) and receipt.get("outcome") == "delivered"
+            and receipt.get("reopened") == stamp):
+        held["completion"] = {key: value for key, value in receipt.items() if key != "reopened"}
+        set_item_fields(connection, item, fields=held)
 
 
 def _record_kept(connection: sqlite3.Connection, item: int, fields: str | None, kept: list[int]) -> None:
