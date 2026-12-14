@@ -32,7 +32,11 @@ or a git read that fails. So does any doubt about the failed run itself
 gh guard, or a branch whose whole range since the base selects the full
 suite or touches what `make test`'s post-test checks read
 (`INSTALLER_INPUT`), since a failing test stops `make test` before coverage
-combine and the installer gate. Every fault is "no plan".
+combine and the installer gate. So does a failed run whose selection does not
+cover this gate's (`covered`): each narrowed from its own fork, so a failure
+against a narrower base never ran the tests of what lies below it, and the
+binding's `fork`, `range` and `scope.fork` move with the base too. Every
+fault is "no plan".
 """
 
 from __future__ import annotations
@@ -70,6 +74,8 @@ INSTALLER_INPUT = re.compile(r"bin/sd_install[A-Za-z0-9_]*\.py|\.coveragerc|"
 ASSEMBLED = re.compile(r"^slowest shards:$", re.MULTILINE)
 #: The runner's own selection of test modules for a list of changed paths.
 SELECTOR = ".github/scripts/select-tests.py"
+#: A full commit id, as `git merge-base` prints one.
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 #: The `sd-check` entrypoint a scoped gate runs after the precheck.
 TEST_CHECK = "test"
 
@@ -98,9 +104,15 @@ def record_failure(database: pathlib.Path | None, gated: Any, identity: Mapping[
             revision, _ = ship.read(connection, key)
             ship.save(connection, key, revision, {
                 "writer": WRITER, "binding": dict(identity), "head": gated.head, "recorded_at": time.time(),
-                "precheck": report.get("precheck"), "checks": report["checks"]})
+                "fork": fork_of(gated), "precheck": report.get("precheck"), "checks": report["checks"]})
     except Exception:  # noqa: BLE001 -- no record only means the next fix runs the full gate
         return
+
+
+def fork_of(gated: Any) -> str | None:
+    """The merge base of the gated head and its base: the commit `make test` narrows from (`SD_CHECK_FORK`)."""
+    fork = sd_lib.git_output(["merge-base", gated.base, gated.head], gated.root) if gated.base else None
+    return fork if fork and COMMIT.fullmatch(fork) else None
 
 
 def git_lines(root: pathlib.Path, *args: str) -> list[str] | None:
@@ -155,11 +167,17 @@ def standing_failure(database: pathlib.Path, gated: Any, identity: Mapping[str, 
         return None
     if {k: v for k, v in stored.items() if k not in HEAD_FIELDS} != {k: v for k, v in identity.items() if k not in HEAD_FIELDS}:
         return None
+    if unforked(stored.get("scope")) != unforked(identity.get("scope")):
+        return None  # the scope's mode, command and tools; its fork is `covered`'s to judge
     # `inputs` mixes in the head: computed again for the failed head, it says whether the pack files moved.
     content = stored.get("tree") if stored.get("reuse") == "tree" else None
     if stored.get("inputs") != sd_gate_run.gate_inputs(gated.root, failed, content, gated.own):
         return None
     return row if ((row.get("precheck") or {}).get("status") or "pass") == "pass" else None
+
+
+def unforked(scope: Any) -> dict[str, Any] | None:
+    return {k: v for k, v in scope.items() if k != "fork"} if isinstance(scope, dict) else None
 
 
 def fix_shards(gated: Any, row: Mapping[str, Any], identity: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -178,7 +196,7 @@ def fix_shards(gated: Any, row: Mapping[str, Any], identity: Mapping[str, Any]) 
     if any(sd_lib.git_output(["cat-file", "-e", f"{gated.head}:{path}"], gated.root) is None for path in changed):
         return None  # a deleted test module may be one another shard imports
     rerun = selected_modules(gated.tree, changed)
-    if rerun is None:
+    if rerun is None or not covered(gated, row, rerun):
         return None
     passed = {match.group(1) for check in checks if isinstance(check, dict)
               for match in PASSED_SHARD.finditer(sd_ship_review.whole_output(check))}
@@ -191,19 +209,39 @@ def trusted(gated: Any, checks: list) -> bool:
 
     (a) Every failing row's whole output reached log assembly (`ASSEMBLED`); `failed_tests` has already refused
     any runner fault outside the shards (`sd_ship_review.RUNNER_FAULT`, the gh guard included), a skip and an
-    unexpected success. (b) The whole branch since its merge base with the base selects no full-suite path in
-    the tree's selector and touches nothing `make test`'s post-test checks read (`INSTALLER_INPUT`): those
-    never ran in the failed run, and the scoped run skips them too."""
+    unexpected success. (b) The whole branch since its merge base with the base touches nothing `make test`'s
+    post-test checks read (`INSTALLER_INPUT`): those never ran in the failed run, and the scoped run skips them
+    too. Whether its selection covers this gate's is `covered`'s."""
     import sd_ship_review  # noqa: PLC0415
 
     failing = [row for row in checks if isinstance(row, dict) and row.get("status") == "fail"]
     if not failing or not all(ASSEMBLED.search(sd_ship_review.whole_output(row)) for row in failing):
         return False
-    fork = sd_lib.git_output(["merge-base", gated.head, gated.base], gated.root)
+    fork = fork_of(gated)
     branch = changed_paths(gated.root, fork, gated.head) if fork else None
-    if branch is None or any(INSTALLER_INPUT.fullmatch(path) for path in branch):
+    return branch is not None and not any(INSTALLER_INPUT.fullmatch(path) for path in branch)
+
+
+def covered(gated: Any, row: Mapping[str, Any], rerun: list[str]) -> bool:
+    """Whether the failed run's test selection and the rerun cover every module this gate would select
+    (sd:14153 round 4).
+
+    The failed run's `make test` narrowed to its own range, from the fork it recorded to the failed head; this
+    gate narrows from its own fork to the new head. A failure against a narrower base (`--base feature`) never
+    ran the tests of what lies between the two forks, so its passing shards answer for none of them. Both
+    selections are the tree's own selector over each range; a fork the record lacks or git cannot read, a range
+    that is empty or selects the full suite, or a module this gate selects that neither the failed run nor the
+    rerun holds, is no cover."""
+    earlier_fork, now_fork = row.get("fork"), fork_of(gated)
+    if not isinstance(earlier_fork, str) or not COMMIT.fullmatch(earlier_fork) or now_fork is None:
         return False
-    return not branch or selected_modules(gated.tree, branch) is not None
+    earlier_paths = changed_paths(gated.root, earlier_fork, row["head"])
+    now_paths = changed_paths(gated.root, now_fork, gated.head)
+    if not earlier_paths or not now_paths:
+        return False  # an empty range runs the full suite; an unreadable one is no answer
+    earlier = selected_modules(gated.tree, earlier_paths)
+    now = selected_modules(gated.tree, now_paths)
+    return earlier is not None and now is not None and set(now) <= set(earlier) | set(rerun)
 
 
 def fix_plan(database: pathlib.Path | None, gated: Any, identity: Mapping[str, Any] | None, *, reuse: bool,

@@ -20,6 +20,7 @@ import sys
 import time
 import unittest
 import unittest.mock
+from typing import Callable
 
 from tests import test_sd_review as review_tests
 from tests import test_sd_ship_provider as provider_tests
@@ -1546,6 +1547,62 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
         fixed = self.write({"tests/test_example.py": "A = 2\n"})
         with unittest.mock.patch.dict(os.environ, {"SD_EXAMPLE_KNOB": "1"}):
             self.assert_full(fixed)
+
+    FEATURE = "refs/heads/feature"
+
+    def failed_against(self, base: str) -> None:
+        """Main, then `feature` with a production change and a failing head on it, gated against `base`."""
+        git = local_gate_tests.git
+        git(self.root, "checkout", "-q", "-B", "wide", FIX_BASE)
+        git(self.root, "update-ref", self.FEATURE, self.write({"lib/x.py": "X = 5\n"}))
+        self.failed = self.write({"tests/test_near.py": "D = 5\n"})
+        with unittest.mock.patch.object(sd_gate_fix.sd_gate_receipts, "nightly_pass", return_value=True):
+            self.assertEqual(self.gate(self.failed, base=base, run=self.checker)["status"], "failure")
+        self.full = 0
+
+    def test_a_failure_against_a_narrower_base_clears_no_wider_branch(self) -> None:
+        """Lane review of sd:14153 (round 4): the failed run against `feature` selected feature's descendants
+        only, so lib/x.py's tests never ran; a fix gated against main runs the full gate."""
+        self.failed_against(self.FEATURE)
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_failure_against_a_wider_base_covers_a_narrower_one(self) -> None:
+        """The failed run against main selected lib/x.py's tests too, so a fix gated against feature is scoped."""
+        self.failed_against(FIX_BASE)
+        fixed = self.write({"tests/test_example.py": "A = 2\n"})
+        with unittest.mock.patch.object(sd_gate_fix.sd_gate_receipts, "nightly_pass", return_value=True):
+            result = self.gate(fixed, base=self.FEATURE, run=self.checker)
+        self.assertEqual((result["status"], self.full), ("success", 0), result.get("summary"))
+        self.assertEqual(result["report"]["scoped_fix"]["from"], self.failed)
+
+    def edit_record(self, change: Callable[[dict], None]) -> None:
+        from sd_db import ship as ship_store  # noqa: PLC0415
+
+        key = sd_gate_fix.failure_key(self.root, self.failed)
+        with contextlib.closing(sd_gate_fix.sd_gate_receipts._connect(self.database, write=True)) as connection:
+            revision, row = ship_store.read(connection, key)
+            change(row)
+            ship_store.save(connection, key, revision, row)
+
+    def test_a_record_without_its_fork_runs_the_full_gate(self) -> None:
+        """A record the previous version left names no fork, so its selection is unknown."""
+        self.edit_record(lambda row: row.pop("fork", None))
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_record_whose_fork_git_cannot_read_runs_the_full_gate(self) -> None:
+        self.edit_record(lambda row: row.update(fork="0" * 40))
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_record_whose_scope_mode_or_command_differs_runs_the_full_gate(self) -> None:
+        """The binding's scope, its fork aside, must be the one this gate runs under."""
+        kept: dict = {}
+        self.edit_record(lambda row: kept.update(row["binding"]["scope"]))
+        for field, value in {"mode": "docs-only", "command": ["make", "docs"]}.items():
+            with self.subTest(field):
+                scope = {**kept, field: value}
+                self.edit_record(lambda row, scope=scope: row["binding"].update(scope=scope))
+                self.full = 0
+                self.assert_full(self.write({"tests/test_example.py": f"A = {field!r}\n"}))
 
 if __name__ == "__main__":
     unittest.main()
