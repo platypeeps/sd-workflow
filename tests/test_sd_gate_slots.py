@@ -574,3 +574,37 @@ class WorkerSetting(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+#: Imports a test package, then prints what the run holds: its `SD_GATE_SLOTS` and the slots taken under the dir.
+HOLDING = ("import importlib, json, os, sys; importlib.import_module(sys.argv[1]); "
+           "sys.path.insert(0, sys.argv[2]); import sd_gate_slots, pathlib; "
+           "print(json.dumps([os.environ.get('SD_GATE_SLOTS'), "
+           "[row['pid'] for row in sd_gate_slots.read_holders(pathlib.Path(sys.argv[3]))], os.getpid()]))")
+
+
+class TestRunsHoldASlot(unittest.TestCase):
+    """sd:13991. A session's hand-made runner started 13 `python -m unittest` processes beside two full
+    gates: only `make test` and the gate took a slot. A test package started outside a holder now
+    takes one for the whole run, and its children run under it; a holder's run takes none."""
+
+    def run_package(self, package: str, **extra: str) -> tuple[str | None, list[int], int]:
+        where = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-slots-")))
+        outside = {"SD_GATE_SLOTS": None, "SD_GATE_POOL_SIZE": None, "SD_GATE_SLOTS_DIR": str(where), **extra}
+        done = subprocess.run([sys.executable, "-c", HOLDING, package, str(SLOTS.parent), str(where)],
+                              cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=True,
+                              env={key: value for key, value in clean_environment(**outside).items()
+                                   if value is not None})
+        slots, holders, pid = json.loads(done.stdout.splitlines()[-1])
+        return slots, holders, pid
+
+    def test_a_bare_test_run_holds_a_slot_and_its_children_take_none(self) -> None:
+        for package in ("tests", "dashboard.tests"):
+            with self.subTest(package=package):
+                slots, holders, pid = self.run_package(package)
+                self.assertEqual(slots, "0", "a child of the run would queue for a slot of its own")
+                self.assertEqual(holders, [pid], "the run held no gate slot")
+
+    def test_a_run_under_a_holder_takes_no_second_slot(self) -> None:
+        slots, holders, _ = self.run_package("tests", SD_GATE_SLOTS="0")
+        self.assertEqual((slots, holders), ("0", []))

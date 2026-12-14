@@ -994,6 +994,28 @@ def holder_environment(environ: Mapping[str, str], slots: int) -> dict[str, str]
             **{name: thread_cap(environ.get(name), share) for name in CPU_VARIABLES}}
 
 
+def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, label: str) -> Slot | None:
+    """A slot for a test run no holder started, held until the process ends; `environ` becomes a holder's.
+
+    A session's hand-made runner started 13 `python -m unittest` processes
+    beside two full gates: only `make test` and `sd-check` took a slot
+    (sd:13991). A test package calls this on import, so a bare run queues as
+    any gate does. A run with `SD_GATE_SLOTS` set (a holder's `0`, or a
+    count `make test` passed on) or under CI takes none. A slot setting
+    that cannot be read is the default count, as `count` falls back.
+    """
+    if SLOTS_VARIABLE in environ or environ.get("CI") or environ.get("GITHUB_ACTIONS"):
+        return None
+    try:
+        slots, _ = configured(environ, machine_settings(environ, stream=stream)["gate_slots"])
+    except ValueError as error:
+        stream.write(f"warning: {error}; the test run takes a slot of the default count\n")
+        slots = default_slots()
+    slot = acquire(slots, environ, stream=stream, label=label)
+    environ.update(holder_environment(environ, slots))
+    return slot
+
+
 def thread_caps(environ: Mapping[str, str]) -> dict[str, str]:
     """The `CPU_VARIABLES` a holder under the machine's slot count hands the checks it runs from `environ`.
 
