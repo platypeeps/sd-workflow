@@ -140,6 +140,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -270,6 +271,9 @@ LOG_NAME = re.compile(r"[a-f0-9]{32}\.log")
 BUILD_LOG_AGE = timedelta(days=30)
 #: How long a lane's logs stay once their item closed (sd:13650).
 LANE_LOG_AGE = timedelta(days=30)
+#: How long the lane prune removes files under one write lock before it lets writers in and reads the
+#: citations again: the citation read took 0.85 s on the hub (2026-12-14), and a writer waits `BUSY_TIMEOUT`.
+LANE_LOCK_SECONDS = 2.0
 #: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
 #: A log the lane writes, each step by its writer's name: `sd_lane_process` (prepare, merge and its
@@ -560,14 +564,18 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
     """Remove lane logs older than `LANE_LOG_AGE` whose item is closed and that nothing open cites; the count
     and each problem. A missing root is a lane never run here. A log goes only when this database holds its
     item, closed, under a repository whose folder name is the lane folder's (`sd_lane_base.lane_dir`): a lane
-    root beside another database, or a test's database, keeps its logs."""
+    root beside another database, or a test's database, keeps its logs.
+
+    Two phases. The scan lists the old files the lane wrote and takes no lock. Then one write transaction
+    reads the citations and the closed items and removes each file before it ends: a note or an item
+    status a writer commits after that read waits for the lock, so no file goes on a stale read (lead review
+    of build/sd-3758). Inside the lock run only those reads, an `lstat` and the unlinks, for at most
+    `LANE_LOCK_SECONDS`; the rest go in the next transaction, after a fresh read. A file that does not go
+    is named in the problems, never counted."""
     if root is None:
         return 0, []
     cutoff = (now - LANE_LOG_AGE).timestamp()
-    cited: set[str] | None = None
-    folded: set[str] = set()
-    closed: set[tuple[str, str]] = set()
-    removed = 0
+    found: list[tuple[str, str, Path, bool]] = []
     try:
         if not root.is_dir():
             return 0, []
@@ -578,24 +586,41 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
                 continue
             for path in sorted(folder.iterdir()):
                 log, shots = LANE_LOG.fullmatch(path.name), LANE_SHOTS.fullmatch(path.name)
-                found = log or shots
-                mode = None if found is None else _old(path, cutoff)
-                if found is None or mode is None or not (stat.S_ISREG(mode) if log else stat.S_ISDIR(mode)):
+                match = log or shots
+                mode = None if match is None else _old(path, cutoff)
+                if match is None or mode is None or not (stat.S_ISREG(mode) if log else stat.S_ISDIR(mode)):
                     continue
-                if cited is None:
-                    cited, unread = _cited(connection)
-                    if unread:
-                        return 0, [f"no lane log removed: lane entry {', '.join(unread[:5])}"
-                                   f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
-                    folded = {word.casefold() for word in cited}
-                    closed = {(Path(str(row[1] or "")).name, str(row[0])) for row in connection.execute(
-                        "SELECT id, repo FROM item WHERE status IN ('done', 'cancelled')")}
-                if (repository.name, found[1]) not in closed or _named(path.name, folded):
-                    continue
-                removed += _unlink(path) if log else _remove_shots(path, folded)
+                found.append((repository.name, match[1], path, bool(log)))
     except OSError as error:
-        return removed, [f"lane logs under {root} not read: {error}"]
-    return removed, []
+        return 0, [f"lane logs under {root} not read: {error}"]
+    if not found:
+        return 0, []
+    found.reverse()  # popped from the end, in scan order
+    removed = 0
+    problems: list[str] = []
+    while found:
+        with transaction(connection):
+            cited, unread = _cited(connection)
+            if unread:
+                return removed, [*problems, f"no lane log removed: lane entry {', '.join(unread[:5])}"
+                                 f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
+            folded = {word.casefold() for word in cited}
+            closed = {(Path(str(row[1] or "")).name, str(row[0])) for row in connection.execute(
+                "SELECT id, repo FROM item WHERE status IN ('done', 'cancelled')")}
+            deadline, taken = time.monotonic() + LANE_LOCK_SECONDS, 0
+            while found and (not taken or time.monotonic() < deadline):  # one file at least per lock
+                taken += 1
+                lane, item, path, is_log = found.pop()
+                if (lane, item) not in closed or _named(path.name, folded):
+                    continue
+                try:
+                    mode = _old(path, cutoff)  # again: it may have changed since the scan
+                    if mode is None or not (stat.S_ISREG(mode) if is_log else stat.S_ISDIR(mode)):
+                        continue
+                    removed += _unlink(path) if is_log else _remove_shots(path, folded)
+                except OSError as error:
+                    problems.append(f"lane log {path} not removed: {error}")
+    return removed, problems
 
 
 def compact_heartbeats(connection, *, now: datetime | None = None) -> int:

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1363,6 +1364,82 @@ class TheLaneLogs(PruneCase):
                         self.assertEqual(problems, [])
                         self.assertTrue(kept[target], f"a {label} citation of {name} kept nothing")
                         self.assertEqual(removed, (not kept["folder"]) + (not kept["log"]))
+
+    @hub_only
+    def test_a_note_written_between_the_citation_read_and_the_unlink_keeps_its_file(self):
+        """Lead review of build/sd-3758 at 5bc999525: `_cited` read the notes once, an `add_note` committed
+        after that read, and the prune then removed the log the new open note cites. Whatever a writer
+        commits before a lane file goes, the prune must see: no file goes while a committed open note
+        cites it."""
+        from sd_db import retention as module
+
+        logs = [self.log(f"prepare-{self.done}-20260801T010203.log", days=40),
+                self.shots(f"shots-{self.done}-20260801T010203", days=40, files=("root-dark-1440.png",))]
+        other = connect(home=self.home, busy_timeout=0)
+        self.addCleanup(other.close)
+        tried: list[bool] = []
+        original = module._unlink
+
+        def unlink(path):
+            if not tried:
+                try:
+                    add_note(other, self.item, "comment", f"keep {logs[0]} and {logs[1].name}")
+                    tried.append(True)
+                except sqlite3.OperationalError:  # the prune holds the write lock: the writer waits
+                    tried.append(False)
+            return original(path)
+
+        with mock.patch.object(module, "_unlink", unlink):
+            module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual(len(tried), 1)
+        if tried[0]:
+            self.assertEqual([path.exists() for path in logs], [True, True],
+                             "a lane file went after an open note citing it committed")
+
+    @hub_only
+    def test_each_lock_reads_the_citations_again(self):
+        """The prune lets writers in every `LANE_LOCK_SECONDS`; a note committed between two locks keeps
+        what it cites. With no time per lock, each file takes its own lock and its own read."""
+        from sd_db import retention as module
+
+        first = self.log(f"merge-{self.done}-20260801T010203.log", days=40)
+        second = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        original, reads = module._cited, []
+
+        def cited(connection):
+            reads.append(1)
+            if len(reads) == 2:  # what a writer committed while the prune let go of the lock
+                add_note(connection, self.item, "comment", f"keep {second.name}")
+            return original(connection)
+
+        with mock.patch.object(module, "LANE_LOCK_SECONDS", 0), mock.patch.object(module, "_cited", cited):
+            removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual((removed, problems, len(reads)), (1, [], 2))
+        self.assertEqual((first.exists(), second.exists()), (False, True))
+
+    @hub_only
+    def test_a_file_that_does_not_go_is_named_and_the_rest_still_go(self):
+        """Lead review advisory at 5bc999525: a failed unlink read as `lane logs ... not read` and stopped the
+        sweep. Each failure names its file, counts nothing, and the next file still goes."""
+        from sd_db import retention as module
+
+        stuck = self.log(f"merge-{self.done}-20260801T010203.log", days=40)
+        other = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        original = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if Path(path) == stuck:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(module.os, "unlink", unlink):
+            removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual((removed, stuck.exists(), other.exists()), (1, True, False))
+        self.assertEqual(len(problems), 1)
+        self.assertIn(f"lane log {stuck} not removed", problems[0])
 
     @hub_only
     def test_empty_or_odd_citations_keep_nothing_the_lane_prune_would_remove(self):
