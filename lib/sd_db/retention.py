@@ -89,7 +89,9 @@ its snapshot restored and compared, and never before. What the table says:
                      `cancelled` in this database under a repository of the
                      lane folder's name, unless an
                      open item's note or a lane entry not merged or cancelled
-                     cites the file, as the build log rule reads citations.
+                     cites the file, as the build log rule reads citations:
+                     by name or stem, case folded; a shots folder stays
+                     whole when one PNG in it is cited.
                      The lane root is `lane_log_root`'s. Another name, a
                      symlink, or a shots folder holding anything but PNGs
                      stays; a lane entry that does not read keeps them all.
@@ -530,11 +532,20 @@ def _regular(path: Path) -> bool:
         return False
 
 
-def _remove_shots(folder: Path) -> bool:
-    """Remove a shots folder whose every entry is a PNG file `dashboard.sh shots` names; leave one holding
-    anything else whole."""
+def _named(name: str, cited: set[str]) -> bool:
+    """Whether `cited`, case folded, names the file `name` whole or by its stem before the first dot: the hub's
+    disk folds case, so `ROOT-DARK-1440.PNG` names `root-dark-1440.png` (lane review of build/sd-3758)."""
+    folded = name.casefold()
+    return folded in cited or folded.split(".", 1)[0] in cited
+
+
+def _remove_shots(folder: Path, cited: set[str]) -> bool:
+    """Remove a shots folder whose every entry is a PNG file `dashboard.sh shots` names and none `cited`;
+    leave one holding anything else, or a cited PNG, whole: a note cites a shot by its file name alone, and
+    those repeat across folders (lane review of build/sd-3758)."""
     files = list(folder.iterdir())
-    if any(not SHOT_FILE.fullmatch(file.name) or not _regular(file) for file in files):
+    if any(not SHOT_FILE.fullmatch(file.name) or not _regular(file) or _named(file.name, cited)
+           for file in files):
         return False
     for file in files:
         _unlink(file)
@@ -554,6 +565,7 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
         return 0, []
     cutoff = (now - LANE_LOG_AGE).timestamp()
     cited: set[str] | None = None
+    folded: set[str] = set()
     closed: set[tuple[str, str]] = set()
     removed = 0
     try:
@@ -575,11 +587,12 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
                     if unread:
                         return 0, [f"no lane log removed: lane entry {', '.join(unread[:5])}"
                                    f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
+                    folded = {word.casefold() for word in cited}
                     closed = {(Path(str(row[1] or "")).name, str(row[0])) for row in connection.execute(
                         "SELECT id, repo FROM item WHERE status IN ('done', 'cancelled')")}
-                if (repository.name, found[1]) not in closed or path.name in cited:
+                if (repository.name, found[1]) not in closed or _named(path.name, folded):
                     continue
-                removed += _unlink(path) if log else _remove_shots(path)
+                removed += _unlink(path) if log else _remove_shots(path, folded)
     except OSError as error:
         return removed, [f"lane logs under {root} not read: {error}"]
     return removed, []

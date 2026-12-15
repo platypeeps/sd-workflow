@@ -1311,6 +1311,83 @@ class TheLaneLogs(PruneCase):
         self.assertTrue(real.exists())
 
     @hub_only
+    def test_a_png_an_open_note_cites_by_its_name_keeps_its_shots_folder(self):
+        """Lane review of build/sd-3758 at a222698ed2c4: `_cited` held the PNG name, the prune checked only the
+        folder's, and `_remove_shots` deleted the cited PNG (repro: `(1, []) ['root-dark-1440.png']`)."""
+        from sd_db.retention import expire_lane_logs
+
+        folder = self.shots(f"shots-{self.done}-20260801T010203", days=40,
+                            files=("root-dark-1440.png", "root-light-1440.png"))
+        add_note(self.db, self.item, "comment", f"See root-dark-1440.png from item {self.done}.")
+
+        removed = expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual((removed, sorted(path.name for path in folder.glob("*"))),
+                         ((0, []), ["root-dark-1440.png", "root-light-1440.png"]))
+
+    @hub_only
+    def test_every_way_a_note_names_a_lane_file_keeps_it(self):
+        """Each citation form for each file the lane prune deletes: the folder, a PNG in it and a step log, by
+        whole name, stem, nested path, odd punctuation or case; a lane entry cites the same way."""
+        from sd_db.retention import expire_lane_logs
+
+        stamp = "20260801T010203"
+        names = {"folder": f"shots-{self.done}-{stamp}", "png": "root-dark-1440.png",
+                 "log": f"prepare-{self.done}-{stamp}-retry2.log"}
+        forms = {"whole": "{}", "stem": "{stem}", "nested": "a/b/../c//{}", "url": "file:///x/{}?y=1#z",
+                 "quoted": "'{}', \"{}\"; ({}).", "markdown": "[x]({})", "upper": "{upper}",
+                 "unicode": "é—{}—é", "control": "\x00\t{}\r\n", "long": "x" * 5000 + " {}"}
+        for source in ("note", "entry"):
+            for target, name in names.items():
+                for label, form in forms.items():
+                    with self.subTest(source=source, target=target, form=label):
+                        shutil.rmtree(self.logs)
+                        self.logs.mkdir()
+                        self.db.execute("DELETE FROM note WHERE item=?", (self.item,))
+                        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+                        self.db.commit()
+                        folder = self.shots(names["folder"], days=40, files=("root-dark-1440.png",))
+                        log = self.log(names["log"], days=40)
+                        text = form.format(name, name, name, stem=name.split(".", 1)[0], upper=name.upper())
+                        if source == "note":
+                            add_note(self.db, self.item, "comment", text)
+                        else:
+                            record_state(self.db, "checkpoint", key="lane:v1:example/open", timestamp=ago(days=1),
+                                         body={"id": "open", "status": "pending", "detail": text})
+                            self.db.commit()
+
+                        removed, problems = expire_lane_logs(self.db, self.lanes, now=NOW)
+
+                        kept = {"folder": folder.is_dir() and (folder / names["png"]).exists(),
+                                "png": (folder / names["png"]).exists(), "log": log.exists()}
+                        self.assertEqual(problems, [])
+                        self.assertTrue(kept[target], f"a {label} citation of {name} kept nothing")
+                        self.assertEqual(removed, (not kept["folder"]) + (not kept["log"]))
+
+    @hub_only
+    def test_empty_or_odd_citations_keep_nothing_the_lane_prune_would_remove(self):
+        """Extreme notes name no lane file: an empty body, bare punctuation, a prefix or suffix of a name, a
+        name inside a longer word. Each removes the folder and the log as if no note were there."""
+        from sd_db.retention import expire_lane_logs
+
+        stamp = "20260801T010203"
+        notes = ["", ".", "/", "../..", "\x00", "root-dark", "dark-1440.png", "xroot-dark-1440.png",
+                 "root-dark-1440.pngx", f"shots-{self.done}", f"prepare-{self.done}-{stamp}-retry", "\u0000" * 3]
+        for text in notes:
+            with self.subTest(text=text):
+                shutil.rmtree(self.logs)
+                self.logs.mkdir()
+                self.db.execute("DELETE FROM note WHERE item=?", (self.item,))
+                self.db.commit()
+                folder = self.shots(f"shots-{self.done}-{stamp}", days=40, files=("root-dark-1440.png",))
+                log = self.log(f"prepare-{self.done}-{stamp}-retry2.log", days=40)
+                if text:
+                    add_note(self.db, self.item, "comment", text)
+
+                self.assertEqual(expire_lane_logs(self.db, self.lanes, now=NOW), (2, []))
+                self.assertFalse(folder.exists() or log.exists())
+
+    @hub_only
     def test_a_log_of_an_item_this_database_does_not_hold_stays(self):
         stranger = self.log("prepare-99999-20260801T010203.log", days=40)
 
