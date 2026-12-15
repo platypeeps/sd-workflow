@@ -2105,6 +2105,18 @@ class TheUrlEntryRunsTests(ReviewFixture):
                     self.assertEqual(seen, [])
                     self.assertNotIn("endpoint_unavailable", codes)
 
+    def test_the_zero_call_paths_ask_no_local_server(self) -> None:
+        """Lane review of sd:14043: a dry run and a provider preflight promise no call but the preflight's own."""
+        for name, options in (("dry run", {"dry_run": True}), ("dry run, explained", {"dry_run": True, "explain": True}),
+                              ("preflight, explained", {"preflight": True, "provider": "remote", "explain": True})):
+            with self.subTest(name), unittest.mock.patch.object(
+                    sd_review.sd_registry, "endpoint_issue", return_value=None) as probe:
+                sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(**options),
+                    FakeRunner(), {"HOME": str(self.home_with("http://127.0.0.1:9/v1")), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), None)
+                probe.assert_not_called()
+
     def test_a_reader_the_probe_refused_takes_no_fallback_slot(self) -> None:
         """sd:12654: a model the local server does not list never reviews, even when the CLI reader fails."""
         dispatched: list[str] = []

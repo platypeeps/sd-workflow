@@ -2764,7 +2764,8 @@ def review(
     skills = skills_report(SKILLS_NOT_PROBED, "", "no codex-json entry is selected" if codex_entry is None
                            else "the codex auth preflight refused, so no codex process started" if not auth["ok"]
                            else "no codex process started here; see --explain on a ready lane")
-    probe = sd_registry.endpoint_issue if client is None else None  # an injected client has no server to ask (sd:12654)
+    # No server to ask with an injected client (sd:12654); a preflight and a dry run promise no call of their own.
+    probe = None if client is not None or preflight or args.dry_run else sd_registry.endpoint_issue
     def unready(provider: sd_registry.Provider) -> bool:  # an unready reader blocks no ready one (sd:12530)
         return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest, probe=probe))
     local_ready = sd_review_readiness.review_readiness(
