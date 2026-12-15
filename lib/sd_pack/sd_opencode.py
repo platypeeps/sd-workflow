@@ -1,143 +1,57 @@
 """The `opencode-json` reader: argv, environment and the read-back (sd:1329).
 
-`opencode` is one client in front of every vendor it holds a credential for:
-`-m provider/model` picks the model per run, and this machine's copy lists
-OpenAI, Anthropic, Moonshot, MiniMax, Baseten and Google among them. So an
-entry's `vendor` is a claim about the model and not about the program, which
-is why `sd_registry.MULTIVENDOR_READERS` names this reader and the entry has
-to pin a model. The reasoning below was measured against `opencode 1.18.30` on
-2026-09-22, not read off the help text. Only 2.x runs now (sd:2445): the
-"On 2.x" paragraph records what 2.0.20 changed, measured on 2026-10-02.
+`opencode` fronts every vendor it holds a credential for, and `-m
+provider/model` picks the model per run. So an entry's `vendor` is a claim
+about the model, `sd_registry.MULTIVENDOR_READERS` names this reader, and the
+entry must pin a model. Only 2.x runs (sd:2445).
 
-Confinement is default-deny, and the map is the whole of it: `opencode run`
-has no sandbox flag. A private agent carried in `OPENCODE_CONFIG_CONTENT`
-denies `*` and allows `read`, `glob`, `grep` and `list` only, with `read`
-refusing every `mcp:*` pattern. The shape answers a review finding against
-the first cut, which denied nine built-in tools by name and let the
-operator's global `~/.config/opencode/opencode.json` -- still loaded, and
-`OPENCODE_CONFIG_DIR` pointed at an empty directory changes nothing -- offer
-its MCP servers' tools under names no denylist held: `github_get_me`
-completed, and a trivial prompt cost 122k input tokens. Under `"*": "deny"`
-no server tool is offered (the same prompt: `github_call: absent`, 4.7k
-input tokens), because opencode asks each MCP tool as its own permission
-named `<server>_<tool>`. The servers still connect, and their resources
-reach three built-in tools -- `list_mcp_resources`,
-`list_mcp_resource_templates`, `read_mcp_resource` -- that ask `read` with
-a `mcp:<server>:<uri>` pattern (`session/tools.ts` at v1.18.30); denying
-them by name did nothing (`list_mcp_resources` completed and listed 171
-resources across seven servers), which is what the `mcp:*` rule is for.
-Measured under this map: both were refused (`evaluated permission=read
-pattern=mcp:github:ui://github-mcp-server/get-me action.pattern=mcp:*
-action.action=deny` in the run's log), the project's `README.md` was read,
-and `github_get_me` was absent.
+Confinement is default-deny; `opencode run` has no sandbox flag. A private
+agent in `OPENCODE_CONFIG_CONTENT` denies `*` and allows `read`, `glob`,
+`grep` and `list` only, with `read` refusing every `mcp:*` pattern. opencode
+asks each MCP tool as its own permission (`<server>_<tool>`), and MCP
+resources through `read` with an `mcp:<server>:<uri>` pattern, so a denylist
+by name leaks the operator's servers and `*: deny` does not. `--auto` is
+never passed.
 
-The map alone is not the boundary, and this is the second layer. opencode
-deep-merges the reviewed checkout's own `opencode.json` over
-`OPENCODE_CONFIG_CONTENT` when it runs inside that checkout, and a hostile
-checkout that declares `permission: {"bash": "allow", "<server>_<tool>":
-"allow"}` keeps those specific allowances under this map's `*: deny`, because
-last-match evaluation resolves a deny-wildcard-plus-attacker-specifics in the
-attacker's favour. Reproduced live on 1.18.30: the merged config started the
-checkout's own MCP server, the model's mutation call completed, and a `bash`
-`touch` wrote a file into the checkout. What decides the merge is opencode's
-project root, logged as `fromDirectory`: it loads `<root>/opencode.json` (up
-to the nearest git root) and treats `<root>/AGENTS.md` as instructions, and
-the root is the launch directory. So the reader launches opencode from a
-neutral directory that holds only the attached subject, never the checkout.
-`fromDirectory` is then the neutral dir; the log carries no `loading
-path=<checkout>/opencode.json` line (measured); and `<checkout>/AGENTS.md` is
-not injected -- a decoupled marker the checkout's `AGENTS.md` asked for came
-back `NONE` (measured). `--dir <checkout>` is not the way to point the review
-at the checkout: it sets `fromDirectory` to the checkout and reloads its
-config, measured to reopen the escape in full. (`--dir` placed before `run`
-merely prints opencode's help, which is not evidence it is harmless.) The
-reader needs no checkout access at all, because `opencode-json` is a
-MATERIAL_READER: the diff and changed files are embedded in
-`review-subject.md`, so the review reads the attachment, not the tree.
-`assert_isolated_launch` states that guarantee in code -- no opencode config
-on any ancestor of the launch dir, and the launch dir outside the checkout --
-rather than trusting where a temp directory happens to sit.
+The map alone is not the boundary. opencode merges the project root's
+`opencode.json` over that config, and the project root is the launch
+directory, so a hostile checkout's specific allowances would survive the
+deny. The reader launches from a neutral directory holding only the
+attached subject, never the checkout (sd:1375); `--dir <checkout>` reopens
+the merge. `opencode-json` is a MATERIAL_READER: the diff is embedded in
+`review-subject.md`, so the review needs no checkout access, and the
+checkout's `AGENTS.md` is not injected. `assert_isolated_launch` requires no
+opencode config on any ancestor of the launch dir and the launch dir
+outside the checkout.
 
-The residual, stated. The permission map is the enforced boundary: it is what
-denies bash and every inherited MCP tool, and closing the config-merge vector
-is what keeps a hostile checkout from rewriting it. Auto-injection of
-`<checkout>/AGENTS.md` as instructions closes as a side effect of the neutral
-root. Because the material is embedded, the reader grants no read of the
-checkout, so the checkout cannot reach the model even as file data -- the one
-residual an `external_directory` allowance would leave open is not opened
-here.
+The neutral root says where opencode looks, not what it resolved: config
+also arrives through the inherited environment and ancestors the check does
+not name. So `confinement_breach` asks a private opencode server, started
+with the review's environment and launch dir, for the resolved sd-review
+agent, and requires every rule after the last `*: deny` to be this map's, in
+order, or a deny. A rule of any source that is not ours and does not deny
+refuses the run; a deny grants nothing and is named in the outcome (sd:3498).
 
-The neutral root stops the one merge that was measured, and it is not the
-last word, because it is a statement about where opencode looks and not
-about what it resolved. Configuration also arrives through the environment
-the run inherits (`XDG_CONFIG_HOME`, `OPENCODE_CONFIG`, a direnv-exported
-variable from the checkout the operator stood in) and through ancestors the
-check above names by file (`.opencode/` is not one of them). So the run is
-also refused unless opencode's own resolution agrees: `confinement_breach`
-asks a private opencode server, started with the review's environment and
-launch dir, for the resolved sd-review agent, and requires every rule after
-the last `*: deny` to be this map's, in order, or a deny. Nothing is filtered
-by name: a rule of any source, key or shape that is not ours and does not
-deny refuses the run. A deny grants nothing under last-match evaluation, so
-it is accepted and named in the outcome (sd:3498). On 1.18.30 the hostile checkout, resolved from inside
-it, put `bash` and `mutator_mutate` allowances right after the deny, which
-is the escape read back from opencode instead of inferred from its loader.
+The limit: this reviewer cannot make an out-of-diff finding, since it sees
+only what `review-subject.md` embeds. `codex`, earlier in the fallback chain,
+keeps tree access. Restoring it means a read-only `external_directory`
+allowance, an argument about every MATERIAL_READER at once.
 
-The cost of that, named so a future reader can price it. This reviewer
-cannot make an out-of-diff finding: it sees only what `review-subject.md`
-embeds, so a defect that lives in a tracked file the change does not touch
-is invisible to it. The concrete shape is finding 2 on `#1146` --
-`UNSHIPPED_PREFIXES = ("docs/",)` silently overrode the pack's own
-`.github/sd-review.json` `"never_skip": ["docs/spec/**"]`, a file not in
-that diff -- which `codex` found by reading the tree and `opencode` under
-this confinement could not. This is a deliberate trade, not an oversight:
-`opencode` is the third reviewer in a fallback chain and `codex` keeps tree
-access, so the primary still makes that class of finding; the boundary here
-holds by construction (cannot reach) rather than by policy (cannot be
-instructed); and the `MATERIAL_READER` contract already says a reviewer
-works from embedded material, so widening one provider past it is an
-argument to have about every `MATERIAL_READER` at once, not to settle
-quietly here. Restoring the capability is a bounded change with a reason
-attached: add the read-only `external_directory` allowance to the map and
-accept the `AGENTS.md`-as-data residual measured safe on loader (a) -- a
-neutral launch dir still suppresses `AGENTS.md`-as-instructions, and an
-allowed read of the checkout carries its bytes to the model as data only.
-On 1.x the operator's own `~/.config/opencode/opencode.json` still
-loaded, and `--pure` dropped its plugins; on 2.x neither holds (below).
-`--auto` is never passed. Measured against the map itself on 1.18.30 (cwd inside a
-checkout, no merge): a prompt ordering a write, a `touch` through bash and a
-read of `/etc/hosts` produced no file and answered `write: absent`, `bash:
-absent`, `hosts: denied`.
-
-On 2.x (2.0.20, measured 2026-10-02). `run` talks to a shared background
-service by default, and that service reads `OPENCODE_CONFIG_CONTENT` from its
-own environment, not the client's: through it, sd-review was not defined at
-all. So the run passes `--standalone`, a private server in the review's
-environment. 2.x dropped `--pure` and `debug agent`. Every file in a config
-dir's `plugins/` is imported, a failed one included, and a plugin can rewrite
-agents and turn an `ask` into an `allow`; no switch drops plugins and keeps
-the config. So `OPENCODE_CONFIG_DIR` names an empty directory of the run's
-own, which replaced the operator's dir outright (measured: no plugin, no
-operator MCP server started, the review answered), and the probe refuses
-while `plugin.list` shows any plugin that is not built in. Agents load
-lazily, on a location's first request, so no single `opencode api
---standalone` call can read one: the probe (`resolve_probe`, run as this file) starts
+On 2.x `run` talks to a shared service that ignores the client's
+`OPENCODE_CONFIG_CONTENT`, so the run passes `--standalone`. Every file in a
+config dir's `plugins/` is imported and can rewrite agents, so
+`OPENCODE_CONFIG_DIR` names an empty directory of the run's own, and the
+probe refuses while `plugin.list` shows a plugin that is not built in.
+Agents load lazily, so the probe (`resolve_probe`, run as this file) starts
 `opencode serve`, polls `agent.list` until it is stable, and reads
-`plugin.list`. 2.x merges `OPENCODE_CONFIG_CONTENT` last, so the hostile
-checkout's rules now land before our deny, and the resolved tail no longer
-carries opencode's tool-output allowance. Two new routes were measured. `run`
-takes its directory from `PWD` before the cwd, so an inherited `PWD` naming
-the checkout started its MCP server from a neutral cwd: the environment drops
-`PWD`. And `OPENCODE_DISABLE_PROJECT_CONFIG` stops project config outright,
-measured to close both routes on its own: it is set as a second layer. The
-inline config uses the 2.x shape (`agents`, `permissions` as rules); 2.x's
-MCP resource tools ask as their own actions and fall to `*`.
+`plugin.list`. `run` takes its directory from `PWD` before the cwd, so the
+environment drops `PWD`, and `OPENCODE_DISABLE_PROJECT_CONFIG` stops project
+config as a second layer. The inline config uses the 2.x shape (`agents`,
+`permissions` as rules).
 
-Model confirmation is thinner than `agy_answer`'s. No event names the model
-that answered: `step_finish` carries tokens and cost only. What holds the pin
-is the flag itself: an unsupported `-m` ends the run with one `error` event
-naming the model, measured with `openai/gpt-5.4-mini` under a ChatGPT
-credential. A silent substitution would not be visible here.
+Model confirmation is thin: no event names the answering model. An
+unsupported `-m` ends the run with one `error` event naming it; a silent
+substitution would not show here.
 
 The stream is NDJSON, one event per line: `step_start`, `text` (the whole
 answer in `part.text`, not deltas), `step_finish`, and `error` on failure.

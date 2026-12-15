@@ -674,6 +674,15 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(ship.read(self.db, "ship:stale"), (0, {}))
         self.assertEqual(retention.STALE_KEY_AGE, timedelta(days=30))
 
+    def test_a_gate_failure_record_ages_out_as_a_gate_receipt_does(self):
+        """pack sd:14153: a failed gate's record stands six hours as a receipt does; idle a week it keeps its
+        newest row, idle `STALE_KEY_AGE` it goes whole."""
+        idle = self.rows("sd-gate-failure:v1:idle", days=8, count=2)
+        self.rows("sd-gate-failure:v1:stale", days=31, count=1)
+        self.assertEqual(self.compact(), 1 + 1)
+        self.assertEqual(self.ids("sd-gate-failure:v1:idle"), idle[-1:])
+        self.assertEqual(self.ids("sd-gate-failure:v1:stale"), [])
+
     def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
         """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
         request goes whole, old shapes included (a binding before manifest schema 2); a younger one stays, and a
@@ -938,6 +947,8 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_pack/sd_ship_cli_close.py": ("ship:",),  # bin/sd-ship's body (sd:11310)
         "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
         "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
+        # A failed gate's record for a later test-only fix (pack sd:14153).
+        "lib/sd_pack/sd_gate_fix.py": ("sd-gate-failure:",),
         "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
         "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
