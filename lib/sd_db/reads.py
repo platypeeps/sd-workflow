@@ -1779,6 +1779,15 @@ def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple
     return found
 
 
+def newest_lane_rows(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """Each lane entry's newest checkpoint row (`key`, `body`) among the rows stamped at or after `since`, UTC
+    (sd:14215)."""
+    return connection.execute(
+        "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' "
+        "AND key >= ? AND key < ? AND timestamp >= ? GROUP BY key) AS newest ON state.id = newest.id",
+        (*LANE_KEYS, since)).fetchall()
+
+
 def _lane_shaped(entry: Any) -> bool:
     """Whether a lane body has the `id`, `item` and `closes` shapes `item_lane_entries` reads."""
     def whole(value: Any) -> bool:
