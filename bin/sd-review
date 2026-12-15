@@ -2896,9 +2896,11 @@ def review(
         result["status"] = "dry_run"
         return result
     if result["readiness"]["status"] == "blocked":
-        result["status"] = "refused" if chosen else "unavailable"
+        # A stopped local server is an outage, not a refusal: every blocker must say so (sd:12654).
+        down = all(row["code"] == "endpoint_unavailable" for row in result["readiness"]["blockers"])
+        result["status"] = REFUSED if chosen and not down else UNAVAILABLE
         result["outcomes"] = [
-            _outcome(row["provider"], REFUSED, row["next_action"]).outcome_report()
+            _outcome(row["provider"], UNAVAILABLE if row["code"] == "endpoint_unavailable" else REFUSED, row["next_action"]).outcome_report()
             for row in result["readiness"]["blockers"] if row["provider"] is not None
         ]
         return result

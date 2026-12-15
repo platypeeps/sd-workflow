@@ -2117,6 +2117,17 @@ class TheUrlEntryRunsTests(ReviewFixture):
                     self.chatgpt_home(), None)
                 probe.assert_not_called()
 
+    def test_a_stopped_local_server_is_unavailable_and_a_wrong_model_is_refused(self) -> None:
+        """Lead review of sd:14043: an outage is a provider down, as a failed dispatch said; a wrong model needs a person."""
+        for code, status in (("endpoint_unavailable", sd_review.UNAVAILABLE), ("model_missing", sd_review.REFUSED)):
+            with self.subTest(code), unittest.mock.patch.object(
+                    sd_review.sd_registry, "endpoint_issue", lambda provider, environ, code=code: (code, "fixture")):
+                result = sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9"), namespace(provider="remote"), FakeRunner(),
+                    {"HOME": str(self.home_with("http://127.0.0.1:9/v1")), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), None)
+                self.assertEqual((result["status"], [row["status"] for row in result["outcomes"]]), (status, [status]))
+
     def test_a_reader_the_probe_refused_takes_no_fallback_slot(self) -> None:
         """sd:12654: a model the local server does not list never reviews, even when the CLI reader fails."""
         dispatched: list[str] = []
