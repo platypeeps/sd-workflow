@@ -213,6 +213,20 @@ class TheHook(HookFixture):
         self.assertEqual("sd:7", git(
             "log", "-1", "--format=%(trailers:key=Delivers,valueonly)", cwd=self.root).strip())
 
+    def test_a_title_that_is_no_conventional_commit_is_refused(self):
+        """sd:13617: the lane refuses it at enqueue, after a full review; refuse it at commit time."""
+        result = self.commit("update the thing\n\nBody.\n")
+        self.assertNotEqual(result.returncode, 0, "the commit went through")
+        self.assertIn("commit-msg: refused, the title is not a Conventional Commit: update the thing",
+                      result.stderr)
+        self.assertEqual(0, self.commits(), "a commit landed")
+
+    def test_a_scoped_or_breaking_conventional_title_commits(self):
+        for title in ("feat(hooks): add a check", "fix!: drop a flag"):
+            with self.subTest(title=title):
+                result = self.commit(f"{title}\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_line_over_72_characters_is_refused_at_commit_time(self):
         """pack sd:10212: 27 lane refusals in 7 days named a commit line the hook let through (operator: hard limit)."""
         result = self.commit("fix: a subject\n\n" + "x" * 73 + "\n")
