@@ -75,4 +75,10 @@
     });
     load();
   });
+  // Read again (sd:5638), the head button and its r key, is the page's one reread: metrics.js, loaded first, set it to
+  // read the Metrics document; it reads this panel too, with the window and repositories it shows (review of
+  // build/sd-4116). The shell reads window.PAGE_AGAIN at the click, so the wrap holds for every press.
+  const metrics = window.PAGE_AGAIN;
+  window.PAGE_AGAIN = { title: metrics ? metrics.title : 'Read the lane queue again',
+    run: () => Promise.all([metrics ? metrics.run() : null, load()]).then(([done]) => done) };
 })();

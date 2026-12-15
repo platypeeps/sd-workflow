@@ -147,6 +147,9 @@ class TheScript(ScreenCase):
                   + f"ANSWER = path => {answer};\n"
                   + "window.shell = { getJSON: p => fetch(p).then(r => r.json().then(o => { if (!r.ok) throw new Error(o.error); return o; })) };\n"
                   + "const flush = async () => { for (let i = 0; i < 50; i++) await null; };\n"
+                  # metrics.js, which loads first, sets the page's one Read again (sd:5638).
+                  + "window.PAGE_AGAIN = { title: 'Read the Metrics readings again', run: () => { "
+                  + "OUT.metricsAgain = (OUT.metricsAgain || 0) + 1; return Promise.resolve('metrics'); } };\n"
                   + LANE_JS + "\nvar R = {};\n(async () => { try {\n"
                   + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -182,6 +185,22 @@ class TheScript(ScreenCase):
                                        "/api/metrics/lane-runs?days=30&repo=other%2Fbeta",
                                        "/api/metrics/lane-runs?days=30&repo=example%2Falpha&repo=other%2Fbeta",
                                        "/api/metrics/lane-runs?days=30&repo=example%2Falpha"])
+
+    def test_read_again_reads_the_metrics_and_the_lane_queue_with_its_choice(self):
+        """Review of build/sd-4116: Read again, the head button and its r key, reread the Metrics document only, and
+        Lane queue stayed on its first answer."""
+        out = self.run_page(
+            "ELS['lr-window'].listeners.click[0]({ target: { closest: () => ({ dataset: { lrdays: '1' } }) } }); await flush();"
+            "ELS['lr-repos'].listeners.change[0]({ target: { dataset: { lrrepo: 'other/beta' }, checked: true } }); await flush();"
+            # The stand-in answers its 7-day document whatever is asked; the redraw shows its new counts.
+            "DOC = { ...DOC, summary: { ...DOC.summary, merged: 4, ended: 4, share: 1 } };"
+            "R.title = window.PAGE_AGAIN.title; R.ran = await window.PAGE_AGAIN.run(); await flush();"
+            "R.line = ELS['lr-line'].textContent;")
+        self.assertEqual(out["metricsAgain"], 1)
+        self.assertEqual(out["R"]["title"], "Read the Metrics readings again")
+        self.assertEqual(out["gets"][-1], "/api/metrics/lane-runs?days=1&repo=other%2Fbeta")
+        self.assertEqual(len(out["gets"]), 4)
+        self.assertTrue(out["R"]["line"].startswith("Lane queue, last 7 days, 1 repository: 4 merges of 4"), out["R"]["line"])
 
     def test_a_failed_read_is_unknown_with_its_reason(self):
         out = self.run_page("R.state = ELS['lr-state'].html; R.line = ELS['lr-line'].textContent;",
