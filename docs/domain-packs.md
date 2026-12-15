@@ -89,7 +89,7 @@ other six are optional and the verb that needs one refuses at use time.
 | `fields` | the frontmatter keys the note carries, each `^[A-Za-z0-9_-]+$` — **no spaces**, so "care interval" is `care-interval` |
 | `initial-status` | the status `sd store add` creates the note in |
 | `transitions` | the status graph, as `{from: [to, …]}`. A self-transition refuses: it is a move that reads as a state change and does nothing |
-| `human-only` | `{action: status}` for transitions a machine may not make. `sd store set` refuses them and says so |
+| `human-only` | `{action: status}` for transitions a machine may not make. `sd store set` refuses them and says so, unless `--approval` names a list the operator approved (below) |
 | `protected-fields` | fields no machine may ever write. For a human judgement — `acmew` protects `my-rating` — not for a fact an agent should be able to record |
 | `unique-fields` | fields whose value may not repeat across notes of the kind |
 | `floor` | a numeric minimum per field |
@@ -117,6 +117,22 @@ Under `db` the database rows are the only home; nothing is written to the vault.
 `human-only` moves and `protected-fields` writes; the
 operator makes them on the dashboard. `sd plugin list --json` reports each
 kind's checked rules under `rules`, which is where the library reads them.
+
+For many rows at once, the agent asks and the operator approves the list. File
+one question note with `sd task note N "<question>" --kind question`:
+
+```text
+Decline these old tips? They scored under 7.
+Move to declined: 4591, 4592, 4593
+Option: Approve (Recommended)
+Option: Leave them
+```
+
+Once the operator picks `Approve` on the dashboard, run
+`sd store set <prefix>.<kind> 4591,4592,4593 status declined --approval <note>`.
+Every row moves, or none does. It refuses an answer that is not the operator's
+dashboard answer, a row or a stage outside the list, a row with any edit or
+note since the question, and a row this approval already moved.
 
 ### `config`
 

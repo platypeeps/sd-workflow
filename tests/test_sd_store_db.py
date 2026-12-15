@@ -19,9 +19,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from sd_db import connect, initialise, records
+from sd_db import connect, initialise, records, workflow
 from sd_db.database import local_path, transaction
-from sd_db.writes import add_note
+from sd_db.writes import add_note, create_item
 
 from tests.clean_env import clean_environment
 from tests.test_sd_store import sd_module
@@ -106,6 +106,188 @@ class DbStoreFixture(unittest.TestCase):
     def add(self, title: str = "First tip", *extra: str) -> dict:
         self.ok("store", "add", "pp.tip", title, "--field", "score=7", *extra)
         return self.rows()[-1]
+
+
+class AnApprovedMove(DbStoreFixture):
+    """`sd store set KIND IDS status STAGE --approval Q`: an agent makes a human-only move the operator
+    approved on the dashboard, for the rows the question lists (sd:14364)."""
+
+    OPTIONS = "Option: Approve (Recommended)\nOption: Leave them"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plugin()
+        self.ids = [self.add(title)["id"] for title in ("Old one", "Old two", "Old three")]
+        with self.store() as connection:
+            self.host = create_item(connection, kind="task", title="Clear the inbox", status="planning")
+            # The rows settled before the question: `updated_at` has one-second precision.
+            connection.execute("UPDATE item SET updated_at = '2026-01-01T00:00:00+00:00'")
+
+    @contextlib.contextmanager
+    def store(self):
+        connection = connect(local_path(self.home), write=True)
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    def ask(self, *lines: str) -> int:
+        body = "\n".join(["Decline these tips?", *lines, self.OPTIONS])
+        with self.store() as connection:
+            return add_note(connection, self.host, "question", body, session="agent-1")
+
+    def listing(self, *ids: int, stage: str = "declined") -> str:
+        return f"Move to {stage}: {', '.join(map(str, ids or self.ids))}"
+
+    def answer(self, question: int, option: str = "Approve (Recommended)", *, who: str = "dashboard",
+               harness: str | None = None) -> int:
+        """The two writes of the dashboard's answer, `decisions.answer`."""
+        with self.store() as connection:
+            ruled = workflow.add_item_note(connection, self.host, kind="decision", who=who,
+                                           harness_session=harness, body=f"Ruling on note #{question}: {option}")
+            workflow.resolve_item_note(connection, question, who=who)
+            return ruled["note"]["id"]
+
+    def approved(self, *lines: str) -> int:
+        question = self.ask(*(lines or (self.listing(),)))
+        self.answer(question)
+        return question
+
+    def move(self, question: int, *ids: int, stage: str = "declined") -> tuple[str, ...]:
+        return ("store", "set", "pp.tip", ",".join(map(str, ids or self.ids)), "status", stage,
+                "--approval", str(question))
+
+    def stages(self) -> list[str]:
+        return [row["stage"] for row in self.rows()]
+
+    def test_an_approved_list_moves_every_row_once(self) -> None:
+        question = self.approved()
+        self.ok(*self.move(question))
+        self.assertEqual(self.stages(), ["declined"] * 3)
+        self.assertEqual([row["status"] for row in self.rows()], ["done"] * 3)
+        for item in self.ids:
+            [named] = [body for kind, body in self.notes(item) if f"approval note #{question} " in body]
+            self.assertIn(f"on sd:{self.host}", named)
+        self.refused(*self.move(question), says=f"approval note #{question} already moved it")
+
+    def test_the_comment_names_the_session_that_ran_it(self) -> None:
+        question = self.approved()
+        done = subprocess.run([sys.executable, str(SD), *self.move(question)], capture_output=True, text=True,
+                              env=clean_environment(HOME=str(self.home), CLAUDE_CODE_SESSION_ID="agent-7",
+                                                    XDG_CONFIG_HOME=str(self.tmp / "config")))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(any(body.endswith("run by agent-7") for _, body in self.notes(self.ids[0])))
+
+    def test_part_of_the_list_moves_and_the_rest_later(self) -> None:
+        question = self.approved()
+        self.ok(*self.move(question, self.ids[0]))
+        self.assertEqual(self.stages(), ["declined", "inbox", "inbox"])
+        self.ok(*self.move(question, *self.ids[1:]))
+        self.assertEqual(self.stages(), ["declined"] * 3)
+
+    def test_one_question_lists_two_stages(self) -> None:
+        question = self.approved(self.listing(*self.ids[:2]), self.listing(self.ids[2], stage="accepted"))
+        self.refused(*self.move(question), says="approved for 'accepted'")
+        self.ok(*self.move(question, *self.ids[:2]))
+        self.assertEqual(self.stages(), ["declined", "declined", "inbox"])
+
+    def test_no_operator_answer_moves_nothing(self) -> None:
+        open_ = self.ask(self.listing())
+        self.refused(*self.move(open_), says="has no answer")
+        agent = self.ask(self.listing())
+        self.answer(agent, who="agent-1")
+        self.refused(*self.move(agent), says="not the operator's dashboard answer")
+        marked = self.ask(self.listing())
+        self.answer(marked, harness="agent-1")
+        self.refused(*self.move(marked), says="not the operator's dashboard answer")
+        declined = self.ask(self.listing())
+        self.answer(declined, "Leave them")
+        self.refused(*self.move(declined), says="answered 'Leave them'")
+        closed = self.ask(self.listing())
+        with self.store() as connection:
+            workflow.resolve_item_note(connection, closed, who="agent-1")
+        self.refused(*self.move(closed), says="has no answer")
+
+    def test_the_cli_writes_no_answer_that_counts(self) -> None:
+        question = self.ask(self.listing())
+        note = ("task", "note", str(self.host), "Approve", "--kind", "decision", "--answers", str(question))
+        for who in ("dashboard", "agent-1"):
+            with self.subTest(who=who):
+                subprocess.run([sys.executable, str(SD), *note], capture_output=True, text=True,
+                               env=clean_environment(HOME=str(self.home), LOGNAME=who, CLAUDE_CODE_SESSION_ID="",
+                                                     XDG_CONFIG_HOME=str(self.tmp / "config")))
+                before = self.state()
+                done = self.run_sd(*self.move(question))
+                self.assertEqual((done.returncode, self.state()), (1, before), done.stdout)
+
+    def test_a_reversed_answer_moves_nothing(self) -> None:
+        """Resolving the reopened question by hand does not bring the reversed answer back."""
+        question = self.ask(self.listing())
+        ruling = self.answer(question)
+        with self.store() as connection:
+            workflow.add_item_note(connection, self.host, kind="decision", who="dashboard",
+                                   body=f"Reversed ruling #{ruling}: question #{question} asks again.")
+        self.refused(*self.move(question), says="reversed")
+
+    def test_a_row_outside_the_list_or_another_stage_refuses_the_whole_call(self) -> None:
+        question = self.approved(self.listing(*self.ids[:2]))
+        self.refused(*self.move(question), says=f"sd:{self.ids[2]} is not in its list")
+        self.refused(*self.move(question, self.ids[0], stage="accepted"), says="approved for 'declined'")
+
+    def test_a_row_changed_since_the_question_refuses(self) -> None:
+        question = self.approved()
+        self.ok("store", "set", "pp.tip", "Old two", "score", "9")
+        self.refused(*self.move(question), says=f"sd:{self.ids[1]} changed since")
+        self.ok(*self.move(question, self.ids[0], self.ids[2]))
+        question = self.approved(self.listing(self.ids[1]))
+        with self.store() as connection:  # an edit that writes no note
+            connection.execute("UPDATE item SET priority = 1, updated_at = '2999-01-01T00:00:00+00:00' WHERE id = ?",
+                               (self.ids[1],))
+        self.refused(*self.move(question, self.ids[1]), says=f"sd:{self.ids[1]} changed since")
+
+    def test_a_list_that_does_not_read_whole_approves_nothing(self) -> None:
+        first = self.ids[0]
+        for lines, says in (
+                (("Decline the old ones.",), "lists no"),
+                ((f"Move to declined: {first} and the rest",), "does not read"),
+                ((f"Move to declined: {first}", f"Move to accepted: {first}"), "twice"),
+                ((f"  Move to declined: {first}-{self.ids[2]}",), "does not read"),
+                ((f"Move to declined: {9 * 10 ** 30}",), "does not read")):
+            with self.subTest(lines=lines):
+                self.refused(*self.move(self.approved(*lines), first), says=says)
+
+    def test_a_row_refused_halfway_undoes_the_rows_before_it(self) -> None:
+        self.ok("store", "set", "pp.tip", "Old one", "status", "accepted")
+        with self.store() as connection:
+            connection.execute("UPDATE item SET updated_at = '2026-01-01T00:00:00+00:00'")
+        question = self.approved(self.listing(stage="published"))
+        self.refused(*self.move(question, stage="published"), says="'published' is not among them")
+        self.ok(*self.move(question, self.ids[0], stage="published"))
+
+    def test_the_stage_graph_and_protected_fields_still_hold(self) -> None:
+        question = self.approved(self.listing(stage="published"))
+        self.refused(*self.move(question, stage="published"), says="'published' is not among them")
+        question = self.approved()
+        self.refused("store", "set", "pp.tip", str(self.ids[0]), "my-rating", "4", "--approval", str(question),
+                     says="`protected-fields` declares 'my-rating'")
+        self.refused(*self.move(question, self.host), says="is not in its list")
+        self.refused(*self.move(self.approved(self.listing(self.host)), self.host), says="not a")
+
+    def test_the_command_takes_ids_and_the_stage_alone(self) -> None:
+        question = self.approved()
+        before = self.state()
+        for args in (("Old one", "status", "declined"), ("1,,2", "status", "declined"),
+                     ("1", "score", "8"), ("1", "status", "declined", "--section", "Tip=x"),
+                     ("1", "status", "declined", "--revision", "abc"), (str(10 ** 30), "status", "declined")):
+            with self.subTest(args=args):
+                done = self.run_sd("store", "set", "pp.tip", *args, "--approval", str(question))
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        for note in ("0", "-1", str(10 ** 30), "999999"):
+            with self.subTest(note=note):
+                done = self.run_sd("store", "set", "pp.tip", "1", "status", "declined", f"--approval={note}")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(self.state(), before)
 
 
 class TheRulesEntry(DbStoreFixture):

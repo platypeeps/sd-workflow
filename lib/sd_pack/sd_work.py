@@ -1492,6 +1492,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         action = args.work_action
         who = getpass.getuser()
+        if who == "dashboard":  # `LOGNAME=dashboard` would sign a note as the operator's own answer (sd:14364)
+            raise WorkRefusal("the user name 'dashboard' is the dashboard's own: run this as yourself")
         revision = getattr(args, "if_revision", None)
         # Whether this command changed the row's checkout, which is the one
         # thing `_emit` cannot read off the result: a row that already sat in

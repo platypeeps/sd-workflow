@@ -294,9 +294,10 @@ def refuse_below_floor(kind: dict[str, object], field: str, value: str) -> None:
 def refuse_human_only(kind: dict[str, object], status: str, remedy: str) -> None:
     """A status the manifest reserves for a person.
 
-    There is deliberately no flag that lifts this. A `--force` would make the
-    key decorative and read in every review as though it protected something;
-    the person is the operator on the dashboard.
+    There is deliberately no `--force`: it would make the key decorative and
+    read in every review as though it protected something; the person is the
+    operator on the dashboard. `set --approval` lifts nothing: the operator
+    made the decision there, and `records.move_approved` checks it (sd:14364).
     """
 
     actions = kind.get("human-only") or {}

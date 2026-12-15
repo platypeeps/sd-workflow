@@ -248,7 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
     made.set_defaults(handler=store_add)
 
     # No `--force`. `human-only` is the whole reason this verb refuses, and a
-    # flag that lifts the refusal would make the key decorative.
+    # flag that lifts the refusal would make the key decorative. `--approval`
+    # names a decision the operator already made on the dashboard (sd:14364).
     edit = kept.add_parser(
         "set", help="fields and `## ` sections of one note, edited by the line")
     edit.add_argument("kind", help="<prefix>.<kind>, as `sd plugin list` reports it")
@@ -283,6 +284,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the revision `get --json` reported when the editor"
                            " read the note; a write since then refuses the edit"
                            " instead of erasing it")
+    edit.add_argument("--approval", type=int, metavar="NOTE",
+                      help="the question note the operator answered `Approve` on the"
+                           " dashboard, for a `human-only` status; TITLE is then the"
+                           " item ids, as `4591,4592`. The question lists them, one"
+                           " `Move to STAGE: ID, ID` line per stage")
     edit.set_defaults(handler=store_set)
 
     # Still a sibling verb, though `set` now takes `--section` too. The two

@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 
 from sd_dashboard import decisions, v2
-from sd_db import draft, workflow
+from sd_db import draft, records, workflow, writes
 from sd_db.writes import create_build
 from support import NOW, ScreenCase, before_5648
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
@@ -380,6 +380,46 @@ class TheRulings(ScreenCase):
         state = decisions.reverse(self.connection, self.ids["item"], ruling, expected_revision=revision, who="dashboard")
         self.assertIsNone(next(n for n in state["notes"] if n["id"] == self.ids["asked"])["resolved_at"])
         self.assertIn(self.ids["asked"], [row["note"] for row in decisions.document(self.connection)["decisions"]])
+
+
+class TheApproval(ScreenCase):
+    """`records.move_approved` takes this page's own answer, and not one Reverse took back (pack sd:14364)."""
+
+    RULES = records.Rules(kind="tip", prefix="pp", driver="db", stages={"inbox": "planning", "declined": "done"},
+                          fields=("status",), initial="inbox", transitions=None, human_only={"decline": "declined"},
+                          protected=(), unique=(), floor={})
+
+    def setUp(self):
+        super().setUp()
+        self.host = workflow.capture_task(self.connection, title="Clear the tips", who="agent-1")["item"]["id"]
+        self.row = records.add_row(self.connection, self.RULES, title="Old tip", who="agent-1")["id"]
+        self.asked = writes.add_note(self.connection, self.host, "question", "Decline it?\n"
+                                     f"Move to declined: {self.row}\nOption: Approve (Recommended)\nOption: Leave it")
+        self.connection.execute("UPDATE item SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (self.row,))
+
+    def move(self):
+        return records.move_approved(self.connection, [self.row], self.RULES, approval=self.asked, stage="declined",
+                                     who="sd store", session="agent-1")
+
+    def answered(self, option="Approve (Recommended)"):
+        revision = workflow.item_state(self.connection, self.host)["revision"]
+        return decisions.request({"item": self.host, "note": self.asked, "option": option,
+                                  "revision": revision})(self.connection)
+
+    def test_the_posted_approval_moves_the_row(self):
+        self.answered()
+        self.assertEqual(self.move(), [self.row])
+        self.assertEqual(records.get_row(self.connection, self.row)["stage"], "declined")
+
+    def test_a_reversed_approval_moves_nothing(self):
+        state = self.answered()
+        decisions.reverse_request({"item": self.host, "note": state["ruling"]["id"], "revision": state["revision"]})(
+            self.connection)
+        with self.assertRaisesRegex(records.RecordRefused, "has no answer"):
+            self.move()
+        workflow.resolve_item_note(self.connection, self.asked, who="agent-1")
+        with self.assertRaisesRegex(records.RecordRefused, "was reversed"):
+            self.move()
 
 
 class TheRoutes(BrowserSession):
