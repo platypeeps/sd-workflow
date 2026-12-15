@@ -2000,8 +2000,8 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
     **Scope (sd:13640).** With `paths` None the sweep reads managed
     repositories alone: most unmanaged ones answered a permanent 404 every
     poll. It also deletes each unmanaged repository's `unknown` row, which
-    no later default sweep would refresh; an `unknown` row is no answer, so
-    nothing observed is lost. `paths` observes exactly the registered
+    no later default sweep would refresh, unless its baseline flags mark
+    the repository as owned: that mark is evidence a later sweep reads. `paths` observes exactly the registered
     repositories it names, managed or not, and deletes nothing.
 
     A `repo` row whose remote is not github.com is skipped and nothing is
@@ -2082,9 +2082,13 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
     summary["requests"] = client.budget.requests - before
     with transaction(connection):
         if wanted is None:
-            connection.execute(
-                "DELETE FROM repo_protection WHERE status = 'unknown' AND repo NOT IN "
-                "(SELECT path FROM repo WHERE managed = 1)")
+            # A row whose baseline flags mark the repository as owned stays: a sweep that cannot name the
+            # owners judges the repository by that mark (sd:11405), and nothing else carries it.
+            for repo, body in list(connection.execute(
+                    "SELECT repo, body FROM repo_protection WHERE status = 'unknown' AND repo NOT IN "
+                    "(SELECT path FROM repo WHERE managed = 1)")):
+                if not _stored_baseline_flags(body):
+                    connection.execute("DELETE FROM repo_protection WHERE repo = ?", (repo,))
         for row in written:
             # An upsert spelled so `tests/test_schema.py`'s grep for the
             # tables the library writes reads this one too.

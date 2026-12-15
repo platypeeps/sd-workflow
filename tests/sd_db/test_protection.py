@@ -855,6 +855,17 @@ class Sync(SyncCase):
         self.assertEqual(stored[paths["p"]]["status"], "protected")
         self.assertEqual(stored[paths["m"]]["status"], "protected")
 
+    def test_an_unmanaged_unknown_row_that_marks_the_repository_owned_is_kept(self):
+        """Review of build/sd-3793: a row's baseline flags are the ownership evidence a later sweep judges by."""
+        rows, paths = self.fleet(["owned", "m"], managed=("m",))
+        flags = {"merge_settings": [{"id": "required_check", "flagged": True, "gap": "x", "value": "CI"}]}
+        with self.db:
+            self.db.execute(
+                "INSERT INTO repo_protection (repo, observed_at, status, default_branch, reason, body) "
+                "VALUES (?, ?, 'unknown', NULL, 'API HTTP 404', ?)", (paths["owned"], AT, json.dumps(flags)))
+        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        self.assertIn(paths["owned"], self.stored())
+
     def test_an_explicit_path_observes_an_unmanaged_repository(self):
         rows, paths = self.fleet(["a", "b"])
         client, transport = self.client(rows)
