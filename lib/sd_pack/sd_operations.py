@@ -932,11 +932,16 @@ def supervise_build(args: argparse.Namespace) -> int:
             scope = connection.execute("SELECT build.scope FROM runner_run JOIN build "
                                        "ON build.id = runner_run.build WHERE runner_run.id = ?",
                                        (args.run,)).fetchone()
+            # The heartbeat thread's own connection (pack sd:13599): an sqlite3 one serves one thread only.
+            def beating() -> Any:
+                return sd_db.connect(write=True)
             if scope is not None and scope[0] == build_run.draft.SCOPE:
-                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local)
+                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local,
+                                                    connect=beating)
                 return connection, drafter
             return connection, build_run.Supervisor(connection, args.run, tools=tools(build_run), log_root=local,
-                                                    cited=cited, checked=enqueue_refusals, checks=own_checks)
+                                                    cited=cited, checked=enqueue_refusals, checks=own_checks,
+                                                    connect=beating)
         except BaseException:
             connection.close()
             raise
