@@ -290,13 +290,17 @@ def gate_environment() -> dict[str, str]:
             if key not in GIT_INVOCATION_VARIABLES}
 
 
-def run(command: list[str], root: pathlib.Path) -> int:
+def run(command: list[str], root: pathlib.Path, extra: dict[str, str] | None = None) -> int:
     """Run one gate with its output on the terminal; the status is the gate's.
 
     The gate's git, if it starts one, finds the repository from `root`, not
     from the variables git set for this hook (`GIT_INVOCATION_VARIABLES`).
+    `extra` adds variables the caller did not set itself.
     """
-    return subprocess.run(command, cwd=root, env=gate_environment(), check=False).returncode
+    environment = gate_environment()
+    for name, value in (extra or {}).items():
+        environment.setdefault(name, value)
+    return subprocess.run(command, cwd=root, env=environment, check=False).returncode
 
 
 def main() -> int:
@@ -357,7 +361,9 @@ def main() -> int:
             print(f"pre-commit: {', '.join(absent)} missing from this checkout; "
                   f"a commit that deletes or renames a whole-tree pass is refused")
         else:
-            status = run([python, "-m", "unittest", *WHOLE_TREE_PASSES], root)
+            # The whole-tree passes read files and start no gate: they hold no slot, or a commit
+            # queued behind a full lane gate (sd:13991).
+            status = run([python, "-m", "unittest", *WHOLE_TREE_PASSES], root, {"SD_GATE_SLOTS": "0"})
     elapsed = time.monotonic() - started
     verdict = "ok" if status == 0 else f"{condition}, status {status}"
     print(f"pre-commit: {verdict} in {elapsed:.2f} s (budget {BUDGET_SECONDS} s)")

@@ -21,7 +21,7 @@ Non-blocking findings hold nothing.
 | Research | Final product, before the send box | The piece, page or ticket as a reader sees it | 1 |
 | Development | prd and design | Scope, missing requirements, wrong assumptions | 5 |
 | Development | Code, in a build run | Defects a second reader finds in the builder's branch | 3 reviews, then it parks |
-| Development | Code, before merge | Automatic local reviews `sd-ship` runs on one item's branch | 15 `sd-ship` passes |
+| Development | Code, before merge | Automatic local reviews `sd-ship` runs on one item's branch | 8 `sd-ship` passes |
 
 The two code rows count different things: a build run's own reviews, and every automatic `sd-ship` pass on the
 item's branch, the lane's prepares included. Neither is the lead's limit: after round 3, counting builder and
