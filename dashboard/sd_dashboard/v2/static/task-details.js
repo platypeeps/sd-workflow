@@ -330,7 +330,8 @@
         return landing(moveTo(t.key, s, { sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
           // sd:12261: a Ready that lands while a waits-on item is open names it (`waits`, workflow.change_status).
           v => `${label(t)} ${slabel(from)} → ${name} · ${v?.waits ? `ready; ${v.waits}: no build starts until it is done · ` : ''}${cliMove(t, s)}`,
-          v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park })); },
+          // sd:13589 review: a reopen's Undo sends back the mark it wrote on a delivered receipt.
+          v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park || v.left_receipt })); },
       undo: undoOf,
     }]));
     // A repeating task's completion makes workflow.change_status open the next occurrence and clear the rule on this one. A
@@ -667,7 +668,8 @@
     function kindField(t, gone) {
       const why = gone ? 'this task was not read again after the change' : KINDS.includes(t.kind) ? '' : `${t.kind} items are owned by their producer; their kind cannot be changed here`;
       return html`<dt><label for="det-kind">Kind</label>${hint('Kind', 'What the item is: a task, a followup or an idea. An idea carries no repo.')}</dt><dd><select id="det-kind" class="fld"${why ? html` disabled title="${why}"` : ''}>${
-        (KINDS.includes(t.kind) ? KINDS : [t.kind, ...KINDS]).map(k => html`<option value="${k}"${k === t.kind ? html` selected` : ''}>${k}</option>`)}</select></dd>`;
+        // sd:13589: a folder row keeps its repo, so a repo-less kind, whose save clears it, is not offered.
+        (KINDS.includes(t.kind) ? KINDS : [t.kind, ...KINDS]).filter(k => k === t.kind || !(t.repo_locked && REPO_LESS.includes(k))).map(k => html`<option value="${k}"${k === t.kind ? html` selected` : ''}>${k}</option>`)}</select></dd>`;
     }
     // pack sd:8021: Area, the item's own place (sd task edit --area, pack sd:8010): Home, HOA, Personal or a realm (pack sd:8062) shows it in that tab
     // alone; None lets its repo place it. `area_set` says the row's area is its own, not the repo rule's.

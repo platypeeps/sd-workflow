@@ -1971,11 +1971,11 @@ class Writes(Case):
                                  "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
                                  "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
 
-    def lane_pending(self, count, repository="example/repo", status="pending"):
+    def lane_pending(self, count, repository="example/repo", status="pending", **fields):
         """`count` lane entries of `repository`, each `status`, none delivering a queued item."""
         for number in range(count):
             body = {"id": f"crowd-{status}-{number}", "item": 90000 + number, "closes": [], "status": status,
-                    "repository": repository}
+                    "repository": repository, **fields}
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:{repository}:crowd-{status}-{number}", build.clock(), json.dumps(body)))
 
@@ -2002,6 +2002,17 @@ class Writes(Case):
         with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [urgent]), {}, "an urgent item never waits (sd:9700)")
             self.assertEqual(build.lane_holds(self.db, [{**row, "repo": B}]), {}, "B's remote names no lane")
+
+    def test_breaker_held_entries_do_not_crowd_the_lane(self):
+        """Lane review of pack sd:13602: an entry the circuit breaker holds stays pending until the lead releases
+        it, so the runner never drains it; counted toward the cap, seven of them held every fresh build of the
+        repository, the split's too. They count for nothing; an operator's holds still count."""
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        self.lane_pending(build.LANE_PENDING_CAP + 1, status="tripped", breaker=breaker)
+        self.assertEqual(build.crowded_lane(self.db, A), "")
+        self.lane_pending(build.LANE_PENDING_CAP + 1, held=True)  # the same keys, now the operator's holds
+        self.assertIn("more than 6 pending", build.crowded_lane(self.db, A))
 
     def test_the_lane_cap_finds_a_home_repository_by_its_absolute_path(self):
         """Review of sd:13237: the repo row is stored by its `~/` key, so a raw `path = ?` probe with the
@@ -5246,9 +5257,9 @@ class OpenPullBundle(Case):
                             (f"contribution:github:{url or self.PULL}", build.clock(),
                              json.dumps({"observation": {"state": state, "observed_at": build.clock()}})))
 
-    def lane(self, status):
+    def lane(self, status, **fields):
         body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
-                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD}
+                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD, **fields}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
@@ -5341,6 +5352,48 @@ class OpenPullBundle(Case):
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
         with patch_family(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_a_breaker_held_entry_holds_no_split_build(self):
+        """Lead review of pack sd:13602: the lane's circuit breaker holds an item's 6th entry until the lead
+        releases it or splits the item, so it runs nowhere. Its branch held the split's build, which cites a
+        file that branch changes, until that branch merged: never. An operator's hold, with no breaker, and a
+        released one still hold, as any live entry does."""
+        touching = create_item(self.db, kind="task", title="Split part", repo=A, status="ready",
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}}
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        for name, status, fields, holds in (("breaker", "tripped", {"breaker": breaker}, False),
+                                            ("operator", "pending", {"held": True}, True),
+                                            ("released", "pending", {"released_trip": breaker}, True)):
+            with self.subTest(name), self.db:
+                self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+            self.lane(status, **fields)
+            with self.subTest(name), patch_family(build, "changed_paths",
+                                                  side_effect=lambda repo, branch, base: changed.get(branch)):
+                self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
+
+    def test_a_breaker_held_entry_of_a_build_run_holds_no_split_build(self):
+        """The class pass of the split: a build's own enqueue leaves its runner run at `enqueued` while its entry
+        is live, and that run listed the branch apart from the entry. A breaker-held entry's run holds nothing
+        either; an operator's hold of it still does."""
+        self.observed("closed")
+        touching = create_item(self.db, kind="task", title="Split part", repo=A, status="ready",
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
+        build.queue(self.db, [self.item()], who="operator")
+        enqueued = self.claim()
+        with self.db:
+            self.db.execute("UPDATE runner_run SET step = 'enqueued', branch = 'build/sd-1' WHERE id = ?",
+                            (enqueued["id"],))
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}, "build/sd-1": {"lib/sd_pack/sd_lane.py"}}
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        for name, status, fields, holds in (("breaker", "tripped", {"breaker": breaker}, False),
+                                            ("operator", "pending", {"held": True}, True)):
+            with self.subTest(name), self.db:
+                self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+            self.lane(status, **fields)
+            with self.subTest(name), patch_family(build, "changed_paths",
+                                                  side_effect=lambda repo, branch, base: changed.get(branch)):
+                self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
 
     def test_only_a_files_or_check_section_cites_a_path_the_lane_holds_by(self):
         """sd:13585: a P1 hotfix waited 4 days because its body cited a historical failure line in prose,

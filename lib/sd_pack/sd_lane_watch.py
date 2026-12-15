@@ -13,10 +13,12 @@ from typing import Any, Callable
 import sd_lib
 from sd_lane_base import (
     HUB_UNAVAILABLE,
+    TRIPPED,
     BuildRefused,
     LaneError,
     Queue,
     _members,
+    breaker_holds,
     enqueue_order,
     on_hub,
     queue_for,
@@ -73,7 +75,8 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     enqueue speaks: the watch ends, not waits (review of sd:10908).
     A cancelled build does not speak over an entry still pending or
     running: that entry lands the item, as a hand branch the lead
-    enqueued before cancelling the queued build does (sd:13179).
+    enqueued before cancelling the queued build does (sd:13179). Nor over a tripped one: it waits on
+    the lead's split or release, which the watch names (lead review round 8 of pack sd:13602).
     """
     if build is None or build["status"] in (*BUILDING, "done"):
         return False
@@ -81,14 +84,17 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
         return True
     if entry.get("status") == "merged" and entry.get("claim") == "deliver":
         return False
-    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running"):
+    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running", TRIPPED):
         return False
     ended, enqueued = stamp_seconds(build["ended"]), stamp_seconds(entry.get("enqueued_at"))
     return ended is not None and enqueued is not None and ended >= enqueued
 
 
 def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first."""
+    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first.
+
+    A tripped entry (pack sd:13602) is neither pending nor running: every watch that asks here, `--item` and
+    `--mine` alike, ends on it rather than poll."""
     if build and build["status"] in BUILDING:
         return True
     if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
@@ -110,6 +116,9 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     if build is not None and build_ended_last(build, entry):
         reason = " ".join(str(build["result"] or "no reason recorded").split())
         write(f"{ref} build {build['status']}: {reason}")
+        return False
+    if held := breaker_holds(entry):  # the lead's to split or release (pack sd:13602)
+        write(f"{ref} {held}")
         return False
     if entry is None:
         write(f"{ref} none: no lane entry that is not cancelled")

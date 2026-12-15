@@ -48,7 +48,9 @@ These run without being asked.
   Blocking findings are fixed or recorded before the branch leaves.
   Under `repo.ci = local`, see **Gate first, then review the same head** under [Parallel work](#parallel-work).
 - The required check runs on the exact head: `sd/local-gate` under `repo.ci = local`, CI otherwise.
-  A row whose ci reads `github` or `jenkins` in `sd db repo list` skips the local gate at `sd-ship prepare` and says so; `sd-review --challenge` alone still runs it.
+  A row that declares its ci `github` (`sd db repo ci PATH github`) or `jenkins` skips the local gate at `sd-ship prepare` and `sd-ship review`, `--no-item` too, and says so; `sd-review --challenge` alone still runs it.
+  The skip is an opt-in: a row with no ci reads `github` in `sd db repo list` and still runs the gate.
+  It records the check as `skipped`, never `pass`, and counts only while the row still declares that ci.
   Preserve review, ownership, protection, and authorization gates.
 - `sd-ship` commits enumerated paths, pushes, opens the pull request, waits
   for CI once in the background, merges with an explicit title and body
