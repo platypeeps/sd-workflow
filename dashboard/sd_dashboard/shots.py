@@ -298,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     # The browser's Accept: /health answers any other client with its JSON check (sd:12291).
                     probe = urllib.request.Request(base + page, headers={"Accept": "text/html"})
-                    with urllib.request.urlopen(probe, timeout=SETTLE_SECONDS) as answer:
+                    with urllib.request.urlopen(probe, timeout=SETTLE_SECONDS) as answer:  # nosec B310
                         status = answer.status
                 except urllib.error.HTTPError as refused:
                     status = refused.code

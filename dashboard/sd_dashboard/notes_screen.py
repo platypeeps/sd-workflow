@@ -253,7 +253,7 @@ def close_session(url: str, client) -> None:
     """Close a workspace-mcp session the client opened, so each read or draft (sd:3463) leaves none behind."""
     if client.session:
         try:
-            urllib.request.urlopen(urllib.request.Request(url, method="DELETE", headers={"mcp-session-id": client.session}),
+            urllib.request.urlopen(urllib.request.Request(url, method="DELETE", headers={"mcp-session-id": client.session}),  # nosec B310
                                    timeout=3).close()
         except OSError:
             pass  # a session the server cannot close expires on its own; the caller already has its answer

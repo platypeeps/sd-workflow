@@ -530,12 +530,19 @@ precheck: lint audit docs-lint
 # This repository gates locally (`repo.ci = local`) and carries no workflow,
 # so the lane says it has nothing to audit. A present directory is audited;
 # an absent one is not a pass that looks like an audit.
+#
+# sd:13609: bandit covers lib/sd_db and the dashboard package too. B608 is
+# skipped in lib/sd_db alone: its SQL takes values as parameters, and what
+# it interpolates are column and table names from constants.
+BANDIT_PATHS = bin $(LINT_PACK) lib/_build.py dashboard/sd_dashboard
 audit:
 	@if [ -x "$(VENV_BIN)/bandit" ]; then \
-		"$(VENV_BIN)/bandit" -q -r --severity-level medium bin $(LINT_PACK); \
+		"$(VENV_BIN)/bandit" -q -r --severity-level medium $(BANDIT_PATHS) \
+		&& "$(VENV_BIN)/bandit" -q -r --severity-level medium --skip B608 lib/sd_db; \
 	elif command -v bandit >/dev/null 2>&1; then \
 		printf '%s\n' "warning: $(VENV_BIN)/bandit is missing; using an UNPINNED bandit from PATH ($$(bandit --version 2>&1 | head -1 | tr -d '\r')). requirements-security.txt holds the pin; run 'make setup' to match it."; \
-		bandit -q -r --severity-level medium bin $(LINT_PACK); \
+		bandit -q -r --severity-level medium $(BANDIT_PATHS) \
+		&& bandit -q -r --severity-level medium --skip B608 lib/sd_db; \
 	elif [ "$(STRICT)" = "1" ]; then \
 		printf '%s\n' "error: bandit not found and STRICT=1; the Python security audit is required." >&2; \
 		exit 1; \
