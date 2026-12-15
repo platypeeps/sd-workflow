@@ -198,6 +198,9 @@ def _write(connection: Any, environ: Mapping[str, str], host: str) -> None:
 
 
 def _replace(connection: Any, host: str, body: dict) -> None:
+    import sd_lib  # noqa: PLC0415
+
+    sd_lib.import_sd_db()
     from sd_db import writes  # noqa: PLC0415
 
     writes.replace_state(connection, "heartbeat", key=MIRROR_PREFIX + _line(host), body=body)
