@@ -584,6 +584,22 @@ class TodayDraws(ScreenCase):
         self.assertIn('data-pickup="off"', out["R"]["line"])
         self.assertNotIn("until", out["R"]["line"], "On has no end")
 
+    def test_auto_pickup_names_who_turned_it_and_why(self):
+        """sd:12628: the banner names the last writer and its reason, and says so when a row recorded neither."""
+        self.grouped()
+        for pickup, wanted in (({"on": False, "value": None, "since": NOW, "who": "build-runner",
+                                 "reason": "health failed <b>after</b> a merge", "error": ""},
+                                "by build-runner: health failed &lt;b&gt;after&lt;/b&gt; a merge."),
+                               ({"on": False, "value": None, "since": NOW, "who": None, "reason": None, "error": ""},
+                                "by an unrecorded writer: no reason recorded.")):
+            builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+            answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                      f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+            out = self.run_page(answer + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+            with self.subTest(who=pickup["who"]):
+                self.assertIn("Auto-pickup is off. Set ", out["R"]["line"])
+                self.assertIn(wanted, out["R"]["line"])
+
     def test_ready_items_that_could_not_be_read_say_so(self):
         self.grouped()
         self.doc["queues"] = {"rows": [], "suggested": [], "error": "database is locked"}

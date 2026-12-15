@@ -1988,6 +1988,84 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_a_freeze_window_lets_its_excepted_item_merge_and_refuses_another(self):
+        """sd:13166. A window that excepts this item lets its merge land; one that excepts another item refuses."""
+        from sd_db.writes import set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item + 1000)
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, "except sd:|is frozen until"):
+                self.merge()
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        from sd_db.writes import freeze_window
+        self.assertIsNone(freeze_window(self.connection, repository),
+                          "a manual merge of the excepted item ends the window, as a lane merge does")
+
+    def test_a_merge_of_another_item_leaves_an_excepting_window_up(self):
+        """sd:13166 class pass: only the excepted item's merge, recorded after the window, lifts it; a merge under
+        no window, of another item, or with no delivery row or one older than the window, by
+        `end_freeze_after_merge` directly, lifts nothing (lane review of sd:13166)."""
+        from sd_db.ship import delivery_key
+        from sd_db.writes import (
+            end_freeze_after_merge,
+            freeze_window,
+            record_state,
+            set_freeze,
+        )
+        repository, old, new = "example/pack", "a" * 40, "b" * 40
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        record_state(self.connection, "verified", key=delivery_key(7, old), body={})
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=7)
+        for other, commit in ((8, new), (None, new), (7, new), (7, old)):
+            record_state(self.connection, "verified", key=delivery_key(8, new), body={})
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+        record_state(self.connection, "verified", key=delivery_key(7, new), body={})
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertIsNone(freeze_window(self.connection, repository))
+
+    def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
+        """Lane review of sd:13166. Merge M1 lands, then freeze F2 excepts the same item for its next slice.
+        Replaying M1, by `reconcile` or a `merge` retry that finds it merged, must leave F2 and the frozen
+        entries alone: M1's delivery row predates F2, so it says nothing about F2's slice."""
+        from sd_db.writes import end_freeze_after_merge, freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        with patch.object(ship.time, "sleep"):
+            first = self.merge()
+        self.assertEqual(first["phase"], "merged")
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "next slice", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a reconcile replay lifted a newer window")
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
+        self.assertEqual(self.prepare()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
+        """Lane review of sd:13166, the step table: a run killed between `note_merge` and the lift leaves the
+        window up; the next reconcile reads the delivery recorded after the window and lifts it."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        with patch.object(ship.time, "sleep"), patch("sd_db.writes.end_freeze_after_merge", return_value=False):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "the kill left the window up")
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertIsNone(freeze_window(self.connection, repository), "the reconcile finished the lift")
+
     def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
         """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
         other = create_item(self.connection, kind="task", title="other", status="in_progress",

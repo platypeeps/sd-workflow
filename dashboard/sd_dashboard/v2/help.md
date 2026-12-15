@@ -98,6 +98,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
 # Architecture
 
