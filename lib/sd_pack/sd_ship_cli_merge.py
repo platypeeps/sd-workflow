@@ -633,6 +633,8 @@ class MergeSteps(ShipState):
         sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
         from sd_db.writes import freeze_window
         window = freeze_window(self.connection, self.repository)
+        if window is not None and window.get("except") is not None and window["except"] == self.args.item:
+            return  # the one item the window lets run (sd:13166)
         if window is not None:
             raise Refusal(f"{self.repository} is frozen until {window['until']}: {window['reason']}",
                           code="freeze_window", state="operator_decision",

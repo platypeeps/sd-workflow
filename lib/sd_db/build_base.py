@@ -226,6 +226,8 @@ PAUSED = "build.paused_repos"
 #: Who auto-pickup queues as. Its queue note on the lead's item marks the bundle as auto-pickup's for every run
 #: and retry of it, so the merge gets `checking` and the two-blocked rule counts it (pack sd:6097).
 PICKUP = "auto-pickup"
+#: Who a safety turn-off of auto-pickup writes as (sd:12628): a blocked pair, a failed or unknown health.
+PICKUP_GUARD = "build-runner"
 #: The title prefix of the item a failed health check after an auto-pickup merge files; the push reads it.
 HEALTH = "Auto-pickup off: health failed after the merge of "
 #: A run whose builder hit its account's usage limit (pack sd:9907): no loss and no block. `_settle` queues
