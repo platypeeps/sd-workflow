@@ -132,6 +132,7 @@ from .build_run_dispatch import thread_cap as thread_cap
 from .build_run_dispatch import watch as watch
 from .build_run_dispatch import with_refs as with_refs
 from .build_run_fix import FixSteps
+from .build_run_heart import Heart, diagnose_signals, last_tool_call, process_tree, say
 from .build_run_judge import ASIDE as ASIDE
 from .build_run_judge import RATE_LIMIT_MARKERS as RATE_LIMIT_MARKERS
 from .build_run_judge import Unread, _read, judge
@@ -158,20 +159,25 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     #: run` starts its command in a new group), each with its leader's start: `end_group` ends one that
     #: outlived its parent only while it is still that group. None for every other child.
     groups: dict[int, str] | None = None
+    #: The heartbeat thread while `run()` walks, when the supervisor was given a `connect` (pack sd:13599).
+    heart: Heart | None = None
+    connect: Callable[[], Any] | None = None
 
     def __init__(self, connection, ident: str, *, tools: Tools, log_root: Path,
                  cited: Callable[[Path, str, str, str], Collection[int] | None], environ: dict | None = None,
                  beat_seconds: float = BEAT_SECONDS, timeout: float | None = None, grace: float = GRACE_SECONDS,
                  probe=Probe, checked: Callable[[Path, str, str, str, str], list[str]] | None = None,
                  checks: Callable[[Path], list[list[str]]] | None = None,
-                 settle_seconds: float = build.STALE_SECONDS):
+                 settle_seconds: float = build.STALE_SECONDS, connect: Callable[[], Any] | None = None):
         """`cited(worktree, base, head, body)` is the items the lane reads the branch as delivering, None when unread:
         the lane's own reader, which lives beside it in `bin/`. `checked(worktree, base, head, title, body)` is
         what enqueue and its push would refuse, the line check and the leak guard (pack sd:6926); None checks
         nothing. `checks(worktree)` is the argv of each check an unmanaged repository's run runs after a clean
-        review, as `sd-check` detects them, or ValueError when they do not read (pack sd:7868); None runs none."""
+        review, as `sd-check` detects them, or ValueError when they do not read (pack sd:7868); None runs none.
+        `connect()` opens the heartbeat thread's own connection (`Heart`, pack sd:13599); None starts no thread."""
         self.db: Any = Patient(connection)  # duck-types the connection the writes are annotated with
         self.ident, self.tools, self.probe, self.cited, self.checked = ident, tools, probe, cited, checked
+        self.connect = connect
         self.checks = checks
         self.beat_seconds, self.grace = beat_seconds, grace
         self.row = build.run(self.db, ident)
@@ -368,12 +374,44 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     # ----------------------------------------------------------- the walk
 
     def run(self) -> dict:
+        """Walk the run, with its signals named and its heartbeat thread beating (pack sd:13599); how it ended.
+
+        Each exit says why on stderr, the run's `<run>.supervisor.log`: a return, an exception, or (in
+        `diagnose_signals`) a signal, so a run the reap finds lost names what stopped its supervisor.
+        """
+        undo = diagnose_signals(self.describe)
+        result: dict | None = None
+        try:
+            result = self.registered()
+            return result
+        except BaseException as error:
+            say(f"{self.describe()} exits on {type(error).__name__}: {error}")
+            raise
+        finally:
+            if self.heart is not None:
+                self.heart.stop()
+                self.heart = None
+            undo()
+            if result is not None:
+                say(f"{self.describe()} exits: {json.dumps(result, ensure_ascii=False)[:500]}")
+
+    def describe(self) -> str:
+        """The supervisor and the child it holds, from memory only: a signal handler may not read the hub."""
+        last = self.last
+        child = (f", child {last['name']} group {last['pid']}" + (" running" if last.get("exit") is None else
+                                                                  f" exited {last['exit']}")) if last else ""
+        return f"build run {self.ident} supervisor pid {os.getpid()}{child}"
+
+    def registered(self) -> dict:
         pid = os.getpid()
         if not self.resumed:
             if not build.register(self.db, self.ident, pid=pid, pgid=os.getpgrp(), start=self.probe.started(pid)):
                 return {"run": self.ident, "outcome": None, "why": "another supervisor holds the run, or it ended"}
             self.last_beat = time.monotonic()
         self.logs.mkdir(parents=True, exist_ok=True)
+        if self.connect is not None:
+            self.heart = Heart(self.connect, self.ident, beat_seconds=self.beat_seconds, probe=self.probe)
+            self.heart.start()
         while True:
             try:
                 return self.ended()
@@ -389,8 +427,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             return {"run": self.ident, "outcome": None, "why": "the run ended or moved under this supervisor"}
         except Cancelled:
             return self.finish("cancelled", self.fresh()["cancel_requested"] or "cancelled")
-        except TimedOut:
-            return self.finish("timed_out", f"a child ran past {self.timeout:g} s; its group was ended")
+        except TimedOut as timed:
+            return self.finish("timed_out", f"a child ran past {self.timeout:g} s; its group was ended{timed}")
         except Survivor as survivor:
             return self.finish("blocked", str(survivor))
         except Unread as unread:
@@ -713,6 +751,15 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         again (pack sd:8182). One beat landing clears the outage and reads the run again.
         """
         self.deadline = deadline
+        if self.heart is not None:
+            self.heart.watch(process.pid, deadline)
+        try:
+            return self.waited_out(process, name, session=session, deadline=deadline)
+        finally:
+            if self.heart is not None:
+                self.heart.unwatch()
+
+    def waited_out(self, process, name: str, *, session: bool, deadline: float) -> int:
         while True:
             try:
                 code = process.wait(timeout=min(1.0, self.beat_seconds))
@@ -737,14 +784,26 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 self.fault_seen(fault)
                 self.follow_build(fault)  # a build the hub refuses: this image cannot beat, so replace it
             if time.monotonic() >= deadline:
+                seen = self.seen_at_timeout(process.pid, name)  # before the kill: after it nothing is left to read
                 if not self.end_group(process.pid, process):
                     raise Survivor(f"process group {process.pid} ({name}) still had a process after SIGKILL")
-                raise TimedOut
+                raise TimedOut(seen)
         if self.last is not None:
             self.last["exit"] = code
         if not self.end_group(process.pid, process):
             raise Survivor(f"process group {process.pid} ({name}) still had a process after SIGKILL")
         return code
+
+    def seen_at_timeout(self, pgid: int, name: str) -> str:
+        """What a timed-out child left running, and a claude child's last tool call (ruling #125401 on pack
+        sd:13599): the run's detail keeps it, as the group is ended next. Nothing read is no failure of the run."""
+        groups = {pgid, *(build.descendant_groups(pgid) or ()), *(self.groups or {})}
+        call = None
+        if name == "claude":
+            offset = (self.last or {}).get("offset") or 0
+            call = last_tool_call(self.log, offset if isinstance(offset, int) else 0)
+        said = f". Last tool call: {call}" if call else (". No tool call in its stream" if name == "claude" else "")
+        return f"{said}. Its processes then (pid, parent, group, elapsed, command):\n{process_tree(groups)}"
 
     def beat(self, process: Any) -> None:
         """Beat when one is due; stop the child's group at a lost run or a requested cancel."""
@@ -855,8 +914,10 @@ class DraftSupervisor(Supervisor):
 
     def __init__(self, connection, ident: str, *, tools: Tools, log_root: Path, environ: dict | None = None,
                  beat_seconds: float = BEAT_SECONDS, timeout: float = draft.BUDGET_MINUTES * 60,
-                 grace: float = GRACE_SECONDS, probe=Probe, settle_seconds: float = build.STALE_SECONDS):
+                 grace: float = GRACE_SECONDS, probe=Probe, settle_seconds: float = build.STALE_SECONDS,
+                 connect: Callable[[], Any] | None = None):
         self.db, self.ident, self.tools, self.probe = Patient(connection), ident, tools, probe
+        self.connect = connect
         self.beat_seconds, self.timeout, self.grace = beat_seconds, timeout, grace
         self.row = build.run(self.db, ident)
         self.log_root, self.logs = log_root, log_dir(log_root, self.row["repo"])
@@ -878,8 +939,8 @@ class DraftSupervisor(Supervisor):
             return self.walked()
         except (Lost, Cancelled):
             return {"run": self.ident, "outcome": None, "why": "the run ended or moved under this supervisor"}
-        except TimedOut:
-            return self.finish("timed_out", f"the draft ran past {self.timeout:g} s; its group was ended")
+        except TimedOut as timed:
+            return self.finish("timed_out", f"the draft ran past {self.timeout:g} s; its group was ended{timed}")
         except Survivor as survivor:
             return self.finish("blocked", str(survivor))
 

@@ -37,6 +37,7 @@ from unittest import mock
 from sd_db import (
     build,
     build_run,
+    build_run_heart,
     database,
     draft,
     follow,
@@ -126,6 +127,14 @@ FAKE = textwrap.dedent('''
             session = sys.argv[sys.argv.index("--resume") + 1]
         line({"type": "system", "subtype": "init", "session_id": session})
         if mode == "hang":
+            time.sleep(120)
+        if mode == "hang_tool":  # pack sd:13599: a tool call that never answers, its process below the builder
+            line({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "x"}}]}})
+            line({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]}})
+            line({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "sleep 97"}}]}})
+            subprocess.Popen(["sleep", "97"])
             time.sleep(120)
         if mode.startswith("draft"):
             # A draft run's reply (pack sd:6361): no file, no commit; `draft-bad` has no `## Spec`.
@@ -10483,7 +10492,7 @@ class Drafts(Case):
                 patch_family(build_run, "DraftSupervisor", Fake), \
                 mock.patch("builtins.print"):
             ADAPTER.supervise_build(args)
-        self.assertEqual(seen, [("Fake", run["id"], ["log_root", "tools"])])
+        self.assertEqual(seen, [("Fake", run["id"], ["connect", "log_root", "tools"])])
 
 
 class Spawn(unittest.TestCase):
@@ -11554,6 +11563,193 @@ class ChildEnvironment(unittest.TestCase):
         env = build_run._checks_environ({"GITHUB_PERSONAL_ACCESS_TOKEN": "example-pat",
                                          "GITHUB_TOKEN": "example-own"})
         self.assertEqual(env["GITHUB_TOKEN"], "example-own")
+
+
+
+class Heartbeat(Case):
+    """pack sd:13599: the supervisor's heartbeat thread, its exit and signal lines, and what a timeout records."""
+
+    def setUp(self):
+        super().setUp()
+        self.press()
+        self.ident = self.bundle["id"]
+        self.old = "2000-01-01T00:00:00+00:00"
+        self.assertTrue(build.write(self.db, self.ident, heartbeat_at=self.old))
+
+    def sleeper(self) -> subprocess.Popen:
+        process = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        def ended() -> None:
+            process.kill()
+            process.wait()
+        self.addCleanup(ended)
+        return process
+
+    def heart(self, **options) -> build_run_heart.Heart:
+        options = {"beat_seconds": 0.1, "probe": build.Probe, **options}
+        return build_run_heart.Heart(lambda: connect(self.database), self.ident, **options)
+
+    def beat_at(self) -> str:
+        return build.run(self.db, self.ident)["heartbeat_at"]
+
+    def test_a_live_group_is_beaten_and_nothing_else(self):
+        """Failure table, Heart: a live child beats; none, a gone group, a deadline passed or a fault do not."""
+        heart = self.heart()
+        self.assertEqual(heart.pulse(), "idle")
+        child = self.sleeper()
+        heart.watch(child.pid, time.monotonic() + 30)
+        self.assertEqual(heart.pulse(), "beat")
+        self.assertNotEqual(self.beat_at(), self.old)
+        self.assertTrue(build.write(self.db, self.ident, heartbeat_at=self.old))
+        heart.watch(child.pid, time.monotonic() - 1)
+        with mock.patch("builtins.print"):
+            self.assertEqual(heart.pulse(), "late")
+        child.kill()
+        child.wait()
+        heart.watch(child.pid, time.monotonic() + 30)
+        with mock.patch("builtins.print"):
+            self.assertEqual(heart.pulse(), "gone")
+        self.assertEqual(self.beat_at(), self.old, "no beat for a child that ran late or whose group is gone")
+        heart.connection.close()
+
+    def test_a_failed_beat_is_no_verdict_and_no_raise(self):
+        """Failure table, Heart: a connect or beat that fails is `unknown`; the thread lives to try again."""
+        child = self.sleeper()
+        for fault in (OSError("no route"), sqlite3.OperationalError("database is locked"), HubFaults.UNREACHABLE):
+            with self.subTest(fault=type(fault).__name__):
+                def refused(fault=fault):
+                    raise fault
+                heart = build_run_heart.Heart(refused, self.ident, beat_seconds=0.1, probe=build.Probe)
+                heart.watch(child.pid, time.monotonic() + 30)
+                with mock.patch("builtins.print"):
+                    self.assertEqual(heart.pulse(), "unknown")
+        self.assertEqual(self.beat_at(), self.old)
+
+    def test_an_ended_run_is_not_beaten(self):
+        """Failure table, Heart: a run that ended reads `ended`; its row keeps the end."""
+        child = self.sleeper()
+        build.end(self.db, self.ident, "cancelled", "cancelled")
+        heart = self.heart()
+        heart.watch(child.pid, time.monotonic() + 30)
+        self.assertEqual(heart.pulse(), "ended")
+        heart.connection.close()
+
+    def test_the_thread_beats_while_the_main_thread_is_held(self):
+        """Failure table, Waiting: the main thread held in its own beat for 1.5 s; the thread beats a live child
+        from its own connection, and is gone once the run ends."""
+        self.plan(claude=["hang"])
+        beats: list[bool] = []
+        real = build.beat
+
+        def recorded(connection, ident):
+            beats.append(threading.current_thread() is not threading.main_thread())
+            return real(connection, ident)
+
+        supervisor = self.supervisor(connect=lambda: connect(self.database))
+        building, held = supervisor.building, list[bool]()
+
+        def hung() -> str | dict:
+            supervisor.timeout = 3
+            return building()
+
+        main_beat = supervisor.beat
+
+        def stalled(process):
+            if not held:
+                held.append(True)
+                time.sleep(1.5)
+            return main_beat(process)
+
+        supervisor.building, supervisor.beat = hung, stalled
+        with mock.patch.object(build_run_heart, "build", mock.Mock(beat=recorded)), \
+                mock.patch("sys.stderr", io.StringIO()):
+            ended = supervisor.run()
+        self.assertEqual(ended["outcome"], "timed_out")
+        self.assertGreaterEqual(beats.count(True), 3, beats)
+        self.assertIsNone(supervisor.heart)
+        self.assertFalse([thread for thread in threading.enumerate() if thread.name.startswith("sd-heart-")])
+
+    def test_a_timeout_records_the_last_tool_call_and_the_tree(self):
+        """Ruling #125401: a timed-out builder's detail names its last tool call, unanswered, and the processes
+        its groups held before the kill; stderr names the run's exit and the signal handlers are put back."""
+        self.plan(claude=["hang_tool"])
+        supervisor = self.supervisor()
+        building = supervisor.building
+
+        def hung() -> str | dict:
+            supervisor.timeout = 2
+            return building()
+
+        supervisor.building = hung
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch("sys.stderr", io.StringIO()) as stderr:
+            ended = supervisor.run()
+        self.assertEqual(ended["outcome"], "timed_out")
+        detail = build.run(self.db, self.ident)["detail"]
+        self.assertRegex(detail, r"^a child ran past \d+ s; its group was ended")  # telemetry's pattern
+        self.assertIn('Last tool call: Bash {"command": "sleep 97"} (no result yet)', detail)
+        self.assertIn("sleep 97", detail.split("Its processes then", 1)[1])
+        self.assertIn(f"build run {self.ident} supervisor pid {os.getpid()}", stderr.getvalue())
+        self.assertIn('exits: {"run"', stderr.getvalue())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_the_supervise_verb_gives_the_thread_its_own_connection(self):
+        """`sd builds dispatch --supervise` hands the supervisor a `connect` that opens a second write connection:
+        the thread may not share the main thread's sqlite3 one."""
+        seen, opened = [], []
+
+        def reached(supervisor):
+            seen.append(supervisor.connect)
+            return {"run": self.ident}
+
+        def connecting(write=False):
+            opened.append(write)
+            return connect(self.database)
+
+        with mock.patch("sd_db.connect", connecting), \
+                mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]), \
+                mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
+                mock.patch.object(build_run.Supervisor, "run", reached), mock.patch("builtins.print"):
+            ADAPTER.supervise_build(mock.Mock(run=self.ident))
+            self.assertEqual(len(seen), 1)
+            own = seen[0]()
+        self.addCleanup(own.close)
+        self.assertEqual(opened, [True, True])
+        self.assertEqual(build.run(own, self.ident)["id"], self.ident)
+
+    def test_last_tool_call_reads_what_the_log_holds(self):
+        """`last_tool_call`: none, an answered one, and an unread log, which is not "no call"."""
+        log = self.root / "stream.jsonl"
+        log.write_text('{"type": "system"}\nnot json\n')
+        self.assertIsNone(build_run_heart.last_tool_call(log))
+        log.write_text(json.dumps({"message": {"content": [{"type": "tool_use", "id": "a", "name": "Grep",
+                                                            "input": {"pattern": "x" * 900}}]}}) + "\n" +
+                       json.dumps({"message": {"content": [{"type": "tool_result", "tool_use_id": "a"}]}}) + "\n")
+        said = build_run_heart.last_tool_call(log) or ""
+        self.assertTrue(said.startswith("Grep ") and said.endswith(" ... (its result came)"), said)
+        self.assertEqual(build_run_heart.last_tool_call(self.root / "missing"), "stream log unread: FileNotFoundError")
+
+    def test_a_signal_names_the_supervisor_then_acts(self):
+        """Failure table, Exit: SIGTERM prints the run and its threads' stacks, then ends the process as it would
+        have; `undo` puts the handlers back."""
+        script = ("import os, signal, sys, time\n"
+                  "from sd_db import build_run_heart\n"
+                  "build_run_heart.diagnose_signals(lambda: 'build run R supervisor')\n"
+                  "os.kill(os.getpid(), signal.SIGTERM)\n"
+                  "time.sleep(5)\n"
+                  "print('survived')\n")
+        lib = str(Path(__file__).resolve().parents[2] / "lib")
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "PYTHONPATH": lib}, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, -signal.SIGTERM, done.stderr)
+        self.assertIn("sd: build run R supervisor got SIGTERM from outside", done.stderr)
+        self.assertIn("most recent call first", done.stderr)
+        self.assertNotIn("survived", done.stdout)
+        before = [signal.getsignal(signum) for signum in build_run_heart.SIGNALS]
+        with mock.patch("sys.stderr", io.StringIO()):
+            undo = build_run_heart.diagnose_signals(lambda: "x")
+        self.assertNotEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
+        undo()
+        self.assertEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
 
 
 if __name__ == "__main__":
