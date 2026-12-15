@@ -45,6 +45,7 @@ from .build_base import (
     _open_run,
     _pull_waits,
     asked_since,
+    bundle_asked,
     dispatcher_gone,
     lane_hosts,
     mine,
@@ -475,8 +476,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
 
     `block` names processes the reap could not end or could not judge: the
     bundle ends blocked, never retried, whatever the outcome. A member in
-    `skipped` that waits on no question goes back to ready instead (`_skip`,
-    sd:11248), never the lead, which stays to hold the block.
+    `skipped` that waits on no question, its own or the run's on the lead
+    (sd:13852), goes back to ready instead (`_skip`, sd:11248), never the lead, which stays to hold the block.
     """
     ident = read["id"]
     with transaction(connection):
@@ -498,7 +499,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
             # Never the lead: its row is the bundle's status and its worktree holds the work, so a Retry of a
             # skipped lead left the blocked co-member out (review of sd:11248).
             left = [member for member in members if member["item"] in skipped and member["id"] != lead
-                    and not waits_on_operator(connection, member["item"], since)]
+                    and not waits_on_operator(connection, member["item"], since)
+                    and not bundle_asked(connection, member["item"])]
             if len(left) < len(members):
                 for member in left:
                     _skip(connection, member, ident, row["final"], stamp)

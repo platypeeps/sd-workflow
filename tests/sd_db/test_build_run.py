@@ -1049,6 +1049,24 @@ class Supervise(Case):
         self.assertNotIn("title", moved, "the run's blocker is not the skipped item's")
         self.assertNotEqual(item_state(self.db, self.items[1])["item"]["status"], "parked")
 
+    def test_a_run_that_ends_with_a_question_keeps_the_member_it_skipped_blocked(self):
+        """sd:13852 lane review: the builder committed the lead alone and was denied a second time, so the run ended
+        with its question on the lead. The uncited member went back to ready, for auto-pickup to build before the
+        operator answered."""
+        self.press(2)
+        self.write_pr()
+        sup = self.supervisor()
+        self.assertEqual(sup.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        (work / "lead.txt").write_text("lead\n", encoding="utf-8")
+        support.git(work, "add", "lead.txt")
+        support.git(work, "commit", "-q", "-m", f"fix: lead\n\nCloses: sd:{self.items[0]}")
+        self.assertEqual(sup.skipped(), [self.items[1]], "the fixture: the run reads the member as skipped")
+        verdict = {"tools": ["Bash"], "calls": "Bash `x`", "why": "permission denied"}
+        ended = sup.finish("blocked", verdict["why"], question=sup.denial_question(verdict))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
     def test_a_blocked_run_with_no_trailer_at_all_blocks_every_member(self):
         """sd:11248: a run that delivered nothing skipped nothing: each member keeps the run's block."""
         self.press(2)

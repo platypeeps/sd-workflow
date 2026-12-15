@@ -78,10 +78,10 @@ class Repo(Case):
         git(work, "add", "-A")
         git(work, "commit", "-q", "-m", message)
 
-    def bundle(self, cite_second=True):
+    def bundle(self, cite_second=True, asks=False):
         """Three items built on one branch, ended blocked: the lead's commit, the second's, a review fix citing the
         lead, the third's. (items, build ids, run). `cite_second` False: the second's commit is an
-        uncited edit of the lead's file instead."""
+        uncited edit of the lead's file instead. `asks`: the run ends with a question of its own, on the lead."""
         items = [self.item(repo=str(self.repo)) for _ in range(3)]
         build.queue(self.db, items, who="operator")
         run = self.claim()
@@ -95,7 +95,8 @@ class Repo(Case):
         self.commit(work, "a.txt", "lead fixed\n", f"fix: review round\n\nLane review fix, repo sd:{items[0]}")
         self.commit(work, "c.txt", "third\n", f"feat: third\n\nCloses: sd:{items[2]}")
         build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
-        build.end(self.db, run["id"], "blocked", "3 review rounds left blockers: a.txt:1 lead")
+        build.end(self.db, run["id"], "blocked", "3 review rounds left blockers: a.txt:1 lead",
+                  question=f"Build run {run['id']} cannot rule on: x\nOption: A (Recommended)\nOption: B" if asks else None)
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         ids = [member["id"] for member in build.run(self.db, run["id"])["members"]]
         return items, ids, run
@@ -1831,13 +1832,44 @@ class DropMemberReads(LaneFailedRepo):
         self.drop(run, items[1])
         self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
 
-    def test_a_member_set_aside_stays_parked_while_the_runs_question_waits_on_the_lead(self):
-        """sd:13852 lead review: the run's question sits on the lead alone; the drop read only the set-aside
-        member's own question, so it set that member ready and unparked before the operator answered."""
+    def test_a_drop_refuses_while_the_runs_question_waits_on_the_lead(self):
+        """sd:13852 lane review: the run's question sits on the lead alone, and the drop read it for the members
+        set aside only: it queued the dropped member and the kept ones before the operator answered. It refuses
+        before the split, whichever item is dropped, and writes nothing; once answered, one Retry on the lead
+        moves the whole bundle."""
+        for at in (0, 1):
+            with self.subTest(dropped=at):
+                self.setUp()
+                items, ids, run = self.bundle(asks=True)
+                before = self.rows()
+                with self.assertRaisesRegex(DROP.DropRefused, f"Drop refused: its lead sd:{items[0]} waits on question"):
+                    DROP.drop_item(self.db, build, items[at], who="operator")
+                self.assertEqual(self.rows(), before)
+                self.unmade(run)
+                asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+                add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
+                self.assertEqual([row["item"] for row in build.retry(self.db, ids[0], who="operator")["queued"]], items)
+
+    def test_a_drop_of_a_done_lead_waits_on_the_runs_question_too(self):
+        """sd:13852 class pass: a done lead drops out and queues nothing of its own, so no check of the dropped
+        item stopped the kept members."""
+        items, _, _ = self.bundle(asks=True)
+        writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand", unpark=True)
+        with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{items[0]} waits on question note"):
+            build.drop_plan(self.db, items[0])
+
+    def test_a_drop_refuses_in_a_lane_failed_bundle_while_the_runs_question_waits(self):
         items, run = self.lane_failed_bundle(cited=2)
         add_note(self.db, items[0], "question", f"Build run {run['id']} cannot rule on: x\nOption: A (Recommended)\nOption: B")
-        self.drop(run, items[1])
-        self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+        before = self.rows()
+        with self.assertRaisesRegex(DROP.DropRefused, "waits on question note"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.assertEqual(self.rows(), before)
+
+    def rows(self):
+        """Every item's status and park and every build row, to show a refusal wrote nothing."""
+        return [[tuple(row) for row in self.db.execute(read)] for read in (
+            "SELECT id, status, fields FROM item ORDER BY id", "SELECT id, item, status, result FROM build ORDER BY id")]
 
     def test_a_member_set_aside_is_not_parked_by_a_lead_question_that_is_not_the_runs(self):
         """sd:13852 review round 2: the drop read every question on the lead as the run's. The lead's own

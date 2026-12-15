@@ -19,7 +19,7 @@ from typing import Any
 from . import hub, paths, reads, remote, writes
 from .database import served_by, transaction
 from .errors import SdDbError
-from .needs_sweep import standing_ruling
+from .needs_sweep import cap_waits, standing_ruling
 from .runner import ALONE, IN_SESSION, OWNING
 from .schema import renames
 from .ship import this_host
@@ -599,11 +599,11 @@ def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
 def asked(connection, item: int) -> str:
     """`waits on question note #N`, the oldest question on `item` still pending on the operator, whenever asked
     (`open_question`), or "": a fresh build reads it before any worktree, so no builder starts only to skip the
-    item (sd:13626). A design's questions are `design_waits`'s; a Retry reads only its run's (sd:10819)."""
-    if work_kind(connection, item) == DESIGN_KIND:
-        return ""
-    found = open_question(connection, [item], "", pending=True)
-    return (f"waits on question note #{found['id']}; answer or resolve it, then Build it" if found else "")
+    item (sd:13626). The question of the run that last built it holds it too (`bundle_asked`). A design's own
+    questions are `design_waits`'s; a Retry reads only its run's (sd:10819)."""
+    found = None if work_kind(connection, item) == DESIGN_KIND else open_question(connection, [item], "", pending=True)
+    waiting = f"waits on question note #{found['id']}" if found else bundle_asked(connection, item)
+    return f"{waiting}; answer or resolve it, then Build it" if waiting else ""
 
 
 def held(connection, row) -> str:
@@ -1354,6 +1354,20 @@ def run_question(connection, lead: int, ran: str, since: str | None) -> int | No
         "SELECT id, item, body FROM note WHERE kind = 'question' AND item = ? AND timestamp >= ? "
         "AND resolved_at IS NULL ORDER BY id", (lead, since)).fetchall()
         if (row["body"] or "").startswith(opens) and standing_ruling(connection, row) is None), None)
+
+
+def bundle_asked(connection, item: int) -> str:
+    """`waits on question note #N on its bundle's lead sd:M`, while the newest build run `item` rode in (`rides`)
+    waits on its own question (`run_question`), or "". The question sits on the lead alone (sd:13852), so each path
+    that builds a member apart from its bundle's Retry, or releases it, asks here before it writes: a fresh
+    Build, auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped."""
+    ran = connection.execute(
+        f"SELECT runner_run.id, runner_run.build, runner_run.run, lead.item FROM runner_run JOIN build ON {rides()} "
+        "JOIN build AS lead ON lead.id = runner_run.build WHERE build.item = ? AND build.scope = ? "
+        "ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT 1",
+        (item, SCOPE)).fetchone()
+    waits = ran and run_question(connection, ran["item"], ran["id"], asked_since(connection, ran["build"], ran["run"]))
+    return f"waits on question note #{waits} on its bundle's lead sd:{ran['item']}{cap_waits(connection, waits)}" if waits else ""
 
 
 def finished_seconds(connection, *, limit: int = 20) -> list[float]:

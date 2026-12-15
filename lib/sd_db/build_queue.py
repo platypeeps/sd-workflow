@@ -63,6 +63,7 @@ from .build_base import (
     asked_since,
     branch,
     branch_run,
+    bundle_asked,
     design_waits,
     dispatcher_refusal,
     draft_design,
@@ -529,6 +530,12 @@ def drop_plan(connection, item: int) -> dict:
             raise BuildRefused(f"Drop refused: {refused}") from None
     elif not state["allowed"]:
         raise BuildRefused(f"Drop refused: {state['reason']}")
+    # As Retry: the run's own question on the lead holds the whole bundle, the dropped item and the kept ones
+    # (sd:13852). Refused here, before the split, and again as `drop_writes` reads the plan before its first write.
+    if last and (waits := run_question(connection, current["item"], last["id"],
+                                       run(connection, last["id"])["asked_since"])) is not None:
+        raise BuildRefused(f"Drop refused: its lead sd:{current['item']} waits on question note "
+                           f"#{waits}{cap_waits(connection, waits)}; answer it, then Drop")
     # A lane entry on another branch holds the item's work (`held_elsewhere`, a hand split's own entry): that
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
     if held_elsewhere(connection, item, last["branch"]):
@@ -713,11 +720,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         # A member set aside whose question since the run's claim still waits on the operator parks, as Retry
         # parks one (`_asked`, sd:10819): set ready and unparked, auto-pickup built it before the answer, as the
         # enqueue had blocked it for that question (class pass of pack sd:12143).
-        # The run's own question sits on its lead alone (sd:13852): one that waits holds each member set aside.
-        ended = run(connection, plan["run"])
         questions = _asked(connection, [{"item": one} for one in plan["aside"] if one != plan["item"]],
-                           ended["asked_since"],
-                           run=(ended["members"][0]["item"], plan["run"]) if ended["members"] else None)
+                       run(connection, plan["run"])["asked_since"])
         for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
                                       "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
             # One a lane entry on another branch holds is that entry's: left as it is (lead review of
@@ -934,10 +938,13 @@ def _rebuild_since(connection, item: int) -> str | None:
 
 
 def _answered(connection, item: int, since: str) -> None:
-    """Refuse while a question the blocking run raised on `item` still waits on the operator."""
+    """Refuse while a question the blocking run raised, on `item` or on its bundle's lead (`bundle_asked`), still
+    waits on the operator."""
     if asked := open_question(connection, [item], since, pending=True):
         raise BuildRefused(f"item {item} waits on question note #{asked['id']}{cap_waits(connection, asked['id'])}; "
                            "answer it, then Build it")
+    if waiting := bundle_asked(connection, item):
+        raise BuildRefused(f"item {item} {waiting}; answer it, then Build it")
 
 
 def _blocking_run(connection, lead: int, reason: str) -> int | None:
@@ -1043,6 +1050,9 @@ def _leave_moved(connection, item: int, *, who: str) -> bool:
     if (_in_work_repo(connection, lead, state["status"], retry=state["item"], named=True)
             and not _in_work_repo(connection, lead, state["status"], retry=item, named=True)):
         _refuse_in_lane(connection, lead, [{"id": row["id"], "item": item}])
+        # Whatever its status: one set ready by hand reads no block below (sd:13852).
+        if waiting := bundle_asked(connection, item):
+            raise BuildRefused(f"item {item} {waiting}; answer it, then Build it")
         # The item keeps the status its fresh Build reads, and that Build's own checks: `_leave` set it ready,
         # past its builder's unanswered question, a block by hand and held in_progress work (ruling round of
         # build/sd-3336). Only its run's block lifts here, once answered, as the fresh Build lifts one: the row
@@ -1114,8 +1124,7 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
     ran = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                              (lead,)).fetchone()
     since = run(connection, ran["id"])["asked_since"] if ran else None
-    asked = _asked(connection, [member for member in members if member["item"] != row["item"]], since,
-                   run=(row["item"], ran["id"]) if ran else None)
+    asked = _asked(connection, [member for member in members if member["item"] != row["item"]], since)
     riding = riders(connection, [member["item"] for member in members if member not in behind])
     return bool(ahead) or all(
         _press_refusal(connection, connection.execute(_REPO, (member["item"],)).fetchone(), lead=lead,
@@ -1123,20 +1132,15 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
         for member in members if member not in behind and member["item"] not in asked)
 
 
-def _asked(connection, members: list[dict], since: str | None, *,
-           run: tuple[int, str] | None = None) -> dict[int, int]:
+def _asked(connection, members: list[dict], since: str | None) -> dict[int, int]:
     """The note id of each member item's question asked since the retried run's claim (`asked_since`) that still
     waits on the operator (sd:10819): Retry leaves such a member out, parked. A question from before the build
     did not stop that run from building the item, so it holds no Retry either; no run read (None), none holds.
-    `run`, the bundle's lead item and its run's id: that run's own question, asked on the lead alone
-    (`run_question`, sd:13852), holds every member while it waits, as a copy on each did. No other question on
-    the lead does: it is the lead item's."""
+    The run's own question on the lead is not read here: Retry and Drop refuse on it first (sd:13852)."""
     if since is None:
         return {}
-    held = run_question(connection, run[0], run[1], since) if run is not None else None
-    return {member["item"]: found for member in members
-            if (found := (own["id"] if (own := open_question(connection, [member["item"]], since, pending=True))
-                          else held)) is not None}
+    return {member["item"]: found["id"] for member in members
+            if (found := open_question(connection, [member["item"]], since, pending=True))}
 
 
 def left_with_commits(items: list[int], at: str) -> str:
