@@ -728,7 +728,7 @@ class AcknowledgementTests(unittest.TestCase):
 
     def written(self, body: str) -> tuple[list[dict[str, Any]], list[str]]:
         """`body` as a declaration's value, through the parser both readers share."""
-        return status.sd_lib.parse_acknowledgements(json.loads(body))
+        return status.sd_workflow_files.parse_acknowledgements(json.loads(body))
 
     def test_an_enforce_admins_off_acknowledgement_still_accepts_a_known_off(self) -> None:
         """sd:2755's other half: keeping unknown apart from `False` must not
