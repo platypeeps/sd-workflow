@@ -822,10 +822,11 @@ def confirm_absent(connection: sqlite3.Connection, swept, client, *,
     match (round 2). An open answer leaves the row, a transferred issue that
     keeps its number too: it is open somewhere, and Today offers it. A 410
     closes the row: GitHub gives it for a deleted issue and for every issue
-    of a repository whose Issues are disabled. Any other failed, refused,
-    malformed or over-budget read is unknown, a 404 too, since a token that
-    lost access gets one: the row stays open and is named in `unknown`, and
-    the next run reads it again.
+    of a repository whose Issues are disabled, and so does a 404 while the
+    repository reads (`read_or_gone`, sd:13715). Any other failed, refused,
+    malformed or over-budget read is unknown, a 404 whose repository does
+    not read too, since a token that lost access gets one: the row stays
+    open and is named in `unknown`, and the next run reads it again.
     """
     from .contribution_github import ISSUE, Gone, Unavailable
 
@@ -840,7 +841,7 @@ def confirm_absent(connection: sqlite3.Connection, swept, client, *,
             unknown.append(f"{url}: not an issue url")
             continue
         try:
-            payload = client.get(f"repos/{match[1]}/{match[2]}/issues/{match[3]}")
+            payload = read_or_gone(client, f"{match[1]}/{match[2]}", f"issues/{match[3]}")
         except Gone:
             close[url] = None
             continue
@@ -860,6 +861,30 @@ def confirm_absent(connection: sqlite3.Connection, swept, client, *,
         else:
             opened.append(url)
     return close, unknown, opened
+
+
+def read_or_gone(client, slug: str, path: str):
+    """`repos/<slug>/<path>` read through `client`; a 404 whose repository still reads is `Gone` (sd:13715).
+
+    A token that lost access gets a 404 for the repository too, so that stays
+    unknown; a 404 under a repository the token reads is a deleted issue or
+    pull request, which no later read will find. A failed or refused
+    repository read keeps the 404 unknown; a spent budget stays `Exhausted`.
+    """
+    from .contribution_github import Exhausted, Gone, Unavailable
+
+    payload = client.get(f"repos/{slug}/{path}", missing=True)
+    if payload is not None:
+        return payload
+    try:
+        repository = client.get(f"repos/{slug}")
+    except Exhausted:
+        raise
+    except Unavailable as error:  # a 410 here too: it says nothing of this row
+        raise Unavailable(f"API HTTP 404, and repository {slug} does not read: {error}") from None
+    if not isinstance(repository, dict):
+        raise Unavailable(f"API HTTP 404, and the read of repository {slug} is not an object")
+    raise Gone(f"API HTTP 404 while repository {slug} reads: deleted")
 
 
 def identity(url) -> tuple[str, str, int] | None:
@@ -937,8 +962,10 @@ def revisit(client, url: str) -> dict:
     `{unknown: reason}`, with `unread` when the budget stopped the read.
     An issue read follows `confirm_absent`'s rules: a 410, a pull request
     or, unmoved, another number closes it. A pull request read settles it
-    `merged` or `closed` on its own answer. Any other failed, refused or
-    malformed read is unknown, a 404 too.
+    `merged` or `closed` on its own answer. A 404 while the repository
+    reads closes either kind (`read_or_gone`, sd:13715). Any other failed,
+    refused or malformed read is unknown, a 404 whose repository does not
+    read too.
     """
     from .contribution_github import Exhausted, Gone, Unavailable
 
@@ -947,7 +974,7 @@ def revisit(client, url: str) -> dict:
         return {"unknown": f"{url}: not a pull request or issue url"}
     kind, slug, number = name
     try:
-        payload = client.get(f"repos/{slug}/{'pulls' if kind == 'pull' else 'issues'}/{number}")
+        payload = read_or_gone(client, slug, f"{'pulls' if kind == 'pull' else 'issues'}/{number}")
     except Gone:
         return {"state": "closed", "closed_at": None}
     except Exhausted as error:
