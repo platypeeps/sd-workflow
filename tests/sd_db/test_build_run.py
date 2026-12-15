@@ -1795,6 +1795,22 @@ class Supervise(Case):
                                        {"fixture": "binding"})
         self.assertIsNone(record, why)
 
+    def test_a_build_s_lead_pass_names_the_lens_its_report_read_through(self):
+        """Lead review of build/sd-3728 (sd:13401): the lead record a build rebuilds from its report dropped the
+        lens, so a lens report would have stood as a plain pass."""
+        review = importlib.import_module("sd_db.build_run_review")
+        for lens in (None, "research-brief"):
+            with self.subTest(lens=lens):
+                report = self.root / "review.json"
+                report.write_text(json.dumps({"subject": {"head": "a" * 40}, "covers_from": "b" * 40, "binding": {},
+                                              "lens": lens}), encoding="utf-8")
+                run = mock.Mock(db=self.db, row={"branch": "build/sd-1"}, ident="r",
+                                **{"out.return_value": report, "github.return_value": "fixture/repo"})
+                review.ReviewSteps.lead_pass(run, "a" * 40, "clean")
+                (body,) = self.db.execute("SELECT body FROM state WHERE key = 'review:v1:fixture/repo:build/sd-1' "
+                                          "ORDER BY id DESC LIMIT 1").fetchone()
+                self.assertEqual(json.loads(body).get("lens"), lens)
+
     def test_two_rulings_one_words_and_place_clear_no_repeat(self):
         """Night triage of sd:10286 (bin/sd-review:917, build_run.py:2199): two ruled blockers with one summary
         and place but other evidence. The lane reads only the newest record there, so it blocked the repeat of

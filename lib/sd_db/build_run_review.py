@@ -1040,6 +1040,7 @@ class ReviewSteps:
             "repository": repository, "branch": self.row["branch"], "head": head, "base": base, "status": status,
             "binding": binding, "reviewed_by": report.get("reviewed_by", []), "challenge": False,
             "copilot_automatic": copilot.get("automatic"), "settled_by": f"build run {self.ident}",
+            **({"lens": report["lens"]} if report.get("lens") else {}),  # the review kind it stands for (sd:13401)
             # Its rulings judged the tree at `head`: a catch-up merge may add the caller one said was missing.
             "head_only": True})
 

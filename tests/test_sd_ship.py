@@ -8,6 +8,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -9086,6 +9087,112 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "none recorded for tiered; it is a plain pass, and this branch's review "
                                        "is the declared research-brief lens")
+
+    def lens_reviewed_branch(self, **record) -> None:
+        """sd:13401. A prose branch of a declared research repo whose newest lead record is its lens pass."""
+        self.tiered_branch({"briefs/a.md": "A claim.\n", "briefs/b.md": "Another.\n"},
+                           policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.lens_review()
+        self.assertEqual((self.lead_record() or {}).get("lens"), "research-brief")
+        if record:
+            self.rewrite_lead_record(**record)
+
+    def test_a_plain_review_never_verifies_a_fix_from_a_lens_pass(self):
+        """Lead review of build/sd-3728 at 8ac4e82c7 (sd:13401): a plain review after a lens pass narrowed to the fix
+        delta and inherited the lens pass's fork, so a mixed branch cleared with its prose and code read by no
+        plain reviewer. From a clean lens pass and from a blocking one, the plain review reads the whole branch."""
+        blocker = {"path": "briefs/a.md", "line": 1, "severity": "high", "summary": "uncited", "disposition": "blocking"}
+        for name, record, files in (
+                ("clean", {}, {"tests/test_src.py": "def test_value():\n    pass\n"}),
+                ("blocking", {"status": "blocking", "findings": [blocker]},
+                 {"briefs/a.md": "A cited claim.\n", "tests/test_a.py": "def test_a():\n    pass\n"})):
+            with self.subTest(name):
+                if name == "clean":
+                    self.lens_reviewed_branch()
+                else:
+                    _git(self.root, "reset", "-q", "--hard", "HEAD^")
+                    self.lens_review()
+                    self.rewrite_lead_record(**record)
+                self.commit_files(files)
+                self.assert_full_lead_review()
+                self.assertNotIn("lens", self.lead_record())
+
+    def test_a_lens_review_never_verifies_a_fix_from_a_pass_of_another_kind(self):
+        """The other directions: a lens run after a plain pass, and after another lens's pass, reads the whole branch."""
+        self.lens_reviewed_branch()
+        for number, prior in enumerate((None, "another-lens", "research-brief")):
+            with self.subTest(prior=prior):
+                self.rewrite_lead_record(lens=prior)
+                self.commit_files({"briefs/a.md": f"Claim {number}.\n"})
+                full = self.lead_review("--lens", "research-brief")
+                self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+                self.assertIsNone(full["verification_report_digest"], "a lens run narrowed to a fix verification")
+                self.assertEqual(self.lead_record()["lens"], "research-brief")
+
+    def test_a_report_rebuilt_from_a_lead_record_names_its_lens(self):
+        """Same class: the prior report `lead_fix_verification` rebuilds dropped the record's lens, so `covers_from`
+        read every link as plain. The rebuilt report names it, and only one kind links."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        fork, old, new = "f" * 40, "a" * 40, "b" * 40
+        for lens, wanted in ((None, fork), ("research-brief", None), ("another-lens", None)):
+            with self.subTest(lens=lens):
+                args = review.build_parser().parse_args(["--scope", "branch"])
+                record = {"status": "clean", "head": old, "base": fork, "binding": {}, "lens": lens, "held": []}
+                with patch.object(review.sd_lib, "lead_record", return_value=(record, new, "")), \
+                        patch.object(review, "lead_fix_scope", return_value=["tests/test_a.py"]), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    review.lead_fix_verification(self.root, args, {})
+                self.assertEqual(args.lead_fix["lens"], lens)
+                delta = review.Subject("branch", old, new, ("tests/test_a.py",), 1, "", fork)
+                self.assertEqual(review.covers_from(delta, args, args.lead_fix, {}), wanted)
+
+    def test_each_reader_of_a_recorded_pass_takes_its_branch_s_review_kind_alone(self):
+        """Same class, the lane's readers: `lead_review` (prepare, its recheck, history and the hotfix) takes a lead
+        pass, a ruled lead pass and an early pass only when its kind is the one the branch asks for."""
+        from sd_db.writes import record_state
+        lane = sys.modules["sd_ship_review"]
+        self.early_reviewed_branch()
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        head, binding = _git(self.root, "rev-parse", "HEAD"), lane.sd_lib.lead_review_binding(self.root)
+        lead, [body] = self.lead_record(), self.connection.execute(
+            "SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE key = ?)",
+            (self.LEAD_KEY + ":early",)).fetchone()
+        kinds = (None, "research-brief", "another-lens")
+        for reader in ("lead", "ruled", "early"):
+            for recorded, wanted in itertools.product(kinds, kinds):
+                with self.subTest(reader=reader, recorded=recorded, wanted=wanted), \
+                        patch.object(lane, "branch_lens", return_value=(True, wanted)), \
+                        patch.object(lane, "lead_ruled", return_value=True):
+                    unread = {"binding": {"moved": True}}  # the other record covers nothing, so one reader answers
+                    record_state(self.connection, "checkpoint", key=self.LEAD_KEY + ":early", body={
+                        **json.loads(body), "lens": recorded, **({} if reader == "early" else unread)})
+                    self.rewrite_lead_record(**{**lead, "lens": recorded, "status": "blocking" if reader == "ruled" else "clean",
+                                                **(unread if reader == "early" else {})})
+                    found, why = lane.lead_review(self.connection, self.root, "fixture/repo", "tiered", head, "main", binding)
+                    self.assertEqual(found is not None, recorded == wanted, why)
+
+    def test_an_early_record_of_a_lens_pass_is_no_receipt_of_the_plain_early_review(self):
+        """Same class, the lane's early reader and writer: the early review is plain, so a lens record of the same
+        trees spends no reader's turn; and the record names the lens its review read through."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        _calls, _verdict = self.early_reviewed_branch()
+        key = self.LEAD_KEY + ":early"
+
+        def newest() -> dict:
+            return json.loads(self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                                      "WHERE key = ?)", (key,)).fetchone()["body"])
+        record_state(self.connection, "checkpoint", key=key, body={**newest(), "lens": "research-brief"})
+        head, landing = self.predicted_landing()
+        read = []
+
+        def review(argv: list[str], tree: pathlib.Path) -> str:
+            read.append(argv)
+            return json.dumps({**json.loads(sd_lane_train.run_review(argv, tree)), "lens": "another-lens"})
+        self.assertEqual(sd_lane_train.review_landing(self.root, head, landing, review=review)["status"], "clean")
+        self.assertEqual(len(read), 1, "a lens pass stood for the plain early review")
+        self.assertEqual(newest().get("lens"), "another-lens", "the early record dropped its review's lens")
 
     def test_an_early_review_no_reader_read_whole_files_for_records_nothing(self):
         """Ruling #129933, blocker 1: a pass whose only readers got patches (`covers_from` None) read no

@@ -3466,10 +3466,13 @@ def lead_branch_review(args: argparse.Namespace) -> bool:
 
 
 def plain_lead_pass(record: dict, since: str) -> str:
-    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it rests on a ruling, a rebuttal or a held
-    repeat, which judged its head alone, or the lane recorded for the branch since (`sd_lib.lane_since`)."""
+    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it read the branch through a lens, not as
+    code (sd:13401), it rests on a ruling, a rebuttal or a held repeat, which judged its head alone, or the lane
+    recorded for the branch since (`sd_lib.lane_since`)."""
     if record.get("status") not in ("clean", "advisory", "blocking") or not isinstance(record.get("head"), str):
         return "no earlier lead pass to verify a fix against"
+    if record.get("lens"):  # only a plain run narrows (`lead_branch_review`), so any lens is another kind
+        return f"the lead pass read the branch through the {record['lens']} lens, not as code"
     if record.get("head_only") or record.get("rebuttals") != 0 or record["status"] != "blocking" and record.get("held") != []:
         return "the lead pass rests on a ruling, a rebuttal or a held repeat, which judged its head alone"
     return since
@@ -3510,7 +3513,7 @@ def lead_fix_verification(root: pathlib.Path, args: argparse.Namespace, env: Map
         return
     args.lead_fix = {
         "scope": "branch", "status": record["status"], "subject": {"head": record["head"], "base": record["base"]},
-        "covers_from": record["base"], "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
+        "covers_from": record["base"], "lens": record.get("lens"), "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
         "findings": [row for row in record.get("findings") or record.get("held") or [] if isinstance(row, dict) and isinstance(row.get("path"), str)],
         "remote_reviews": {"copilot": {"automatic": record.get("copilot_automatic")}}}
     args.base, args.verify_report = record["head"], f"the lead pass of {record['head']}"
