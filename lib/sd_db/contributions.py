@@ -492,7 +492,11 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
     # before the author asked that reviewer again, and any comment before the author's newest request.
     asked = [(_moment(event["at"]), str(event.get("reviewer_id"))) for event in observation["events"]
              if event["kind"] == "review_requested" and str(event["actor_id"]) == operator]
-    answered = max((at for at, _ in asked), default=None)
+    # The operator's later comment, review or push answers a comment too (sd:13741).
+    replies = [_moment(event["at"]) for event in observation["events"]
+               if event["kind"] in {"comment", "pushed"} and str(event["actor_id"]) == operator]
+    replies += [_moment(review["at"]) for review in observation["reviews"] if str(review["actor_id"]) == operator]
+    answered = max([at for at, _ in asked] + replies, default=None)
     latest = {}
     for position, review in enumerate(observation["reviews"]):
         actor = str(review["actor_id"])

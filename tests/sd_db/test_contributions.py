@@ -1919,3 +1919,36 @@ class LaneNoteTests(ContributionCase):
         self.observe(events=[self.event()])
         row = next(r for r in c.projection(self.db) if r["item_id"] == item)
         self.assertEqual((row["lane"], self.lanes(item)[-1][0]), ("awaiting_you", "awaiting_you"))
+
+
+class OperatorReplyAnswers(ContributionCase):
+    """sd:13741: the operator's later comment, review or push answers a maintainer comment."""
+
+    def item(self):
+        return c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+
+    def test_a_later_operator_comment_resolves_the_action_and_waits_on_them(self):
+        item = self.item()
+        first = self.observe(events=[self.event(id="comment:1", at=T0)])
+        note = next(iter(first["notifications"].values()))["note_id"]
+        events = [self.event(id="comment:1", at=T0), self.event(id="comment:2", at=T1, actor_id="1", maintainer=False)]
+        result = self.observe(observed_at=T2, events=events)
+        self.assertEqual(result["attention"], [])
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id=?", (note,)).fetchone()[0])
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_a_later_operator_review_or_push_answers_too(self):
+        for index, (reviews, extra) in enumerate((
+                ([{"id": "review:9", "actor_id": "1", "state": "COMMENTED", "at": T1}], []),
+                ([], [self.event("pushed", id="push:1", at=T1, actor_id="1", maintainer=None)]))):
+            url = URL + str(index)
+            events = [self.event(id="comment:1", at=T0), *extra]
+            result = c.observe_pull(self.db, url, self.observation(observed_at=T2, events=events, reviews=reviews),
+                                    expected_revision=c.snapshot(self.db, "github:" + url)["revision"])
+            self.assertEqual(result["attention"], [], index)
+
+    def test_a_reply_before_the_maintainer_comment_leaves_it_open(self):
+        events = [self.event(id="comment:2", at=T0, actor_id="1", maintainer=False), self.event(id="comment:1", at=T1)]
+        result = self.observe(observed_at=T2, events=events)
+        self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
+
