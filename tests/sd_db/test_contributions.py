@@ -17,6 +17,7 @@ from sd_db.workflow import StaleItem, WorkflowError, item_state
 from sd_db.writes import (
     add_note,
     create_item,
+    record_state,
     resolve_note,
     set_item_fields,
     transition,
@@ -2047,3 +2048,62 @@ class ResolvedFollowupAnswers(ContributionCase):
         self.observe(observed_at=T1, reviews=reviews, state="closed")
         self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def before_upgrade(self, state, *, resolved=None):
+        """Store `state` as the version before this branch left it: no word on who resolved a note, and the
+        checkpoint and the note's resolve at their own past times."""
+        body = {k: v for k, v in state.items() if k not in {"key", "revision"}}
+        record_state(self.db, "checkpoint", key="contribution:" + state["key"], body=body, timestamp=T2)
+        if resolved:
+            self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, resolved))
+            self.db.commit()
+
+    def changes_requested(self):
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        first = self.observe(reviews=reviews)
+        return item, reviews, first, first["notifications"]["review:review:1"]["note_id"]
+
+    def open_note(self, note):
+        return self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0] is None
+
+    def test_a_request_closed_before_the_upgrade_returns_on_reopen(self):
+        """Lane review of build/sd-3802: the older version closed the pull's note and did not say who did."""
+        item, reviews, _, note = self.changes_requested()
+        self.before_upgrade(self.observe(observed_at=T1, reviews=reviews, state="closed"), resolved=note)
+        reopened = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertTrue(self.open_note(note))
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
+
+    def test_a_request_reopened_before_the_upgrade_is_on_you(self):
+        """The older version listed the returned event again and left its note resolved."""
+        _, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first, resolved=note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_you", "before the first read")
+        again = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in again["attention"]], ["Changes requested"])
+        self.assertTrue(self.open_note(note))
+
+    def test_an_answer_after_the_upgrade_holds_through_a_close_and_reopen(self):
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first)
+        resolve_note(self.db, note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_a_write_between_the_answer_and_the_next_read_keeps_the_answer(self):
+        """Any later checkpoint write stores the answer, so its time no longer has to prove it."""
+        _, reviews, first, note = self.changes_requested()
+        key, event = "github:" + URL, first["attention"][0]["id"]
+        claim = c.claim_notification(self.db, key, event, owner="notifier")
+        assert claim is not None
+        resolve_note(self.db, note)
+        c.finish_notification(self.db, key, event, claim["token"], outcome="not_started")
+        self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, note))
+        self.db.commit()
+        self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
+        self.assertIsNone(c.claim_notification(self.db, key, event, owner="notifier"), "an answered event sends nothing")
