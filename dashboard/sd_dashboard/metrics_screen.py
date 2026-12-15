@@ -1275,10 +1275,34 @@ def _ranged(connection, now, today):
             "ci": _guard(lambda: _ci(connection, now, since=since))}
 
 
+def _meter(connection) -> list[dict]:
+    """Budget used and the week lamps (sd:13866): each `usage:<provider>` heartbeat's windows, the newest row per
+    provider, in the shape a `meter` cost row had; claude's is its active cswap account's seven days. A reading not
+    ok, and a window whose length or share is not a number, carry nothing (system sd:13554 retires the meter rows)."""
+    from .usage_screen import USAGE_PREFIX, _number
+
+    found = []
+    for name, (stamp, body) in usage.newest_heartbeats(connection, USAGE_PREFIX).items():
+        if not isinstance(body, dict) or body.get("status") != "ok":
+            continue
+        read_at = body["read_at"] if isinstance(body.get("read_at"), str) else stamp
+        listed, accounts = (value if isinstance(value, list) else [] for value in (body.get("windows"), body.get("accounts")))
+        windows = [(window, read_at) for window in listed if isinstance(window, dict)]
+        windows += [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
+                     account["fetchedAt"] if isinstance(account.get("fetchedAt"), str) else read_at)
+                    for account in accounts if isinstance(account, dict) and account.get("active") is True][:1]
+        for window, at in windows:
+            minutes, used = window.get("window_minutes"), _number(window.get("used_percent"))
+            if type(minutes) is int and minutes > 0 and used is not None:
+                found.append({"provider": name, "bill": None, "window_minutes": minutes, "used_percent": used,
+                              "timestamp": at})
+    return sorted(found, key=lambda row: (row["provider"], row["window_minutes"]))
+
+
 def slow(connection, name: str, *, now: str) -> dict:
-    """One part of `SLOW`, read now; it raises what its read raised."""
+    """One part of `SLOW`, read now; it raises what its read raised. `usage`'s `meter` is the heartbeats' (`_meter`)."""
     if name == "usage":
-        return {"error": "", **usage.read(connection, month=None, now=now).document()}
+        return {"error": "", **usage.read(connection, month=None, now=now).document(), "meter": _meter(connection)}
     if name == "numbers":
         return _numbers(connection, now)
     raise ValueError(f"{name!r} is not a slow Metrics part")

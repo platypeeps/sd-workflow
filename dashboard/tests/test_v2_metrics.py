@@ -71,6 +71,10 @@ class Fixture(ScreenCase):
                                 ("2026-09-05T20:00:00Z", 300, 99),     # another window: not on the 7-day trend
                                 ("2026-09-06T09:00:00Z", 10080, 80)):
             self.cost("meter", at, provider="claude", bill="plan", window_minutes=window, used_percent=pct)
+        # Budget used and the week lamps read the usage heartbeat (sd:13866): the same two windows' latest shares.
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', 'usage:claude', ?, ?)", (
+            "2026-09-06T09:00:00Z", json.dumps({"status": "ok", "read_at": "2026-09-06T09:00:00Z", "windows": [
+                {"window_minutes": 300, "used_percent": 99}, {"window_minutes": 10080, "used_percent": 80}]})))
         repo = self.repo()
         self.ready = self.item("Ready to send", status="planning", repo=repo)
         transition(self.connection, self.ready, "ready_to_send", who="sd-ship")
@@ -118,8 +122,34 @@ class Controlled(Fixture):
 class TheDocument(Fixture):
     def test_the_month_is_sd_usage_s_own_document(self):
         doc = self.doc()["usage"]
-        self.assertEqual(doc, {"error": "", **usage.read(self.connection, month=None, now=NOW).document()})
+        self.assertEqual(doc, {"error": "", **usage.read(self.connection, month=None, now=NOW).document(),
+                               "meter": metrics_screen._meter(self.connection)})
         self.assertEqual({b["name"]: (b["spent"], b["cap"]) for b in doc["bills"]}, {"capped": (80.0, 100.0), "plan": (0.0, None)})
+
+    def test_the_meter_panels_read_the_usage_heartbeats_not_meter_cost_rows(self):
+        """sd:13866: Budget used and the week lamps read each `usage:<provider>` heartbeat's windows; a meter cost row
+        is no longer theirs (system sd:13554). A reading not ok, a removed one and a bad window carry nothing."""
+        self.connection.execute("DELETE FROM cost WHERE source = 'meter'")
+        self.connection.execute("DELETE FROM state WHERE kind = 'heartbeat'")
+        for key, body in (
+                ("usage:codex", {"status": "ok", "read_at": "2026-09-06T11:50:00Z", "windows": [
+                    {"window_minutes": 300, "used_percent": 12}, {"window_minutes": 10080, "used_percent": 91.5},
+                    {"window_minutes": True, "used_percent": 5}, {"window_minutes": 60, "used_percent": "x"}]}),
+                ("usage:claude", {"status": "ok", "read_at": "2026-09-06T11:40:00Z", "accounts": [
+                    {"number": 1, "pct": 10, "fetchedAt": "2026-09-06T11:39:00Z"},
+                    {"number": 2, "pct": 76, "active": True, "fetchedAt": "2026-09-06T11:38:00Z"}]}),
+                ("usage:kimi", {"status": "unknown", "error": "no key", "windows": [{"window_minutes": 300, "used_percent": 1}]}),
+                ("usage:gone", {"status": "removed"}),
+                ("usage:broken", "not json")):
+            self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', ?, ?, ?)",
+                                    (key, "2026-09-06T11:55:00Z", body if isinstance(body, str) else json.dumps(body)))
+        self.connection.commit()
+        doc = self.doc()
+        self.assertEqual(doc["usage"]["meter"], [
+            {"provider": "claude", "bill": None, "window_minutes": 10080, "used_percent": 76.0, "timestamp": "2026-09-06T11:38:00Z"},
+            {"provider": "codex", "bill": None, "window_minutes": 300, "used_percent": 12.0, "timestamp": "2026-09-06T11:50:00Z"},
+            {"provider": "codex", "bill": None, "window_minutes": 10080, "used_percent": 91.5, "timestamp": "2026-09-06T11:50:00Z"}])
+        self.assertEqual(doc["attention"]["state"], "caution", doc["attention"])
 
     def test_a_month_asked_is_that_months_read_and_the_badge_keeps_this_month(self):
         """pack sd:7524: ?month= reads any month, as Operations Usage's picker did; the badge stays on this month."""
