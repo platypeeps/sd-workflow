@@ -2192,7 +2192,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Metrics · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "metrics.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "metrics.js", "lane-runs.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -2307,7 +2307,7 @@ class TheScript(Controlled):
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
         panels = {view: re.findall(r'<section class="panel" id="([a-z-]+)"', body) for view, body in groups.items()}
         self.assertEqual(panels, {"spend": ["spend", "usage", "scorecard", "week"],
-                                  "flow": ["phases", "times", "ci", "prs", "age"],
+                                  "flow": ["phases", "times", "lane-runs", "ci", "prs", "age"],
                                   "review": ["reviews"], "cost": ["cost"]})
         for view, body in groups.items():
             self.assertLessEqual(len(re.findall(r'<p class="headline"', body)), 3, view)
@@ -3091,7 +3091,7 @@ class TheLaneTimes(RealLane):
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics",)
+    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics", "/api/metrics/lane-runs")
 
 
 if __name__ == "__main__":
