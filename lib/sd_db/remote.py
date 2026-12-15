@@ -370,6 +370,11 @@ def check_handshake(frame: dict) -> None:
 
     The package and the schema come before the digest because their order
     names the side to upgrade; the digest has no order.
+
+    A read-only session (`write` exactly False) needs only the protocol and
+    the schema: it runs no write, so a build or package between releases
+    cannot write rows the hub's code would not (sd:13608). Any other `write`
+    value is a write session and is held to the build.
     """
     if frame.get("v") != PROTOCOL_VERSION:
         raise BuildMismatch("protocol", frame.get("v"), PROTOCOL_VERSION, hub_build=build_digest())
@@ -379,7 +384,8 @@ def check_handshake(frame: dict) -> None:
     if installed != build_digest():
         raise HubRestartNeeded(build_digest(), installed)
     ours = handshake()
-    for field in ("package", "schema", "build"):
+    fields = ("schema",) if frame.get("write", True) is False else ("package", "schema", "build")
+    for field in fields:
         if frame.get(field) != ours[field]:
             raise BuildMismatch(field, frame.get(field), ours[field], hub_build=ours["build"])
 

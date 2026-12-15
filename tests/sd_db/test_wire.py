@@ -510,6 +510,10 @@ class TheHandshake(ServedCase):
         Its next write was settled by asking the new hub, which refused each ask for the build: 60 s of
         asks (`OUTCOME_BOUND`), then an error caused by the dropped session. This process keeps the build
         it loaded, so no ask can pass: the first refusal ends the settle, and the error names the build.
+
+        sd:13608: the ask is a read-only session, which a hub of another build answers when the
+        protocol and schema match. It answers at once that nothing committed; the retry, a write
+        session, is the one refused for the build.
         """
         token = lambda: read_token(self.served.token_file)  # noqa: E731 -- a restarted hub writes a new one
         wire = self.served.connect(token=token)
@@ -521,13 +525,11 @@ class TheHandshake(ServedCase):
         upgraded = Served(self.root, build=build, log=".upgraded", port=port)
         self.addCleanup(upgraded.stop)
         started = time.monotonic()
-        with self.assertRaises(remote.UnknownOutcome) as raised:
+        with self.assertRaises(remote.TransactionLost):
             wire.execute("INSERT INTO probe (name) VALUES ('after')")
         self.assertLess(time.monotonic() - started, remote.OUTCOME_BOUND / 4)
-        self.assertIsInstance(raised.exception.__cause__, remote.BuildMismatch)
-        self.assertIn(f"run `repo-sync.sh follow` on this satellite for sd_db {version}", str(raised.exception))
         # A unit that cannot have written opens a new session (sd:3336), and its refusal names the build too.
-        with self.assertRaisesRegex(remote.BuildMismatch, "repo-sync.sh follow"):
+        with self.assertRaisesRegex(remote.BuildMismatch, f"repo-sync.sh follow` on this satellite for sd_db {version}"):
             with transaction(wire):
                 wire.execute("INSERT INTO probe (name) VALUES ('again')")
         self.assertEqual(self.rows(), 0)
@@ -540,6 +542,32 @@ class TheHandshake(ServedCase):
         self.assertEqual((caught.exception.field, caught.exception.upgrade), ("build", "both"))
         self.assertIn("run `repo-sync.sh refresh` on the hub, then `repo-sync.sh follow` on this satellite",
                       str(caught.exception))
+
+    def test_a_read_only_session_needs_only_the_protocol_and_schema(self):
+        """sd:13608. A write=False session opens on a hub of another build and package; a write=True one does not."""
+        build, _version = newer_build(self.root)
+        hub = Served(self.root, "readonly.db", build=build)
+        self.addCleanup(hub.stop)
+        wire = hub.connect(write=False)
+        self.addCleanup(wire.close)
+        self.assertEqual(wire.execute("SELECT 1").fetchone()[0], 1)
+        with self.assertRaises(remote.BuildMismatch):
+            hub.connect()
+        with mock.patch.object(schema, "SCHEMA_VERSION", schema.SCHEMA_VERSION + 1):
+            with self.assertRaises(remote.BuildMismatch) as caught:
+                hub.connect(write=False)
+        self.assertEqual(caught.exception.field, "schema")
+
+    def test_only_a_boolean_false_relaxes_the_handshake(self):
+        """A `write` that is not exactly False is a write session: a string "false" is truthy input."""
+        frame = {"v": remote.PROTOCOL_VERSION, **remote.handshake(), "build": "0" * 16}
+        frame["build"] = "1" * 16 if remote.build_digest() == "0" * 16 else "0" * 16
+        remote.check_handshake({**frame, "write": False})
+        for write in (True, "false", 0, None):
+            with self.assertRaises(remote.BuildMismatch):
+                remote.check_handshake({**frame, "write": write})
+        with self.assertRaises(remote.BuildMismatch):
+            remote.check_handshake({key: value for key, value in frame.items()})
 
     def test_a_build_installed_under_a_running_hub_is_refused_until_it_restarts(self):
         """sd:1480. The hub states the build it runs, not the build on its disk.

@@ -130,7 +130,9 @@ def run(host: str, port: int, *, apply: bool = False, home: Path | str | None = 
     try:
         current = hub.read(home) if named == wanted else None
         token = current.token if current is not None and current.token_file is not None else ""
-        session = remote.connect(host, port, None, token=token, write=False,
+        # A write session, though it writes nothing: only a write session is
+        # held to the hub's build, which this check reports (sd:13608).
+        session = remote.connect(host, port, None, token=token, write=True,
                                  timeout=hub.CONNECT_TIMEOUT, answer_timeout=hub.ANSWER_TIMEOUT,
                                  address=address)
     except remote.BuildMismatch as mismatch:
