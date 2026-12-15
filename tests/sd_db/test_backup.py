@@ -30,6 +30,7 @@ from sd_db.backup import (
     BACKUP_MANIFEST,
     KEEP,
     _dated_directory,
+    _readable,
     backup_root,
     check_restorable,
     passed,
@@ -324,8 +325,9 @@ class TheRestoreAndCompare(BackupCase):
     def test_a_copy_from_another_run_is_refused_by_its_checkpoint(self):
         first = run(home=self.home)
         second = run(home=self.home)
-        with self.assertRaises(BackupError) as raised:
-            verify(first.directory / "sd.db", run_id=second.run_id, expected=second.counts)
+        # The second run compressed the first (sd:13607).
+        with self.assertRaises(BackupError) as raised, _readable(first.directory, "sd.db") as copy:
+            verify(copy, run_id=second.run_id, expected=second.counts)
         self.assertIn("some other moment", str(raised.exception))
 
 
@@ -1046,7 +1048,7 @@ class TheDatabaseWaitingForMigrate(BackupCase):
                                    text=True, input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual([snapshot.directory.exists() for snapshot in older], [False, False, True])
-        self.assertIn("2 old snapshot(s) removed; row prune skipped", completed.stdout)
+        self.assertIn("2 old snapshot(s) removed, 1 compressed; row prune skipped", completed.stdout)
 
 
 class MigrateNeedsABackupOfThisStore(BackupCase):
