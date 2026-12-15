@@ -37,6 +37,7 @@ from unittest import mock
 from sd_db import (
     build,
     build_run,
+    build_run_heart,
     database,
     draft,
     follow,
@@ -127,6 +128,14 @@ FAKE = textwrap.dedent('''
             session = sys.argv[sys.argv.index("--resume") + 1]
         line({"type": "system", "subtype": "init", "session_id": session})
         if mode == "hang":
+            time.sleep(120)
+        if mode == "hang_tool":  # pack sd:13599: a tool call that never answers, its process below the builder
+            line({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "x"}}]}})
+            line({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]}})
+            line({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "sleep 97"}}]}})
+            subprocess.Popen(["sleep", "97"])
             time.sleep(120)
         if mode.startswith("draft"):
             # A draft run's reply (pack sd:6361): no file, no commit; `draft-bad` has no `## Spec`.
@@ -2558,6 +2567,21 @@ class Supervise(Case):
         self.assertLess(prompt.index(race), prompt.index(retry), "the most found class comes first")
         self.assertNotIn("went stale", prompt, "neither an old round nor another note counts")
 
+    def test_the_brief_names_the_rule_tests_the_gate_always_runs(self):
+        """sd:13937: 15 of 24 gate failures after a clean review named a rule test the builder never ran.
+        The brief names each test module the worktree marks always-run, and none for a repo with none."""
+        self.press()
+        supervisor = self.supervisor()
+        self.assertEqual(supervisor.brief()["rules"], "")
+        tests = supervisor.work / "tests"
+        tests.mkdir(parents=True, exist_ok=True)
+        (tests / "test_caps.py").write_text("# select-tests: always-run\nimport unittest\n")
+        (tests / "test_names.py").write_text("x = 1\n# select-tests: always-run  \n")
+        (tests / "test_other.py").write_text("# select-tests: always-run, not this one\n")
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
+        self.assertNotIn("test_other", prompt)
+
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""
         self.press()
@@ -4496,12 +4520,16 @@ class Supervise(Case):
         prompt = self.calls("claude")[-1]["argv"]
         self.assertNotIn(f"- sd:{self.items[2]}", prompt[prompt.index("-p") + 1])
 
-    def test_a_question_holds_no_build_of_a_held_split(self):
-        """Lane review of build/sd-1867: Build of a held split's items read their questions too, so a
-        pending one held a fresh Build that worked before; the press takes a held split as it stands."""
+    def test_a_pending_question_holds_a_build_of_a_held_split_until_resolved(self):
+        """A held split's items build fresh, so a question still pending holds them as it holds any fresh build
+        (sd:13626, reversing the lane review of build/sd-1867): its builder would only skip the item. Resolving
+        the unrelated question lets the press take the held split as it stands."""
         self.assert_split_first(self.left_out_of_a_retry())
         self.release_all()
-        add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        asked = add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+            build.queue_again(self.db, self.items[:2], who="operator")
+        resolve_note(self.db, asked)
         queued = build.queue_again(self.db, self.items[:2], who="operator")
         self.assertEqual(sorted(entry["item"] for entry in queued), sorted(self.items[:2]))
 
@@ -5445,11 +5473,27 @@ class Supervise(Case):
         self.assertEqual(len(lines), 2, "one failed send, one that landed, none after")
         self.assertIn(f"-t Build blocked: sd:{self.items[0]} -c ntfy", lines[1])
 
-    def test_a_body_the_lint_refuses_blocks_naming_the_line(self):
-        """Pack sd:6402: the lint's failures go to stderr; the block names them, and the brief warns."""
+    def test_a_body_the_lint_refuses_goes_back_to_the_builder_before_review(self):
+        """sd:13230: the body lint ran only at enqueue, after the review, and blocked the run there: 41 items
+        in 30 days (privacy patterns, mostly). The brief asked the builder to run it, in prose. It is now an
+        enqueue check of the builder's report: a refusal is a fix round, and no review is spent first."""
         self.press()
         self.write_pr()
-        self.plan(claude=["pass"], sd_review=["clean"], sd_docs_lint=["refuse"])
+        self.plan(claude=["pass", "fix"], sd_review=["clean"], sd_docs_lint=["refuse"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("line 3 matches a privacy pattern", fix[fix.index("-p") + 1])
+        self.assertEqual(len(self.calls("sd-review")), 1)
+        self.assertEqual(self.latest()["review_round"] or 0, 0, "a precheck fix counts no review round")
+
+    def test_a_body_the_lint_refuses_blocks_naming_the_line(self):
+        """Pack sd:6402: the lint's failures go to stderr; the block names them, and the brief warns. Its
+        enqueue-time run stays the backstop for the body enqueue publishes (sd:13230): here it passed at the
+        builder's report and refuses at enqueue."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_docs_lint=["default", "refuse"])
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("line 3 matches a privacy pattern", ended["blocked"])
@@ -6214,7 +6258,7 @@ class Supervise(Case):
 
     def picked_to_checking(self):
         self.items = [create_item(self.db, kind="task", title="Picked", repo=str(self.repo), status="ready")]
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         build.queue(self.db, self.items, who=build.PICKUP)
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
@@ -7456,8 +7500,10 @@ class Unmanaged(Case):
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         self.assertEqual(self.supervisor(checks=lambda work: [PASS]).run()["step"], "enqueued")
-        (lint,) = self.calls("sd-docs-lint")
-        self.assertIn("--body-only", lint["argv"])
+        lints = self.calls("sd-docs-lint")
+        self.assertEqual(len(lints), 2, "the builder's report, then enqueue (sd:13230)")
+        for lint in lints:
+            self.assertIn("--body-only", lint["argv"])
 
     def test_a_managed_run_never_calls_gh_or_its_checks(self):
         self.db.execute("UPDATE repo SET managed = 1")
@@ -7766,7 +7812,7 @@ class Tick(Case):
         items = [create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
                  for _ in range(2)]
         self.assertEqual(self.tick()["picked"], [], "off picks nothing")
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(self.tick(load=None)["picked"], [], "an unread load picks nothing")
         result = self.tick()
         self.assertEqual((result["picked"], len(result["claimed"])), (items, 1))
@@ -10207,13 +10253,17 @@ class Drafts(Case):
         self.assertEqual(build._blocking_run(self.db, 1, "build run " + "f" * 32 + " ended"), None,
                          "a run id no run of this bundle holds")
 
-    def test_build_reads_only_the_questions_its_blocking_run_raised(self):
-        """Lane review of build/sd-1867: Build refused a run-blocked item on any pending question, so an
-        unrelated one asked before that build was queued held a Build that worked before."""
+    def test_build_reads_every_pending_question_before_a_fresh_build(self):
+        """sd:13626, reversing the lane review of build/sd-1867: an unrelated question asked before the press
+        still waits on the operator, so its builder would only skip the item; the press refuses until it is
+        resolved, and the rebuild after the run's own question waits for that ruling."""
         first, second = (create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo),
                                      status="ready") for n in (1, 2))
         older = add_note(self.db, second, "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
         self.db.execute("UPDATE note SET timestamp = ? WHERE id = ?", ("2000-01-01T00:00:00Z", older))
+        with self.assertRaisesRegex(build.BuildRefused, f"item {second} waits on question note #{older}"):
+            build.queue(self.db, [first, second], who="operator")
+        resolve_note(self.db, older)
         build.queue(self.db, [first, second], who="operator")
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
@@ -10255,7 +10305,7 @@ class Drafts(Case):
         waits for a code bundle, so it held every pickup of the host."""
         design = self.designed("draft-plain")
         self.assertEqual(len(self.rides(design)), 1)
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         code = create_item(self.db, kind="task", title="Pick me", repo=str(self.repo), status="ready")
         self.assertEqual(build.pickup(self.db, build.room(self.db, load=1.0, load_cap=40.0, interactive=[])),
                          [code])
@@ -10476,7 +10526,7 @@ class Drafts(Case):
                 patch_family(build_run, "DraftSupervisor", Fake), \
                 mock.patch("builtins.print"):
             ADAPTER.supervise_build(args)
-        self.assertEqual(seen, [("Fake", run["id"], ["log_root", "tools"])])
+        self.assertEqual(seen, [("Fake", run["id"], ["connect", "log_root", "tools"])])
 
 
 class Spawn(unittest.TestCase):
@@ -10697,7 +10747,7 @@ class Hosts(Case):
     def test_a_satellite_pick_that_merges_cleans_and_leaves_pickup_on(self):
         """Review of sd:8393: `checking` runs the hub's refresh and dashboard health; on a satellite they fail
         and would turn auto-pickup off for every host. A satellite's merged pick goes to `cleaning`."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         sat = create_item(self.db, kind="task", title="Satellite", repo=str(self.satellite), status="ready")
         with self.on("work"):
             result = self.tick()
@@ -10712,7 +10762,7 @@ class Hosts(Case):
 
     def test_a_satellite_tick_picks_its_own_lanes_and_drafts_nothing(self):
         """Sd:8393: a satellite's tick picks and claims its own lane's ready item; drafts stay the hub's."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         ready = create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
         mine = create_item(self.db, kind="task", title="Mine", repo=str(self.satellite), status="ready")
         planned = create_item(self.db, kind="task", title="Draft", repo=str(self.repo), status="planning")
@@ -11204,7 +11254,7 @@ class HubFaults(Case):
         supervisor.logs.mkdir(parents=True, exist_ok=True)
         build.write(self.db, self.bundle["id"], step="reviewing")
         supervisor.held = {"name": "review", "argv": ["old"], "exit": 0}
-        self.assertEqual(supervisor.child([sys.executable, "-c", "print(1)"], cwd=self.root, name="lint"), 0)
+        self.assertEqual(supervisor.child([sys.executable, "-c", "print(1)"], cwd=self.root, name="push"), 0)
         self.assertIsNone(supervisor.held)
         self.assertEqual(self.row()["builder_pgid"], supervisor.last["pid"], "the child ran")
 
@@ -11224,7 +11274,9 @@ class HubFaults(Case):
         supervisor = self.supervisor()
         output = self.root / "review.out"
         for held, name, kept in (({"name": "claude", "argv": [], "exit": 0, "as": "building"}, "review", False),
-                                 ({"name": "review", "argv": ["x"], "exit": 0}, "lint", False),
+                                 ({"name": "review", "argv": ["x"], "exit": 0}, "push", False),
+                                 # sd:13230: the review step lints the body before its review.
+                                 ({"name": "review", "argv": ["x"], "exit": 0}, "lint", True),
                                  ({"name": "checks", "argv": ["x"], "exit": 0}, "review", True),
                                  ({"name": "enqueue", "argv": ["x"], "exit": 0}, "lint", True)):
             with self.subTest(held=held["name"], name=name):
@@ -11545,6 +11597,284 @@ class ChildEnvironment(unittest.TestCase):
         env = build_run._checks_environ({"GITHUB_PERSONAL_ACCESS_TOKEN": "example-pat",
                                          "GITHUB_TOKEN": "example-own"})
         self.assertEqual(env["GITHUB_TOKEN"], "example-own")
+
+
+
+class Heartbeat(Case):
+    """pack sd:13599: the supervisor's heartbeat thread, its exit and signal lines, and what a timeout records."""
+
+    def setUp(self):
+        super().setUp()
+        self.press()
+        self.ident = self.bundle["id"]
+        self.old = "2000-01-01T00:00:00+00:00"
+        self.assertTrue(build.write(self.db, self.ident, heartbeat_at=self.old))
+
+    def sleeper(self) -> subprocess.Popen:
+        process = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        def ended() -> None:
+            process.kill()
+            process.wait()
+        self.addCleanup(ended)
+        return process
+
+    def heart(self, **options) -> build_run_heart.Heart:
+        options = {"beat_seconds": 0.1, "probe": build.Probe, **options}
+        return build_run_heart.Heart(lambda: connect(self.database), self.ident, **options)
+
+    def beat_at(self) -> str:
+        return build.run(self.db, self.ident)["heartbeat_at"]
+
+    def test_a_live_group_is_beaten_and_nothing_else(self):
+        """Failure table, Heart: a live child beats; none, a gone group, a deadline passed or a fault do not."""
+        heart = self.heart()
+        self.assertEqual(heart.pulse(), "idle")
+        child = self.sleeper()
+        heart.watch(child.pid, time.monotonic() + 30)
+        self.assertEqual(heart.pulse(), "beat")
+        self.assertNotEqual(self.beat_at(), self.old)
+        self.assertTrue(build.write(self.db, self.ident, heartbeat_at=self.old))
+        heart.watch(child.pid, time.monotonic() - 1)
+        with mock.patch("builtins.print"):
+            self.assertEqual(heart.pulse(), "late")
+        child.kill()
+        child.wait()
+        heart.watch(child.pid, time.monotonic() + 30)
+        with mock.patch("builtins.print"):
+            self.assertEqual(heart.pulse(), "gone")
+        self.assertEqual(self.beat_at(), self.old, "no beat for a child that ran late or whose group is gone")
+        heart.connection.close()
+
+    def test_a_failed_beat_is_no_verdict_and_no_raise(self):
+        """Failure table, Heart: a connect or beat that fails is `unknown`; the thread lives to try again."""
+        child = self.sleeper()
+        for fault in (OSError("no route"), sqlite3.OperationalError("database is locked"), HubFaults.UNREACHABLE):
+            with self.subTest(fault=type(fault).__name__):
+                def refused(fault=fault):
+                    raise fault
+                heart = build_run_heart.Heart(refused, self.ident, beat_seconds=0.1, probe=build.Probe)
+                heart.watch(child.pid, time.monotonic() + 30)
+                with mock.patch("builtins.print"):
+                    self.assertEqual(heart.pulse(), "unknown")
+        self.assertEqual(self.beat_at(), self.old)
+
+    def test_an_ended_run_is_not_beaten(self):
+        """Failure table, Heart: a run that ended reads `ended`; its row keeps the end."""
+        child = self.sleeper()
+        build.end(self.db, self.ident, "cancelled", "cancelled")
+        heart = self.heart()
+        heart.watch(child.pid, time.monotonic() + 30)
+        self.assertEqual(heart.pulse(), "ended")
+        heart.connection.close()
+
+    def test_the_thread_beats_while_the_main_thread_is_held(self):
+        """Failure table, Waiting: the main thread held in its own beat for 1.5 s; the thread beats a live child
+        from its own connection, and is gone once the run ends."""
+        self.plan(claude=["hang"])
+        beats: list[bool] = []
+        real = build.beat
+
+        def recorded(connection, ident):
+            beats.append(threading.current_thread() is not threading.main_thread())
+            return real(connection, ident)
+
+        supervisor = self.supervisor(connect=lambda: connect(self.database))
+        building, held = supervisor.building, list[bool]()
+
+        def hung() -> str | dict:
+            supervisor.timeout = 3
+            return building()
+
+        main_beat = supervisor.beat
+
+        def stalled(process):
+            if not held:
+                held.append(True)
+                time.sleep(1.5)
+            return main_beat(process)
+
+        supervisor.building, supervisor.beat = hung, stalled
+        with mock.patch.object(build_run_heart.build, "beat", recorded), \
+                mock.patch("sys.stderr", io.StringIO()):
+            ended = supervisor.run()
+        self.assertEqual(ended["outcome"], "timed_out")
+        self.assertGreaterEqual(beats.count(True), 3, beats)
+        self.assertIsNone(supervisor.heart)
+        self.assertFalse([thread for thread in threading.enumerate() if thread.name.startswith("sd-heart-")])
+
+    def test_a_timeout_records_the_last_tool_call_and_the_tree(self):
+        """Ruling #125401: a timed-out builder's detail names its last tool call, unanswered, and the processes
+        its groups held before the kill; stderr names the run's exit and the signal handlers are put back."""
+        self.plan(claude=["hang_tool"])
+        supervisor = self.supervisor()
+        building = supervisor.building
+
+        def hung() -> str | dict:
+            supervisor.timeout = 2
+            return building()
+
+        supervisor.building = hung
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch("sys.stderr", io.StringIO()) as stderr:
+            ended = supervisor.run()
+        self.assertEqual(ended["outcome"], "timed_out")
+        detail = build.run(self.db, self.ident)["detail"]
+        self.assertRegex(detail, r"^a child ran past \d+ s; its group was ended")  # telemetry's pattern
+        self.assertIn("Last tool call: Bash, input keys: command (no result yet)", detail)
+        tree = detail.split("Its processes then", 1)[1]
+        self.assertRegex(tree, r"(?m) sleep$")
+        self.assertNotIn("sleep 97", tree, "no argument reaches the row")
+        self.assertNotIn("headless", detail, "a claude child's prompt never reaches the row")
+        self.assertIn(f"build run {self.ident} supervisor pid {os.getpid()}", stderr.getvalue())
+        self.assertIn('exits: {"run"', stderr.getvalue())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_the_supervise_verb_gives_the_thread_its_own_connection(self):
+        """`sd builds dispatch --supervise` hands the supervisor a `connect` that opens a second write connection:
+        the thread may not share the main thread's sqlite3 one."""
+        seen, opened = [], []
+
+        def reached(supervisor):
+            seen.append(supervisor.connect)
+            return {"run": self.ident}
+
+        def connecting(write=False):
+            opened.append(write)
+            return connect(self.database)
+
+        with mock.patch("sd_db.connect", connecting), \
+                mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]), \
+                mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
+                mock.patch.object(build_run.Supervisor, "run", reached), mock.patch("builtins.print"):
+            ADAPTER.supervise_build(mock.Mock(run=self.ident))
+            self.assertEqual(len(seen), 1)
+            own = seen[0]()
+        self.addCleanup(own.close)
+        self.assertEqual(opened, [True, True])
+        self.assertEqual(build.run(own, self.ident)["id"], self.ident)
+
+    def test_last_tool_call_reads_what_the_log_holds(self):
+        """`last_tool_call`: none, an answered one, and an unread log, which is not "no call"."""
+        log = self.root / "stream.jsonl"
+        log.write_text('{"type": "system"}\nnot json\n')
+        self.assertIsNone(build_run_heart.last_tool_call(log))
+        log.write_text(json.dumps({"message": {"content": [{"type": "tool_use", "id": "a", "name": "Grep",
+                                                            "input": {"pattern": "x" * 900}}]}}) + "\n" +
+                       json.dumps({"message": {"content": [{"type": "tool_result", "tool_use_id": "a"}]}}) + "\n")
+        self.assertEqual(build_run_heart.last_tool_call(log), "Grep, input keys: pattern (its result came)")
+        self.assertEqual(build_run_heart.last_tool_call(self.root / "missing"), "stream log unread: FileNotFoundError")
+
+    def test_a_tool_call_names_no_input_value(self):
+        """Class pass, sensitive values: a tool input's values (a command, a file's text, a token) never reach the
+        run's detail; its keys and the tool's name do, one line each, capped."""
+        log = self.root / "stream.jsonl"
+        secret = "ghp_" + "s" * 36
+        calls: list[dict[str, Any]] = [{"type": "tool_use", "id": "a", "name": "Bash\nInjected", "input": {
+            "command": f"curl -H 'Authorization: {secret}' https://example.test", "description": secret}},
+            {"type": "tool_use", "id": "b", "name": "W" * 300, "input": {"k" * 300: 1, **{f"k{n}": n for n in range(40)}}},
+            {"type": "tool_use", "id": "c", "name": "Edit", "input": ["not", "a", "dict", secret]}]
+        for call in calls:
+            with self.subTest(call=call["id"]):
+                log.write_text(json.dumps({"message": {"content": [call]}}) + "\n")
+                said = build_run_heart.last_tool_call(log) or ""
+                self.assertNotIn(secret, said)
+                self.assertNotIn("\n", said)
+                self.assertLessEqual(len(said), build_run_heart.CALL_MAX + 40, said)
+        self.assertEqual(said, "Edit, input keys: none (no result yet)")
+
+    def test_the_process_tree_names_programs_not_arguments(self):
+        """Class pass, sensitive values: `process_tree` reads each process's program, never its argv."""
+        secret = "token=" + "s" * 30
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", secret],
+                                 start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        time.sleep(0.3)
+        tree = build_run_heart.process_tree([child.pid])
+        self.assertIn(str(child.pid), tree)
+        self.assertNotIn(secret, tree)
+        self.assertNotIn("time.sleep", tree)
+
+    def test_a_requested_cancel_is_not_beaten(self):
+        """Class pass, the thread bypassing the main thread's checks: a cancel requested at a cancellable step
+        gets no beat from the thread, so a stalled supervisor's cancelled run goes stale; at a step a cancel
+        does not stop, the thread beats as the main thread would."""
+        child = self.sleeper()
+        for step, verdict in (("building", "cancelled"), ("enqueued", "beat")):
+            with self.subTest(step=step):
+                self.db.execute("UPDATE runner_run SET cancel_requested = 'operator', step = ?, heartbeat_at = ? "
+                                "WHERE id = ?", (step, self.old, self.ident))
+                self.db.commit()
+                heart = self.heart()
+                heart.watch(child.pid, time.monotonic() + 30)
+                with mock.patch("builtins.print"):
+                    self.assertEqual(heart.pulse(), verdict)
+                self.assertEqual(self.beat_at() == self.old, verdict == "cancelled")
+                heart.connection.close()
+
+    def test_a_diagnostic_that_raises_still_ends_the_group(self):
+        """Class pass, a diagnostic raising into the kill path: whatever `process_tree` or `last_tool_call` raises,
+        the timed-out child's group is still ended and the run still reads timed_out, naming the fault."""
+        for target in ("process_tree", "last_tool_call"):
+            with self.subTest(target=target):
+                self.setUp()
+                self.plan(claude=["hang_tool"])
+                supervisor = self.supervisor()
+                building = supervisor.building
+
+                def hung(supervisor=supervisor, building=building) -> str | dict:
+                    supervisor.timeout = 2
+                    return building()
+
+                supervisor.building = hung
+                with mock.patch.object(build_run, target, side_effect=RecursionError("deep")), \
+                        mock.patch("sys.stderr", io.StringIO()):
+                    ended = supervisor.run()
+                self.assertEqual(ended["outcome"], "timed_out", ended)
+                self.assertIn("Its diagnostics unread: RecursionError", build.run(self.db, self.ident)["detail"])
+                self.assertFalse(build.Probe.group(supervisor.last["pid"]))
+
+    def test_the_diagnostic_readers_survive_odd_input(self):
+        """Class pass: the readers themselves return a line, never raise, on a negative offset, an unhashable id,
+        a nesting past the recursion limit, or a `ps` whose output does not decode."""
+        log = self.root / "stream.jsonl"
+        log.write_text(json.dumps({"message": {"content": [{"type": "tool_use", "id": ["x"], "name": "Read",
+                                                            "input": {}}]}}) + "\n" + "[" * 100000 + "\n")
+        self.assertEqual(build_run_heart.last_tool_call(log, -5), "Read, input keys: none (no result yet)")
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=b"1 1 1 00:01 \xff\xfe/bin/x\n", stderr=b"")):
+            self.assertIn("x", build_run_heart.process_tree([1]))
+
+    def test_a_result_that_does_not_serialise_still_exits(self):
+        """Class pass: the exit line of `run()` never raises over a result it cannot write as JSON."""
+        supervisor = self.supervisor()
+        with mock.patch.object(supervisor, "registered", return_value={"run": self.ident, "odd": {1, 2}}), \
+                mock.patch("sys.stderr", io.StringIO()) as stderr:
+            self.assertEqual(supervisor.run()["odd"], {1, 2})
+        self.assertIn("exits:", stderr.getvalue())
+
+    def test_a_signal_names_the_supervisor_then_acts(self):
+        """Failure table, Exit: SIGTERM prints the run and its threads' stacks, then ends the process as it would
+        have; `undo` puts the handlers back."""
+        script = ("import os, signal, sys, time\n"
+                  "from sd_db import build_run_heart\n"
+                  "build_run_heart.diagnose_signals(lambda: 'build run R supervisor')\n"
+                  "os.kill(os.getpid(), signal.SIGTERM)\n"
+                  "time.sleep(5)\n"
+                  "print('survived')\n")
+        lib = str(Path(__file__).resolve().parents[2] / "lib")
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "PYTHONPATH": lib}, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, -signal.SIGTERM, done.stderr)
+        self.assertIn("sd: build run R supervisor got SIGTERM from outside", done.stderr)
+        self.assertIn("most recent call first", done.stderr)
+        self.assertNotIn("survived", done.stdout)
+        before = [signal.getsignal(signum) for signum in build_run_heart.SIGNALS]
+        with mock.patch("sys.stderr", io.StringIO()):
+            undo = build_run_heart.diagnose_signals(lambda: "x")
+        self.assertNotEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
+        undo()
+        self.assertEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
 
 
 if __name__ == "__main__":

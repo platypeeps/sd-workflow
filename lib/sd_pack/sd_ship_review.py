@@ -714,22 +714,35 @@ def plan_fields(output: str) -> dict | None:
     return {key: report.get(key) for key in PLAN_FIELDS} if isinstance(report, dict) else None
 
 
-def complete_report(last: dict, head: str, reviewed_head: str | None) -> dict:
+def passed_gate(check: Any) -> bool:
+    """A gate check that ran and passed; `SharedReview.gate_held` also takes a skip the row's ci still stands for."""
+    return isinstance(check, dict) and check.get("status") == "pass"
+
+
+def recorded_gate(check: Any) -> bool:
+    """A gate check that makes a report whole: it passed, or it is a skip (sd:13474). Whether a skip still stands
+    for the head is `SharedReview.regate_skip`'s question, which runs the gate where it no longer does."""
+    return passed_gate(check) or (isinstance(check, dict) and check.get("status") == sd_lib.SKIPPED_CHECK)
+
+
+def complete_report(last: dict, head: str, reviewed_head: str | None,
+                    held: Callable[[Any], bool] = passed_gate) -> dict:
     """The stored report for `head`, refused unless it is whole.
 
     A blocking report may carry a gate that never ran: sd-review runs the gate
     only after a review that does not block (sd:2605). Any other report needs
-    the gate's pass.
+    the gate's pass, or a skip `held` still accepts (sd:13474).
     """
     report = last.get("report") or {}
-    missing = missing_part(last, report, head, reviewed_head)
+    missing = missing_part(last, report, head, reviewed_head, held)
     if missing:
         # sd:3379. The refusal names the part that fails, so a lane log says why.
         raise Refusal(f"local review receipt is incomplete or does not name this exact head: {missing}")
     return report
 
 
-def missing_part(last: dict, report: dict, head: str, reviewed_head: str | None) -> str | None:
+def missing_part(last: dict, report: dict, head: str, reviewed_head: str | None,
+                 held: Callable[[Any], bool] = passed_gate) -> str | None:
     """The first part of a stored pass that keeps it from clearing `head`, or None when it is whole."""
     blocked = report.get("status") == "blocking"
     subject = report.get("subject")
@@ -743,7 +756,7 @@ def missing_part(last: dict, report: dict, head: str, reviewed_head: str | None)
         return f"no review is recorded as clearing {head[:12]}"
     if report.get("status") not in ("clean", "advisory", "blocking"):
         return f"its review status is {report.get('status') or 'missing'}"
-    if gate not in (("pass", GATE_NOT_RUN) if blocked else ("pass",)):
+    if not (held(report.get("check")) or (blocked and gate == GATE_NOT_RUN)):
         return f"its gate status is {gate or 'missing'}"
     if not completed_depth(report):
         return f"{report.get('completed_reviews')}/{report.get('requested_reviews')} reviewers completed"
@@ -879,7 +892,8 @@ class SharedReview:
         subject = self.carried_from(head, passes[-1])
         self.carried_gate(head, subject)
         try:
-            report = complete_report(passes[-1], subject, subject if subject != head else self.state.get("reviewed_head"))
+            report = complete_report(passes[-1], subject, subject if subject != head else self.state.get("reviewed_head"),
+                                     recorded_gate)
         except Refusal as refusal:
             note = base_merge_note(self.root, passes[-1].get("head"), head, self.state.get("base"))
             refusal.args = (f"{refusal.args[0]}{note}",)
@@ -887,13 +901,39 @@ class SharedReview:
         validate_provider_selection(report, passes[-1].get("requested_provider"), completed=True)
         self.history.validate_coverage(self.state, report)
         validate_findings(report)
+        self.regate_skip(head, report, run=False)
         return report
+
+    def regate_skip(self, head: str, report: dict, *, run: bool) -> None:
+        """Review of build/sd-3766. A report whose gate was skipped under a remote ci the row no longer declares
+        (sd:13474) clears `head` only with a gate of `head` run since: the carry's, or the one this runs and
+        records as `adjudicated_gate`, the record merge reads. Prepare runs it (`run`); every other read refuses
+        and names prepare. A failed gate refuses and keeps the review pass, as `rerun_gate` does."""
+        check = report.get("check")
+        if not (isinstance(check, dict) and check.get("status") == sd_lib.SKIPPED_CHECK) or self.gate_held(check):
+            return
+        gate = self.state.get("adjudicated_gate") or {}
+        if (gate.get("head") == head and self.gate_held(gate)) or self.carry_gated(head):
+            return
+        if not run:
+            raise Refusal(f"the gate of {head[:12]} was skipped under repo ci {check.get('skipped')}, which the row "
+                          "no longer declares, and no gate has run there since",
+                          code="gate_not_run", boundary="review", state="retryable_failure",
+                          next_action="Prepare again; it keeps the review and runs the gate at this head.")
+        check = self.own_gate(head)
+        self.save(adjudicated_gate={**check, "head": head, "recorded_at": self.runtime.clock()})
+        if not self.gate_held(check):
+            said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
+            raise Refusal(f"{gate_failed_words(check)} at {head[:12]}, whose gate was skipped under a remote ci "
+                          f"the row no longer declares; the review pass stays kept: {said}",
+                          code=gate_code(check), boundary="runtime", state="retryable_failure",
+                          next_action="Fix the gate and prepare again; the fix is reviewed as a fix verification.")
 
     def skip_checked(self, skipped: dict) -> bool:
         """Whether a skipped review's gate stands: it passed, or it is deferred and this is a train join or the
         prepare that deferred it (`--defer-gate`, sd:13236). A lone merge, or any other command, refuses."""
         status = (skipped.get("check") or {}).get("status")
-        return status == "pass" or (status == DEFERRED and bool(
+        return self.gate_held(skipped.get("check")) or (status == DEFERRED and bool(
             getattr(self.args, "train_onto", None) or getattr(self.args, "defer_gate", False)))
 
     def lead_skip_holds(self, skipped: dict, head: str) -> bool:
@@ -1014,7 +1054,7 @@ class SharedReview:
         before the carry is saved, and the carry records that check. A failed gate refuses and saves nothing, so
         no carry names `head` and the next prepare runs the gate again."""
         check = self.own_gate(head)
-        if check["status"] != "pass":
+        if not self.gate_held(check):
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
             raise Refusal(f"{gate_failed_words(check)} at {head[:12]}, the carry's head; no review pass was "
                           f"spent: {said}", code=gate_code(check), boundary="runtime", state="retryable_failure",
@@ -1025,7 +1065,7 @@ class SharedReview:
         """Whether the saved carry reaches `head` with a passing gate check of `head` itself."""
         carried = self.state.get("review_carry_forward") or {}
         check = carried.get("check") or {}
-        return carried.get("to") == head and check.get("head") == head and check.get("status") == "pass"
+        return carried.get("to") == head and check.get("head") == head and self.gate_held(check)
 
     def carried_gate(self, head: str, subject: str) -> None:
         """Refuse a carry to `head` that holds no passing gate check of `head` itself (round 4 of sd:12719, hot;
@@ -1101,7 +1141,7 @@ class SharedReview:
         blocking findings, which is a spent pass as it always was.
         """
         gate = self.state.get("adjudicated_gate") or {}
-        if (gate.get("head") == head and gate.get("status") == "pass") or self.carry_gated(head):
+        if (gate.get("head") == head and self.gate_held(gate)) or self.carry_gated(head):
             return  # a carry's own gate at `head` is that pass (sd:12765)
         if not run:
             raise Refusal(f"the review of {head[:12]} blocked before the gate ran, and no gate has passed there "
@@ -1111,7 +1151,7 @@ class SharedReview:
                                       "adjudicated review and runs the gate at this head before clearance.")
         check = self.own_gate(head)
         self.save(adjudicated_gate={**check, "head": head, "recorded_at": self.runtime.clock()})
-        if check["status"] != "pass":
+        if not self.gate_held(check):
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
             raise Refusal(f"{gate_failed_words(check)} at {head[:12]} after its blocking findings were adjudicated; "
                           f"the review pass stays spent: {said}",
@@ -1133,10 +1173,10 @@ class SharedReview:
         """
         check = self.own_gate(head)
         passes = self.history.native(self.state)
-        flake = self.gate_flake(check, head) if check["status"] != "pass" else None
+        flake = self.gate_flake(check, head) if not self.gate_held(check) else None
         if flake is not None:
             check = flake
-        if check["status"] != "pass":
+        if not self.gate_held(check):
             self.save(review_preflight_error={"kind": "gate_failed", "stage": "check", "head": head,
                                               "exit_code": check.get("exit_code"),
                                               "checks": gate_diagnostics(check, self.runtime.diagnostic_bytes)})
@@ -1441,9 +1481,17 @@ class SharedReview:
             if self.binding_moved():
                 return False
             self.regate_carry(head)
+            self.regate_stored_skip(head)
             self.check_review(head)
             return True
         return not retry and self.carried_review(head)
+
+    def regate_stored_skip(self, head: str) -> None:
+        """`regate_skip` at prepare, over the stored pass's own report: the one `review_inputs` reads, not the
+        aggregate of a reservation. A head with no pass (an empty diff) holds no skip."""
+        passes = self.history.native(self.state)
+        if passes:
+            self.regate_skip(head, passes[-1].get("report") or {}, run=True)
 
     def regate_carry(self, head: str) -> None:
         """sd:12765. A carry to `head` saved with no passing gate of `head` (one recorded before every carry ran
@@ -1584,6 +1632,11 @@ class SharedReview:
         if self.state.get("base") and sd_lib.repo_ci(self.connection, self.root) == "local":
             return self.state["base"]
         return None
+
+    def gate_held(self, check: Any) -> bool:
+        """`sd_lib.gate_clears`: the row's ci is read now, and only for a skip (sd:13474)."""
+        skip = isinstance(check, dict) and check.get("status") == sd_lib.SKIPPED_CHECK
+        return sd_lib.gate_clears(check, sd_lib.remote_ci(self.root, self.database) if skip else None)
 
     def own_gate(self, head: str) -> dict:
         """The gate sd-ship runs itself at `head` (a docs-only tier, a carry, an adjudicated review).

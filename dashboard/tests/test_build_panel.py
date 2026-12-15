@@ -1897,10 +1897,12 @@ class AutoPickup(Fixture):
     def test_on_and_off_write_the_setting_against_the_value_read(self):
         """pack sd:8930: On writes "on" with no end; Off clears it; each is bound to the value the panel read."""
         state = builds.panel(self.connection, now=clock())["pickup"]
-        self.assertEqual(state, {"on": False, "value": None, "paused": {}, "paused_value": None, "error": ""},
-                         "no end and no next 09:00")
+        self.assertEqual(state, {"on": False, "value": None, "since": None, "who": None, "reason": None, "paused": {},
+                                 "paused_value": None, "error": ""}, "no end and no next 09:00")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None})
         self.assertEqual((status, body["on"], body["value"]), (200, True, "on"), body)
+        self.assertEqual({k: build.pickup_state(self.connection)[k] for k in ("who", "reason")},
+                         {"who": "dashboard", "reason": "Turn on on the Queue panel"}, "sd:12628: the press is named")
         self.assertEqual(len(self.kicks), 1, "On starts a tick now")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": None})
         self.assertEqual(status, 409, body)
@@ -1916,7 +1918,8 @@ class AutoPickup(Fixture):
         auto-pickup's own state is left, and an unknown repository is a 409 that writes nothing."""
         status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": None, "repo": REPO})
         self.assertEqual((status, list(body["paused"])), (200, [REPO]), body)
-        self.assertEqual(body["paused"][REPO]["by"], "dashboard")
+        self.assertEqual((body["paused"][REPO]["by"], body["paused"][REPO]["reason"]),
+                         ("dashboard", "Pause on the Queue panel"))
         self.assertFalse(build.pickup_state(self.connection)["on"])
         held = builds.panel(self.connection, now=clock())["pickup"]
         self.assertEqual((list(held["paused"]), held["paused_value"]), ([REPO], body["paused_value"]))
