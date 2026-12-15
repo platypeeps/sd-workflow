@@ -19,11 +19,13 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from tests.clean_env import GIT_ISOLATION, clean_environment
@@ -1218,6 +1220,71 @@ class TheWatch(TrackedCase):
         args = argparse.Namespace(review_watched=True, json=True)
         with mock.patch.object(intake, "default_reviewer", failing), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(intake.run_tracking(args, self.connection, self.root, self.home), 1)
+
+    def tracking(self, **flags: Any) -> tuple[int, str]:
+        """`run_tracking` with `flags`; its exit code and text output."""
+        args = argparse.Namespace(**{"review_watched": False, "refresh": None, "json": False, "apply": False, **flags})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = intake.run_tracking(args, self.connection, self.root, self.home)
+        return code, out.getvalue()
+
+    def test_a_failed_first_pin_write_is_named_and_exits_nonzero(self) -> None:
+        """Review of sd:13302 at 4e62d4c4d: a locked database lost the first pin, the run printed
+        `unchanged · pinned at ...` and exited 0, and the next run pinned a newer head unreviewed."""
+        self.watch()
+        locked = sqlite3.OperationalError("database is locked")
+        for flags in ({"review_watched": True}, {"refresh": self.REPO}):
+            with self.subTest(flags=flags), mock.patch.object(intake, "write_tracked", side_effect=locked):
+                code, output = self.tracking(**flags)
+                self.assertEqual(code, 1, output)
+                self.assertIn("database is locked", output)
+                self.assertNotIn("pinned at", output, "a pin reported that was not written")
+                self.assertIsNone(self.row()[0]["pin"])
+
+    def test_a_failed_pin_move_is_named_and_exits_nonzero(self) -> None:
+        """Review of sd:13302 at 4e62d4c4d: a changed watch whose pin write failed exited 0."""
+        for failure in (sqlite3.OperationalError("database is locked"), intake.IntakeError("rows changed")):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.changed()
+                pin = self.row()[0]["pin"]
+                with mock.patch.object(intake, "default_reviewer", lambda prompt: "Recommendation: watch"), \
+                        mock.patch.object(intake, "write_tracked", side_effect=failure):
+                    code, output = self.tracking(review_watched=True)
+                self.assertEqual(code, 1, output)
+                self.assertIn(str(failure), output)
+                self.assertEqual((self.row()[0]["pin"], len(self.questions())), (pin, 1))
+
+    def test_a_failed_note_write_is_named_and_keeps_the_pin(self) -> None:
+        self.changed()
+        pin = self.row()[0]["pin"]
+        writes = intake._writes()
+        with mock.patch.object(intake, "default_reviewer", lambda prompt: "Recommendation: watch"), \
+                mock.patch.object(writes, "add_note", side_effect=sqlite3.OperationalError("database is locked")):
+            code, output = self.tracking(review_watched=True)
+        self.assertEqual(code, 1, output)
+        self.assertIn("database is locked", output)
+        self.assertEqual((self.row()[0]["pin"], self.questions()), (pin, []))
+
+    def test_a_failed_record_of_a_failure_is_named_too(self) -> None:
+        """A failed fetch or review whose record also failed names both."""
+        self.changed()
+
+        def failing(prompt: str) -> str:
+            raise intake.IntakeError("the review run exited 1: no login")
+
+        locked = sqlite3.OperationalError("database is locked")
+        for patched in (mock.patch.object(intake, "default_reviewer", failing),
+                        mock.patch.object(intake, "watch_digest", side_effect=intake.IntakeError("fetch failed"))):
+            with self.subTest(patched=patched), patched, mock.patch.object(intake, "write_tracked", side_effect=locked):
+                code, output = self.tracking(review_watched=True)
+                self.assertEqual(code, 1, output)
+                self.assertIn("database is locked", output)
+        with mock.patch.object(intake, "watch_digest", side_effect=intake.IntakeError("fetch failed")), \
+                mock.patch.object(intake, "write_tracked", side_effect=locked), \
+                self.assertRaisesRegex(intake.IntakeError, "fetch failed; not recorded: .*database is locked"):
+            self.tracking(refresh=self.REPO)
 
     def test_a_lost_pin_is_reported_not_read_as_no_change(self) -> None:
         self.watch()

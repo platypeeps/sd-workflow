@@ -1412,9 +1412,17 @@ def _now() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+class Unwritten(str):
+    """Why a write failed, as against why it was rightly left out (an entry untracked, a newer reading).
+
+    A run that reports one exits nonzero and reports no pin it did not write (lead review of sd:13302).
+    """
+
+
 def record_refresh(connection: Any, repo: str, at: str, result: str, root: pathlib.Path, home: pathlib.Path,
                    pin: str | None = None) -> str:
-    """Write the refresh's time and result on its entry, read again first; "" when written, else why not.
+    """Write the refresh's time and result on its entry, read again first; "" when written, else why not:
+    an `Unwritten` when the write failed.
 
     An entry untracked while the fetch ran stays untracked: the result is dropped, not the removal. So is the
     result of a refresh that started before the one recorded: the newer reading stays. `pin` is a watch
@@ -1437,8 +1445,8 @@ def record_refresh(connection: Any, repo: str, at: str, result: str, root: pathl
         except IntakeError as error:
             why = str(error)
         except Exception as error:  # noqa: BLE001 - a failed write is named on the report, never a pass
-            return f"{type(error).__name__}: {error}"
-    return why
+            return Unwritten(f"{type(error).__name__}: {error}")
+    return Unwritten(why)
 
 
 def _skip(skill: dict[str, Any]) -> str | None:
@@ -1518,8 +1526,8 @@ def refresh(connection: Any, url: str, root: pathlib.Path, home: pathlib.Path, t
             return {**report, "refreshed": at, "recorded": not why, "unrecorded": why}
         report = survey(entry, root, home, today)
     except (IntakeError, OSError) as error:
-        record_refresh(connection, entry["url"], at, f"failed: {_printable(str(error))}", root, home)
-        raise IntakeError(str(error)) from error
+        why = record_refresh(connection, entry["url"], at, f"failed: {_printable(str(error))}", root, home)
+        raise IntakeError(str(error) + (f"; not recorded: {why}" if why else "")) from error
     if apply:
         apply_updates(report, root, home, today)
         report["result"] += f"; {len(report['applied'])} updated" + (
@@ -1599,7 +1607,8 @@ def filed_review(connection: Any, item: int, url: str, head: str) -> int | None:
 
 def move_pin(connection: Any, repo: str, old: str, new: str, at: str, result: str, root: pathlib.Path,
              home: pathlib.Path) -> str:
-    """Move a watch entry's pin from `old` to `new`, read again first; "" when written, else why not."""
+    """Move a watch entry's pin from `old` to `new`, read again first; "" when written, else why not:
+    an `Unwritten` when the write failed."""
 
     why = ""
     for _attempt in range(2):
@@ -1615,7 +1624,16 @@ def move_pin(connection: Any, repo: str, old: str, new: str, at: str, result: st
             return ""
         except IntakeError as error:
             why = str(error)
-    return why
+        except Exception as error:  # noqa: BLE001 - as record_refresh: named, never a pass
+            return Unwritten(f"{type(error).__name__}: {error}")
+    return Unwritten(why)
+
+
+def _failed(url: str, why: str, unrecorded: str = "") -> dict[str, Any]:
+    """A failed entry's outcome; a record of the failure that did not write is named beside it."""
+
+    return {"url": url, "outcome": "failed",
+            "why": _printable(why) + (f"; not recorded: {unrecorded}" if unrecorded else "")}
 
 
 def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home: pathlib.Path,
@@ -1623,17 +1641,20 @@ def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home:
     """One watch entry's weekly step: digest, then for a change one note, then the pin (sd:13302).
 
     A note already filed for the head (a run stopped before the pin moved) is not filed again; the pin then
-    moves. A failed fetch or review files nothing and leaves the pin, so next week asks again.
+    moves. A failed fetch or review files nothing and leaves the pin, so next week asks again. A failed
+    write, of a pin, a record or the note, fails the entry with its reason (lead review of sd:13302).
     """
 
     at, url = _now(), entry["url"]
     try:
         report = watch_digest(entry)
     except (IntakeError, OSError) as error:
-        record_refresh(connection, url, at, f"failed: {_printable(str(error))}", root, home)
-        return {"url": url, "outcome": "failed", "why": _printable(str(error))}
+        return _failed(url, str(error), record_refresh(connection, url, at, f"failed: {_printable(str(error))}",
+                                                       root, home))
     if entry["pin"] is None or report.get("lost") or not report["commit_count"]:
         why = record_refresh(connection, url, at, report["result"], root, home, report["pin"])
+        if isinstance(why, Unwritten):  # never a pin it did not write
+            return _failed(url, f"not recorded: {why}")
         return {"url": url, "outcome": "lost" if report.get("lost") else "unchanged", "result": report["result"],
                 "unrecorded": why}
     if entry["item"] is None:
@@ -1643,11 +1664,16 @@ def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home:
         try:
             reply = reviewer(review_prompt(report))
         except (IntakeError, OSError) as error:
-            record_refresh(connection, url, at, f"review failed: {_printable(str(error))}", root, home)
-            return {"url": url, "outcome": "failed", "why": _printable(str(error))}
-        note = _writes().add_note(connection, entry["item"], "question", review_note(report, reply),
-                                  session=REVIEW_SESSION)
+            return _failed(url, str(error), record_refresh(
+                connection, url, at, f"review failed: {_printable(str(error))}", root, home))
+        try:
+            note = _writes().add_note(connection, entry["item"], "question", review_note(report, reply),
+                                      session=REVIEW_SESSION)
+        except Exception as error:  # noqa: BLE001 - no note, so the pin stays and next week asks again
+            return _failed(url, f"the question note was not written: {type(error).__name__}: {error}")
     why = move_pin(connection, url, entry["pin"], report["commit"], at, report["result"], root, home)
+    if isinstance(why, Unwritten):
+        return {**_failed(url, f"question note #{note} filed; pin not moved: {why}"), "item": entry["item"]}
     return {"url": url, "outcome": "reviewed", "item": entry["item"], "note": note, "result": report["result"],
             "moved": not why, "unmoved": why}
 
@@ -1688,7 +1714,10 @@ def tracked_text(view: dict[str, Any]) -> str:
 
 
 def digest_text(report: dict[str, Any]) -> str:
-    out = [f"watched: {report['url']} at {report['branch']} {report['commit']}", f"result: {report['result']}"]
+    out = [f"watched: {report['url']} at {report['branch']} {report['commit']}"]
+    # A failed write prints no result: a first one says "pinned at", a pin it did not write.
+    if not isinstance(report.get("unrecorded"), Unwritten):
+        out.append(f"result: {report['result']}")
     if not report["recorded"]:
         out.append(f"not recorded: {report['unrecorded']}")
     more = report["commit_count"] - len(report["commits"])
@@ -1736,7 +1765,7 @@ def run_tracking(args: argparse.Namespace, connection: Any, root: pathlib.Path, 
         report = refresh(connection, args.refresh, root, home, datetime.date.today().isoformat(),
                          apply=getattr(args, "apply", False))
         print(json.dumps(report, ensure_ascii=False) if args.json else refresh_text(report))
-        return 0
+        return 1 if isinstance(report["unrecorded"], Unwritten) else 0  # a failed write is no success
     if args.track:
         view = track(connection, args.track, args.scope, root, home, getattr(args, "kind", None) or "skill")
     elif args.untrack:
