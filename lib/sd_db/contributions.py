@@ -422,7 +422,7 @@ def snapshot(connection, key, latest=None) -> dict:
     if latest is not None:
         row = latest.get("contribution:" + key)
     else:
-        row = connection.execute("SELECT id,body FROM state WHERE kind='checkpoint' AND key=? ORDER BY id DESC LIMIT 1",
+        row = connection.execute("SELECT id,body,timestamp FROM state WHERE kind='checkpoint' AND key=? ORDER BY id DESC LIMIT 1",
                                  ("contribution:" + key,)).fetchone()
     body = {"observation": None, "attention": [], "notifications": {}, "acknowledged": [], "ci_baseline": None}
     if row:
@@ -433,7 +433,31 @@ def snapshot(connection, key, latest=None) -> dict:
             body.update(stored)
         except (TypeError, ValueError, RecursionError):
             raise WorkflowError("contribution checkpoint is malformed") from None
-    return {**body, "key": key, "revision": _digest({"key": key, "id": row["id"] if row else None, "body": body})}
+    state = {**body, "key": key, "revision": _digest({"key": key, "id": row["id"] if row else None, "body": body})}
+    if row:
+        _take_answers(connection, state, row["timestamp"])
+    return state
+
+
+def _take_answers(connection, state, written) -> None:
+    """Acknowledge each listed event whose followup note was resolved since its checkpoint was `written`: resolving
+    the note answers the event (sd:13740). The next write of the checkpoint stores it.
+
+    The observer resolves a note only in the write that drops its event, so a listed event's note resolved later
+    than `written` is a person's answer. One resolved earlier proves nothing: the version before sd:13740 listed a
+    returned event again and left the note it had closed resolved, so that event stays on you until it is answered.
+    """
+    notices = {event["id"]: state["notifications"].get(event["id"]) for event in state["attention"] or []}
+    notes = {notice["note_id"]: identifier for identifier, notice in notices.items()
+             if isinstance(notice, dict) and isinstance(notice.get("note_id"), int)}
+    if not notes:
+        return
+    marks = ",".join("?" * len(notes))
+    answered = {notes[row["id"]] for row in connection.execute(
+        f"SELECT id FROM note WHERE resolved_at >= ? AND id IN ({marks})", (written, *notes))}
+    if answered:
+        state["acknowledged"] = sorted({*state["acknowledged"], *answered})
+        state["attention"] = [event for event in state["attention"] if event["id"] not in answered]
 
 
 def _save(connection, state: dict) -> dict:
@@ -561,51 +585,21 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
     return attention, baseline
 
 
-def _unanswered(connection, state, attention) -> list[dict]:
-    """`attention` less each event whose followup note is resolved: resolving the note answers it (sd:13740).
-
-    The note and the checkpoint record one fact, so the lane reads the note's resolution, however it was resolved.
-    """
-    # A note the observer closed when its event went away is no answer (review of build/sd-3802).
-    closed = set(state.get("observer_closed") or [])
-    notes = {notice["note_id"]: identifier for identifier, notice in state["notifications"].items()
-             if isinstance(notice, dict) and isinstance(notice.get("note_id"), int) and identifier not in closed}
-    if not notes or not attention:
-        return attention
-    marks = ",".join("?" * len(notes))
-    resolved = {notes[row[0]] for row in connection.execute(
-        f"SELECT id FROM note WHERE resolved_at IS NOT NULL AND id IN ({marks})", tuple(notes))}
-    return [event for event in attention if event["id"] not in resolved]
-
-
 def _publish_attention(connection, state, attention, item=None) -> None:
-    """Publish `attention`: a note per new event; the observer closes the note of an event that went away and
-    reopens it when the event returns (a reopened pull), so only the operator's own resolve answers it.
-
-    `observer_closed` names the events whose note the observer closed; a note the operator had resolved first
-    stays theirs. The key is written only when it holds an event, so an older checkpoint keeps its revision.
-    """
+    """Publish `attention`: one note per event. The observer closes the note of an event that went away and reopens
+    it when the event returns (a reopened pull), so only an answer leaves a listed event's note closed."""
     unique = {event["id"]: event for event in attention}
-    closed = set(state.get("observer_closed") or [])
-    for identifier in closed & set(unique):
-        notice = state["notifications"].get(identifier, {})
-        if isinstance(notice, dict) and notice.get("note_id"):
-            reopen_note(connection, notice["note_id"])
-    closed -= set(unique)
-    active = _unanswered(connection, {**state, "observer_closed": sorted(closed)},
-                         [event for identifier, event in unique.items() if identifier not in state["acknowledged"]])
+    active = [event for identifier, event in unique.items() if identifier not in state["acknowledged"]]
     for old in state["attention"]:
         if old["id"] not in unique:
             notice = state["notifications"].get(old["id"], {})
-            if notice.get("note_id") and resolve_note(connection, notice["note_id"]):
-                closed.add(old["id"])
-    if closed:
-        state["observer_closed"] = sorted(closed)
-    else:
-        state.pop("observer_closed", None)
+            if notice.get("note_id"):
+                resolve_note(connection, notice["note_id"])
     state["attention"] = active
     for event in active:
         if event["id"] in state["notifications"]:
+            if state["notifications"][event["id"]].get("note_id"):
+                reopen_note(connection, state["notifications"][event["id"]]["note_id"])
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
@@ -1034,11 +1028,8 @@ def _lane(sources, observation, url, waiting, dismissed, drafted=False) -> tuple
 def _sources(connection, item, metadata, latest=None) -> list[dict]:
     """The item's checkpoint, then one per url it names (`OBSERVED`): the one input set `_lane` reads, for the
     projection and `record_lane` alike (sd:7863). `latest` is `_latest`'s checkpoints, as `snapshot` takes them."""
-    sources = [snapshot(connection, f"item:{item}", latest),
-               *(snapshot(connection, prefix + metadata[name], latest) for prefix, name in OBSERVED.items() if metadata.get(name))]
-    for source in sources:
-        source["attention"] = _unanswered(connection, source, source["attention"])
-    return sources
+    return [snapshot(connection, f"item:{item}", latest),
+            *(snapshot(connection, prefix + metadata[name], latest) for prefix, name in OBSERVED.items() if metadata.get(name))]
 
 
 def _shadow_times(connection, url) -> dict:
@@ -1366,7 +1357,7 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
     # Queue page decoded ~10,100 closed ones a load (sd:10997). The range is the exact prefix, as `_latest` reads.
     prefix = "contribution:github:"
     checkpoints = {row["key"]: row for row in connection.execute(
-        "SELECT key,id,body FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind='checkpoint'"
+        "SELECT key,id,body,timestamp FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind='checkpoint'"
         " AND key>=? AND key<? GROUP BY key) AND (NOT json_valid(body) OR json_type(body) != 'object'"
         " OR json_extract(body, '$.observation.state') = 'open')", (prefix, prefix[:-1] + ";"))}
     found = []
