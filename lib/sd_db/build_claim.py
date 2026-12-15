@@ -80,6 +80,7 @@ from .build_base import (
     _route,
     _strays,
     _work_repo,
+    asked,
     beside,
     branch,
     design_waits,
@@ -1292,13 +1293,17 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # Fresh or retried: a retried design row is no ride, and it is aboard all the same (class pass).
         # A paused design is aboard but no ride: a member that waits on it waits (`riders`, sd:11231).
         riding = riders(connection, [row["item"] for row in bundle])
-        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
-                                                    or design_waits(connection, row["item"]))]
         # Ran before means work to resume: a run, a drop's kept work, or members on the lead's branch. A drop's
         # solo row counts a run with no run row (`drop_writes`); held as a retry it would park with nothing for
         # Retry to resume, so it holds as a fresh build does (review of build/sd-1306).
         resumable = (queue_state(connection, bundle[0]["id"])["run"] is not None
                      or _kept_host(connection, bundle[0]) is not None)
+        # A question asked since the press holds a fresh member before its worktree, as the press reads it; a
+        # Retry reads only its run's questions (sd:13626, sd:10819).
+        fresh = not resumable and all(row["parent"] is None for row in bundle)
+        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
+                                                    or design_waits(connection, row["item"])
+                                                    or (fresh and asked(connection, row["item"])))]
         retried = bool(waiting) and (resumable or any(row["parent"] is not None for row in bundle))
         held = "; ".join(f"item {row['item']} {why}" for row, why in waiting)
         stamp = clock()
