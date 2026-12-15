@@ -1,6 +1,7 @@
 """Verified snapshots but the newest are zstd-compressed, and still verify and restore (sd:13607)."""
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from unittest.mock import patch
@@ -56,14 +57,74 @@ class Compression(BackupCase):
         latest = self.snapshot(100, keep_days=90)
         self.assertIn(first.directory, latest.removed)
 
-    def test_a_manifest_whose_date_differs_from_its_row_does_not_verify(self):
+    def stopped_after_rename(self, directory):
+        with patch.object(backup, "_write_recovery_record", side_effect=SystemExit("killed")):
+            with self.assertRaises(SystemExit):
+                backup._compress(directory)
+
+    def stopped_before_unlink(self, directory):
+        raw = directory / "sd.db"
+        with patch.object(backup.Path, "unlink", autospec=True,
+                          side_effect=lambda path, **_: (_ for _ in ()).throw(SystemExit("killed"))
+                          if path == raw else None):
+            with self.assertRaises(SystemExit):
+                backup._compress(directory)
+
+    # Class: a file deleted before the backup is proven to own it (review round 1).
+
+    def test_a_stray_zst_in_a_changed_backup_is_not_deleted(self):
+        first = self.snapshot()
+        self.stopped_after_rename(first.directory)
+        (first.directory / "extra.txt").write_text("not the backup's")
+        with self.assertRaises(backup.BackupError):
+            backup._compress(first.directory)
+        self.assertTrue((first.directory / "sd.db.zst").is_file())
+
+    def test_a_raw_file_beside_an_unverified_zst_is_not_deleted(self):
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+        first = self.snapshot()
+        self.stopped_before_unlink(first.directory)
+        packed = first.directory / "sd.db.zst"
+        packed.write_bytes(zstd.compress(b"not a database"))
+        manifest = self.manifest(first.directory)
+        manifest["entries"]["sd.db.zst"] = digest(packed)
+        (first.directory / backup.BACKUP_MANIFEST).write_text(json.dumps(manifest))
+        with self.assertRaises(backup.BackupError):
+            backup._compress(first.directory)
+        self.assertTrue((first.directory / "sd.db").is_file())
+
+    def test_a_foreign_file_with_a_staging_name_stays_and_is_named(self):
+        first = self.snapshot()
+        foreign = first.directory.parent / f".{first.directory.name}.{'0' * 32}.compressing"
+        foreign.write_text("someone else's")
+        second = self.snapshot(1)
+        self.assertEqual(foreign.read_text(), "someone else's")
+        self.assertEqual(second.compressed, [first.directory])
+        self.assertTrue(any(foreign.name in reason for reason in second.kept_raw), second.kept_raw)
+
+    # Class: a compressed copy dated by its manifest, not its own row (review round 1).
+
+    def test_a_stale_manifest_date_does_not_age_out_a_recent_mirror_copy(self):
+        first = self.snapshot(100)
+        self.snapshot(101)
+        mirror = self.home / "mirror"
+        mirror.mkdir()
+        copy = mirror / "2026-01-01"
+        shutil.copytree(first.directory, copy)
+        manifest = self.manifest(copy)
+        manifest["taken"] = json.dumps({"at": "2026-01-01T00:00:00+00:00"})
+        (copy / backup.BACKUP_MANIFEST).write_text(json.dumps(manifest))
+        removed = backup.prune_older(mirror, 7, now=datetime(2026, 4, 12, tzinfo=UTC), moved=True)
+        self.assertEqual(removed, [])
+        self.assertTrue(copy.is_dir())
+
+    def test_a_compressed_copy_is_dated_by_its_own_checkpoint_row(self):
         first = self.snapshot()
         self.snapshot(1)
-        path = first.directory / backup.BACKUP_MANIFEST
         manifest = self.manifest(first.directory)
         manifest["taken"] = json.dumps({"at": "2030-01-01T00:00:00+00:00"})
-        path.write_text(json.dumps(manifest))
-        self.assertIsNone(backup._owned_backup(first.directory))
+        (first.directory / backup.BACKUP_MANIFEST).write_text(json.dumps(manifest))
+        self.assertEqual(backup._taken_at(first.directory), datetime(2026, 1, 1, tzinfo=UTC))
 
     def test_a_compression_failure_keeps_the_raw_file_and_names_it(self):
         first = self.snapshot()

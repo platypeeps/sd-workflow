@@ -58,7 +58,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -925,25 +925,32 @@ def _retention_inventory(directory: Path, *, moved: bool = False, hashed: bool =
 
 
 #: A verified snapshot's database once compressed (sd:13607): `sd.db` becomes
-#: `sd.db.zst`, and the manifest says `"compressed": "zstd"` and keeps the
-#: checkpoint body as `"taken"`, so a prune dates it without unpacking it.
+#: `sd.db.zst`, and the manifest says `"compressed": "zstd"`. Its date is
+#: still its own checkpoint row, unpacked to read: a manifest field proves no
+#: time (review round 1).
 PACKED_SUFFIX = ".zst"
 #: What `_compress` stages beside a snapshot, in the root: no dated name, so
-#: nothing reads it as a backup, and the next compressing run removes it.
-STAGING_NAME = re.compile(r"\.(\d{4}-\d{2}-\d{2}(?:\.[1-9]\d*)?)\.(?:compressing|manifest)")
+#: nothing reads it as a backup. Each name is new to its run, so a run never
+#: deletes a file it did not write; a stopped run's stage is named in the
+#: summary and left for a person (review round 1).
+STAGING_NAME = re.compile(r"\.(\d{4}-\d{2}-\d{2}(?:\.[1-9]\d*)?)\.[0-9a-f]{32}\.(?:compressing|manifest)")
 
 
 @contextmanager
-def _readable(directory: Path, database: str) -> Iterator[Path]:
-    """`directory/database`, or while open, its `.zst` unpacked into a private temporary directory."""
+def _readable(directory: Path, database: str, packed: bool | None = None) -> Iterator[Path]:
+    """`directory/database`, or while open, its `.zst` unpacked into a private temporary directory.
+
+    `packed` names which one the manifest holds; None takes the raw file when it exists.
+    """
     raw = directory / database
-    packed = directory / (database + PACKED_SUFFIX)
-    if raw.exists() or not packed.exists():
+    if packed is None:
+        packed = not raw.exists() and (directory / (database + PACKED_SUFFIX)).exists()
+    if not packed:
         yield raw
         return
     with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
         target = Path(stage) / database
-        _unpack(packed, target)
+        _unpack(directory / (database + PACKED_SUFFIX), target)
         yield target
 
 
@@ -968,23 +975,21 @@ def _file_hash(path: Path) -> str:
 def _settle_compression(directory: Path, value: dict) -> None:
     """Finish or undo what a `_compress` stopped between its rename and its unlink left.
 
-    Both files present and the manifest still raw: the `.zst` never counted,
-    so it goes. Both present and the manifest compressed: the `.zst` was
-    checked before the manifest named it, so the raw file goes once every
-    other entry still hashes to the manifest.
+    Nothing goes until the directory, read without the one file to remove,
+    passes the full check (`_check_backup` with `ignore`): every other entry
+    hashes to the manifest and the database the manifest names verifies.
+    Both files present and the manifest still raw: the raw backup is proven,
+    so the `.zst` it never named goes. Both present and the manifest
+    compressed: the unpacked `.zst` is proven, so the raw file goes.
+    A directory that fails keeps both files and is reported.
     """
     database = value["database"]
     raw, packed = directory / database, directory / (database + PACKED_SUFFIX)
     if not (raw.is_file() and packed.is_file()):
         return
-    if value.get("compressed") != "zstd":
-        packed.unlink()
-    else:
-        found = _retention_inventory(directory)
-        found.pop(database, None)
-        if found != value["entries"]:
-            raise BackupError("it holds sd.db and sd.db.zst, and the rest differs from its manifest")
-        raw.unlink()
+    extra = raw if value.get("compressed") == "zstd" else packed
+    _check_backup(directory, ignore=extra.name)
+    extra.unlink()
     _sync_directory(directory)
 
 
@@ -1008,17 +1013,13 @@ def _compress(directory: Path) -> bool:
     database = value["database"]
     raw = directory / database
     entries = dict(value["entries"])
-    with closing(sqlite3.connect(f"file:{raw}?mode=ro", uri=True)) as connection:
-        row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
-                                 (value["run_id"],)).fetchone()
-    if row is None or not isinstance(row[0], str):
-        raise BackupError("its database holds no checkpoint row for its run")
-    stage = directory.parent / f".{directory.name}.compressing"
-    staged_manifest = directory.parent / f".{directory.name}.manifest"
-    for leftover in (stage, staged_manifest):
-        leftover.unlink(missing_ok=True)
+    token = uuid.uuid4().hex
+    stage = directory.parent / f".{directory.name}.{token}.compressing"
+    staged_manifest = directory.parent / f".{directory.name}.{token}.manifest"
+    ours = False
     try:
         with raw.open("rb") as source, zstd.open(stage, "xb") as sink:
+            ours = True
             shutil.copyfileobj(source, sink, 1 << 20)
         with stage.open("rb") as written:
             os.fsync(written.fileno())
@@ -1034,10 +1035,11 @@ def _compress(directory: Path) -> bool:
     except zstd.ZstdError as error:
         raise BackupError(f"{database} did not compress: {error}") from None
     finally:
-        stage.unlink(missing_ok=True)
+        if ours:
+            stage.unlink(missing_ok=True)
     del entries[database]
     entries[database + PACKED_SUFFIX] = packed_hash
-    value.update(entries=entries, compressed="zstd", taken=row[0])
+    value.update(entries=entries, compressed="zstd")
     _write_recovery_record(staged_manifest, (json.dumps(value, sort_keys=True) + "\n").encode())
     os.replace(staged_manifest, directory / BACKUP_MANIFEST)
     _sync_directory(directory.parent)
@@ -1054,11 +1056,9 @@ def compress_older(root: Path, newest: Path) -> tuple[list[Path], list[str]]:
     its name and why: a failure keeps the raw file and is reported, never fatal.
     A directory with no manifest is no complete backup and is not touched.
     """
-    for path in root.iterdir():
-        if STAGING_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink():
-            path.unlink()
     compressed: list[Path] = []
-    kept: list[str] = []
+    kept: list[str] = [f"{path.name}: a stopped compression's stage; nothing removes it, remove it by hand"
+                       for path in sorted(root.iterdir()) if STAGING_NAME.fullmatch(path.name)]
     for path in sorted((path for path in root.iterdir() if DATED_NAME.fullmatch(path.name)), key=_directory_order):
         if path == newest or path.is_symlink() or not (path / BACKUP_MANIFEST).is_file():
             continue
@@ -1092,7 +1092,8 @@ def _record_backup(directory: Path, source: Path, run_id: str, counts: dict[str,
 
 
 def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = False,
-                  read_only: bool = False, owned_only: bool = False) -> tuple[int, int, str]:
+                  read_only: bool = False, owned_only: bool = False,
+                  ignore: str | None = None) -> tuple[int, int, str]:
     """The directory's identity when it is a verified backup; else `BackupError` saying why.
 
     `moved` accepts a copy away from where it was written, such as the hourly
@@ -1111,6 +1112,9 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
     (`_checkpoint`, one row; a read-only snapshot is `Retained`). No file is
     hashed and the database is not verified, so a copy over SMB costs a
     listing and one read, not minutes.
+
+    `ignore` leaves one top-level name out of the listing: the file a stopped
+    compression left beside the one its manifest names (`_settle_compression`).
     """
     try:
         if directory.is_symlink() or not directory.is_dir() or directory.parent.is_symlink():
@@ -1142,7 +1146,6 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
                 or any(type(count) is not int or count < 0 for count in counts.values())
                 or not isinstance(value.get("entries"), dict)
                 or value.get("compressed", "zstd") != "zstd"
-                or packed and not isinstance(value.get("taken"), str)
                 or stored_file not in value["entries"] or value["entries"][stored_file] is None):
             raise BackupError("its manifest is not a backup manifest")
         if not moved and value.get("directory") != str(directory.resolve()):
@@ -1151,23 +1154,20 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
             listed = {name: digest is None
                       for name, digest in _manifest_entries(value["entries"], moved=moved).items()}
             if listed != {name: digest is None
-                          for name, digest in _retention_inventory(directory, moved=moved, hashed=False).items()}:
+                          for name, digest in _retention_inventory(directory, moved=moved, hashed=False).items()
+                          if name != ignore}:
                 raise BackupError("its files differ from its manifest")
-        elif _manifest_entries(value["entries"], moved=moved) != _retention_inventory(directory, moved=moved):
+        elif _manifest_entries(value["entries"], moved=moved) != {
+                name: digest for name, digest in _retention_inventory(directory, moved=moved).items()
+                if name != ignore}:
             raise BackupError("its files differ from its manifest")
         checkpointed = not (read_only and value.get("checkpoint") is False)
         if owned_only:
             _checkpoint(directory)
         else:
-            with _readable(directory, database) as readable:
+            with _readable(directory, database, packed) as readable:
                 if verify(readable, run_id=run_id, expected=counts, checkpointed=checkpointed) != counts:
                     raise BackupError("its database holds other counts than its manifest")
-                if packed:
-                    with closing(sqlite3.connect(f"file:{readable}?mode=ro", uri=True)) as connection:
-                        row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
-                                                 (run_id,)).fetchone()
-                    if row is None or row[0] != value["taken"]:
-                        raise BackupError("its manifest dates it otherwise than its checkpoint row")
         details = directory.stat()
         if (details.st_dev, details.st_ino) != (before.st_dev, before.st_ino):
             raise BackupError("it was replaced while it was read")
@@ -1449,15 +1449,10 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
         database = value["database"]
         if not isinstance(database, str) or Path(database).name != database:
             raise ValueError("the manifest names no database file")
-        if value.get("compressed") == "zstd":
-            # Read from the manifest, which `_compress` copied from the row:
-            # unpacking every copy to date it would cost a gigabyte each.
-            # `_check_backup` compares the two before any restore.
-            if not isinstance(value.get("taken"), str):
-                raise ValueError("the compressed snapshot's manifest records no checkpoint")
-            row = (value["taken"],)
-        else:
-            connection = sqlite3.connect(f"file:{directory / database}?mode=ro", uri=True)
+        # A compressed copy is unpacked to read its row: the manifest's word is
+        # no date, and an age prune deletes by it (review round 1).
+        with _readable(directory, database, value.get("compressed") == "zstd") as readable:
+            connection = sqlite3.connect(f"file:{readable}?mode=ro", uri=True)
             try:
                 row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
                                          (value["run_id"],)).fetchone()
