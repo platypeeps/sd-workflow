@@ -43,11 +43,14 @@ its snapshot restored and compared, and never before. What the table says:
                      reads the rows between only inside its 7-day window.
                      `KEPT_CHECKPOINTS` names every
                      other checkpoint key a writer uses, and why it stays.
-                     `CLOSED_CHECKPOINTS` (sd:13584): a lane entry, pull
-                     request or no-item review closed and idle
-                     `CLOSED_KEY_AGE` goes whole, with a pull request's
-                     observe heartbeat; the lane queue is these rows, so
-                     this is its compaction. `RETIRED_CHECKPOINTS`: keys no
+                     `CLOSED_CHECKPOINTS` (sd:13584): a lane entry or pull
+                     request closed and idle `CLOSED_KEY_AGE` goes whole,
+                     with a pull request's observe heartbeat, once no
+                     reader needs it: a lane entry when every item it
+                     delivers is done and no kept entry names one; a pull
+                     request with no acknowledgement and no item naming
+                     it. The lane queue is these rows, so this is its
+                     compaction. A no-item review record stays. `RETIRED_CHECKPOINTS`: keys no
                      writer uses go at any age.
     aged rows        ninety days (sd:13584).  `judgment` but a kept row's
                      ancestors, `request_outcome`, a closed or merged
@@ -228,18 +231,27 @@ RETIRED_CHECKPOINTS = ("review-ack:", "lane-request:", "sd-lane-pack:", "sd-gate
 #: How long a closed key of `CLOSED_CHECKPOINTS` goes unwritten before it goes whole (sd:13584).
 CLOSED_KEY_AGE = timedelta(days=30)
 
-#: Each prefix whose key goes whole once closed, and the predicate on its newest row's `body` that says closed.
-#: A lane entry merged or cancelled (`LANE_CLOSED`), unless it still owes a delivery or a release chain is
-#: under way; an `owed` mark a month old belongs to a repository that runs no release. A pull request
-#: merged or closed. A no-item review record closed or merged. `newest` is the key's newest row.
+#: A registered item's contribution url as `contributions._key` spells it: lowered, less a trailing slash.
+_REGISTERED = ("lower(rtrim(json_extract(item.fields, '$.contribution.{name}'), '/'))")
+
+#: Each prefix whose key goes whole once closed, and the predicate on its newest row (`newest`) that says
+#: closed and that no reader needs it (sd:13584 class pass). A pull request or issue merged or closed, with
+#: no acknowledgement or dismissal a later read would lose, and no item registering its url: its
+#: notifications hold the followups it filed, which a read with no checkpoint files again. A no-item review
+#: record is never here: its index rows name it, and a head it owns refuses every allocation once it is gone.
+#: Lane keys have their own rule (`_closed_lanes`).
 CLOSED_CHECKPOINTS = (
-    ("lane:", "json_extract(newest.body, '$.status') IN ('merged', 'cancelled')"
-              " AND json_extract(newest.body, '$.delivery_pending') IS NOT 1"
-              " AND (json_type(newest.body, '$.release') IS NOT 'object'"
-              "      OR json_extract(newest.body, '$.release.step') IN ('done', 'stopped'))"),
-    ("contribution:", "json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"),
-    ("ship-review-no-item:", "(json_extract(newest.body, '$.lifecycle') = 'closed' OR json_extract(newest.body, '$.phase') = 'merged')"),
+    ("contribution:", "json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"
+                      " AND coalesce(json_array_length(newest.body, '$.acknowledged'), 0) = 0"
+                      " AND coalesce(json_type(newest.body, '$.dismissed'), 'null') = 'null'"
+                      " AND NOT EXISTS (SELECT 1 FROM item WHERE item.kind IN ('task', 'followup')"
+                      "  AND item.fields IS NOT NULL AND CASE WHEN json_valid(item.fields) THEN newest.key IN ("
+                      "   'contribution:github:' || " + _REGISTERED.format(name="pull_url") + ","
+                      "   'contribution:issue:' || " + _REGISTERED.format(name="issue_url") + ") ELSE 1 END)"),
 )
+
+#: The release steps that end a merged lane entry's release chain (`sd_release.FINAL`).
+LANE_DONE_RELEASE = ("done", "stopped")
 
 #: The heartbeat each contribution key's observation writes, which goes once its key went.
 OBSERVE_HEARTBEAT = "contribution-observe:"
@@ -702,6 +714,61 @@ def _key_range(prefix: str) -> tuple[str, str]:
     return prefix, prefix[:-1] + ";"
 
 
+def _lane_closed(entry: object) -> bool:
+    """Whether a lane entry's newest body is closed for good: merged or cancelled (`LANE_CLOSED`), no delivery
+    owed, and no release chain under way. An `owed` mark a month old belongs to a repository with no release."""
+    if not isinstance(entry, dict) or entry.get("status") not in LANE_CLOSED or entry.get("delivery_pending"):
+        return False
+    release = entry.get("release")
+    return not isinstance(release, dict) or release.get("step") in LANE_DONE_RELEASE
+
+
+def _closed_lanes(connection, cutoff: str) -> list[str]:
+    """The lane keys that go: closed, idle since `cutoff`, every item they deliver done or cancelled, and no
+    kept entry delivering one of those items (sd:13584 class pass).
+
+    Readers walk an item's entries together (`build_base`'s hold walk reads a member's failed entry against
+    its lead's merges), so an item's entries go all at once or not at all. A body that does not read, or an
+    item with no row, keeps every entry that names it. Read under the caller's write lock.
+    """
+    from .reads import lane_delivered
+
+    rows = connection.execute(
+        "SELECT newest.key, newest.timestamp, newest.body FROM state AS newest WHERE newest.id IN ("
+        " SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key)",
+        _key_range(FIRST_AND_NEWEST_CHECKPOINTS[0])).fetchall()
+    ended = {row[0] for row in connection.execute("SELECT id FROM item WHERE status IN ('done', 'cancelled')")}
+    names: dict[str, set] = {}
+    candidates: set[str] = set()
+    kept: set = set()
+    for key, stamp, body in rows:
+        try:
+            entry = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            entry = None
+        try:
+            named = {item for item in lane_delivered(entry) if item is not None} if isinstance(entry, dict) else None
+        except TypeError:  # a `closes` that is not a list
+            named = None
+        if named is None:
+            continue  # names nothing readable: it keeps nothing and goes nowhere
+        names[key] = named
+        if str(stamp) < cutoff and _lane_closed(entry) and named <= ended:
+            candidates.add(key)
+        else:
+            kept |= named
+    # A kept entry keeps every entry naming one of its items, and those keep theirs in turn.
+    changed = True
+    while changed:
+        changed = False
+        for key in sorted(candidates):
+            if names[key] & kept:
+                candidates.discard(key)
+                kept |= names[key]
+                changed = True
+    return sorted(candidates)
+
+
 def drop_closed_keys(connection, *, now: datetime) -> int:
     """Delete each closed `CLOSED_CHECKPOINTS` key idle `CLOSED_KEY_AGE`, every `RETIRED_CHECKPOINTS` row, and
     each old `OBSERVE_HEARTBEAT` key whose contribution key is gone; how many rows went.
@@ -720,6 +787,10 @@ def drop_closed_keys(connection, *, now: datetime) -> int:
                 "  GROUP BY key)"
                 f" AND newest.timestamp < ? AND CASE WHEN json_valid(newest.body) THEN ({closed}) ELSE 0 END)",
                 (*_key_range(prefix), cutoff)).rowcount
+        for chunk in _chunks(_closed_lanes(connection, cutoff)):
+            deleted += connection.execute(
+                f"DELETE FROM state WHERE kind = 'checkpoint' AND key IN ({','.join('?' * len(chunk))})",
+                chunk).rowcount
         for prefix in RETIRED_CHECKPOINTS:
             deleted += connection.execute(
                 "DELETE FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ?", _key_range(prefix)).rowcount
@@ -739,31 +810,50 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
 
     `judgment`: by `timestamp`, but for the ancestors of a kept row, which its `parent` key names.
     `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
-    `shadow`: a closed or merged row the sync has not seen since, unless an open item links its url; one the
+    `shadow`: a closed or merged row the sync has not seen since, unless any item names its url; one the
     sync still sees would only come back.
-    `runner_run`: released, with its released lease, once every run of its build was released that long ago:
-    a later run reads the earlier ones. An unreleased lease keeps its run. The build, its cost and its item
+    `runner_run`: released, with its released lease, once every run of its build was released that long ago
+    and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones. An
+    unreleased lease keeps its run. A labelled `judgment` row and its pair stay too. The build, its cost and its item
     stay, and the run's journal file stays: the backup checks a file for each row, not a row for each file.
     One transaction: a stop leaves every table as it was, and the next night takes them.
     """
     cutoff = _cutoff(now, ROW_AGE)
-    old_run = ("SELECT run.id FROM runner_run AS run WHERE run.released_at IS NOT NULL AND run.released_at < ?"
+    # A run goes only when its build is `done` and no member of it waits to be retried: `build_queue.retry` reads
+    # a blocked or cancelled lead's latest run, and a bundle drop's new lead the ended run its note names, whose
+    # builds the drop cancelled (sd:13584 class pass).
+    old_run = ("SELECT run.id FROM runner_run AS run JOIN build AS lead ON lead.id = run.build"
+               " WHERE run.released_at IS NOT NULL AND run.released_at < ? AND lead.status = 'done'"
+               " AND NOT EXISTS (SELECT 1 FROM build AS member WHERE member.parent = lead.id AND member.status != 'done')"
                " AND NOT EXISTS (SELECT 1 FROM runner_run AS other WHERE other.build = run.build"
                "  AND (other.released_at IS NULL OR other.released_at >= ?))")
+    # An item names a shadow row by `external_id` or its contribution url; readers match it lowered, less a
+    # trailing slash (`contributions._shadow_times`), so the keep set is spelled the same way, for any status.
+    named = ("SELECT lower(rtrim(value, '/')) FROM (SELECT external_id AS value FROM item"
+             " UNION ALL SELECT json_extract(fields, '$.contribution.pull_url') FROM item WHERE json_valid(fields)"
+             " UNION ALL SELECT json_extract(fields, '$.contribution.issue_url') FROM item WHERE json_valid(fields))"
+             " WHERE value IS NOT NULL")
     with transaction(connection):
         return {
             "judgment": connection.execute(
                 # The CTE sits in the subquery: Python's `rowcount` reads -1 for a statement opening with WITH.
+                # A labelled row is the operator's answer (`override`), and `compare` reads it on its pair's jev
+                # row: both stay, with their ancestors.
                 "DELETE FROM judgment WHERE timestamp < ? AND id NOT IN (WITH RECURSIVE kept(id) AS ("
-                " SELECT parent FROM judgment WHERE timestamp >= ? AND parent IS NOT NULL"
+                " SELECT parent FROM judgment WHERE (timestamp >= ? OR override IS NOT NULL"
+                "  OR pair IN (SELECT pair FROM judgment WHERE override IS NOT NULL AND pair IS NOT NULL))"
+                "  AND parent IS NOT NULL"
                 " UNION SELECT judgment.parent FROM judgment JOIN kept ON judgment.id = kept.id"
-                "  WHERE judgment.parent IS NOT NULL) SELECT id FROM kept)",
+                "  WHERE judgment.parent IS NOT NULL) SELECT id FROM kept)"
+                " AND override IS NULL"
+                " AND (pair IS NULL OR pair NOT IN (SELECT pair FROM judgment WHERE override IS NOT NULL"
+                "  AND pair IS NOT NULL))",
                 (cutoff, cutoff)).rowcount,
             "request_outcome": connection.execute(
                 "DELETE FROM request_outcome WHERE committed_at < ?", (cutoff,)).rowcount,
             "shadow": connection.execute(
-                "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ? AND url NOT IN ("
-                " SELECT external_id FROM item WHERE external_id IS NOT NULL AND status NOT IN ('done', 'cancelled'))",
+                "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ?"
+                f" AND lower(rtrim(url, '/')) NOT IN ({named})",
                 (cutoff,)).rowcount,
             "runner_lease": connection.execute(
                 f"DELETE FROM runner_lease WHERE released_at IS NOT NULL AND run IN ({old_run})",

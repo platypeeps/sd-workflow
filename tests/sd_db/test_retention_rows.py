@@ -1,8 +1,8 @@
 """The aged-row and closed-key rules (sd:13584) and the indexes 062 adds.
 
 Ninety days for judgment, request outcomes, closed shadow rows and released
-runner runs; thirty days for a closed lane, contribution or no-item review
-key; any age for a retired prefix. Ages are seeded by backdating the rows
+runner runs; thirty days for a closed lane or contribution key; any age
+for a retired prefix. A row a live reader still reads as evidence stays. Ages are seeded by backdating the rows
 and handing the prune its `now`; nothing sleeps.
 """
 
@@ -194,14 +194,13 @@ class TheClosedKeys(RowsCase):
         self.assertEqual(self.close(), 0)
         self.assertEqual(self.ids(f"contribution-observe:{key}"), [beat])
 
-    def test_a_closed_or_merged_no_item_record_goes_and_an_active_one_stays(self):
-        closed = self.key("ship-review-no-item:example/repo:a", {"lifecycle": "closed", "phase": "reviewed"}, days=31)
-        merged = self.key("ship-review-no-item:example/repo:b", {"lifecycle": "active", "phase": "merged"}, days=31)
-        active = self.key("ship-review-no-item:example/repo:c", {"lifecycle": "active", "phase": "reviewing"}, days=60)
-        index = self.key("ship-review-no-item-index:branch:a", {"review_id": "a"}, days=60, count=1)
-        self.assertEqual(self.close(), len(closed + merged))
-        self.assertEqual(self.ids("ship-review-no-item:example/repo:c"), active)
-        self.assertEqual(self.ids("ship-review-no-item-index:branch:a"), index)
+    def test_a_no_item_record_stays_at_any_age(self):
+        """Its index rows keep naming it: gone, a head it owns refuses every allocation and it cannot reopen."""
+        closed = self.key("ship-review-no-item:example/repo:a", {"lifecycle": "closed", "phase": "reviewed"}, days=60)
+        merged = self.key("ship-review-no-item:example/repo:b", {"lifecycle": "active", "phase": "merged"}, days=60)
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(self.ids("ship-review-no-item:example/repo:a"), closed)
+        self.assertEqual(self.ids("ship-review-no-item:example/repo:b"), merged)
 
     def test_a_retired_prefix_goes_at_any_age_and_a_lookalike_stays(self):
         retired = [self.key(f"{prefix}x", {"step": 9}, days=1) for prefix in retention.RETIRED_CHECKPOINTS]
@@ -220,6 +219,147 @@ class TheClosedKeys(RowsCase):
         rows.append(record_state(self.db, "checkpoint", key=key, body={"status": "merged"}, timestamp=ago(days=1)))
         self.assertEqual(self.close(), 0)
         self.assertEqual(self.ids(key), rows)
+
+
+class TheEvidenceKept(RowsCase):
+    """sd:13584 class pass: a row a live reader reads as evidence stays; only rows no reader needs go."""
+
+    def key(self, key, body, *, days):
+        return [record_state(self.db, "checkpoint", key=key, body=body, timestamp=ago(days=days))]
+
+    def ids(self, key):
+        return [row[0] for row in self.db.execute("SELECT id FROM state WHERE key=? ORDER BY id", (key,))]
+
+    def close(self):
+        return retention.drop_closed_keys(self.db, now=NOW)
+
+    def new_item(self, status="ready", **fields):
+        item = create_item(self.db, kind="task", title="Evidence", repo=str(self.repo), status="ready")
+        self.db.execute("UPDATE item SET status = ?, fields = ? WHERE id = ?", (status, json.dumps(fields), item))
+        return item
+
+    # -- contribution keys --------------------------------------------------
+
+    def test_a_closed_contribution_with_an_acknowledgement_or_dismissal_stays(self):
+        acked = self.key("contribution:github:https://example.test/a/pull/1",
+                         {"observation": {"state": "merged"}, "acknowledged": ["event-1"]}, days=60)
+        dismissed = self.key("contribution:github:https://example.test/a/pull/2",
+                             {"observation": {"state": "closed"}, "dismissed": {"state": "closed"}}, days=60)
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(self.ids("contribution:github:https://example.test/a/pull/1"), acked)
+        self.assertEqual(self.ids("contribution:github:https://example.test/a/pull/2"), dismissed)
+
+    def test_a_closed_contribution_an_item_registers_stays(self):
+        """Its notifications hold the followups it filed: gone, the next read files them again."""
+        url = "https://example.test/a/pull/3"
+        self.new_item(status="done", contribution={"pull_url": url})
+        issue = "https://example.test/a/issues/4"
+        self.new_item(contribution={"issue_url": issue})
+        kept = self.key(f"contribution:github:{url}", {"observation": {"state": "merged"}}, days=60)
+        also = self.key(f"contribution:issue:{issue}", {"observation": {"state": "closed"}}, days=60)
+        other = "https://example.test/a/pull/30"
+        self.key(f"contribution:github:{other}", {"observation": {"state": "merged"}}, days=60)
+        self.assertEqual(self.close(), 1)
+        self.assertEqual(self.ids(f"contribution:github:{url}"), kept)
+        self.assertEqual(self.ids(f"contribution:issue:{issue}"), also)
+        self.assertEqual(self.ids(f"contribution:github:{other}"), [])
+
+    # -- lane keys ----------------------------------------------------------
+
+    def test_a_merged_entry_of_an_open_item_stays(self):
+        open_item, done = self.new_item(), self.new_item(status="done")
+        kept = self.key(f"lane:example/repo:{open_item}", {"id": "a", "item": open_item, "status": "merged"}, days=60)
+        closes = self.key("lane:example/repo:closes",
+                          {"id": "b", "item": done, "closes": [open_item], "status": "merged"}, days=60)
+        gone = self.key("lane:example/repo:gone", {"id": "c", "item": self.new_item(status="done"),
+                                                   "status": "merged"}, days=60)
+        shared = self.key("lane:example/repo:shared", {"id": "d", "item": done, "status": "merged"}, days=60)
+        self.assertEqual(self.close(), len(gone))
+        self.assertEqual(self.ids(f"lane:example/repo:{open_item}"), kept)
+        self.assertEqual(self.ids("lane:example/repo:closes"), closes)
+        # It names an item a kept entry names: an item's entries go together.
+        self.assertEqual(self.ids("lane:example/repo:shared"), shared)
+
+    def test_a_merged_entry_a_kept_entry_reads_stays(self):
+        """A member's failed bundle entry reads its lead's merges (`build_base._bundle_ended`): both stay."""
+        lead, member = self.new_item(status="done"), self.new_item(status="done")
+        failed = self.key("lane:example/repo:failed", {"id": "f", "item": lead, "closes": [member], "status": "failed"},
+                          days=60)
+        merged = self.key("lane:example/repo:merged", {"id": "m", "item": lead, "status": "merged"}, days=60)
+        chained = self.key("lane:example/repo:chained", {"id": "c", "item": self.new_item(status="done"),
+                                                         "closes": [lead], "status": "merged"}, days=60)
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(self.ids("lane:example/repo:failed") + self.ids("lane:example/repo:merged")
+                         + self.ids("lane:example/repo:chained"), failed + merged + chained)
+
+    def test_an_entry_naming_an_item_with_no_row_stays(self):
+        kept = self.key("lane:example/repo:ghost", {"id": "g", "item": 999999, "status": "merged"}, days=60)
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(self.ids("lane:example/repo:ghost"), kept)
+
+    # -- shadow rows --------------------------------------------------------
+
+    def shadow(self, url, *, days=200):
+        self.db.execute("INSERT INTO shadow (tracker, url, kind, state, first_seen, last_seen)"
+                        " VALUES ('github', ?, 'pull', 'merged', ?, ?)", (url, ago(days=days), ago(days=days)))
+
+    def urls(self):
+        return sorted(row[0] for row in self.db.execute("SELECT url FROM shadow"))
+
+    def test_a_shadow_row_any_item_names_stays_as_its_readers_match_it(self):
+        """`contributions._shadow_times` matches the url lowered, less a trailing slash, for any item."""
+        self.shadow("https://example.test/A/pull/7/")
+        self.new_item(status="done", contribution={"pull_url": "https://example.test/a/pull/7"})
+        self.shadow("https://example.test/a/pull/8")
+        create_item(self.db, kind="task", title="Linked", repo=str(self.repo), status="done",
+                    source="github", external_id="https://example.test/a/pull/8")
+        self.shadow("https://example.test/a/pull/9")
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://example.test/A/pull/7/", "https://example.test/a/pull/8"])
+
+    # -- judgment rows ------------------------------------------------------
+
+    def judgment(self, *, days, override=None, pair=None):
+        return self.db.execute(
+            "INSERT INTO judgment (timestamp, caller, stage, provider, primitive, outcome, override, pair)"
+            " VALUES (?, 'fixture', 'fixture', 'fixture', 'classify', 'ok', ?, ?)",
+            (ago(days=days), override, pair)).lastrowid
+
+    def test_a_labelled_judgment_and_its_pair_stay(self):
+        """An override is the operator's label: `compare` reads it on the jev row of its pair."""
+        labelled = self.judgment(days=200, override="yes", pair="p1")
+        paired = self.judgment(days=200, pair="p1")
+        self.judgment(days=200, pair="p2")
+        self.assertEqual(self.age()["judgment"], 1)
+        self.assertEqual(sorted(row[0] for row in self.db.execute("SELECT id FROM judgment")), [labelled, paired])
+
+    # -- runner runs --------------------------------------------------------
+
+    def seed_run(self, build, *, days=200):
+        ident = uuid.uuid4().hex
+        self.db.execute(
+            "INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at, updated_at,"
+            " released_at) VALUES (?, ?, 1, 'build/sd-1', 'fixture', '/work', '/retained', ?, ?, ?)",
+            (ident, build, ago(days=days), ago(days=days), ago(days=days)))
+        return ident
+
+    def runs(self):
+        return sorted(row[0] for row in self.db.execute("SELECT id FROM runner_run"))
+
+    def test_a_blocked_or_cancelled_build_keeps_its_runs_for_retry(self):
+        """`build_queue.retry` reads the lead's latest run; gone, it refuses: "it never ran"."""
+        blocked = self.seed_run(create_build(self.db, role="author", status="blocked", item=self.item))
+        cancelled = self.seed_run(create_build(self.db, role="author", status="cancelled", item=self.item))
+        self.assertEqual(self.age()["runner_run"], 0)
+        self.assertEqual(self.runs(), sorted([blocked, cancelled]))
+
+    def test_a_done_lead_with_a_member_left_to_retry_keeps_its_runs(self):
+        lead = create_build(self.db, role="author", status="done", item=self.item)
+        member = create_build(self.db, role="author", status="done", item=self.item)
+        self.db.execute("UPDATE build SET parent = ?, status = 'blocked' WHERE id = ?", (lead, member))
+        kept = self.seed_run(lead)
+        self.assertEqual(self.age()["runner_run"], 0)
+        self.assertEqual(self.runs(), [kept])
 
 
 @hub_only
