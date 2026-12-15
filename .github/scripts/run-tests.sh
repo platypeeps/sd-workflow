@@ -604,6 +604,9 @@ acquire_gate_slot() {
       ;;
   esac
   if [ "$slots" -eq 0 ] || [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # No slot for this run means none for each shard either: unset, each imported the test package and
+    # queued for one of its own (review of build/sd-3839).
+    export SD_GATE_SLOTS=0
     return 0
   fi
   dir="$("$toolchain_python" "$slots_helper" directory)" || dir=""
