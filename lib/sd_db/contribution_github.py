@@ -344,8 +344,9 @@ def automation_logins(connection):
     return frozenset(login.strip().lower() for login in (value or "").split(",") if login.strip())
 
 
-def _comment(row, kind, url, operator, *, at, created=None, automation=frozenset()):
-    """One comment as an event: `at` is its edit time, which names the event; `created_at` when it was made."""
+def _comment(row, kind, url, operator, *, at, created=None, thread=None, automation=frozenset()):
+    """One comment as an event: `at` is its edit time, which names the event; `created_at` when it was made.
+    `thread` is the first comment of its inline review thread, or None in the pull request's conversation."""
     actor = identity(row.get("user"))
     # A bot or app post carries its owner's association, not a human ask (sd:8148).
     automated = row["user"].get("type") == "Bot" or actor["login"].endswith("[bot]") \
@@ -356,7 +357,8 @@ def _comment(row, kind, url, operator, *, at, created=None, automation=frozenset
     return {"id": f"{kind}:{row['id']}:{at}", "actor_id": actor["id"], "kind": "comment", "at": _at(at),
             "maintainer": not automated and row.get("author_association") in MAINTAINERS,
             "mentions_operator": bool(re.search(r"(?<![\w@])@" + re.escape(operator["login"]) + r"(?![\w-])", body, re.I)),
-            "url": row.get("html_url", url), "created_at": _at(created) if created is not None else None}
+            "url": row.get("html_url", url), "created_at": _at(created) if created is not None else None,
+            "thread": thread}
 
 
 def _timeline_events(rows, kinds, url):
@@ -435,8 +437,10 @@ def pull(client, url, operator, *, observed_at, why=(), blocking_labels=(), auto
                                   created=row.get("submitted_at"), automation=automation))
     for endpoint, kind in ((f"{prefix}/issues/{number}/comments", "comment"), (path + "/comments", "inline")):
         for row in client.pages(endpoint):
+            # GitHub points every reply of an inline thread at the thread's first comment.
+            thread = str(row.get("in_reply_to_id") or row["id"]) if kind == "inline" else None
             events.append(_comment(row, kind, url, operator, at=row.get("updated_at"), created=row.get("created_at"),
-                                   automation=automation))
+                                   thread=thread, automation=automation))
     kinds = {"LabeledEvent": "label_added", "UnlabeledEvent": "label_removed",
              "ConvertToDraftEvent": "converted_to_draft", "ReadyForReviewEvent": "ready_for_review",
              "ClosedEvent": "closed", "ReopenedEvent": "reopened",

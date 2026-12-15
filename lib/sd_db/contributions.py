@@ -493,13 +493,15 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
     # before the author asked that reviewer again, and any comment before the author's newest request.
     asked = [(_moment(event["at"]), str(event.get("reviewer_id"))) for event in observation["events"]
              if event["kind"] == "review_requested" and str(event["actor_id"]) == operator]
-    # The operator's later comment, review or push answers a comment too (sd:13741). A comment counts from when it
-    # was made: its `at` moves with each edit, so an old comment edited later answers nothing newer.
-    replies = [_moment(event["created_at"] if event["kind"] == "comment" else event["at"])
-               for event in observation["events"] if str(event["actor_id"]) == operator
-               and (event["kind"] == "pushed" or (event["kind"] == "comment" and event.get("created_at")))]
-    replies += [_moment(review["at"]) for review in observation["reviews"] if str(review["actor_id"]) == operator]
-    answered = max([at for at, _ in asked] + replies, default=None)
+    requested = [at for at, _ in asked]
+    # The operator's later comment answers the comments before it in its own `thread` (sd:13741): an inline reply its
+    # review thread, a top-level comment or a review's text the conversation (None). A push answers nothing, nor does
+    # the review itself: GitHub wraps each inline reply in one. A comment counts from when it was made: its `at`
+    # moves with each edit, so an old comment edited later answers nothing newer.
+    replies: dict[str | None, list] = {}
+    for event in observation["events"]:
+        if event["kind"] == "comment" and str(event["actor_id"]) == operator and event.get("created_at"):
+            replies.setdefault(event.get("thread"), []).append(_moment(event["created_at"]))
     latest = {}
     for position, review in enumerate(observation["reviews"]):
         actor = str(review["actor_id"])
@@ -530,7 +532,7 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
         if str(event["actor_id"]) == operator:
             continue
         kind = event["kind"]
-        if kind == "comment" and answered and _moment(event["at"]) < answered:
+        if kind == "comment" and any(_moment(event["at"]) < at for at in requested + replies.get(event.get("thread"), [])):
             continue
         reason = None
         if kind == "comment" and (event.get("maintainer") is True or event.get("mentions_operator") is True):
@@ -673,6 +675,8 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
                 _moment(event.get("at"))
                 if event.get("created_at") is not None:
                     _moment(event["created_at"])
+                if event.get("thread") is not None:
+                    _text(event["thread"], "thread")
                 if name == "reviews" and not isinstance(event.get("state"), str):
                     raise WorkflowError("review state is missing")
                 if name == "events" and event.get("kind") not in EVENTS:
