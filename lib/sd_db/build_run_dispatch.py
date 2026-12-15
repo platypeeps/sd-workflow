@@ -86,7 +86,7 @@ def _lead_item(connection, ident: str) -> tuple[int, list[int]]:
 
 
 def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=Probe,
-          hosts: Collection[str | None] | None = None) -> list[dict]:
+          hosts: Collection[str | None] | None = None, only: Collection[str] | None = None) -> list[dict]:
     """Step 7's start: each open `enqueued` run whose lane entry merged moves to `cleaning`; one whose entry
     failed, was skipped or was cancelled ends `lane_failed`. An unread lane changes nothing this tick.
     One that failed only on prepare's merge of main also goes back to its builder (`build.lane_failed`, sd:6940).
@@ -94,11 +94,11 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
     A merged or failed run moves only once `verdict` reads its last supervisor and child gone, so the fresh
     supervisor or rebuild never shares the worktree. Only the runs of `hosts`
     (`build.lane_hosts` when None) are watched: another host's lane and pids
-    are that host's to read (pack sd:7933).
+    are that host's to read (pack sd:7933). `only` narrows it to those run ids (`settle_pressed`).
     """
     moved = []
     for row in build.open_runs(connection, build.lane_hosts(connection) if hosts is None else hosts):
-        if row["step"] != "enqueued" or row["outcome"] is not None:
+        if row["step"] != "enqueued" or row["outcome"] is not None or (only is not None and row["id"] not in only):
             continue
         url = build.draft_pull(row)
         if url is not None:
@@ -131,6 +131,25 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
                       f"lane entry {entry.get('id')} {status}: {entry.get('reason') or entry.get('code') or 'no reason'}")
             if build.lane_failed(connection, row, reason, entry=entry.get("id")):
                 moved.append({"run": row["id"], "outcome": "lane_failed"})
+    return moved
+
+
+def settle_pressed(connection, items: Collection[int], *, lane: Callable[[dict, list[int]], dict | None],
+                   probe=Probe) -> list[dict]:
+    """A press's own settle of the unreleased runs that hold `items` (sd:13404), each as the next tick would:
+
+    an `enqueued` run whose lane entry merged or ended moves (`watch`), and a held run whose groups read gone is
+    released (`build._release`). A run whose supervisor or builder still lives, an unread lane and another host's
+    run stay as they are, and the press's own check then refuses as before. What moved, as `watch` names it.
+    """
+    holding = {row["id"] for item in items for row in connection.execute(build._holding("?"), (item,))}
+    if not holding:
+        return []
+    hosts = build.lane_hosts(connection)
+    moved = watch(connection, lane=lane, probe=probe, hosts=hosts, only=holding)
+    for row in build.open_runs(connection, hosts):
+        if row["id"] in holding and row["outcome"] in build.HELD and build._release(connection, row, probe=probe):
+            moved.append({"run": row["id"], "released": True})
     return moved
 
 
