@@ -8,7 +8,6 @@ runs `sd` with its verb, until every caller moves.
 
 from __future__ import annotations
 
-import os
 import pathlib
 import subprocess
 import sys
@@ -81,14 +80,18 @@ def _sd_main():
 
 
 class TheFollow(unittest.TestCase):
-    """Review of build/sd-3780: `sd note` lost the follow `sd` arms for a hub on another build (sd:4748)."""
+    """`sd note` keeps the follow it had as an `sd` group (sd:4748); no other folded verb gains one.
 
-    def test_each_verb_runs_with_the_follow_armed_and_an_absolute_rerun(self) -> None:
+    Review of build/sd-3780, round 3: armed for all six, a hub that refused each of `sd status`'s
+    reads started a failed follow per read. The old `sd-status` armed none, and neither does the verb.
+    """
+
+    def test_only_note_arms_the_follow_and_the_rerun_names_no_directory(self) -> None:
         sd_main = _sd_main()
         import sd_lib
 
         for verb in FOLDED:
-            module, entry, _summary = sd_main.FOLDED_VERBS[verb]
+            module, entry = sd_main.FOLDED_VERBS[verb][:2]
             seen = {}
 
             def record(argv, *_rest, seen=seen, **_named):
@@ -100,11 +103,42 @@ class TheFollow(unittest.TestCase):
                     mock.patch.object(sd_lib, "on_mismatch", None), \
                     mock.patch.object(sys, "argv", ["sd", "-C", "tests", verb, "--json"]):
                 self.assertEqual(sd_main.main(), 0)
-                self.assertIs(seen["armed"], sd_main.follow_and_rerun)
-                # A follow re-runs `sys.argv` from DIR: a relative DIR would resolve twice.
-                absolute = os.path.abspath("tests")
-                self.assertEqual(seen["argv"], ["sd", "-C", absolute, verb, "--json"])
-                self.assertEqual(seen["passed"], ["-C", absolute, "--json"])
+                self.assertIs(seen["armed"], sd_main.follow_and_rerun if verb == "note" else None)
+                # DIR reaches the verb's parser as typed: it alone checks and enters it.
+                self.assertEqual(seen["passed"], ["-C", "tests", "--json"])
+                # A follow re-runs `sys.argv` from DIR, so note's re-run names none; no other verb re-runs.
+                self.assertEqual(seen["argv"], ["sd", verb, "--json"] if verb == "note"
+                                 else ["sd", "-C", "tests", verb, "--json"])
+
+
+#: Arguments each verb parses cleanly, so a run reaches the directory check.
+MINIMAL = {"note": ("list", "1"), "rules": ("--for", "README.md"), "size-report": (), "pr-state": (),
+           "skill-adopt": ("-",), "status": ()}
+
+
+class TheDirectoryAsTyped(unittest.TestCase):
+    """Review of build/sd-3780, round 3: `sd` made DIR absolute before the check, which collapsed
+    `..` (so `-C /approved/../other` passed) and read `~` as a folder named `~`."""
+
+    def test_a_parent_step_is_refused_for_every_verb(self) -> None:
+        for verb in FOLDED:
+            for directory in (f"{REPO_ROOT}/tests/..", "tests/../lib", ".."):
+                with self.subTest(verb=verb, directory=directory):
+                    done = run(str(BIN / "sd"), "-C", directory, verb, *MINIMAL[verb])
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn("'..' is not allowed, name the directory", done.stderr)
+
+    def test_a_home_relative_directory_is_expanded_once(self) -> None:
+        plain = run(str(BIN / "sd"), "rules", "--for", "README.md", "--json")
+        home = subprocess.run([sys.executable, str(BIN / "sd"), "-C", "~", "rules", "--for", "README.md", "--json"],
+                              cwd=REPO_ROOT / "tests", text=True, capture_output=True, timeout=120,
+                              env=clean_environment(HOME=str(REPO_ROOT)))
+        self.assertEqual((home.returncode, home.stdout), (0, plain.stdout), home.stderr)
+
+    def test_an_empty_directory_is_refused(self) -> None:
+        done = run(str(BIN / "sd"), "-C", "", "status")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("-C: expected a directory", done.stderr)
 
 
 if __name__ == "__main__":

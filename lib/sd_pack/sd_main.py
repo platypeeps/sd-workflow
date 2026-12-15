@@ -544,23 +544,36 @@ FOLDED_VERBS = {
 }
 
 
+#: The folded verbs that follow the hub's pins and run again on a build
+#: mismatch (sd:4748): `note`, which had the follow as an `sd` group and does
+#: one thing per run. `status` reads the hub once per section and reports a
+#: refused read as a gap, so armed it started one failed follow per read.
+FOLLOWS = frozenset({"note"})
+
+
 def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line: bool = False) -> int:
     """`sd [-C DIR] VERB ...` for a verb in `FOLDED_VERBS`, run from DIR.
 
-    DIR goes to the verb's own parser as its `-C`, so a second `-C` after
-    the verb meets `sd_lib.DirectoryAction` and is refused, never obeyed
-    (review of build/sd-3780). It goes absolute first: the follow below
-    re-runs `sys.argv` from DIR, where a relative one would resolve twice.
-    The follow is armed as for every other verb of `sd` (sd:4748).
+    DIR goes to the verb's own parser as its `-C`, exactly as typed: that
+    parser alone checks it (`sd_lib.enter_directory`: no `..`, `~`
+    expanded, not empty) and enters it, and a second `-C` after the verb
+    meets `sd_lib.DirectoryAction` and is refused. Nothing here rewrites
+    DIR: an absolute form collapsed `..` ahead of that check (review of
+    build/sd-3780, round 3).
+
+    A follow re-runs `sys.argv` from DIR, so the re-run names none, as
+    `main` does for its own verbs. Only a verb `FOLLOWS` names arms the
+    follow; the others stay as their old commands were, with none.
     """
     import importlib
 
+    rest = argv
     if directory is not None:
-        directory = os.path.abspath(directory) if directory else directory
         argv = ["-C", directory, *argv]
-    if from_line:
-        sys.argv[1:] = [*argv[:2], verb, *argv[2:]] if directory is not None else [verb, *argv]
-    sd_lib.on_mismatch = follow_and_rerun
+    if verb in FOLLOWS:
+        if from_line and directory is not None:
+            sys.argv[1:] = [verb, *rest]
+        sd_lib.on_mismatch = follow_and_rerun
     module, entry, _summary = FOLDED_VERBS[verb]
     try:
         return int(getattr(importlib.import_module(module), entry)(argv))
