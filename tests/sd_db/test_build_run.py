@@ -2532,6 +2532,21 @@ class Supervise(Case):
         self.assertLess(prompt.index(race), prompt.index(retry), "the most found class comes first")
         self.assertNotIn("went stale", prompt, "neither an old round nor another note counts")
 
+    def test_the_brief_names_the_rule_tests_the_gate_always_runs(self):
+        """sd:13937: 15 of 24 gate failures after a clean review named a rule test the builder never ran.
+        The brief names each test module the worktree marks always-run, and none for a repo with none."""
+        self.press()
+        supervisor = self.supervisor()
+        self.assertEqual(supervisor.brief()["rules"], "")
+        tests = supervisor.work / "tests"
+        tests.mkdir(parents=True, exist_ok=True)
+        (tests / "test_caps.py").write_text("# select-tests: always-run\nimport unittest\n")
+        (tests / "test_names.py").write_text("x = 1\n# select-tests: always-run  \n")
+        (tests / "test_other.py").write_text("# select-tests: always-run, not this one\n")
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
+        self.assertNotIn("test_other", prompt)
+
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""
         self.press()
