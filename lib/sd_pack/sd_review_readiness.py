@@ -4,13 +4,9 @@ from __future__ import annotations
 
 import os
 import shutil
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 import sd_registry
-
-#: A loopback endpoint's health check (`sd_registry.endpoint_issue`, sd:12654); a caller that injects its own
-#: client passes None, since no server stands behind that client.
-Probe = Callable[[sd_registry.Provider, Mapping[str, str]], "tuple[str, str] | None"]
 
 
 def blocker(code: str, boundary: str, action: str, provider: str | None = None) -> dict[str, Any]:
@@ -26,8 +22,7 @@ def select_ready_candidates(registry: sd_registry.Registry, name: str | None, *,
         return [], str(error)
 
 
-def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Provider], env: Mapping[str, str],
-                     probe: Probe | None = None) -> dict[str, Any]:
+def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Provider], env: Mapping[str, str], probe: sd_registry.Probe | None = None) -> dict[str, Any]:
     blockers, warnings = [], []
     for key, code in (("registry_refusal", "registry_unavailable"), ("consent_refusal", "consent_missing"),
                       ("selection_refusal", "reviewer_unavailable")):
@@ -58,8 +53,7 @@ def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Pro
             "runtime_approval": "not_observable"}
 
 
-def provider_issues(provider: sd_registry.Provider, auth: Mapping[str, Any], env: Mapping[str, str], root: str,
-                    material: Mapping[str, Any], *, probe: Probe | None = None) -> list[dict[str, Any]]:
+def provider_issues(provider: sd_registry.Provider, auth: Mapping[str, Any], env: Mapping[str, str], root: str, material: Mapping[str, Any], *, probe: sd_registry.Probe | None = None) -> list[dict[str, Any]]:
     issues = [blocker("input_oversized", "input", "Split the branch using input_manifest; no review partition was executed.", provider.name)
               ] if material.get("transport_bytes", {}).get(provider.name, 0) > material.get("limit_bytes", 0) else []  # depth counts the clear ones (sd:12530)
     child = sd_registry.provider_environment(provider, env)

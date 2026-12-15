@@ -1497,6 +1497,11 @@ def model_probe(url: str, model: str | None, key: str) -> tuple[str, str] | None
     return None
 
 
+#: A loopback endpoint's health check, `endpoint_issue`; a caller that injects its own client passes None,
+#: since no server stands behind that client.
+Probe = Callable[[Provider, Mapping[str, str]], "tuple[str, str] | None"]
+
+
 def endpoint_issue(provider: Provider, environ: Mapping[str, str]) -> tuple[str, str] | None:
     """`model_probe` for a `url` entry on this machine; a remote entry is never probed (sd:12654)."""
     if not provider.url or not loopback(provider):
