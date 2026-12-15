@@ -467,11 +467,27 @@ class SlotCount(unittest.TestCase):
     def test_a_slot_record_names_the_repo_and_the_placement_and_status_shows_them(self):
         """sd:13836: a held `sd-local-gate-<pid>-*` folder showed its placement but not its repo. The info record
         names the repository the gate's worktree belongs to and where its folder sits, a Docker head's reason
-        too, and the status and waiting lines show both."""
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp).resolve()
+        too, and the status and waiting lines show both.
+
+        The placement is the test's own, not the host's (sd:13836 lead review): the RAM disk is set by
+        `sd_tmpdisk.within`, and a holder in no git checkout and no gate folder is set by a git ceiling and by
+        a plain folder, run both at a top level and inside a folder named as a gate's, as a gate's `TMPDIR` is."""
+        import sd_tmpdisk
+
+        for ram in (False, True):
+            for nested in (False, True):
+                with self.subTest(ram=ram, nested=nested):
+                    self.slot_record(ram=ram, nested=nested, within=sd_tmpdisk)
+
+    def slot_record(self, *, ram: bool, nested: bool, within) -> None:
+        docker = "ram disk" if ram else "off disk: a Docker head (sd:13435)"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(within, "within", return_value=ram), \
+                mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(pathlib.Path(tmp).resolve())}):
+            base = pathlib.Path(tmp).resolve() / ("sd-local-gate-77-outer/tmp" if nested else "top")
             repo = base / "example-repo"
-            repo.mkdir()
+            repo.mkdir(parents=True)
+
             def git(*argv: str, cwd: pathlib.Path = repo) -> None:
                 subprocess.run(["git", "-c", "user.email=gate@example.test", "-c", "user.name=operator",
                                 "-c", "commit.gpgsign=false", *argv], cwd=cwd, env=clean_environment(), check=True,
@@ -487,21 +503,26 @@ class SlotCount(unittest.TestCase):
             lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
             sd_gate_slots.write_info(lock, os.getpid(), "sd-check tree", str(tree))
             record = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
-            self.assertEqual((record["repo"], record["placement"]), (str(repo), "off disk: a Docker head (sd:13435)"))
+            self.assertEqual((record["repo"], record["placement"]), (str(repo), docker))
             with open(lock, "r+") as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
                 holders = sd_gate_slots.read_holders(lock.parent)
-            self.assertEqual([(h["repo"], h["placement"]) for h in holders],
-                             [(str(repo), "off disk: a Docker head (sd:13435)")])
+            self.assertEqual([(h["repo"], h["placement"]) for h in holders], [(str(repo), docker)])
             report = {"directory": str(lock.parent), "slots": 1, "holders": holders, "waiters": [], "lane_gates": [],
                       "load": [], "load_max": 0, "settle_seconds": 0, "last_admitted": None}
-            self.assertIn(f"(repo {repo}, off disk: a Docker head (sd:13435))", sd_gate_slots.render_queue(report))
-            sd_gate_slots.write_info(lock, os.getpid(), "plain", str(base))
+            self.assertIn(f"(repo {repo}, {docker})", sd_gate_slots.render_queue(report))
+            # A holder in a plain folder: no repo; a placement only inside a gate's folder, its outer one here,
+            # whose folder tracks nothing, so no Docker head keeps it off the disk. The top-level case is the
+            # file system root: the host's temp dir may itself lie in a gate's folder, as in a local gate.
+            plain = base / "plain" if nested else pathlib.Path(os.sep)
+            plain.mkdir(exist_ok=True)
+            sd_gate_slots.write_info(lock, os.getpid(), "plain", str(plain))
             self.assertEqual({k: v for k, v in json.loads(lock.with_suffix(".info").read_text()).items()
-                              if k in ("repo", "placement")}, {"repo": "", "placement": ""})
-            self.assertEqual(sd_gate_slots.where_text({"repo": "", "placement": ""}), "")
-            self.assertEqual(sd_gate_slots.slot_text("a\nb"), "a b")
-            self.assertEqual(sd_gate_slots.slot_text(["x"]), "")
+                              if k in ("repo", "placement")},
+                             {"repo": "", "placement": ("ram disk" if ram else "off disk") if nested else ""})
+        self.assertEqual(sd_gate_slots.where_text({"repo": "", "placement": ""}), "")
+        self.assertEqual(sd_gate_slots.slot_text("a\nb"), "a b")
+        self.assertEqual(sd_gate_slots.slot_text(["x"]), "")
 
     def test_the_machine_setting_is_a_declared_core_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
