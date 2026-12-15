@@ -1381,6 +1381,27 @@ class Claim(Case):
 
 
 class OpenQuestion(Case):
+    def test_an_open_question_holds_the_build_before_any_worktree(self):
+        """sd:13626: a ready item with a question the operator has not answered was claimed, given a worktree
+        and a builder, and skipped (51 runs in 14 days). The press refuses it, pickup leaves it out, and a
+        question asked after the press blocks the claim before any worktree; a ruling frees it."""
+        item = self.item()
+        asked = add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} waits on question note #{asked}"):
+            build.queue(self.db, [item], who="operator")
+        self.assertNotIn(item, [row["id"] for row in build.eligible(self.db)])
+        add_note(self.db, item, "decision", f"Ruling on note #{asked}: A")
+        build.queue(self.db, [item], who="operator")
+        later_asked = add_note(self.db, item, "question", "And?\nOption: C (Recommended)\nOption: D")
+        self.assertIsNone(self.claim())
+        held = self.db.execute("SELECT status, result FROM build WHERE item = ?", (item,)).fetchone()
+        self.assertEqual(held["status"], "blocked")
+        self.assertIn(f"waits on question note #{later_asked}", held["result"])
+        self.assertFalse((self.root / "worktrees").exists() and any((self.root / "worktrees").iterdir()))
+        add_note(self.db, item, "decision", f"Ruling on note #{later_asked}: C")
+        build.queue(self.db, [item], who="operator")
+        self.assertIsNotNone(self.claim())
+
     def test_a_withdrawn_ruling_leaves_its_reopened_question_pending(self):
         """Advisory of PR #1940 (sd:9973): a review withdrawal reopens a question (`resolved_at` cleared) and
         keeps its ruling note, so the pending read found no question and the run waited on none."""
@@ -1845,6 +1866,7 @@ class Writes(Case):
         self.assertEqual(self.statuses(self.items), ["in_progress", "blocked"])
         cancel = operations.build_state(self.db, members[1]["id"])["capabilities"]["cancel"]
         self.assertEqual(cancel, {"allowed": True, "reason": ""})
+        self.answer(self.items[1])  # its question holds a fresh build until answered (sd:13626)
         self.assertEqual([row["item"] for row in self.build_again(self.items[1])], [self.items[1]])
 
     def test_a_skipped_member_closed_while_the_build_ran_stays_done(self):
@@ -1864,6 +1886,7 @@ class Writes(Case):
             with self.subTest(question=question):
                 self.setUp()
                 self.skip(self.items[0], question=question)
+                self.answer(self.items[0])  # its question holds a fresh build until answered (sd:13626)
                 self.assertEqual([row["item"] for row in self.build_again(self.items[0])], [self.items[0]])
 
     def test_a_plain_retry_of_a_skipped_lead_keeps_the_delivered_member(self):
@@ -3892,17 +3915,18 @@ class Park(Case):
         self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]], self.items)
         self.assertEqual(self.parked(), [False, False])
 
-    def test_an_old_question_ahead_of_the_lead_still_builds_fresh(self):
-        """The same class on the `ahead` path (build.py:920): a member the lead waits on, with a question
-        from before the build, leaves to build fresh, unparked."""
+    def test_an_old_question_ahead_of_the_lead_parks_it_too(self):
+        """The `ahead` path (build.py:920): a member the lead waits on leaves to build fresh, and a fresh build
+        reads every question still pending, whenever asked (sd:13626): an old one parks it, as the run's own
+        does; a ruling lets it build fresh, unparked."""
         build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         workflow.edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
-        self.backdate(add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B"))
+        asked = add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.backdate(asked)
         lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
-        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]],
-                         [self.items[1]])
-        self.assertEqual(self.parked()[1], False)
+        self.assertEqual(build.retry(self.db, lead, who="operator")["queued"], [])
+        self.assertEqual(self.parked()[1], True)
 
     def test_build_by_item_press_checks_a_member_with_an_old_question(self):
         """The same class in `_retry_takes` (build.py:1465): an old question skipped the member's press check,

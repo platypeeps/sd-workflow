@@ -4494,12 +4494,16 @@ class Supervise(Case):
         prompt = self.calls("claude")[-1]["argv"]
         self.assertNotIn(f"- sd:{self.items[2]}", prompt[prompt.index("-p") + 1])
 
-    def test_a_question_holds_no_build_of_a_held_split(self):
-        """Lane review of build/sd-1867: Build of a held split's items read their questions too, so a
-        pending one held a fresh Build that worked before; the press takes a held split as it stands."""
+    def test_a_pending_question_holds_a_build_of_a_held_split_until_resolved(self):
+        """A held split's items build fresh, so a question still pending holds them as it holds any fresh build
+        (sd:13626, reversing the lane review of build/sd-1867): its builder would only skip the item. Resolving
+        the unrelated question lets the press take the held split as it stands."""
         self.assert_split_first(self.left_out_of_a_retry())
         self.release_all()
-        add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        asked = add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+            build.queue_again(self.db, self.items[:2], who="operator")
+        resolve_note(self.db, asked)
         queued = build.queue_again(self.db, self.items[:2], who="operator")
         self.assertEqual(sorted(entry["item"] for entry in queued), sorted(self.items[:2]))
 
@@ -10223,13 +10227,17 @@ class Drafts(Case):
         self.assertEqual(build._blocking_run(self.db, 1, "build run " + "f" * 32 + " ended"), None,
                          "a run id no run of this bundle holds")
 
-    def test_build_reads_only_the_questions_its_blocking_run_raised(self):
-        """Lane review of build/sd-1867: Build refused a run-blocked item on any pending question, so an
-        unrelated one asked before that build was queued held a Build that worked before."""
+    def test_build_reads_every_pending_question_before_a_fresh_build(self):
+        """sd:13626, reversing the lane review of build/sd-1867: an unrelated question asked before the press
+        still waits on the operator, so its builder would only skip the item; the press refuses until it is
+        resolved, and the rebuild after the run's own question waits for that ruling."""
         first, second = (create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo),
                                      status="ready") for n in (1, 2))
         older = add_note(self.db, second, "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
         self.db.execute("UPDATE note SET timestamp = ? WHERE id = ?", ("2000-01-01T00:00:00Z", older))
+        with self.assertRaisesRegex(build.BuildRefused, f"item {second} waits on question note #{older}"):
+            build.queue(self.db, [first, second], who="operator")
+        resolve_note(self.db, older)
         build.queue(self.db, [first, second], who="operator")
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
