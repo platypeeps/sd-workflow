@@ -50,6 +50,8 @@ CHECK_FILES = (
     # sd:2041, sd:2072. The gate check sd-review runs, its receipts and its docs-only scope;
     # prepare and the merge gate run them again live. sd:2493: its Rust build cache. sd:7557: its RAM disk.
     "sd_gate_run.py", "sd_gate_receipts.py", "sd_check_scope.py", "sd_gate_cache.py", "sd_tmpdisk.py",
+    # sd:14153: sd_gate_run decides a test-only fix's scoped gate through it.
+    "sd_gate_fix.py",
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,
