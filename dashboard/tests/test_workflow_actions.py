@@ -143,6 +143,28 @@ class BrowserActions(BrowserSession):
             self.assertIn("Discuss the <strong>results</strong>", body)
             self.assertIn("Resolved", body)
 
+    def test_the_undo_of_a_reopen_returns_a_converted_rows_delivery(self):
+        # sd:13589 review: Undo of done -> planning posts the reopen's mark back,
+        # so the delivered receipt reads as proof again.
+        from sd_db.progress import completion_record
+        from sd_db.reads import item_by_id
+        upsert_repo(self.connection, "/repos/work")
+        item = self.item("A converted work row", repo="/repos/work")
+        state = workflow.change_status(self.connection, item, "done", who="operator")
+        shipped = "2026-01-02T03:04:05+00:00"
+        delivered = {"outcome": "delivered", "item": item, "repo": "/repos/work", "at": shipped,
+                     "who": "operator", "commit": "a" * 40, "verified_tip": "b" * 40,
+                     "verified_ref": "refs/heads/main", "shipped_at": shipped}
+        with workflow.transaction(self.connection):
+            set_item_fields(self.connection, item, fields={"completion": delivered}, shipped_at=shipped)
+        state = workflow.item_state(self.connection, item)
+        status, _, moved = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "planning"})
+        self.assertEqual(status, 200)
+        status, _, back = self.post(f"/api/items/{item}/status", {
+            "revision": moved["revision"], "status": "done", "restore": moved["left_receipt"]})
+        self.assertEqual((status, back["item"]["status"]), (200, "done"))
+        self.assertEqual(completion_record(item_by_id(self.connection, item)), delivered)
+
     def test_the_undo_of_a_move_out_of_a_park_returns_the_park_and_unpark_the_blocked_status(self):
         # sd:11275, lead review: park a blocked task, move it to Ready, Undo, Unpark. The move answers with the
         # park it left; the Undo posts it back as `restore`, so Unpark returns blocked, not ready.

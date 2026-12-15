@@ -21,12 +21,14 @@ from .build import HEALTH, waiting_on
 from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
+    LANE_TRIPPED,
     REVIEW_BATCH,
     WORK_KIND,
     _now,
     _parse,
     _unparked_clause,
     backlog_items,
+    breaker_hold,
     lane_reviewers,
     open_notes,
     repo_in,
@@ -41,7 +43,7 @@ from .workflow import BUILD_FOLLOWUP, is_item_id
 #: `sd_lane.KEY_PREFIX`: a lane entry is the newest `checkpoint` row of its key.
 LANE_KEY_PREFIX = "lane:v1:"
 #: Lane states in the order `landing` lists them; the queue holds the first two.
-LANE_ORDER = ("running", "pending", "prepared", "handed_back", "failed", "skipped")
+LANE_ORDER = ("running", "pending", "prepared", "tripped", "handed_back", "failed", "skipped")
 #: The section keys of `sections`, in the order every renderer prints them.
 ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered", "planned", "blocked", "unscheduled", "actions", "work")
 #: A choice line of a decision, as the dashboard's Decisions reads one (sd:3012).
@@ -545,8 +547,9 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         f"SELECT item.id, item.title, item.status, {_WAIT_COLUMNS} FROM item "
         f"WHERE item.id IN ({', '.join('?' for _ in live)})", [entry.get("item") for entry in live]).fetchall()}
     queued = LANE_ORDER[:2]
+    # A tripped entry shows whatever its item's status: it waits on the lead's release or cancel (pack sd:13602).
     live = [entry for entry in live
-            if entry.get("status") in queued or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
+            if entry.get("status") in (*queued, LANE_TRIPPED) or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
     live.sort(key=lambda entry: (entry.get("position") or 0, entry["id"]))
     places: dict[str, int] = {}
     found = []
@@ -563,7 +566,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
                       # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
                       # row (sd:12275). A moving entry's older wait is stale.
                       "why": (_wait_reason(row, after=entry["queued_at"]) or "")
-                      if row is not None and entry.get("status") == "prepared" else ""})
+                      if row is not None and entry.get("status") == "prepared"
+                      else breaker_hold(entry) or ""})  # a tripped entry waits on the lead (pack sd:13602)
     rank = {status: index for index, status in enumerate(LANE_ORDER)}
     found.sort(key=lambda entry: rank.get(str(entry["status"]), len(rank)))
     return {"entries": found, "gate": _gate(gate), "unread": unread}
