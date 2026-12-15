@@ -37,6 +37,7 @@ from unittest import mock
 from sd_db import (
     build,
     build_run,
+    build_run_base,
     build_run_heart,
     database,
     draft,
@@ -6569,7 +6570,7 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item", detail)
         self.assertEqual(build.parked_finding(detail), "", "a Retry sends no class pass against the ruling")
         [question] = self.questions()
-        self.assertIn("Rule every blocker below by number, FIX, FILE or REJECT", question["body"])
+        self.assertIn("one line each, `N: fix|file|reject - reason`", question["body"])
         self.assertIn("\n1. work.txt:1 a blocker", question["body"])
         self.assertIn("\nOption: Fix each blocker in the next build (Recommended)", question["body"])
 
@@ -6607,6 +6608,10 @@ class ItemCap(Case):
         self.assertIn("past the cap", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
+    #: A whole answer in the one form (operator ruling, pack sd:13655): one `N: verb - reason` line per blocker.
+    MIXED = "1: fix - a failing input\n2: reject - the pin is checked in b.py:9"
+    BOTH = "1: fix - a failing input\n2: fix - a failing input"
+
     def answered(self, ruling, rulings, *, review="blocking2", members=1):
         """A capped run whose question the lead answers with `ruling`, then the Retry's run, claimed; its
         builder writes `rulings` as the ruling round's file."""
@@ -6624,12 +6629,12 @@ class ItemCap(Case):
     def test_a_mixed_ruling_fixes_one_then_rebuts_the_other_at_the_fixed_head(self):
         """Round 1 review, instance 1: FIX 1 and REJECT 2 in one answer. The ruling round fixes 1; the
         supervisor rebuts 2 at the head after that fix, where the brief's adjudicate step could not."""
-        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+        question = self.answered(self.MIXED, [
             {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
             {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertIn(f"the answer to question #{question['id']}", prompt)
-        self.assertIn("FIX 1; REJECT 2, the pin is checked in b.py:9", prompt)
+        self.assertIn(self.MIXED, prompt)
         self.assertIn("1. work.txt:1 a blocker", prompt)
         self.assertIn("2. work.txt:2 a later", prompt)
         self.assertNotIn("adjudicate", prompt, "the supervisor records the reject, not the builder")
@@ -6649,7 +6654,7 @@ class ItemCap(Case):
     def test_the_ruling_round_sends_no_older_review_blockers(self):
         """Round 1 review, other bypass: the brief listed an older park's blockers with a class pass beside the
         lead's ruling, a fix round the cap stopped."""
-        self.answered("FIX 1 and 2", [])
+        self.answered(self.BOTH, [])
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertIn("This is a ruling round", prompt)
         self.assertNotIn("a.py:2 pin check", prompt)
@@ -6657,7 +6662,7 @@ class ItemCap(Case):
 
     def test_a_file_ruling_files_an_item(self):
         """Round 1 review, instance 3: a FILE answer files the blocker as an item; it never came back filed."""
-        self.answered("FILE 1 and 2, both predate this change", [
+        self.answered("1: file - it predates this change\n2: file - it predates this change", [
             {"blocker": 1, "ruling": "file", "reason": "it predates this change"},
             {"blocker": 2, "ruling": "file", "reason": "it predates this change"}])
         self.plan(claude=["rule_apart"], sd_review=["clean"])
@@ -6670,7 +6675,7 @@ class ItemCap(Case):
     def test_a_ruled_blocker_the_first_review_repeats_clears(self):
         """Round 1 review, other bypass: the review after the cap's ruling round settles a repeat of a
         rejected blocker, as the review after a run's own ruling round does."""
-        self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+        self.answered(self.MIXED, [
             {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
             {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
         self.plan(claude=["rule_apart"], sd_review=["repeat2"])
@@ -6681,7 +6686,7 @@ class ItemCap(Case):
         """sd:13886: the capped run ended and was released, so `archive` moved its round file to the bulk
         root; the Retry's ruling round read none locally and ended "the round's blockers did not read",
         though the lead had ruled every blocker. The round file reads from the bulk copy too."""
-        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+        question = self.answered(self.MIXED, [
             {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
             {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
         local = self.supervisor().round_file
@@ -6707,7 +6712,7 @@ class ItemCap(Case):
         """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the
         archived round file waited on it with no deadline. It gives up after `BULK_READ_SECONDS`, reads as
         no blocker (fail closed: the ruling round ends blocked), and asks the mount no second time."""
-        self.answered("FIX 1 and 2", [])
+        self.answered(self.BOTH, [])
         supervisor = self.supervisor()
         supervisor.round_file.unlink()
         bulk = self.root / "archive"
@@ -6737,7 +6742,7 @@ class ItemCap(Case):
     def test_no_rulings_file_holds_every_blocker(self):
         """A ruling round that writes no file applies nothing: the run ends blocked before a review that
         could omit a ruled-fix blocker, as a run's own ruling round does (sd:10913)."""
-        self.answered("FIX 1 and 2", [])
+        self.answered(self.BOTH, [])
         (self.plans / "rulings.txt").unlink()
         self.plan(claude=["pass"], sd_review=["clean"])
         ended = self.supervisor().run()
@@ -6755,7 +6760,7 @@ class ItemCap(Case):
             "SELECT id FROM note WHERE item = ? AND kind = 'question'", (other,))], [], "one question per bundle")
         self.release()
         [question] = self.questions()
-        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: fix - a failing input")
         build.retry(self.db, self.bundle["build"], who="operator")
         self.claim_again()
         built = {row[0] for row in self.db.execute(
@@ -6794,24 +6799,27 @@ class ItemCap(Case):
         self.capped_run("blocking2")
         self.release()
         [question] = self.questions()
-        with self.assertRaisesRegex(workflow.WorkflowError, r"leaves blocker\(s\) 2 unruled"):
+        with self.assertRaisesRegex(workflow.WorkflowError, r"blocker\(s\) 2 have no line; answer one line per "
+                                                            r"blocker, `N: fix\|file\|reject - reason`, for "
+                                                            r"example: 1: fix - <reason> / 2: fix - <reason>"):
             workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
-                                   body=f"Ruling on note #{question['id']}: FIX 1")
+                                   body=f"Ruling on note #{question['id']}: 1: fix - a failing input")
         self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
-        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1")
-        with self.assertRaisesRegex(build.BuildRefused, r"leaves blocker\(s\) 2 unruled"):
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: fix - a failing input")
+        with self.assertRaisesRegex(build.BuildRefused, r"rules nothing: blocker\(s\) 2 have no line"):
             build.retry(self.db, self.bundle["build"], who="operator")
-        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1; FILE 2, it predates")
+        whole = add_note(self.db, self.items[0], "decision",
+                         f"Ruling on note #{question['id']}: 1: fix - a failing input\n2: file - it predates")
         build.retry(self.db, self.bundle["build"], who="operator")
         self.claim_again()
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
-        self.assertIn("FIX 1; FILE 2, it predates", prompt)
-        self.assertNotIn("Ruling on note #%d: FIX 1\n" % question["id"], prompt)
+        self.assertIn("2: file - it predates", prompt)
+        self.assertIn(f"in note #{whole}, the answer", prompt)
 
     def test_a_cap_ruling_round_takes_no_ask(self):
         """Round 2 review: a cap answer is whole, so its ruling round offers no `ask`, and an `ask` row in its
         file does not read: the run ends blocked with no per-member question (sd:13852)."""
-        self.answered("FIX 1 and 2", [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+        self.answered(self.BOTH, [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
                                       {"blocker": 2, "ruling": "ask", "reason": "unsure"}])
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertIn("The ruling is complete", prompt)
@@ -6825,39 +6833,266 @@ class ItemCap(Case):
     def test_an_applied_cap_ruling_is_no_standing_ruling_after(self):
         """Round 2 review, the other reader of an answer: once its ruling round applied it, a later brief
         listed the cap answer as a standing ruling for the builder to carry out again."""
-        self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+        self.answered(self.MIXED, [
             {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
             {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
         self.plan(claude=["rule_apart"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run()["step"], "enqueued")
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
-        self.assertNotIn("REJECT 2, the pin", prompt)
+        self.assertNotIn("2: reject - the pin", prompt)
 
-    def test_a_cap_answer_rules_each_blocker_once(self):
-        """The parser over extreme answers: an answer rules a blocker only once, by number or `each`."""
-        asked = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
-                 "1. a.py:1 one\n2. a.py:2 two\n3 more in the `Review round blockers:` note\nOption: x (Recommended)")
-        cases = {
-            "FIX 1, 2 and 3; REJECT 4 & 5": [],
-            "Fix each blocker in the next build (Recommended)": [],
-            "reject all": [],
-            "FIX 1; REJECT 1": [1, 2, 3, 4, 5],  # ruled two ways
-            "FIX blockers 1+2+3+4+5": [],
-            "": [1, 2, 3, 4, 5],
-            "FIX 0 and 99999999999999999999999": [1, 2, 3, 4, 5],
-            "fixes 1, files 2": [1, 2, 3, 4, 5],
-            "FIX \u0661": [1, 2, 3, 4, 5],  # a non-ASCII digit is no number
-            "FIX 1\nREJECT 2\nFILE 3 4 5": [4, 5],
-        }
-        for ruling, missing in cases.items():
-            with self.subTest(ruling):
-                self.assertEqual(needs_sweep.cap_unruled(asked, f"Ruling on note #9: {ruling}"), missing)
-        self.assertEqual(needs_sweep.cap_unruled("Which store?\nOption: a (Recommended)\nOption: b", ""), [])
-        self.assertEqual(needs_sweep.cap_unruled(asked.split("\n")[0], "FIX 1"), [], "no blocker lines")
+    def test_a_rulings_file_that_turns_the_leads_fix_into_a_reject_is_refused(self):
+        """Pack sd:13858: the builder copies the lead's cap answer to the rulings file, and nothing checked the
+        copy, so a builder could rule a FIX reject and deliver around it. A copy that differs applies nothing."""
+        self.answered(self.MIXED, [
+            {"blocker": 1, "ruling": "reject", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
+        self.assertIn("blocker(s) 1 differently from the lead's answer", detail)
+
+    def records_the_leads_reasons(self, first, second):
+        """The lead rejects 1 and files 2, each with its own reason; the builder's copy keeps the verbs and gives
+        `first` and `second` as its reasons. The run goes on, and the ruling notes, the filed item and both
+        rebuttals hold the lead's reasons, never the copy's."""
+        self.answered("1: REJECT - the pin is  checked in b.py:9\n2: file - no caller reaches it", [
+            {"blocker": 1, "ruling": "reject", **first}, {"blocker": 2, "ruling": "file", **second}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+        lead = ("the pin is checked in b.py:9", "no caller reaches it")
+        notes = [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body GLOB 'Build run * ruling [0-9]* at *' ORDER BY id",
+            (self.items[0],))]
+        self.assertEqual(len(notes), 2, notes)
+        self.assertIn(f": REJECT, {lead[0]}. Blocker: ", notes[0])
+        self.assertRegex(notes[1], f": FILE as sd:[0-9]+, {lead[1]}. Blocker: ")
+        [(filed, said)] = self.db.execute(
+            "SELECT item.id, note.body FROM item JOIN note ON note.item = item.id AND note.kind = 'comment' "
+            "WHERE item.title LIKE 'Review follow-up from build %'").fetchall()
+        self.assertIn(f"not caused by its change ({lead[1]})", said)
+        rebutted = [json.loads(body)["proposal"]["findings"][0]["reason"] for (body,) in self.db.execute(
+            "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%' ORDER BY key")]
+        self.assertEqual(rebutted, [lead[0], f"filed as follow-up sd:{filed}: {lead[1]}"])
+
+    def test_a_copy_that_swaps_the_reasons_records_the_leads(self):
+        """Lead review at f65bd958c: `cap_differs` read the verbs alone, so swapped reasons went into the notes
+        and the lane rebuttals as the lead's."""
+        self.records_the_leads_reasons({"reason": "no caller reaches it"}, {"reason": "the pin is checked in b.py:9"})
+
+    def test_a_copy_that_paraphrases_a_reason_records_the_leads_and_goes_on(self):
+        self.records_the_leads_reasons({"reason": "b.py pins it"}, {"reason": "unreachable"})
+
+    def test_a_copy_with_an_empty_or_no_reason_records_the_leads_and_goes_on(self):
+        self.records_the_leads_reasons({"reason": " "}, {})
+
+    def test_a_cap_answer_taken_back_during_the_ruling_round_applies_nothing(self):
+        """The reasons come from the answer, so none standing leaves the copy nothing to stand on: it read as
+        agreeing with an answer that was gone, and its rulings applied."""
+        question = self.answered(self.MIXED, [])
+        run = self.supervisor()
+        run.rulings.parent.mkdir(parents=True, exist_ok=True)
+        run.rulings.write_text(json.dumps([{"blocker": 1, "ruling": "reject", "reason": "x"},
+                                           {"blocker": 2, "ruling": "reject", "reason": "y"}]))
+        answer = run.cap_answer()
+        assert answer is not None
+        self.assertEqual(answer["question"], question["id"])
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{answer['id']}")
+        ended = run.ruled("a" * 40)
+        self.assertEqual((ended or {}).get("outcome"), "blocked", ended)
+        self.assertIn("the lead's answer no longer stands", self.latest()["detail"])
+        self.assertFalse(run.rulings_applied())
+
+    def test_the_cap_counts_the_lead_even_when_the_builder_skipped_it(self):
+        """Pack sd:13858: `capped` dropped every member `skipped` listed, the lead too; the lead never leaves its
+        bundle, so its rounds past the cap went uncounted and a fix round ran."""
+        self.press(2)
+        self.write_pr()
+        record_state(self.db, "checkpoint", key=f"ship:fixture/repo:old:{self.items[0]}", body={
+            "item": self.items[0], "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 4})
+        supervisor = self.supervisor()
+        with mock.patch.object(type(supervisor), "skipped", return_value=[self.items[0]]):
+            self.assertEqual(supervisor.capped(), {self.items[0]: 4})
+
+    def test_a_cap_question_resolved_without_a_ruling_lets_retry_go(self):
+        """Lead review at 54cf05360 (operator ruling, pack sd:13655): `sd note resolve` on an unanswered
+        round-cap question held Retry for good, while Decisions lists no resolved question and `--answers`
+        refuses one. Resolved through that verb, the question waits on no one: Retry builds, the run asks
+        again at its next blocking round."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        self.assertEqual(resolve_note(self.db, question["id"]), 1)  # what `sd note resolve` runs (sd_notes)
+        self.assertIsNone(build.open_question(self.db, [self.items[0]], "0", pending=True))
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        before = len(self.calls("claude"))
+        ended = self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), before + 1, ended)
+        self.assertNotIn("does not stand", str(ended))
+
+    def test_a_queued_run_whose_cap_ruling_no_longer_stands_blocks_before_building(self):
+        """Blocker 2, the other reader: a run queued while a ruling stood, then the ruling taken back (which
+        reopens the question), built with no ruling round. It blocks before the builder runs, naming it."""
+        question = self.answered(self.MIXED, [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        ruling = needs_sweep.standing_ruling(self.db, self.db.execute(
+            "SELECT id, item, body FROM note WHERE id = ?", (question["id"],)).fetchone())
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{ruling}")
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        before = len(self.calls("claude"))
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("claude")), before, "no builder ran around the cap")
+        self.assertIn(f"question #{question['id']}", self.latest()["detail"])
+
+    #: A saved answer in words, as rulings before the one form were written: it rules nothing now.
+    APART = "FIX 1, and 2, though I would reject 2"
+
+    def test_a_saved_answer_in_words_holds_retry(self):
+        """Blocker 1 of build/sd-3759's round-cap review, and the operator's strict form (pack sd:13655): a
+        saved answer in words is read by no parser, so Retry never turns a FIX into a REJECT: it refuses and
+        says the answer rules nothing, with the form."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.APART}")
+        self.assertIsNone(needs_sweep.cap_reading(question["body"], self.APART))
+        with self.assertRaisesRegex(build.BuildRefused, r"rules nothing: the line 'FIX 1, and 2, though I would "
+                                                         r"reject 2' is not `N: fix\|file\|reject - reason`"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+
+    #: What an older version left on a round-cap question: its decision notes (`{q}` the question, `{n}` the
+    #: note before), whether the question is resolved, and whether a run may build on it.
+    OLDER = {
+        "no ruling, resolved": ([], True, True),
+        "old button text": (["Ruling on note #{q}: Fix each blocker in the next build (Recommended)"], True, True),
+        "old prose": ([f"Ruling on note #{{q}}: {APART}"], True, False),
+        "strict ruling": ([f"Ruling on note #{{q}}: {MIXED}"], True, True),
+        "ruling taken back": ([f"Ruling on note #{{q}}: {MIXED}", "Reversed ruling #{n}"], False, False),
+        "prose taken back, resolved": ([f"Ruling on note #{{q}}: {APART}", "Reversed ruling #{n}"], True, True),
+        "replaced by prose": ([f"Ruling on note #{{q}}: {MIXED}", f"Ruling on note #{{q}}: {APART}"], True, False),
+        "prose replaced by strict": ([f"Ruling on note #{{q}}: {APART}", f"Ruling on note #{{q}}: {MIXED}"], True, True),
+    }
+
+    def test_each_older_answer_builds_or_waits_with_retry_before_and_after_the_upgrade(self):
+        """Lead review at bd0266331: an answer saved before the strict form sits on a resolved question, so
+        Retry went, the run read no ruling and built, and the operator's answer was dropped with no word. A run
+        builds only on an answer that reads, or on a question closed with none; else the question waits again.
+        `before`: the older version queued and claimed the Retry. `after`: this one takes the Retry."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        asked = question["id"]
+
+        def older(notes, resolved):
+            last = 0
+            for body in notes:
+                last = add_note(self.db, self.items[0], "decision", body.format(q=asked, n=last))
+            self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?",
+                            ("2026-12-14T00:00:00+00:00" if resolved else None, asked))
+
+        def retry():
+            build.retry(self.db, self.bundle["build"], who="operator")
+            self.claim_again()
+
+        first = self.bundle
+        for name, (notes, resolved, builds) in self.OLDER.items():
+            for when in ("before", "after"):
+                with self.subTest(name, retry=when):
+                    self.bundle = first
+                    self.db.execute("BEGIN")  # each row reads the same blocked build
+                    try:
+                        if when == "before":
+                            resolve_note(self.db, asked)
+                            retry()
+                        older(notes, resolved)
+                        if when == "after" and not resolved:
+                            with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+                                retry()
+                            continue
+                        if when == "after":
+                            retry()
+                        waits = self.supervisor().cap_unanswered()
+                        self.assertEqual(waits == "", builds, waits)
+                        held = self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (asked,)).fetchone()[0]
+                        self.assertEqual(held is None, not builds, "a held question is open to an answer")
+                        if not builds:
+                            self.assertIn(f"question #{asked}", waits)
+                        if name == "old button text":
+                            answer = self.supervisor().cap_answer() or {"body": ""}
+                            self.assertEqual(needs_sweep.cap_reading(question["body"], answer["body"]),
+                                             {1: "fix", 2: "fix"})
+                    finally:
+                        self.db.execute("ROLLBACK")
+
+    def test_an_older_prose_answer_asks_again_and_a_strict_one_then_builds(self):
+        """The whole way: the run blocks with no builder and says why, the question is open again, a strict
+        answer is written through the same checks the CLI and Decisions use, and the next run carries it out."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.APART}")
+        resolve_note(self.db, question["id"])
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        before = len(self.calls("claude"))
+        real = build.end
+        fired: list[str] = []
+
+        def faulty(*args: Any, **kwargs: Any) -> Any:  # stopped between the reopening and the blocked end
+            if not fired:
+                fired.append("end")
+                raise HubFaults.UNREACHABLE
+            return real(*args, **kwargs)
+
+        with patch_family(build, "end", faulty):
+            ended = self.supervisor().run()
+        self.assertEqual((ended["outcome"], len(self.calls("claude")), fired), ("blocked", before, ["end"]), ended)
+        self.assertIn("rules nothing: the line 'FIX 1, and 2, though I would reject 2' is not", self.latest()["detail"])
+        self.assertIn("for example: 1: fix - <reason> / 2: fix - <reason>", self.latest()["detail"])
+        self.release()
+        writes.park(self.db, self.items[0], who="build")  # as the reap parks a blocked build's item
+        self.assertIn(question["id"], [row["id"] for row in reads.open_notes(self.db, "question", limit=None)],
+                      "Decisions and Today read the parked item's question here")
+        with self.assertRaisesRegex(workflow.WorkflowError, "for example: 1: fix"):
+            workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
+                                   body=f"Ruling on note #{question['id']}: {self.APART}")
+        workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
+                               body=f"Ruling on note #{question['id']}: {self.MIXED}")
+        self.assertIsNotNone(workflow.resolve_item_note(self.db, question["id"], who="operator")["note"]["resolved_at"])
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}]))
+        self.assertIn(self.MIXED, build_run.BRIEF.format(**self.supervisor().brief()))
+
+    def test_an_older_prose_answer_already_carried_out_asks_nothing(self):
+        """Live data: older rulings a run applied before the upgrade. The answer was used, not dropped, so a
+        later Retry of the build does not ask for it again."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.APART}")
+        resolve_note(self.db, question["id"])
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        run = self.supervisor()
+        record_state(self.db, "checkpoint", key=f"{build_run_base.RULINGS_APPLIED}{self.bundle['build']}",
+                     body=run.round_mark())
+        self.assertEqual(run.cap_unanswered(), "")
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?",
+                                             (question["id"],)).fetchone()[0])
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""
-        self.answered("FIX 1 and 2", [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+        self.answered(self.BOTH, [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
                                       {"blocker": 2, "ruling": "fix", "reason": "a failing input"}])
         self.plan(claude=["rule_apart", "fix1"], sd_review=["blocking", "clean"])
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
