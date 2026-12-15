@@ -3184,7 +3184,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
         words = [text.split()[1] for text in re.findall(r">(\d+ [^<]+)</(?:span|a)>", out["R"]["tally"])]
         # sd:12570: in the flow's order, the PR waits (the review box) right after merging.
-        self.assertEqual(words, ["merging", "PR", "next", "working", "blocked", "parked"], out["R"]["tally"])
+        # sd:14284: building apart from working, as the boxes split them.
+        self.assertEqual(words, ["merging", "PR", "next", "building", "working", "blocked", "parked"], out["R"]["tally"])
 
     def test_the_tally_counts_parked_tasks_and_opens_the_tasks_parked_chip(self):
         """sd:8953: parked was a flag, a status since sd:11275; the Queue tally counts the parked tasks Tasks reads
@@ -3199,6 +3200,42 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('<a href="/tasks?parked=1&amp;realm=all">2 parked</a>', out["R"]["tally"])
         none = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertNotIn("parked", none["R"]["tally"], "no parked task, no tile")
+
+    def test_the_header_counts_add_up_to_the_shown_repos_boxes(self):
+        """sd:14284: the tally said 4 working where the boxes said 3 working and 1 building, counted parked
+        tasks no box holds (no repo), and Advisories counted /api/now's ids, not the Adv boxes. Each header
+        count is the sum of its box over the repos shown, under no filter text and under one."""
+        from sd_dashboard import tasks_screen
+        made = {}
+        for title, repo in (("Parked here", str(self.checkout)), ("Parked nowhere", None),
+                            ("Advisory here", str(self.checkout)), ("Advisory nowhere", None)):
+            made[title] = self.item(title, kind="task", priority=4, repo=repo)
+            if title.startswith("Parked"):
+                self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'),"
+                                        " '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made[title]))
+            else:
+                self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                        (f"advisory:sd:{made[title]}", made[title]))
+        ids = [made["Advisory here"], made["Advisory nowhere"]]
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": ids, "row": "on", "show": True, "error": ""}
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        read = "R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html; R.filters = ELS['queue-filters'].html;"
+        typed = "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'ready 60', view: 'queue' } })); await flush();"
+        for name, body in (("no filter text", read), ("filter text", typed + read)):
+            with self.subTest(name):
+                out = self.run_view(body, answers=answers, search="?show=suggested,parked")
+                boxes: dict[str, int] = {}
+                for label in re.findall(r'<tr class="repo".*?<td class="detail[^"]*" aria-label="([^"]*)"', out["R"]["html"], re.S):
+                    for n, word in re.findall(r"(\d+) (\w+)", label):
+                        boxes[word] = boxes.get(word, 0) + int(n)
+                tally = {word: int(n) for n, word in re.findall(r">(\d+) (\w+)[^<]*</(?:span|a)>", out["R"]["tally"])}
+                tally["review"] = tally.pop("PR", 0)
+                self.assertEqual(tally, {k: v for k, v in boxes.items() if v and k not in ("advisory", "suggested")},
+                                 out["R"]["tally"])
+                for v, box in (("suggested", "suggested"), ("advisory", "advisory"), ("parked", "parked")):
+                    seg = re.search(rf'data-v="{v}"[^>]*>[^<]*<span class="n">(\d+)</span>', out["R"]["filters"])
+                    assert seg is not None, (v, out["R"]["filters"])
+                    self.assertEqual(int(seg.group(1)), boxes.get(box, 0), (v, out["R"]["filters"]))
 
     def external_answers(self):
         """sd:13784: a jira: and a github: issue item, each with a shadow row, one jira: item no shadow row names,
@@ -3815,13 +3852,14 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(f"{self.HOMES[1]}:false", out["R"]["repos"])
         self.assertIn("system:false", out["R"]["repos"])
 
-    def test_a_parked_task_with_no_repo_is_counted_and_never_adopted(self):
+    def test_a_parked_task_with_no_repo_is_neither_counted_nor_adopted(self):
+        """sd:14284: no box holds it, so the tally, which adds up the boxes, counts it no more."""
         from sd_dashboard import tasks_screen
         made = self.item("Loose", kind="task", priority=4)
         self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view(f"R.tally = ELS['queue-tally'].html; R.adopted = OBJ.has('{made}');", answers=answers)
-        self.assertIn('<a href="/tasks?parked=1&amp;realm=all">1 parked</a>', out["R"]["tally"])
+        self.assertNotIn("parked", out["R"]["tally"])
         self.assertFalse(out["R"]["adopted"], "a parked task with no repo has no row, so no row object")
 
     def test_a_failed_tasks_read_leaves_the_parked_box_unknown_not_zero(self):
