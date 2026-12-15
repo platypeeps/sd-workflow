@@ -17,6 +17,7 @@ from sd_db.workflow import StaleItem, WorkflowError, item_state
 from sd_db.writes import (
     add_note,
     create_item,
+    resolve_note,
     set_item_fields,
     transition,
     upsert_shadow,
@@ -1952,3 +1953,19 @@ class OperatorReplyAnswers(ContributionCase):
         result = self.observe(observed_at=T2, events=events)
         self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
 
+
+class ResolvedFollowupAnswers(ContributionCase):
+    """sd:13740: resolving an attention followup note takes its event off the operator."""
+
+    def test_resolving_the_followup_moves_the_lane_to_awaiting_them(self):
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        result = self.observe(events=[self.event()])
+        note = next(iter(result["notifications"].values()))["note_id"]
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
+        resolve_note(self.db, note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
+        c.record_lanes(self.db)
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+        again = self.observe(observed_at=T1, events=[self.event()])
+        self.assertEqual(again["attention"], [], "the next read does not raise it again")
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
