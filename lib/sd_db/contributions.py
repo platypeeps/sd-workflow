@@ -560,9 +560,25 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
     return attention, baseline
 
 
+def _unanswered(connection, state, attention) -> list[dict]:
+    """`attention` less each event whose followup note is resolved: resolving the note answers it (sd:13740).
+
+    The note and the checkpoint record one fact, so the lane reads the note's resolution, however it was resolved.
+    """
+    notes = {notice["note_id"]: identifier for identifier, notice in state["notifications"].items()
+             if isinstance(notice, dict) and isinstance(notice.get("note_id"), int)}
+    if not notes or not attention:
+        return attention
+    marks = ",".join("?" * len(notes))
+    resolved = {notes[row[0]] for row in connection.execute(
+        f"SELECT id FROM note WHERE resolved_at IS NOT NULL AND id IN ({marks})", tuple(notes))}
+    return [event for event in attention if event["id"] not in resolved]
+
+
 def _publish_attention(connection, state, attention, item=None) -> None:
     unique = {event["id"]: event for event in attention}
-    active = [event for identifier, event in unique.items() if identifier not in state["acknowledged"]]
+    active = _unanswered(connection, state, [event for identifier, event in unique.items()
+                                             if identifier not in state["acknowledged"]])
     for old in state["attention"]:
         if old["id"] not in unique:
             notice = state["notifications"].get(old["id"], {})
@@ -999,8 +1015,11 @@ def _lane(sources, observation, url, waiting, dismissed, drafted=False) -> tuple
 def _sources(connection, item, metadata, latest=None) -> list[dict]:
     """The item's checkpoint, then one per url it names (`OBSERVED`): the one input set `_lane` reads, for the
     projection and `record_lane` alike (sd:7863). `latest` is `_latest`'s checkpoints, as `snapshot` takes them."""
-    return [snapshot(connection, f"item:{item}", latest),
-            *(snapshot(connection, prefix + metadata[name], latest) for prefix, name in OBSERVED.items() if metadata.get(name))]
+    sources = [snapshot(connection, f"item:{item}", latest),
+               *(snapshot(connection, prefix + metadata[name], latest) for prefix, name in OBSERVED.items() if metadata.get(name))]
+    for source in sources:
+        source["attention"] = _unanswered(connection, source, source["attention"])
+    return sources
 
 
 def _shadow_times(connection, url) -> dict:
