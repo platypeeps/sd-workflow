@@ -280,6 +280,11 @@ def queue_builds(args: argparse.Namespace) -> int:
         if args.drop:
             queued = sd_bundle_drop.drop_item(connection, build, args.items[0], who=getpass.getuser())
         else:
+            import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
+
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404).
+            build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
             queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
                                        expected_branch=args.expected_branch)
     except (sd_db.SdDbError, ValueError) as error:

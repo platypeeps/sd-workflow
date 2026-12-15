@@ -345,9 +345,9 @@ def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
     return result
 
 
-#: What an early review records of `sd-review`'s answer beside the verdict: who read it, what it held back, and
-#: the base a reader that read the checkout stands for (ruling #129933).
-EARLY_FIELDS = ("reviewed_by", "rebuttals", "covers_from")
+#: What an early review records of `sd-review`'s answer beside the verdict: who read it, what it held back, the
+#: base a reader that read the checkout stands for (ruling #129933), and the lens it read through (sd:13401).
+EARLY_FIELDS = ("reviewed_by", "rebuttals", "covers_from", "lens")
 
 
 def review_landing(root: pathlib.Path, head: str, base: str,
@@ -418,6 +418,7 @@ def landing_review_of(root: pathlib.Path, head: str, base: str,
     except ValueError:
         last = None
     if (isinstance(last, dict) and [last.get("tree"), last.get("base_tree")] == trees
+            and not last.get("lens")  # the review below is plain, and one kind answers for itself alone (sd:13401)
             and sd_lib.same_review_binding(last.get("binding"), binding)):
         return {"status": last.get("status"), "reason": "this content's early review is recorded", "head": last.get("head")}
     argv = [sys.executable, str(sd_lib.pack_file("sd-review")), "--scope", "branch", "--challenge", "--precheck-only",

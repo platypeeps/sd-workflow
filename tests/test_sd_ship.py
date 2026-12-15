@@ -8,6 +8,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -8690,6 +8691,155 @@ roles:
         self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a head the lead's plain pass covers")
 
+    def test_a_declared_research_repo_records_a_prose_lens_pass_and_the_lane_reuses_it(self):
+        """sd:13401: a repository whose review declaration names the research-brief lens records a lens pass of
+        a prose-only branch, and lane prepare reuses it as the lead's review."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        said = self.lens_review()
+        self.assertEqual((self.lead_record() or {}).get("lens"), "research-brief", said)
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result.get("review_skipped"), "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's lens pass covers")
+
+    def test_a_plain_lead_pass_never_stands_for_a_declared_lens_review(self):
+        """Round 5 of build/sd-3728 (sd:13401), class: a receipt of one review kind that another kind's branch
+        reuses. A plain lead pass of a prose branch in a repository that declares the research-brief lens
+        cleared the lane, and no reader read the prose through the lens. The receipt's kind must match the
+        branch's review: the lane reviews it, through the lens."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertNotIn("lens", self.lead_record() or {"lens": "unrecorded"})
+        calls.unlink()
+        self.assert_full_review(calls, "it is a plain pass, and this branch's review is the declared "
+                                       "research-brief lens")
+
+    def test_a_declared_research_repo_s_lens_pass_never_stands_for_a_steering_or_code_file(self):
+        """sd:13401: an agent-steering or executable file in the branch keeps the code review, declared or not."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n", "AGENTS.md": "Do this.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        said = self.lens_review()
+        self.assertIsNone(self.lead_record(), "a lens pass of a steering file was recorded")
+        self.assertIn("sd-review: the research-brief lens pass is not recorded for lane prepare", said)
+        calls.unlink()
+        self.assert_full_review(calls, "none recorded for tiered")
+
+    def lane_lenses(self, files: dict[str, str], policy: str) -> set:
+        """The `--lens` each sd-review run lane prepare starts names, None for none (sd:13401)."""
+        module = sys.modules["sd_ship_review"]
+        self.tiered_branch(files, policy=policy)
+        seen: list[list[str]] = []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(seen, "prepare ran no review")
+        return {argv[argv.index("--lens") + 1] if "--lens" in argv else None for argv in seen}
+
+    def test_lane_prepare_in_a_declared_research_repo_reviews_a_prose_branch_through_the_lens(self):
+        """sd:13401: prepare's own review of a prose branch in a declared research repo runs the lens."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"},
+                                          '{"docs_skip": [], "lens": "research-brief"}'), {"research-brief"})
+
+    def test_lane_prepare_reviews_a_code_file_in_a_research_repo_as_code(self):
+        """sd:13401: a branch with a code file in a declared research repo gets the plain code review."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n", "src.py": "value = 2\n"},
+                                          '{"docs_skip": [], "lens": "research-brief"}'), {None})
+
+    def test_lane_prepare_reviews_prose_as_code_where_no_lens_is_declared(self):
+        """sd:13401: an undeclared repo's prose branch keeps the plain review."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, '{"docs_skip": []}'), {None})
+
+    def test_a_declared_lens_reads_prose_the_docs_tier_would_skip(self):
+        """Review of build/sd-3728 (sd:13401), class: a declared lens that no reviewer ever reads. Under the
+        default `docs_skip` a prose branch was docs-only, so the lane gated it and called no reader, lens or not.
+        A declared lens is a request to be read, as in sd-review: the lane reviews it through the lens."""
+        self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n"}, '{"lens": "research-brief"}'),
+                         {"research-brief"})
+
+    def test_no_branch_is_docs_only_where_a_lens_is_declared(self):
+        """Round 3 of build/sd-3728 (sd:13401), class: a branch that falls between the lens rule and the
+        docs-only tier. A docs branch the lens does not cover (a file that is no markdown) was docs-only, so
+        the lane called no reviewer in a repository that declared its prose is read. There the docs-only tier
+        never applies: the lens reads what it covers, and the plain review reads the rest."""
+        self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n", "docs/figure.txt": "data\n"},
+                                          '{"lens": "research-brief"}'), {None})
+
+    def test_a_prose_file_with_a_non_ascii_name_is_read_through_the_lens(self):
+        """Round 3 of build/sd-3728 (sd:13401), same class: git quoted the name, the lens rule refused the quote,
+        and the branch fell to the docs-only tier with no reviewer. The lane lists names unquoted."""
+        self.assertEqual(self.lane_lenses({"\u7814\u7a76.md": "A claim.\n"}, '{"lens": "research-brief"}'),
+                         {"research-brief"})
+
+    def test_a_saved_docs_only_skip_ends_once_a_lens_is_declared(self):
+        """Round 4 of build/sd-3728 (sd:13401): a docs-only receipt saved before the repository declared its lens
+        still cleared the same head, at the next prepare and at the merge's read, and no reviewer ran. The
+        receipt holds only while no lens is declared; then prepare reviews through the lens."""
+        calls = self.tiered_branch({"docs/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "docs-only")
+        self.assertFalse(calls.exists())
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.declare_review({"lens": "research-brief"})
+        with self.assertRaises(ship.Refusal):
+            self.operation().review_inputs(head)
+        module, seen = sys.modules["sd_ship_review"], []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            result = self.prepare()
+        self.assertNotIn("review_skipped", result)
+        self.assertTrue(calls.exists(), "no reader reviewed the head once the lens was declared")
+        self.assertTrue(seen and all("--lens" in argv for argv in seen), seen)
+
+    def test_a_saved_docs_only_skip_ends_when_the_policy_does_not_read(self):
+        """Lead review of build/sd-3728 at a08774162 (sd:13401): a policy that did not read counted as one that declares
+        no lens, so the saved docs-only skip held. It is unknown: the skip ends, and prepare names the fault."""
+        self.tiered_branch({"docs/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "docs-only")
+        head, operation = _git(self.root, "rev-parse", "HEAD"), self.operation()
+        skipped = operation.state["review_skipped"]
+        self.assertTrue(operation.lead_skip_holds(skipped, head))
+        unread = ship.sd_lib.DatabaseUnreadable("locked")
+        with patch.object(ship.sd_lib, "repo_declaration", side_effect=unread) as read:
+            held = operation.lead_skip_holds(skipped, head)
+        read.assert_called()
+        self.assertFalse(held, "an unread policy kept the docs-only skip")
+
+    def test_a_never_skip_path_keeps_the_code_review_under_a_declared_lens(self):
+        """Review of build/sd-3728 (sd:13401), class: a path the lane keeps for the code review that the lens
+        cleared. The policy's `never_skip` holds under a lens too, in the lane's pass and the lead's record."""
+        policy = '{"docs_skip": [], "lens": "research-brief", "never_skip": ["briefs/**"]}'
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, policy), {None})
+        self.lens_review()
+        self.assertIsNone(self.lead_record(), "a lens pass of a never_skip path was recorded")
+
+    def test_a_lens_stands_for_research_prose_alone(self):
+        """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
+        lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
+        self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
+        for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
+                      ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],
+                      ["../a.md"], ["a/./b.md"], ["a\nb.md"], ['"q\\303.md"'], ["a.md", "Makefile"], ["bin/run.md.sh"],
+                      # Review of build/sd-3728: every shape the lane's `steers_agents` and design records keep.
+                      [".cursor/rules/r.md"], ["notes/.hidden.md"], ["bin/notes.md"], ["tests/README.md"],
+                      ["hooks/h.md"], ["scripts/s.md"], ["docs/work/x/notes.md"], ["a/x.instructions.md"],
+                      ["CLAUDE.local.md"], ["sub/copilot-instructions.md"], ["a.mdc"],
+                      # Round 3: a skill, design or spec file by name, wherever it sits (note #123040).
+                      ["notes/SKILL.md"], ["plans/design.md"], ["Design.MD"], ["a/b/skill.md"], ["x/spec.md"]):
+            with self.subTest(paths=paths):
+                self.assertFalse(lib.lens_covers(declared, "research-brief", paths))
+        for held, lens in (({}, "research-brief"), (None, "research-brief"), ({"lens": "other"}, "other"),
+                           (declared, None), ({"lens": ["research-brief"]}, "research-brief")):
+            with self.subTest(held=held, lens=lens):
+                self.assertFalse(lib.lens_covers(held, lens, ["a.md"]))
+
     def test_a_lens_pass_covers_no_branch_and_no_chain_passes_through_one(self):
         """Review of sd:13072: `covers_from` names no base for a lens pass, so a plain verify round after a
         lensed report chains to nothing and is not recorded as a review of the whole branch."""
@@ -8711,6 +8861,47 @@ roles:
         forged = {"covers_from": base, "binding": {}, "lens": "research-brief"}
         self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
                                              verify, forged, {}))
+
+    def test_a_verify_chain_links_only_passes_of_one_review_kind_judged_on_the_whole_branch(self):
+        """Round 5 of build/sd-3728 (sd:13401), class: coverage one review kind inherits from another. A research
+        fix review of a declared repo's branch chained to a plain pass's base when its delta was prose alone,
+        though the plain pass never read the prose through the lens; and a lens fix review of a lens pass chained
+        to nothing. A chain links one kind only, and the lens is judged on the whole branch from its fork."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        parse = review.build_parser().parse_args
+        base, head, fork = "b" * 40, "h" * 40, "f" * 40
+        lens = parse(["--scope", "branch", "--verify-report", "prior.json", "--base", head, "--lens", "research-brief"])
+        declared = {"lens": "research-brief"}
+        delta = review.Subject("branch", head, "n" * 40, ("briefs/summary.md",), 1, "", fork)
+        for whole, prior_lens, wanted in (
+                (("briefs/argument.md", "briefs/summary.md"), None, None),  # plain round 1: no chain
+                (("briefs/argument.md", "briefs/summary.md"), "research-brief", base),  # lens to lens
+                (("briefs/summary.md", "src.py"), "research-brief", None),  # the whole branch holds code
+                (None, "research-brief", None)):  # a branch git cannot list is no cover
+            with self.subTest(whole=whole, prior=prior_lens):
+                listed = None if whole is None else "\0".join(whole)
+                with patch.object(review.sd_lib, "git_output", return_value=listed):
+                    self.assertEqual(review.covers_from(delta, lens, {"covers_from": base, "binding": {},
+                                                                      "lens": prior_lens}, {}, declared,
+                                                        pathlib.Path("/repo")), wanted)
+
+    def test_a_lane_pass_of_another_review_kind_reviews_the_whole_branch(self):
+        """Round 5 of build/sd-3728 (sd:13401), same class: the lane's fix review switched to the research lens
+        after a plain pass and still sent a fix range, so the lens read the delta alone. A switch of kind, either
+        way, is a full pass; one kind verifies the fix as before."""
+        review = sys.modules["sd_ship_review"].SharedReview
+        plain, lensed = {"head": "a" * 40, "report": {"lens": None}}, {"head": "a" * 40, "report": {"lens": "research-brief"}}
+        for passes, lens, wanted in (([plain], "research-brief", True), ([lensed], None, True),
+                                     ([plain], None, False), ([lensed], "research-brief", False),
+                                     ([{"head": "a" * 40}], "research-brief", True), ([], "research-brief", False)):
+            with self.subTest(passes=passes, lens=lens):
+                self.assertEqual(review.switches_kind(passes, False, lens), wanted)
+        # The lane's history check refuses a verify link across kinds, so a stored one cannot clear either.
+        history = sys.modules["sd_ship_history"]
+        earlier = {"head": "a" * 40, "report": {"lens": None}}
+        report = {"subject": {"base": "a" * 40}, "verification_report_digest": history.digest({"lens": None})}
+        self.assertTrue(history.verification_link(earlier, report))
+        self.assertFalse(history.verification_link(earlier, {**report, "lens": "research-brief"}))
 
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
@@ -9037,6 +9228,128 @@ roles:
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "none recorded for tiered; the early review's trees are not this head's")
+
+    def test_a_plain_early_pass_never_stands_for_a_declared_lens_review(self):
+        """Merge of sd:13935 into build/sd-3728 (sd:13401), class: a receipt of one review kind that another
+        kind's branch reuses. The lane's early pass is a plain review; a prose branch in a repository that
+        declares the research-brief lens asks for the lens, so the early pass covers nothing there."""
+        import sd_lane_train
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "clean", verdict)
+        calls.unlink(missing_ok=True)
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; it is a plain pass, and this branch's review "
+                                       "is the declared research-brief lens")
+
+    def lens_reviewed_branch(self, **record) -> None:
+        """sd:13401. A prose branch of a declared research repo whose newest lead record is its lens pass."""
+        self.tiered_branch({"briefs/a.md": "A claim.\n", "briefs/b.md": "Another.\n"},
+                           policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.lens_review()
+        self.assertEqual((self.lead_record() or {}).get("lens"), "research-brief")
+        if record:
+            self.rewrite_lead_record(**record)
+
+    def test_a_plain_review_never_verifies_a_fix_from_a_lens_pass(self):
+        """Lead review of build/sd-3728 at 8ac4e82c7 (sd:13401): a plain review after a lens pass narrowed to the fix
+        delta and inherited the lens pass's fork, so a mixed branch cleared with its prose and code read by no
+        plain reviewer. From a clean lens pass and from a blocking one, the plain review reads the whole branch."""
+        blocker = {"path": "briefs/a.md", "line": 1, "severity": "high", "summary": "uncited", "disposition": "blocking"}
+        for name, record, files in (
+                ("clean", {}, {"tests/test_src.py": "def test_value():\n    pass\n"}),
+                ("blocking", {"status": "blocking", "findings": [blocker]},
+                 {"briefs/a.md": "A cited claim.\n", "tests/test_a.py": "def test_a():\n    pass\n"})):
+            with self.subTest(name):
+                if name == "clean":
+                    self.lens_reviewed_branch()
+                else:
+                    _git(self.root, "reset", "-q", "--hard", "HEAD^")
+                    self.lens_review()
+                    self.rewrite_lead_record(**record)
+                self.commit_files(files)
+                self.assert_full_lead_review()
+                self.assertNotIn("lens", self.lead_record())
+
+    def test_a_lens_review_never_verifies_a_fix_from_a_pass_of_another_kind(self):
+        """The other directions: a lens run after a plain pass, and after another lens's pass, reads the whole branch."""
+        self.lens_reviewed_branch()
+        for number, prior in enumerate((None, "another-lens", "research-brief")):
+            with self.subTest(prior=prior):
+                self.rewrite_lead_record(lens=prior)
+                self.commit_files({"briefs/a.md": f"Claim {number}.\n"})
+                full = self.lead_review("--lens", "research-brief")
+                self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+                self.assertIsNone(full["verification_report_digest"], "a lens run narrowed to a fix verification")
+                self.assertEqual(self.lead_record()["lens"], "research-brief")
+
+    def test_a_report_rebuilt_from_a_lead_record_names_its_lens(self):
+        """Same class: the prior report `lead_fix_verification` rebuilds dropped the record's lens, so `covers_from`
+        read every link as plain. The rebuilt report names it, and only one kind links."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        fork, old, new = "f" * 40, "a" * 40, "b" * 40
+        for lens, wanted in ((None, fork), ("research-brief", None), ("another-lens", None)):
+            with self.subTest(lens=lens):
+                args = review.build_parser().parse_args(["--scope", "branch"])
+                record = {"status": "clean", "head": old, "base": fork, "binding": {}, "lens": lens, "held": []}
+                with patch.object(review.sd_lib, "lead_record", return_value=(record, new, "")), \
+                        patch.object(review, "lead_fix_scope", return_value=["tests/test_a.py"]), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    review.lead_fix_verification(self.root, args, {})
+                self.assertEqual(args.lead_fix["lens"], lens)
+                delta = review.Subject("branch", old, new, ("tests/test_a.py",), 1, "", fork)
+                self.assertEqual(review.covers_from(delta, args, args.lead_fix, {}), wanted)
+
+    def test_each_reader_of_a_recorded_pass_takes_its_branch_s_review_kind_alone(self):
+        """Same class, the lane's readers: `lead_review` (prepare, its recheck, history and the hotfix) takes a lead
+        pass, a ruled lead pass and an early pass only when its kind is the one the branch asks for."""
+        from sd_db.writes import record_state
+        lane = sys.modules["sd_ship_review"]
+        self.early_reviewed_branch()
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        head, binding = _git(self.root, "rev-parse", "HEAD"), lane.sd_lib.lead_review_binding(self.root)
+        lead, [body] = self.lead_record(), self.connection.execute(
+            "SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE key = ?)",
+            (self.LEAD_KEY + ":early",)).fetchone()
+        kinds = (None, "research-brief", "another-lens")
+        for reader in ("lead", "ruled", "early"):
+            for recorded, wanted in itertools.product(kinds, kinds):
+                with self.subTest(reader=reader, recorded=recorded, wanted=wanted), \
+                        patch.object(lane, "branch_lens", return_value=(True, wanted)), \
+                        patch.object(lane, "lead_ruled", return_value=True):
+                    unread = {"binding": {"moved": True}}  # the other record covers nothing, so one reader answers
+                    record_state(self.connection, "checkpoint", key=self.LEAD_KEY + ":early", body={
+                        **json.loads(body), "lens": recorded, **({} if reader == "early" else unread)})
+                    self.rewrite_lead_record(**{**lead, "lens": recorded, "status": "blocking" if reader == "ruled" else "clean",
+                                                **(unread if reader == "early" else {})})
+                    found, why = lane.lead_review(self.connection, self.root, "fixture/repo", "tiered", head, "main", binding)
+                    self.assertEqual(found is not None, recorded == wanted, why)
+
+    def test_an_early_record_of_a_lens_pass_is_no_receipt_of_the_plain_early_review(self):
+        """Same class, the lane's early reader and writer: the early review is plain, so a lens record of the same
+        trees spends no reader's turn; and the record names the lens its review read through."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        _calls, _verdict = self.early_reviewed_branch()
+        key = self.LEAD_KEY + ":early"
+
+        def newest() -> dict:
+            return json.loads(self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                                      "WHERE key = ?)", (key,)).fetchone()["body"])
+        record_state(self.connection, "checkpoint", key=key, body={**newest(), "lens": "research-brief"})
+        head, landing = self.predicted_landing()
+        read = []
+
+        def review(argv: list[str], tree: pathlib.Path) -> str:
+            read.append(argv)
+            return json.dumps({**json.loads(sd_lane_train.run_review(argv, tree)), "lens": "another-lens"})
+        self.assertEqual(sd_lane_train.review_landing(self.root, head, landing, review=review)["status"], "clean")
+        self.assertEqual(len(read), 1, "a lens pass stood for the plain early review")
+        self.assertEqual(newest().get("lens"), "another-lens", "the early record dropped its review's lens")
 
     def test_an_early_review_no_reader_read_whole_files_for_records_nothing(self):
         """Ruling #129933, blocker 1: a pass whose only readers got patches (`covers_from` None) read no

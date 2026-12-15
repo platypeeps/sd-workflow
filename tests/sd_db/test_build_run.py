@@ -1831,6 +1831,22 @@ class Supervise(Case):
                                        {"fixture": "binding"})
         self.assertIsNone(record, why)
 
+    def test_a_build_s_lead_pass_names_the_lens_its_report_read_through(self):
+        """Lead review of build/sd-3728 (sd:13401): the lead record a build rebuilds from its report dropped the
+        lens, so a lens report would have stood as a plain pass."""
+        review = importlib.import_module("sd_db.build_run_review")
+        for lens in (None, "research-brief"):
+            with self.subTest(lens=lens):
+                report = self.root / "review.json"
+                report.write_text(json.dumps({"subject": {"head": "a" * 40}, "covers_from": "b" * 40, "binding": {},
+                                              "lens": lens}), encoding="utf-8")
+                run = mock.Mock(db=self.db, row={"branch": "build/sd-1"}, ident="r",
+                                **{"out.return_value": report, "github.return_value": "fixture/repo"})
+                review.ReviewSteps.lead_pass(run, "a" * 40, "clean")
+                (body,) = self.db.execute("SELECT body FROM state WHERE key = 'review:v1:fixture/repo:build/sd-1' "
+                                          "ORDER BY id DESC LIMIT 1").fetchone()
+                self.assertEqual(json.loads(body).get("lens"), lens)
+
     def test_two_rulings_one_words_and_place_clear_no_repeat(self):
         """Night triage of sd:10286 (bin/sd-review:917, build_run.py:2199): two ruled blockers with one summary
         and place but other evidence. The lane reads only the newest record there, so it blocked the repeat of
@@ -8179,6 +8195,35 @@ class Tick(Case):
         self.tick()
         workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
         self.assertEqual(item_state(self.db, self.items[0])["item"]["branch"], "build/sd-split")
+
+    def test_a_press_settles_its_items_ended_run_without_a_dispatch_tick(self):
+        """sd:13404: a run at `enqueued` whose lane entry failed held its items until the next tick's watch, so
+        `sd builds build` refused them. The press settles the runs that hold what it names first, as the tick
+        would, and Fix queues at once; a run that holds none of its items stays for the tick."""
+        other = self.enqueued()
+        others = self.items
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.entries[others[0]] = {"id": "e0", "status": "failed", "reason": "gate red"}
+        writes.transition(self.db, self.items[0], "ready", who="operator")  # as sd:13237 stood at its press
+        with self.assertRaisesRegex(build.BuildRefused, "releases once its process groups read gone"):
+            build.queue_again(self.db, self.items, who="operator")
+        self.assertEqual(build_run.settle_pressed(self.db, self.items, lane=self.lane),
+                         [{"run": run["id"], "outcome": "lane_failed"}])
+        self.assertIsNone(build.run(self.db, other["id"])["outcome"], "a run no pressed item names waits")
+        queued = build.queue_again(self.db, self.items, who="operator")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[0], "queued")])
+
+    def test_a_press_leaves_an_ended_run_whose_supervisor_still_lives(self):
+        """sd:13404: a run whose group still lives keeps its items; the press refuses as before."""
+        run = self.enqueued()
+        build.register(self.db, run["id"], pid=os.getpid(), pgid=os.getpgrp(),
+                       start=build.Probe.started(os.getpid()))
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        writes.transition(self.db, self.items[0], "ready", who="operator")
+        self.assertEqual(build_run.settle_pressed(self.db, self.items, lane=self.lane), [])
+        with self.assertRaisesRegex(build.BuildRefused, "releases once its process groups read gone"):
+            build.queue_again(self.db, self.items, who="operator")
 
     def test_build_again_on_a_failed_lane_entry_is_fix(self):
         """pack sd:8791: `sd builds build N` on a lane_failed run is the panel's Fix: the entry handed back,
