@@ -120,6 +120,14 @@ PLACE_VARIABLE = "SD_GATE_PLACE_KEY"
 #: How long a kept place waits for the next gate with its key: a lane runner starts every few minutes.
 KEEP_PLACE_SECONDS = 1800.0
 DEFAULT_POLL_SECONDS = 5.0
+
+
+def queue_mark(root: pathlib.Path, speculative: bool) -> dict[str, str]:
+    """A gate's queue variables: a speculative one queues last; any other keeps
+    its place for this worktree's next gate (sd:14043)."""
+    return {SPECULATIVE_VARIABLE: "1"} if speculative else {PLACE_VARIABLE: str(root.resolve())}
+
+
 #: How often a queued gate says it is still queued, so it does not look hung.
 REPORT_EVERY_SECONDS = 60.0
 #: Cores per default slot. A repository gate runs a test worker on nearly every
