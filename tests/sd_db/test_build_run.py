@@ -8774,6 +8774,10 @@ class Tick(Case):
                     build.queue_again(self.db, [self.items[0]], who="operator")
                     self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
                     self.assertIn("handed_back", self.stored("e2"))
+                elif name == "by hand":  # the step named: a ready item builds, fresh and alone
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                    build.queue_again(self.db, [self.items[1]], who="operator")
+                    self.assertEqual([self.queued_builds(item) for item in self.items], [0, 1])
 
     def test_a_pause_on_the_failed_member_holds_the_retry_of_its_lead(self):
         """As Fix: the branch holds the member's work, so a Retry under its park by hand or its open dependency
