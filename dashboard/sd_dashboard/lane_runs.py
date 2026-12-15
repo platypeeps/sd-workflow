@@ -6,7 +6,7 @@ and it had ended by `now`, `finished_at`. Its outcome is its last status: `merge
 other ended statuses (`ENDED`); an entry still pending, running or prepared has not ended and is not counted.
 
 A merged entry's lane time runs from `started_at` to `finished_at`, the figure the operator reads from the lane rows
-(note 134772: started in the window, merged, MST); its wait runs from `enqueued_at` to `started_at`. `runs` lists
+(note 134772: started in the window, merged); its wait runs from `enqueued_at` to `started_at`. `runs` lists
 each merged entry by its finish, so the page plots lane time over time and a before and after shows; `by_day` is
 the median per local day of finish.
 
@@ -22,6 +22,8 @@ import re
 import statistics
 from datetime import datetime, timedelta, timezone
 
+from sd_db import reads
+
 __all__ = ["DAYS", "ENDED", "REPOSITORY", "read"]
 
 #: The windows the page offers, in days.
@@ -30,7 +32,7 @@ DAYS = (1, 7, 30)
 ENDED = frozenset({"merged", "failed", "cancelled", "skipped", "handed_back", "tripped"})
 #: A repository as a lane key names it, `owner/name`, lowercase.
 REPOSITORY = re.compile(r"[a-z0-9][a-z0-9-]{0,38}/[a-z0-9._-]{1,100}")
-PREFIX = "lane:v1:"
+PREFIX = reads.LANE_KEYS[0]
 
 
 def _instant(stamp) -> datetime | None:
@@ -52,10 +54,7 @@ def _span(start: datetime | None, end: datetime | None) -> float | None:
 def _entries(connection, since: datetime, until: datetime, now: datetime) -> tuple[list[dict], int]:
     """Each lane entry counted in `[since, until)` that ended by `now`, from its newest row, and the rows that did not
     read. An entry that started in the window has a row stamped in it, so rows older than `since` are not read."""
-    rows = connection.execute(
-        "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' "
-        "AND key >= ? AND key < ? AND timestamp >= ? GROUP BY key) newest ON state.id = newest.id",
-        (PREFIX, PREFIX[:-1] + ";", since.strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
+    rows = reads.newest_lane_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%S"))
     found, unreadable = [], 0
     for key, body in rows:
         repository, colon, _ = key[len(PREFIX):].partition(":")

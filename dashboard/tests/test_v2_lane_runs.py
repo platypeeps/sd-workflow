@@ -21,7 +21,7 @@ from test_workflow_actions import BrowserSession  # type: ignore[import-not-foun
 V2 = Path(v2.__file__).resolve().parent
 LANE_JS = (V2 / "static" / "lane-runs.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
-MST = timezone(timedelta(hours=-7))
+LOCAL = timezone(timedelta(hours=-7))
 
 
 def at(text: str) -> datetime:
@@ -99,10 +99,10 @@ class TheReader(Rows):
         self.assertEqual((found["summary"]["ended"], found["summary"]["timed"], found["runs"]), (1, 0, []))
 
     def test_days_are_counted_in_the_zone_asked(self):
-        self.entry("a", "merged", "2026-09-06T04:00:00Z", "2026-09-06T05:00:00Z")   # 22:00 MST, the 5th
-        self.entry("b", "merged", "2026-09-06T08:00:00Z", "2026-09-06T08:20:00Z")   # 02:20 MST, the 6th
+        self.entry("a", "merged", "2026-09-06T04:00:00Z", "2026-09-06T05:00:00Z")   # 22:00 local, the 5th
+        self.entry("b", "merged", "2026-09-06T08:00:00Z", "2026-09-06T08:20:00Z")   # 01:20 local, the 6th
         self.entry("c", "merged", "2026-09-06T09:00:00Z", "2026-09-06T09:40:00Z")
-        found = lane_runs.read(self.connection, now=NOW, days=1, zone=MST)
+        found = lane_runs.read(self.connection, now=NOW, days=1, zone=LOCAL)
         self.assertEqual(found["by_day"], [{"day": "2026-09-05", "merged": 1, "median": 3600},
                                            {"day": "2026-09-06", "merged": 2, "median": 1800}])
 
