@@ -187,9 +187,14 @@ def policy_merge(declarations: Any) -> str:
 
 def policy_ci(declarations: Any) -> str:
     """Where a row's checks run: `github`, `local` or `jenkins` (pack sd:7366)."""
+    return declared_ci(declarations) or "github"
+
+
+def declared_ci(declarations: Any) -> str | None:
+    """The ci a row declares, or None for none: `policy_ci` without its `github` default (sd:13474)."""
     block = policy_of(declarations).get("ci")
     provider = block.get("provider") if isinstance(block, dict) else None
-    return provider if isinstance(provider, str) and provider in CI_PROVIDERS else "github"
+    return provider if isinstance(provider, str) and provider in CI_PROVIDERS else None
 
 
 #: `policy.base`: a branch name git and GitHub both take, never an option or a range (sd:12894).
@@ -222,8 +227,11 @@ def declarations_text(value: dict[str, Any]) -> str:
 def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | None = None) -> str | None:
     """`repo.declarations` with `policy.merge` and `policy.ci.provider` set from the column words given.
 
-    `manual` and `github` are the defaults and remove their key, and a `ci`
-    or `policy` left empty goes with it, as `set_github_issues` does. Refuses
+    `manual` is the default and removes its key, and a `ci` or `policy` left
+    empty goes with it, as `set_github_issues` does. `github` is written as
+    itself: a declared remote ci is the opt-in that skips the local gate at
+    prepare, and a row with no ci, which still reads `github`, runs it
+    (sd:13474). Refuses
     (`SdDbError`) `auto` on an org or external policy (note #34749), a `ci`
     over a declared `jenkins`, and a declaration that does not read.
     """
@@ -251,8 +259,7 @@ def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | N
         if block.get("provider") == "jenkins":
             raise SdDbError("the policy declares jenkins checks; change them with `sd db repo declare PATH policy`")
         block = {key: value for key, value in block.items() if key != "provider"}
-        if ci == "local":
-            block["provider"] = "local"
+        block["provider"] = ci
         policy = {**{k: v for k, v in policy.items() if k != "ci"}, **({"ci": block} if block else {})}
     held = {**{k: v for k, v in held.items() if k != "policy"}, **({"policy": policy} if policy else {})}
     return declarations_text(held) if held else None

@@ -3011,8 +3011,9 @@ roles:
 
     def test_a_declared_remote_ci_skips_the_local_gate_at_prepare(self):
         """sd:13214. A repository whose policy names GitHub or Jenkins as its CI ran the local gate at prepare
-        too, and one whose `make check` cannot run on this machine failed there every time. A remote CI, the
-        `github` a row with no ci reads too, as `repo list` shows it, skips it and says so; `local` runs it."""
+        too, and one whose `make check` cannot run on this machine failed there every time. A declared remote
+        CI skips it and says so; `local` runs it, and so does a row with no ci: the skip is an opt-in
+        (sd:13474). The skip records its own status, never a pass."""
         jenkins = {"provider": "jenkins", "url": "http://127.0.0.1:9", "job": "team/repo/PR-{pr}"}
         for policy in ({"ci": {"provider": "github"}}, {"ci": jenkins}, {}, {"ci": {"provider": "local"}}):
             with self.subTest(policy=policy):
@@ -3022,7 +3023,7 @@ roles:
                 _git(self.root, "fetch", "-q", "origin", "topic")
                 _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
                 set_declaration(self.connection, str(self.operator), "policy", policy)
-                provider = policy.get("ci", {}).get("provider", "github")
+                provider = policy.get("ci", {}).get("provider", "local")
                 if provider == "local":
                     with self.assertRaisesRegex(ship.Refusal, "the repository gate failed"):
                         self.prepare()
@@ -3031,12 +3032,55 @@ roles:
                 with contextlib.redirect_stderr(stderr):
                     self.assertEqual(self.prepare()["phase"], "ready_to_send")
                 check = self.operation().state["passes"][-1]["report"]["check"]
-                self.assertEqual((check["status"], check.get("skipped")), ("pass", provider))
+                self.assertEqual((check["status"], check.get("skipped")), ("skipped", provider))
                 self.assertIn("the local gate is skipped", stderr.getvalue())
                 # sd-ship's own gate runs (a docs-only tier, a carry, an adjudicated review) skip it the same way.
                 with patch.object(sys.modules["sd_ship_review"], "adjudicated_check", side_effect=AssertionError("a gate ran")):
                     check = self.operation().own_gate(_git(self.root, "rev-parse", "HEAD"))
                 self.assertEqual(check.get("skipped"), provider)
+
+    def test_a_skip_stops_counting_once_the_row_turns_local(self):
+        """sd:13474. The skip recorded a pass, so a prepare at the same head after the row turned `local`
+        reused it and the failing gate never ran. A skip holds only while the row still declares its CI.
+
+        Review of build/sd-3766: the stale skip then refused the receipt for good ("its gate status is
+        skipped") at a reviewed head. Prepare runs the gate there instead: a failure refuses as a gate
+        failure, a pass makes the head ready, and merge reads that gate. Before it ran, a read refuses
+        and names the remedy."""
+        for code in (1, 0):
+            with self.subTest(code=code):
+                self.doCleanups()
+                self.setUp()
+                self.remote.commit_on("topic", "gate\n\nAuthored-with: human",
+                                      files={"Makefile": f"check:\n\t@exit {code}\n"})
+                _git(self.root, "fetch", "-q", "origin", "topic")
+                _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
+                head = _git(self.root, "rev-parse", "HEAD")
+                set_ci(self.connection, str(self.operator), "github")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                set_ci(self.connection, str(self.operator), "local")
+                with self.assertRaisesRegex(ship.Refusal, "no longer declares"):
+                    self.operation().review_inputs(head)
+                if code:
+                    with contextlib.redirect_stderr(io.StringIO()), \
+                            self.assertRaisesRegex(ship.Refusal, "the repository gate failed") as caught:
+                        self.prepare()
+                    self.assertNotIn("incomplete", str(caught.exception))
+                    continue
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                operation = self.operation()
+                self.assertEqual((operation.state["adjudicated_gate"]["head"],
+                                  operation.state["adjudicated_gate"]["status"]), (head, "pass"))
+                self.assertEqual(operation.review_inputs(head)["status"], "clean")
+        lib = sys.modules["sd_ship_review"].sd_lib
+        skip = lib.skipped_gate("github")
+        self.assertTrue(lib.gate_clears(skip, "github"))
+        for check, provider in ((skip, None), (skip, "jenkins"), ({"status": "pass"}, None),
+                                ({"status": "fail"}, "github"), ({"status": "skipped"}, None), (None, "github")):
+            with self.subTest(check=check, provider=provider):
+                self.assertEqual(lib.gate_clears(check, provider), (check or {}).get("status") == "pass")
 
     def test_a_row_set_with_repo_ci_github_is_remote(self):
         """Lane review of sd:13214: `remote_ci` read only `policy.ci.provider`, but `sd db repo ci PATH github`
@@ -3052,6 +3096,7 @@ roles:
         the selected store sets `local` skipped its gate on the default store's word. Both sd-ship and
         sd-review hand it their `--database`."""
         lib = sys.modules["sd_ship_review"].sd_lib
+        set_ci(self.connection, str(self.operator), "github")  # the skip is an opt-in (sd:13474)
         other = self.directory / "other.sqlite3"
         with contextlib.closing(sqlite3.connect(self.database)) as source, contextlib.closing(sqlite3.connect(other)) as copy:
             source.backup(copy)
@@ -8234,7 +8279,7 @@ roles:
             "print(json.dumps({'type':'result','subtype':'success','structured_output':{'findings':[],'verdicts':" + FIXED_SCRIPT + "}}))\n")
         if policy:
             self.declare_review(json.loads(policy))
-        if check != "true":  # a gate that must run: a row with no ci reads github, whose prepare skips it (sd:13214)
+        if check != "true":  # a gate that must run, whatever ci the row declares (sd:13214)
             self.enterContext(patch.object(sys.modules["sd_ship_review"].sd_lib, "remote_ci", return_value=None))
         self.remote.commit_on("main", "gate\n\nAuthored-with: human", files={"Makefile": f"check:\n\t@{check}\n"})
         _git(self.root, "fetch", "-q", "origin")
@@ -10615,7 +10660,7 @@ roles:
                 return sd_review.Completed(0, json.dumps(payload), "")
             report = sd_review.review(root, args, logical_runner, self.environment)
             return subprocess.CompletedProcess(argv, sd_review.STATUS_EXIT.get(report["status"], 0), json.dumps(report), "")
-        # A gate that runs: the fixture's row names no ci, which reads github, whose prepare skips it (sd:13214).
+        # A gate that runs, whatever ci the row declares (sd:13214).
         with patch_family(ship, "review_process", side_effect=child), \
                 patch.object(sd_review.sd_lib, "remote_ci", return_value=None):
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
@@ -12510,7 +12555,9 @@ class DeclaredGapCase(unittest.TestCase):
         """Commit a check that passes in the operator's clone, where `.git` is a
         directory, and runs `failing` in a worktree, where it is a file. Prepare runs
         before the row turns `local`, under a remote ci that skips its gate (sd:13214),
-        so the merge gate's worktree run is the first."""
+        so the merge gate's worktree run is the first. The row declares `github`: the skip is an opt-in
+        (sd:13474)."""
+        set_ci(self.connection, str(self.operator), "github")
         self.commit({"Makefile": f"check:\n\t@test -d .git || {{ {failing}; }}\n"})
 
     def test_ci_local_with_a_failing_check_posts_failure_and_refuses(self):
