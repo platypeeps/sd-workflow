@@ -594,7 +594,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
 
   document.addEventListener('DOMContentLoaded', () => {
     const S = window.shell, C = S.commands;
-    reader = S.read(spec);
+    // sd:14215: every read of the Metrics document says so, whoever asks (Read again and its r key, the palette, a
+    // write's reread, a new window, range or month), so a panel that reads its own document reads with it (lane-runs.js).
+    const reads = S.read(spec), told = how => (...a) => { document.dispatchEvent(new CustomEvent('metrics:read')); return reads[how](...a); };
+    reader = { load: told('load'), reread: told('reread') };
     // ---------- Commands (products/system/commands.md) ----------
     // Metrics' two write homes (sd:3387). Each posts its route with the revision this page
     // read, and settles itself: write() toasts what landed with its Undo, and says in Details when the outcome is unknown.

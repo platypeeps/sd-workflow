@@ -101,6 +101,9 @@ its snapshot restored and compared, and never before. What the table says:
                      file from before migration 014, 018 or 042 takes
                      today's shape (`runner_journal.refresh_released`):
                      the backup check needs a file for each run.
+    path skill uses  deleted outright (sd:13583).  A `skill_use` row whose
+                     skill holds a `/` is a pasted file path the prompt hook
+                     once took for a slash command; no skill name holds one.
     kept worktrees   never.  A kept clone may hold work; this prune does not
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
@@ -317,12 +320,14 @@ class Pruned:
     build_logs: int = 0
     journals: int = 0
     lane_logs: int = 0
+    skill_uses: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
-                "build_logs": self.build_logs, "journals": self.journals, "lane_logs": self.lane_logs}
+                "build_logs": self.build_logs, "journals": self.journals, "lane_logs": self.lane_logs,
+                "skill_uses": self.skill_uses}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -332,7 +337,14 @@ class Pruned:
                 f"{self.parked} untouched item(s) parked, "
                 f"{self.build_logs} old build log file(s) removed, "
                 f"{self.lane_logs} old lane log(s) removed, "
-                f"{self.journals} old runner journal file(s) rewritten")
+                f"{self.journals} old runner journal file(s) rewritten, "
+                f"{self.skill_uses} path skill use row(s) removed")
+
+
+def drop_path_skill_uses(connection) -> int:
+    """Delete each `skill_use` row whose skill holds a `/`: a path, never a skill name (sd:13583)."""
+    with transaction(connection):
+        return connection.execute("DELETE FROM skill_use WHERE instr(skill, '/') > 0").rowcount
 
 
 def _cutoff(now: datetime, age: timedelta) -> str:
@@ -1019,9 +1031,10 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     lane_logs, lane_problems = expire_lane_logs(connection, lane_root, now=now)
     unread = [*unread, *lane_problems]
     journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
+    skill_uses = drop_path_skill_uses(connection)
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
                     parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals,
-                    lane_logs=lane_logs)
+                    lane_logs=lane_logs, skill_uses=skill_uses)
     text = (f"sd db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -1057,4 +1070,4 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
                   report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
-                  journals=journals, lane_logs=lane_logs)
+                  journals=journals, lane_logs=lane_logs, skill_uses=skill_uses)

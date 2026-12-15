@@ -52,8 +52,8 @@ PACK_ROOT = Path(__file__).resolve().parent.parent
 #: which is what it is: the skill ships its own renderer.
 ARCHIFY = Path(os.environ.get("ARCHIFY_HOME", "~/.claude/skills/archify")).expanduser()
 
-#: Sources in, pages out. Both repo-relative; the repository is the system
-#: checkout (`repo_root`), never an argument (R10-D6).
+#: Sources in, pages out. Both repo-relative; the repository is this pack
+#: checkout (`repo_root`), never an argument (R10-D6, sd:13545).
 SOURCES = "docs/design"
 PUBLISHED = "docs/dashboard"
 
@@ -111,11 +111,17 @@ class Broken(Exception):
 
 
 def repo_root(start: Path | None = None) -> Path:
-    """The system checkout, whose `docs/design` this renders: `$SYSTEM_TOOLS_ROOT`, else `~/repos/system`, as
-    `sd_db.config.system_checkout` reads it (sd:5987)."""
-    if start is not None:
-        return start
-    return Path(os.environ.get("SYSTEM_TOOLS_ROOT") or "~/repos/system").expanduser()
+    """The checkout whose `docs/design` this renders: this pack's own (sd:13545)."""
+    return PACK_ROOT if start is None else start
+
+
+def jobs_dir(root: Path) -> Path:
+    """The job catalogue `@jobs` reads: the system checkout's when `root` is this pack, which ships none --
+    `$SYSTEM_TOOLS_ROOT`, else `~/repos/system`, as `sd_db.config.system_checkout` reads it (sd:5987) --
+    else `root`'s own, so a fixture never reads the machine's files."""
+    if root.resolve() == PACK_ROOT:
+        root = Path(os.environ.get("SYSTEM_TOOLS_ROOT") or "~/repos/system").expanduser()
+    return root / "local-cron-jobs" / "examples"
 
 
 def frontmatter(text: str) -> tuple[dict, str]:
@@ -688,12 +694,12 @@ def jobs_table(root: Path) -> str:
     machine runs are private config in `<config>/cron-jobs/jobs`, copied from
     them, and a design document does not render one machine's private list.
     """
-    jobs_dir = root / "local-cron-jobs" / "examples"
-    if not jobs_dir.is_dir():
-        raise Skip("local-cron-jobs/examples is not in this checkout")
+    examples = jobs_dir(root)
+    if not examples.is_dir():
+        raise Skip(f"{examples} is not there")
 
     rows = []
-    for job in sorted(jobs_dir.glob("*.job")):
+    for job in sorted(examples.glob("*.job")):
         text = job.read_text()
         lead = []
         for line in text.splitlines():
@@ -837,7 +843,7 @@ def dependencies(source: Path, root: Path) -> list[Path]:
         if named:
             deps.append(root / SOURCES / "diagrams" / f"{named.group(1)}.json")
         elif JOBS.match(line):
-            deps += sorted((root / "local-cron-jobs" / "examples").glob("*.job"))
+            deps += sorted(jobs_dir(root).glob("*.job"))
     # No existence filter on what the document names. A named input that is
     # gone is the thing `--check` most needs to see, and filtering it out is
     # what made a deleted job file invisible to it. The shared inputs are
