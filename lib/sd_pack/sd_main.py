@@ -544,16 +544,23 @@ FOLDED_VERBS = {
 }
 
 
-def folded_verb(directory: str | None, verb: str, argv: list[str]) -> int:
-    """`sd [-C DIR] VERB ...` for a verb in `FOLDED_VERBS`, run from DIR."""
-    if directory is not None:
-        try:
-            sd_lib.enter_directory(directory, error=UsageError)
-        except UsageError as error:
-            print(f"sd: {error}", file=sys.stderr)
-            return 2
+def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line: bool = False) -> int:
+    """`sd [-C DIR] VERB ...` for a verb in `FOLDED_VERBS`, run from DIR.
+
+    DIR goes to the verb's own parser as its `-C`, so a second `-C` after
+    the verb meets `sd_lib.DirectoryAction` and is refused, never obeyed
+    (review of build/sd-3780). It goes absolute first: the follow below
+    re-runs `sys.argv` from DIR, where a relative one would resolve twice.
+    The follow is armed as for every other verb of `sd` (sd:4748).
+    """
     import importlib
 
+    if directory is not None:
+        directory = os.path.abspath(directory) if directory else directory
+        argv = ["-C", directory, *argv]
+    if from_line:
+        sys.argv[1:] = [*argv[:2], verb, *argv[2:]] if directory is not None else [verb, *argv]
+    sd_lib.on_mismatch = follow_and_rerun
     module, entry, _summary = FOLDED_VERBS[verb]
     try:
         return int(getattr(importlib.import_module(module), entry)(argv))
@@ -574,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["db"]:
         return database_verb(directory, argv[1:])
     if argv and argv[0] in FOLDED_VERBS:
-        return folded_verb(directory, argv[0], argv[1:])
+        return folded_verb(directory, argv[0], argv[1:], from_line=from_line)
     try:
         # The shared command parser owns every option, including leading flags.
         args = parser.parse_args(argv)
