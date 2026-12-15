@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Collection
 from typing import Any, Callable
 
 import sd_lib
@@ -598,6 +599,8 @@ def speculate(entry: dict[str, Any], queue: Queue, gate: Gate,
     if clock() >= deadline:
         return []
     try:
+        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
+            return []
         rows = read_queue(queue)
     except LaneError:  # a hub fault here left the claimed entry running under a runner that raised (sd:4184)
         return []
@@ -863,6 +866,8 @@ def start_train(entry: dict[str, Any], queue: Queue, gate: Gate, environ: dict[s
     counts the train in turn once it starts.
     """
     try:
+        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run alone, with no train gate
+            return None
         members = train_members(entry, queue, lane_train(environ))
     except LaneError:  # a hub fault: the claimed entry ships alone
         return None
@@ -912,6 +917,8 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     it went; the answer goes on `entry`.
     """
     try:
+        if freeze_of(queue) is not None:  # sd:13166: inside a freeze the excepted entry merges alone; no
+            return None  # member is prepared or joined, so no frozen entry moves
         members = train_members(entry, queue, lane_train(queue.environ))
     except LaneError:  # a hub fault: the claimed entry merges alone
         return None
@@ -1030,7 +1037,7 @@ def train_stop(joined: list[Joined], queue: Queue,
     """
     try:
         renewed()
-        frozen = freeze_stop(queue)
+        frozen = freeze_stop(queue, [row["item"] for row, *_ in joined])
         if frozen is not None:
             return frozen
         rows = {row["id"]: row for row in read_queue(queue)}
@@ -1642,20 +1649,33 @@ def clock() -> float:
     return time.monotonic()
 
 
-def freeze_stop(queue: Queue) -> str | None:
-    """Why the runner claims no entry inside the repository's freeze window, or None (sd:6879).
+def freeze_of(queue: Queue) -> dict[str, Any] | None:
+    """The repository's open freeze window, `{"until", "reason", "except"}`, or None (sd:6879, sd:13166)."""
+    require_sd_db()
+    from sd_db.writes import freeze_window  # noqa: PLC0415
+    return on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
+
+
+def freeze_said(queue: Queue, window: dict[str, Any]) -> str:
+    """The stop a freeze window gives, naming the one item it lets run when it has one."""
+    excepted = f" except sd:{window['except']}" if window.get("except") else ""
+    return (f"{queue.repository} is frozen until {window['until']}{excepted}: {window['reason']}; "
+            "the first run after the window takes the pending entries")
+
+
+def freeze_stop(queue: Queue, items: Collection[int] = ()) -> str | None:
+    """Why the runner may not claim or land `items` inside the repository's freeze window, or None (sd:6879).
 
     The window is a `freeze` state row, set by `sd db repo freeze`. Every
     entry stays pending, in order, and the first run after the window takes
-    them; a hub that does not answer raises, as a claim would.
+    them; a hub that does not answer raises, as a claim would. A window that
+    excepts one item lets `items` through when that item is all they are
+    (sd:13166); with no items named it stops, as before.
     """
-    require_sd_db()
-    from sd_db.writes import freeze_window  # noqa: PLC0415
-    window = on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
-    if window is None:
+    window = freeze_of(queue)
+    if window is None or items and window.get("except") is not None and set(items) == {window["except"]}:
         return None
-    return (f"{queue.repository} is frozen until {window['until']}: {window['reason']}; "
-            "the first run after the window takes the pending entries")
+    return freeze_said(queue, window)
 
 
 def slot_wait_seconds(deadline: float, now: float) -> int:

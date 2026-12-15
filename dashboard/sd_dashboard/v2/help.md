@@ -98,6 +98,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two of its own builds in a row end blocked; hand-queued builds do not count. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
 # Architecture
 
@@ -105,6 +106,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
+- An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
@@ -189,4 +191,5 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
+- Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
 - [Reports](/reports): the job reports and alerts.
