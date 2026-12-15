@@ -283,15 +283,15 @@ def _cap_label(option: str) -> str:
     return (option or "").strip().removesuffix(" (Recommended)")
 
 
-def _cap_parse(question: str, ruling: str) -> tuple[dict[int, str] | None, str]:
-    """`ruling` read against round-cap `question`: each blocker's one disposition and "", or None and why the
+def _cap_parse(question: str, ruling: str) -> tuple[dict[int, tuple[str, str]] | None, str]:
+    """`ruling` read against round-cap `question`: each blocker's (verb, reason) and "", or None and why the
     answer rules nothing. Blank lines aside, every line is one `_CAP_LINE`, and every blocker has one; or the
     whole answer is the exact text of one button (`CAP_BUTTONS`)."""
     count = _cap_count(question)
-    read: dict[int, str] = {}
+    read: dict[int, tuple[str, str]] = {}
     text = RULING.sub("", ruling or "", count=1)
     if count and (verb := CAP_BUTTONS.get(_cap_label(text))):
-        return dict.fromkeys(range(1, count + 1), verb), ""
+        return dict.fromkeys(range(1, count + 1), (verb, _cap_label(text))), ""
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -303,19 +303,25 @@ def _cap_parse(question: str, ruling: str) -> tuple[dict[int, str] | None, str]:
             return None, f"blocker {number} is not one of this question's blockers 1-{count}"
         if number in read:
             return None, f"blocker {number} has two lines"
-        read[number] = found[2].lower()
+        read[number] = (found[2].lower(), found[3])
     missing = [number for number in range(1, count + 1) if number not in read]
     if missing or not read:
         return None, f"blocker(s) {', '.join(map(str, missing)) or 'none'} have no line"
     return read, ""
 
 
-def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
-    """The one disposition `ruling` gives each blocker of round-cap `question`, or None when it does not
-    parse whole (`_cap_parse`): what stands, and what the next run's rulings file must copy."""
+def cap_rulings(question: str, ruling: str) -> dict[int, tuple[str, str]] | None:
+    """The (verb, reason) `ruling` gives each blocker of round-cap `question`, or None when it does not parse
+    whole (`_cap_parse`): what stands, and what the next run records for each blocker."""
     if not CAP_QUESTION.match(question or ""):
         return None
     return _cap_parse(question, ruling)[0]
+
+
+def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
+    """`cap_rulings`' verbs alone: the ones the next run's rulings file must copy."""
+    read = cap_rulings(question, ruling)
+    return None if read is None else {number: verb for number, (verb, _reason) in read.items()}
 
 
 def cap_refusal(question: str, ruling: str) -> str:

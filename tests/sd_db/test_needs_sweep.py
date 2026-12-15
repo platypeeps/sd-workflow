@@ -452,6 +452,15 @@ class TheCapReading(unittest.TestCase):
                 self.assertIn(why, needs_sweep.cap_refusal(CAP, f"Ruling on note #9: {ruling}"))
         self.assertEqual(needs_sweep.cap_refusal(Q, "anything"), "", "another question takes any answer")
 
+    def test_the_reading_holds_each_blockers_own_reason(self):
+        """What a run records as the lead's reason, whatever its builder's copy says (pack sd:13655)."""
+        self.assertEqual(needs_sweep.cap_rulings(CAP, "2: REJECT \u2014 b: 3: fix - x \n1: fix - a\n3: file - c"),
+                         {1: ("fix", "a"), 2: ("reject", "b: 3: fix - x"), 3: ("file", "c")})
+        self.assertEqual(needs_sweep.cap_rulings(TWO, "Reject each blocker and deliver"),
+                         dict.fromkeys((1, 2), ("reject", "Reject each blocker and deliver")))
+        self.assertIsNone(needs_sweep.cap_rulings(CAP, "1: fix - a"))
+        self.assertIsNone(needs_sweep.cap_rulings(Q, "1: fix - a"))
+
     def test_a_huge_line_number_in_the_question_counts_no_blocker(self):
         asked = CAP.replace("3. a.py:3 three", f"{'9' * 5000}. a.py:3 three\n{'9' * 5000} more in the note")
         self.assertEqual(needs_sweep.cap_reading(asked, "1: fix - a\n2: fix - b"), {1: "fix", 2: "fix"})

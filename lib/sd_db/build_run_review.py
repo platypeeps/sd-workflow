@@ -214,18 +214,25 @@ class ReviewSteps:
             return {"question": row["id"], "id": answer["id"], "body": answer["body"] or ""} if answer else None
         return None
 
-    def cap_differs(self, found: dict[int, tuple[str, str]]) -> str:
-        """The blocker numbers, as text, the rulings file `found` rules otherwise than the lead's standing answer
-        to this build's round-cap question (`cap_answer`); "" when they agree or no answer stands."""
-        from .needs_sweep import cap_reading  # noqa: PLC0415 - needs_sweep imports the build family
+    def cap_ruled(self, found: dict[int, tuple[str, str]]) -> tuple[dict[int, tuple[str, str]], str]:
+        """The rulings file `found` as the lead's standing answer to this build's round-cap question
+        (`cap_answer`) rules it, and why none applies, "" when each verb is the lead's.
+
+        Each reason is the lead's own: the copy's was recorded as the lead's, so a builder that swapped two
+        put each on the wrong blocker (lead review at f65bd958c, pack sd:13655)."""
+        from .needs_sweep import cap_rulings  # noqa: PLC0415 - needs_sweep imports the build family
         cap = self.cap_answer()
-        if cap is None:
-            return ""
+        if cap is None:  # taken back since the round began: nothing the copy could stand on
+            return {}, "have nothing to copy: the lead's answer no longer stands"
         asked = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
-        # The one reading that made the answer stand (`cap_reading`, pack sd:13655).
-        lead = cap_reading(asked["body"] if asked else "", cap["body"]) or {}
-        return ", ".join(str(number) for number, (ruling, _reason) in sorted(found.items())
-                         if lead.get(number) != ruling)
+        # The one reading that made the answer stand (`cap_rulings`, pack sd:13655).
+        lead = cap_rulings(asked["body"] if asked else "", cap["body"]) or {}
+        differs = ", ".join(str(number) for number, (ruling, _reason) in sorted(found.items())
+                            if number not in lead or lead[number][0] != ruling)
+        if differs:
+            return {}, f"rule blocker(s) {differs} differently from the lead's answer"
+        return {number: (ruling, " ".join(lead[number][1].split())[:REASON_MAX])
+                for number, (ruling, _reason) in found.items()}, ""
 
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
         """This round's `sd-review` argv and the prior report it verifies, if any.
@@ -712,7 +719,8 @@ class ReviewSteps:
         External input: a row counts only as an object with an int `blocker` in 1..count, a known `ruling` and a
         `reason` that is text; the reason is folded to one line and cut. Two rulings for one blocker rule
         neither: no order says which the builder meant. `capped`: the round copies a round-cap answer, which
-        has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read."""
+        has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read; its reasons are the answer's
+        (`cap_ruled`), so a row needs none."""
         try:
             rows = json.loads(self.rulings.read_text(encoding="utf-8"))
         except OSError:
@@ -727,8 +735,8 @@ class ReviewSteps:
             number, ruling, reason = (row.get(key) for key in ("blocker", "ruling", "reason")) if isinstance(
                 row, dict) else (None, None, None)
             reason = " ".join(reason.split())[:REASON_MAX] if isinstance(reason, str) else ""
-            if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS or not reason
-                    or capped and ruling == "ask"):
+            if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS
+                    or (ruling == "ask" if capped else not reason)):
                 bad += 1
             elif number in found or number in twice:
                 twice.add(number)
@@ -764,7 +772,8 @@ class ReviewSteps:
                                           f"blockers stand unruled: {' '.join(self.summary(self.round_blockers()).split())}")
         blockers = self.round_blockers()
         # A round-cap answer rules every blocker (round 2 of pack sd:13825): an `ask` there is no copy of it.
-        found, unread = self.read_rulings(len(blockers), (self.fresh()["review_round"] or 0) == 0)
+        capped = (self.fresh()["review_round"] or 0) == 0
+        found, unread = self.read_rulings(len(blockers), capped)
         if not blockers:  # a ruling round follows a blocking round: none that read is a round file lost
             unread = "the round's blockers did not read"
         if unread:
@@ -774,12 +783,14 @@ class ReviewSteps:
             return self.finish("blocked", f"the ruling round's rulings at {head[:12]} do not rule every blocker "
                                           f"({unread}), so none is applied: "
                                           f"{' '.join(self.summary(blockers).split()) if blockers else 'no blocker read'}")
-        differs = self.cap_differs(found) if (self.fresh()["review_round"] or 0) == 0 else None
-        if differs:
+        differs = ""
+        if capped:
             # The builder copies the lead's answer; a copy that rules a blocker another way is no copy (pack
-            # sd:13858). Fail closed as above: nothing applied, no mark written.
-            return self.finish("blocked", f"the ruling round's rulings at {head[:12]} rule blocker(s) {differs} "
-                                          f"differently from the lead's answer, so none is applied: "
+            # sd:13858). Fail closed as above: nothing applied, no mark written. From here on `found` holds the
+            # lead's reasons: the note, the filed item and the rebuttal read no other.
+            found, differs = self.cap_ruled(found)
+        if differs:
+            return self.finish("blocked", f"the ruling round's rulings at {head[:12]} {differs}, so none is applied: "
                                           f"{' '.join(self.summary(blockers).split())}")
         repository = self.github()
         delta = self.branch_delta(head, head) if found else {}

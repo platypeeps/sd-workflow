@@ -6827,6 +6827,58 @@ class ItemCap(Case):
         detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
         self.assertIn("blocker(s) 1 differently from the lead's answer", detail)
 
+    def records_the_leads_reasons(self, first, second):
+        """The lead rejects 1 and files 2, each with its own reason; the builder's copy keeps the verbs and gives
+        `first` and `second` as its reasons. The run goes on, and the ruling notes, the filed item and both
+        rebuttals hold the lead's reasons, never the copy's."""
+        self.answered("1: REJECT - the pin is  checked in b.py:9\n2: file - no caller reaches it", [
+            {"blocker": 1, "ruling": "reject", **first}, {"blocker": 2, "ruling": "file", **second}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+        lead = ("the pin is checked in b.py:9", "no caller reaches it")
+        notes = [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body GLOB 'Build run * ruling [0-9]* at *' ORDER BY id",
+            (self.items[0],))]
+        self.assertEqual(len(notes), 2, notes)
+        self.assertIn(f": REJECT, {lead[0]}. Blocker: ", notes[0])
+        self.assertRegex(notes[1], f": FILE as sd:[0-9]+, {lead[1]}. Blocker: ")
+        [(filed, said)] = self.db.execute(
+            "SELECT item.id, note.body FROM item JOIN note ON note.item = item.id AND note.kind = 'comment' "
+            "WHERE item.title LIKE 'Review follow-up from build %'").fetchall()
+        self.assertIn(f"not caused by its change ({lead[1]})", said)
+        rebutted = [json.loads(body)["proposal"]["findings"][0]["reason"] for (body,) in self.db.execute(
+            "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%' ORDER BY key")]
+        self.assertEqual(rebutted, [lead[0], f"filed as follow-up sd:{filed}: {lead[1]}"])
+
+    def test_a_copy_that_swaps_the_reasons_records_the_leads(self):
+        """Lead review at f65bd958c: `cap_differs` read the verbs alone, so swapped reasons went into the notes
+        and the lane rebuttals as the lead's."""
+        self.records_the_leads_reasons({"reason": "no caller reaches it"}, {"reason": "the pin is checked in b.py:9"})
+
+    def test_a_copy_that_paraphrases_a_reason_records_the_leads_and_goes_on(self):
+        self.records_the_leads_reasons({"reason": "b.py pins it"}, {"reason": "unreachable"})
+
+    def test_a_copy_with_an_empty_or_no_reason_records_the_leads_and_goes_on(self):
+        self.records_the_leads_reasons({"reason": " "}, {})
+
+    def test_a_cap_answer_taken_back_during_the_ruling_round_applies_nothing(self):
+        """The reasons come from the answer, so none standing leaves the copy nothing to stand on: it read as
+        agreeing with an answer that was gone, and its rulings applied."""
+        question = self.answered(self.MIXED, [])
+        run = self.supervisor()
+        run.rulings.parent.mkdir(parents=True, exist_ok=True)
+        run.rulings.write_text(json.dumps([{"blocker": 1, "ruling": "reject", "reason": "x"},
+                                           {"blocker": 2, "ruling": "reject", "reason": "y"}]))
+        answer = run.cap_answer()
+        assert answer is not None
+        self.assertEqual(answer["question"], question["id"])
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{answer['id']}")
+        ended = run.ruled("a" * 40)
+        self.assertEqual((ended or {}).get("outcome"), "blocked", ended)
+        self.assertIn("the lead's answer no longer stands", self.latest()["detail"])
+        self.assertFalse(run.rulings_applied())
+
     def test_the_cap_counts_the_lead_even_when_the_builder_skipped_it(self):
         """Pack sd:13858: `capped` dropped every member `skipped` listed, the lead too; the lead never leaves its
         bundle, so its rounds past the cap went uncounted and a fix round ran."""
