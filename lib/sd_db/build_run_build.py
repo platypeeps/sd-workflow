@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from . import build, draft
 from .build_run_base import (
     ADJUDICATE,
+    ALWAYS_RUN_MARKER,
     BLOCKER_CLASSES,
     BRIEF,
     CAP_ASKED,
@@ -279,7 +280,24 @@ class BuildSteps:
         return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint())}
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules()}
+
+    def rules(self) -> str:
+        """The brief's line naming the test modules the worktree marks always-run; "" for none (sd:13937).
+
+        The lane gate runs them on every change, and 15 of 24 gate failures after a clean review named one a
+        builder never ran. A module joins by the marker line the test selector reads, matched whole.
+        """
+        try:
+            found = sorted(path.stem for path in (self.work / "tests").glob("test_*.py") if any(
+                line.rstrip() == ALWAYS_RUN_MARKER for line in path.read_text(encoding="utf-8").splitlines()))
+        except (OSError, UnicodeDecodeError):
+            return ""
+        if not found:
+            return ""
+        return ("- Before your report, run the rule tests the lane gate runs on every change, each a few\n"
+                "  seconds (sd:13937): " + " ".join(["python3 -m unittest", *(f"tests.{name}" for name in found)])
+                + "\n")
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""

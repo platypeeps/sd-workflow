@@ -1050,7 +1050,10 @@ class ReviewSteps:
         # An unmanaged build reaches no lane, so nothing asks it for the table.
         rounds = None if build.unmanaged(self.db, self.row["repo"]) else untabled_rounds(
             self.db, self.delivering(head, body), body)
-        return (refused + self.untabled(head, body) + self.undesigned(head, body)
+        # sd:13230: the body lint, a prose step of the brief that blocked 41 runs at enqueue in 30 days, is an
+        # assert of the builder's report: a refusal is a fix round before any review is spent.
+        linted = self.body_lint() if body else None
+        return (refused + ([linted] if linted else []) + self.untabled(head, body) + self.undesigned(head, body)
                 + self.unplanned(head, body) + ([rounds] if rounds else []))
 
     def lead_pass(self, head: str, status: str) -> None:
