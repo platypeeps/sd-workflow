@@ -113,8 +113,6 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
 4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run.
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
-The chain adds no verb and no PR body check.
-
 ### A blocking finding class
 
 Trigger: the first blocking round.
@@ -145,8 +143,7 @@ A `codex-json` entry receives the exact `CODEX_HOME` that passed authentication 
 Environment filtering is not filesystem isolation.
 Providers still run as the operator and can read accessible files.
 
-The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode and no custom MCP servers.
-It saves no session.
+The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode, no custom MCP servers and no saved session.
 The `opencode-json` reader attaches that review file with `--file`, runs as a private agent whose permission map is default-deny with a read-only allow-list, so inherited MCP tools and every write, command and fetch are refused without being named, and takes its model from the registry entry, which must pin one.
 Its temporary review file contains the exact diff and required untracked or planning contents.
 URL providers receive equivalent material in the request.
