@@ -32,11 +32,13 @@ from sd_lane_base import (
     STALE_HEAD,
     SUPERSEDED,
     TRAIN_SENT,
+    TRIPPED,
     LaneError,
     Note,
     Queue,
     _key_range,
     add_entry,
+    breaker_way_out,
     enqueue_order,
     entry_id,
     hub_database,
@@ -171,6 +173,13 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                                 "it is not stuck, so it is not released", code="holder_alive")
             reclaim(running, released=True)
             return running
+        tripped = next((row for row in entries if row.get("item") == item and row.get("status") == TRIPPED), None)
+        if tripped is not None:  # the breaker's: its cancel frees the branch and items for a split (pack sd:13602)
+            train_merging_stop(entries, tripped)  # it took its item's unsettled train at enqueue, as a pending one
+            tripped.update(status="cancelled", finished_at=stamp_now(),
+                           reason=f"cancelled by the operator on {this_host()}; it was tripped: "
+                                  f"{(tripped.get('breaker') or {}).get('held') or 'by the lane circuit breaker'}")
+            return tripped
         from sd_db.reads import stale_lane_ended  # noqa: PLC0415 - `update` required sd_db
 
         ended = stale_lane_ended(entries, item, order)
@@ -314,8 +323,8 @@ def closed_pull(root: pathlib.Path, branch: str, heads: tuple[str, ...]) -> tupl
 
 
 def stale_prepared(entries: list[dict[str, Any]], item: int) -> list[dict[str, Any]]:
-    """`item`'s prepared entries when it has no pending or running one, which `cancel` takes first."""
-    if any(row.get("item") == item and row.get("status") in ("pending", "running") for row in entries):
+    """`item`'s prepared entries when it has no pending, running or tripped one, which `cancel` takes first."""
+    if any(row.get("item") == item and row.get("status") in ("pending", "running", TRIPPED) for row in entries):
         return []
     return [row for row in entries if row.get("item") == item and row.get("status") == "prepared"]
 
@@ -885,8 +894,9 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         check_successor(connection, queue.repository, last)
     queue = queue_for(root, environ)
     last = on_hub(queue, newest_at_expected_head, write=False)
-    if last.get("status") in ("pending", "running"):
-        raise LaneError(f"sd:{item} is already queued in this lane")
+    if last.get("status") in ("pending", "running", TRIPPED):
+        way_out = breaker_way_out(last)  # it waits on the lead, not the runner (pack sd:13602)
+        raise LaneError(f"sd:{item} is already queued in this lane" + (f"; {way_out}" if way_out else ""))
     cancelled = last.get("status") == "cancelled"
     if not cancelled and last.get("status") not in BLOCKED:
         raise LaneError(f"sd:{item}'s last entry is {last.get('status')}; retry takes a failed, skipped, "
@@ -997,9 +1007,32 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
     A release is never a train stop: the claim it allows settles the
     entry's train before any merge, and a fence that could not read the
     lead's head holds it for just that release (round 4 of sd:9923).
+
+    A tripped entry's release makes it pending and places it as `add_entry` places a pending one, by its item's
+    hotfix mark read now (`place_marked`): the trip skipped that placement (lead review of pack sd:13602). The
+    revision names each tripped entry's id and head (`queue_revision`), so a release against a read of an
+    earlier trip of the item is refused, not applied to the newer one.
     """
+    queue = queue_for(root, environ)
+    hub: dict[str, Any] = {}
+
+    def keep_connection(connection: Any) -> None:
+        hub["connection"] = connection
+
     def toggle_hold(entries: list[dict[str, Any]]) -> dict[str, Any]:
         check_revision(entries, expected_revision)
+        tripped = next((row for row in entries if row.get("item") == item and row.get("status") == TRIPPED), None)
+        if tripped is not None:  # the breaker's trip: a release makes it pending once (pack sd:13602)
+            if held:
+                raise LaneError(f"sd:{item} is already held by the lane circuit breaker")
+            breaker = tripped.pop("breaker", None)
+            tripped.pop("tripped_at", None)
+            tripped.update(status="pending", released_trip=breaker if isinstance(breaker, dict) else {})
+            require_sd_db()
+            from sd_db.workflow import place_marked  # noqa: PLC0415
+
+            place_marked(hub["connection"], entries, tripped, enqueue_order(hub["connection"], queue.repository))
+            return tripped
         row = pending_entry(entries, item)
         if held:
             train_merging_stop(entries, row)
@@ -1007,7 +1040,7 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
             raise LaneError(f"sd:{item} is {'already' if held else 'not'} held")
         row.update(held=held, held_at=stamp_now() if held else None)
         return row
-    return update(queue_for(root, environ), toggle_hold)
+    return update(queue, toggle_hold, keep_connection)
 #: The row of an entry whose sent train GitHub read merged: only a reconcile ends it, so no failure fails it
 #: (class pass of sd:9923). It names the train branch, and replaces `TRAIN_SENT` at that read.
 TRAIN_LANDED = "train_landed"

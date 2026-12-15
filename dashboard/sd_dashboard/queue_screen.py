@@ -264,7 +264,10 @@ def retry_help() -> dict:
 def lane_revision(entries: list[dict]) -> str:
     """The pending order and holds, which is everything a reorder reads: the digest `lane list` prints."""
     pending = [[row.get("item"), bool(row.get("held"))] for row in entries if row.get("status") == "pending"]
-    return hashlib.sha256(json.dumps(pending).encode()).hexdigest()[:16]
+    # `sd_lane_checks.queue_revision`'s tripped entries by id and head (pack sd:13602): the same digest.
+    tripped = [[row.get("item"), row.get("id"), row.get("expected_head")] for row in entries
+               if row.get("status") == reads.LANE_TRIPPED]
+    return hashlib.sha256(json.dumps([pending, tripped] if tripped else pending).encode()).hexdigest()[:16]
 
 
 def newest(entries: list[dict]) -> dict:
@@ -620,9 +623,14 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                             "lease_until": entry.get("lease_until") or None,
                             "lease_passed": (_when(entry.get("lease_until")) or now) < now,
                             "head": str(entry.get("expected_head") or "")[:12]})
-        elif status == "pending":
+        elif status in ("pending", reads.LANE_TRIPPED):
             gate = entry.get("speculation") or {}
-            following.append({**base, "state": "next", "position": len(following) + 1, "held": bool(entry.get("held")),
+            # A tripped entry shows held, with Release, which makes it pending once (pack sd:13602).
+            tripped = reads.breaker_hold(entry)
+            # A tripped entry has no place in the pending order: it takes none, and moves none (pack sd:13602).
+            following.append({**base, "state": "next",
+                              "position": None if tripped else sum(not row["tripped"] for row in following) + 1,
+                              "held": bool(entry.get("held") or tripped), "tripped": tripped,
                               "head": str(entry.get("expected_head") or "")[:12],
                               "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
                               # sd:13935: the lane's early review of the predicted landing, a turn before prepare.
