@@ -1010,6 +1010,52 @@ def runs_as(entry: str | None, fix: str | None, at: str, name: str, script: bool
     return not entry or not fix or mode_holds(fix.split()[0], entry.split()[0], name, at, script)
 
 
+class ObjectReads:
+    """`unreverted`'s reads of commits and blobs in `worktree`. Each names a commit or a blob, which never
+    changes, so each is read once a check (pack sd:14252); a failed read is not kept, so the next asks again."""
+
+    def __init__(self, worktree: pathlib.Path) -> None:
+        self.worktree = worktree
+        self.trees: dict[str, dict[str, str | None]] = {}
+        self.texts: dict[str, list[bytes] | None] = {}
+
+    def fields(self, *args: str) -> list[str] | None:
+        # NUL-separated: git quotes a name with a tab or non-ASCII byte otherwise. Literal: a name such as
+        # `:(unknown)x` is pathspec magic to git, and a failed read keeps the commit (sd:10214 review).
+        done = publish_git(self.worktree, "--literal-pathspecs", *args)
+        return done.stdout.split("\0") if done and done.returncode == 0 else None
+
+    def blobs(self, rev: str, paths: list[str]) -> dict[str, str] | None:
+        """Each of `paths` that `rev` holds, with its mode and blob."""
+        known = self.trees.setdefault(rev, {})
+        unread = list(dict.fromkeys(path for path in paths if path not in known))
+        if unread:
+            listed = self.fields("ls-tree", "-z", rev, "--", *unread)
+            if listed is None:
+                return None
+            found = {path: entry for entry, _, path in (line.partition("\t") for line in listed if line)}
+            known.update({path: found.get(path) for path in unread})
+        return {path: entry for path in paths if (entry := known[path]) is not None}
+
+    def lines(self, entry: str | None) -> list[bytes] | None:
+        """The lines of a text entry (`blobs`), as bytes split at each newline alone: a decoded read would
+        join or split lines at other separators. None for an absent entry, a binary file or a failed read."""
+        if not entry:
+            return None
+        blob = entry.split()[-1]
+        if blob not in self.texts:
+            try:
+                done = subprocess.run(["git", "cat-file", "blob", blob], cwd=self.worktree, capture_output=True,
+                                      timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if done.returncode:
+                return None
+            self.texts[blob] = None if b"\0" in done.stdout else done.stdout.split(b"\n")
+        text = self.texts[blob]
+        return None if text is None else list(text)
+
+
 def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]],
                base: str = "") -> list[tuple[str, str]]:
     """`commits` (newest first), each cited one a later hand-written revert undid with its message emptied (sd:8373).
@@ -1068,17 +1114,8 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     fork = lane_git(worktree, "merge-base", f"refs/remotes/origin/{base}", head) if base else None
     listed, settled = side_pass(worktree, head, commits)
 
-    def fields(*args: str) -> list[str] | None:
-        # NUL-separated: git quotes a name with a tab or non-ASCII byte otherwise. Literal: a name such as
-        # `:(unknown)x` is pathspec magic to git, and a failed read keeps the commit (sd:10214 review).
-        done = publish_git(worktree, "--literal-pathspecs", *args)
-        return done.stdout.split("\0") if done and done.returncode == 0 else None
-
-    def blobs(rev: str, paths: list[str]) -> dict[str, str] | None:
-        """Each of `paths` that `rev` holds, with its mode and blob."""
-        listed = fields("ls-tree", "-z", rev, "--", *paths)
-        return None if listed is None else {path: entry for entry, _, path in
-                                            (line.partition("\t") for line in listed if line)}
+    reads = ObjectReads(worktree)
+    fields, blobs, lines = reads.fields, reads.blobs, reads.lines
 
     @functools.cache
     def script(blob: str, path: str) -> bool:
@@ -1097,9 +1134,13 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
             return True
         return done.returncode != 0 or done.stdout.startswith(b"#!")
 
+    renames: dict[tuple[str, str], dict[str, str]] = {}
+
     def renames_since(sha: str, rev: str) -> dict[str, str] | None:
         """Where `rev` holds each file of `sha` that a commit between them renamed. A pair whose new mode
         cannot hold the old one's work (`mode_holds`) is no rename (sd:10214 review)."""
+        if (sha, rev) in renames:
+            return dict(renames[sha, rev])
         status = fields("diff", "-M", "--raw", "-z", sha, rev)
         if status is None:
             return None
@@ -1111,19 +1152,8 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
                     mode_holds(meta[0][1:], meta[1], status[at + 1], status[at + 2], script(meta[2], status[at + 1])):
                 found[status[at + 1]] = status[at + 2]
             at += 1 + names
-        return found
-
-    def lines(entry: str | None) -> list[bytes] | None:
-        """The lines of a text entry (`blobs`), as bytes split at each newline alone: a decoded read would
-        join or split lines at other separators. None for an absent entry, a binary file or a failed read."""
-        if not entry:
-            return None
-        try:
-            done = subprocess.run(["git", "cat-file", "blob", entry.split()[-1]], cwd=worktree, capture_output=True,
-                                  timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return done.stdout.split(b"\n") if done.returncode == 0 and b"\0" not in done.stdout else None
+        renames[sha, rev] = found
+        return dict(found)
 
     def keeps_fix(entry: str | None, fix: str | None, before: str | None, name: str) -> bool:
         """Whether `entry` holds the text the cited commit's `fix` changed in `before` (`holds_fix`), read
@@ -1281,7 +1311,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
         as the base again while that part ships. No text tells which part was the item's work, a value from
         its spacing or a tidy-up from the fix, so nothing is guessed: the base read counts, and a revert that
         keeps part of a fix cites the item itself (class passes 19 to 21)."""
-        # ponytail: one walk per file and read; cache reads per commit if a wide commit makes this slow.
+        # ponytail: one walk per file and read; `blobs` keeps each commit's reads (pack sd:14252).
         judged = []
         for name in names:
             verdicts = [undone(index, [name], before) for before in befores]
