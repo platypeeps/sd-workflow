@@ -20,10 +20,10 @@ from datetime import datetime, timezone
 import sd_lib
 import sd_ship_dispositions
 from sd_ship_history import (
-    AUTOMATIC_CODE_REVIEW_PASSES,
     ItemHistory,
     digest,
     full_branch_coverage,
+    unrequested_below,
 )
 from sd_ship_identity import ReviewIdentity
 from sd_ship_remote import Refusal, git, slug
@@ -635,9 +635,9 @@ class NoItemHistory(ItemHistory):
         """
         imported = len(state.get("historical_passes") or [])
         passes = self.native(state)
-        start = 0 if imported else AUTOMATIC_CODE_REVIEW_PASSES
         for index, entry in enumerate(passes):
             request = entry.get("additional_review_request")
+            start = 0 if imported else unrequested_below(entry)  # its own cap (pack sd:13602)
             # A request below `start` is not required, and is still read: a
             # receipt written under a lower cap carries one where today's cap
             # expects none, and skipping it would leave it unauthenticated.

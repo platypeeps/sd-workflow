@@ -1364,7 +1364,10 @@ def _asks_in_batch(review: Any, connection: Any, item: int, note: int) -> bool:
 
 
 def _plain_ruling(review: Any, asked: str | None, args: argparse.Namespace, body: str) -> str:
-    """The ruling `--option` names on a question outside a review batch: its label, then TEXT when it differs."""
+    """The ruling `--option` names on a question outside a review batch: its label, then TEXT when it differs;
+    on a build's round-cap question, one line per blocker with TEXT as each reason (pack sd:13655)."""
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    import sd_db.needs_sweep as needs_sweep  # noqa: PLC0415 - after the helper
     labels = [_label(tag[2]) for line in (asked or "").splitlines()
               if (tag := review.TAGGED.match(line)) and tag[1] == "Option"]
     option = _pick(labels, _label(args.option))
@@ -1372,7 +1375,8 @@ def _plain_ruling(review: Any, asked: str | None, args: argparse.Namespace, body
         raise WorkRefusal(f"--option {args.option!r} is not an option of note {args.answers}"
                           + (f"; its options are {', '.join(labels)}" if labels
                              else "; it has no Option: lines, so drop --option"))
-    return option if body.strip().casefold() == option.casefold() else f"{option}: {body}"
+    text = "" if body.strip().casefold() == option.casefold() else body
+    return needs_sweep.cap_button(asked or "", option, text) or (f"{option}: {text}" if text else option)
 
 
 def _pick(options: list[str], wanted: str) -> str | None:
@@ -1606,7 +1610,8 @@ def _recurrence_flags(parser: argparse.ArgumentParser, *, clear: bool = False) -
     rule = parser.add_mutually_exclusive_group() if clear else parser
     rule.add_argument("--recur", metavar="RRULE",
                       help="repeat on completion, e.g. FREQ=WEEKLY or FREQ=MONTHLY;INTERVAL=3 "
-                           "(FREQ, INTERVAL, BYMONTH, BYMONTHDAY, BYDAY on WEEKLY); needs a due date")
+                           "(FREQ, INTERVAL, BYMONTH, BYMONTHDAY, BYDAY: MO on WEEKLY, "
+                           "2TH or -1FR on MONTHLY and YEARLY); needs a due date")
     if clear:
         rule.add_argument("--clear-recur", action="store_true",
                           help="stop the series; clears the anchor too")

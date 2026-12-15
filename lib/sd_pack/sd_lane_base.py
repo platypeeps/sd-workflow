@@ -118,6 +118,13 @@ HANDED_BACK = "handed_back"
 #: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
 #: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
+#: pack sd:13602 (ruling #125202). An entry at this round of its item or later, its place among the item's entries
+#: as `lane list` prints it (`item_rounds`), is added `TRIPPED` (`trip_breaker`): the lead splits the item, or
+#: overrides with `sd-ship lane release`, which makes that one entry pending.
+BREAKER_ROUND = 6
+#: A tripped entry's status, `sd_db.reads.LANE_TRIPPED`: its own word, not a held pending entry, so a reader of
+#: pending or live entries that does not know it counts it in neither (lane review of pack sd:13602).
+TRIPPED = "tripped"
 #: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
 #: no failure table.
 UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
@@ -601,6 +608,8 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         for row in entries:  # an unsettled train of the item's earlier entry guards this one now (sd:9923)
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
+        # Its round as `item_rounds` counts it: every entry of the item the hub holds, this one last.
+        trip_breaker(hub["connection"], entry, 1 + sum(row.get("item") == entry["item"] for row in entries))
         entries.append(entry)
         require_sd_db()
         from sd_db.workflow import place_marked  # noqa: PLC0415
@@ -608,6 +617,42 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         place_marked(hub["connection"], entries, entry, enqueue_order(hub["connection"], queue.repository))
         return entry
     return update(queue, append_last, read_mark)
+
+
+def trip_breaker(connection: Any, entry: dict[str, Any], round_: int) -> None:
+    """Trip `entry`, the `round_`th of its item, from `BREAKER_ROUND` on: status `TRIPPED`, with a comment note on
+    the item that says why and what releases it (pack sd:13602). Both go in the caller's hub transaction: no
+    entry trips unsaid, and no note names an entry the queue does not hold. An item the hub lacks gets no note;
+    the trip stands."""
+    if round_ < BREAKER_ROUND:
+        return
+    item = entry["item"]
+    held = (f"held by the lane circuit breaker at round {round_} (from round {BREAKER_ROUND}): split the item, "
+            f"or run `sd-ship lane release {item}` to run this entry once")
+    entry.update(status=TRIPPED, tripped_at=stamp_now(), breaker={"round": round_, "held": held})
+    if connection.execute("SELECT 1 FROM item WHERE id = ?", (item,)).fetchone() is None:
+        return
+    require_sd_db()
+    from sd_db import writes  # noqa: PLC0415
+    writes.add_note(connection, item, "comment", f"Lane entry {entry['id']} on {entry.get('branch')} is {held}.")
+
+
+def breaker_holds(entry: dict[str, Any] | None) -> str | None:
+    """The breaker's reason while `entry` is `TRIPPED` (`trip_breaker`), else None: a release ends it."""
+    require_sd_db()
+    from sd_db.reads import breaker_hold  # noqa: PLC0415
+    return breaker_hold(entry)
+
+
+def breaker_way_out(row: dict[str, Any]) -> str | None:
+    """What frees a breaker-held entry's branch and item for other work, for a refusal that would else say to
+    wait on it: it runs only once released (pack sd:13602)."""
+    if not breaker_holds(row):
+        return None
+    item = row.get("item")
+    return (f"nothing was queued; it is held by the lane circuit breaker, so it runs only once released: run "
+            f"`sd-ship lane release {item}` to run it, or `sd-ship lane cancel {item}` to free its branch and "
+            f"items for a split")
 
 
 def _members(row: dict[str, Any]) -> set[int]:
@@ -623,15 +668,17 @@ def _members(row: dict[str, Any]) -> set[int]:
 
 
 def refuse_live(entries: list[dict[str, Any]], item: int, branch: object, closes: object) -> None:
-    """Refuse an entry a live one already claims (sd:11087): a pending or running entry for `item`, on
+    """Refuse an entry a live one already claims (sd:11087): a pending, running or tripped entry for `item`, on
     `branch`, or sharing any item of `item` and `closes` with its item and closes. The live entry is the
-    claim, so the refusal names it and says to watch it; an ended entry claims nothing."""
+    claim, so the refusal names it and says to watch it, or for a tripped one, to release or cancel it
+    (pack sd:13602); an ended entry claims nothing."""
     mine = _members({"item": item, "closes": closes})  # `closes` may be a stored entry's: read as one is
     for row in entries:
-        if row.get("status") not in ("pending", "running"):
+        if row.get("status") not in ("pending", "running", TRIPPED):
             continue
         held = f"entry {row.get('id')} (sd:{row.get('item')}, enqueued {row.get('enqueued_at')})"
-        watch = f"nothing was queued; watch it with `sd-ship lane watch --item {row.get('item')}`"
+        watch = (breaker_way_out(row)
+                 or f"nothing was queued; watch it with `sd-ship lane watch --item {row.get('item')}`")
         if row.get("item") == item:
             raise LaneError(f"sd:{item} is already queued in this lane as {held}; {watch}")
         if branch and row.get("branch") == branch:

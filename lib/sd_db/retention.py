@@ -27,7 +27,8 @@ its snapshot restored and compared, and never before. What the table says:
                      held 700 MB on 2026-10-12. A key whose newest row is
                      younger than `CHECKPOINT_IDLE_AGE` keeps every row, so
                      a live ship's phases stay readable. `STALE_CHECKPOINTS`:
-                     an `sd-gate-receipt:` key, a merged `ship:` key that
+                     an `sd-gate-receipt:` or `sd-gate-failure:` key, a
+                     merged `ship:` key that
                      owes no close and whose items are done, or an unmerged
                      one with no pull request and no review pass
                      (sd:12283), goes whole once it sat `STALE_KEY_AGE`.
@@ -85,6 +86,9 @@ its snapshot restored and compared, and never before. What the table says:
                      file from before migration 014, 018 or 042 takes
                      today's shape (`runner_journal.refresh_released`):
                      the backup check needs a file for each run.
+    path skill uses  deleted outright (sd:13583).  A `skill_use` row whose
+                     skill holds a `/` is a pasted file path the prompt hook
+                     once took for a slash command; no skill name holds one.
     kept worktrees   never.  A kept clone may hold work; this prune does not
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
@@ -149,13 +153,14 @@ CHECKPOINT_IDLE_AGE = timedelta(days=7)
 NEWEST_ONLY_CHECKPOINTS = (
     "ship:", "ship-review-no-item:", "ship-review-no-item-index:", "ship-adjudication:",
     "ship-adjudication-no-item:", "sd-gate-receipt:", "sd-check-receipt:", "contribution:", "provider-orders:",
-    "review:", "jira-moves",
+    "review:", "jira-moves", "sd-gate-failure:",
 )
 
 #: Newest-only prefixes whose newest row goes too once the key sat
 #: `STALE_KEY_AGE` (sd:8879): after the rules above, these newest rows held
 #: most of 426 MB on 2026-11-14. A gate receipt stands six hours at most
-#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`). A ship receipt goes once
+#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`), and a failed gate's record
+#: as long (`sd_gate_fix.FAILURE_WINDOW_SECONDS`). A ship receipt goes once
 #: its phase is `merged`, or it opened no pull request and holds no review
 #: pass (`_unsent`, sd:12283); one whose pull request exists or may is what
 #: resume, watch, merge and reconcile read, and one with a pass is what the
@@ -163,7 +168,7 @@ NEWEST_ONLY_CHECKPOINTS = (
 #: A merged one with a `closing_owed` not yet `closing_paid` stays too:
 #: `sd_ship_squash.owed_closes` pays it on a later squash. So does one
 #: whose delivered or co-delivered items are not all `done` (`_delivered`).
-STALE_CHECKPOINTS = ("ship:", "sd-gate-receipt:")
+STALE_CHECKPOINTS = ("ship:", "sd-gate-receipt:", "sd-gate-failure:")
 
 #: How long a `STALE_CHECKPOINTS` key goes unwritten before its newest row goes.
 STALE_KEY_AGE = timedelta(days=30)
@@ -283,12 +288,13 @@ class Pruned:
     checkpoints: int = 0
     build_logs: int = 0
     journals: int = 0
+    skill_uses: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
-                "build_logs": self.build_logs, "journals": self.journals}
+                "build_logs": self.build_logs, "journals": self.journals, "skill_uses": self.skill_uses}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -297,7 +303,14 @@ class Pruned:
                 f"{self.clean_reports} clean report(s) settled, "
                 f"{self.parked} untouched item(s) parked, "
                 f"{self.build_logs} old build log file(s) removed, "
-                f"{self.journals} old runner journal file(s) rewritten")
+                f"{self.journals} old runner journal file(s) rewritten, "
+                f"{self.skill_uses} path skill use row(s) removed")
+
+
+def drop_path_skill_uses(connection) -> int:
+    """Delete each `skill_use` row whose skill holds a `/`: a path, never a skill name (sd:13583)."""
+    with transaction(connection):
+        return connection.execute("DELETE FROM skill_use WHERE instr(skill, '/') > 0").rowcount
 
 
 def _cutoff(now: datetime, age: timedelta) -> str:
@@ -857,8 +870,10 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     parked = park_untouched(connection, now=now)
     build_logs, unread = expire_build_logs(connection, build_roots, now=now)
     journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
+    skill_uses = drop_path_skill_uses(connection)
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
-                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals)
+                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals,
+                    skill_uses=skill_uses)
     text = (f"sd db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -888,4 +903,4 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
                   report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
-                  journals=journals)
+                  journals=journals, skill_uses=skill_uses)

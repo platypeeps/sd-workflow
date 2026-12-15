@@ -21,6 +21,7 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -114,6 +115,51 @@ def lead_review_key(repository: str, branch: str) -> str:
 def early_review_key(repository: str, branch: str) -> str:
     """The `checkpoint` key of the lane's early pass of a queued entry's predicted landing (sd:13935)."""
     return f"{lead_review_key(repository, branch)}:early"
+
+
+def lead_record(root: pathlib.Path, database: pathlib.Path | None, home: str | None) -> tuple[dict | None, str, str]:
+    """`root`'s branch's newest lead record (`lead_review_key`), None when none is its own; HEAD; and what the
+    lane recorded for the branch that the record does not answer for (`lane_since`), or "" (sd:14158)."""
+    owner, name, head = github_head(root) or ("", "", "")
+    branch, repository = git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root) or "", f"{owner}/{name}"
+    library = import_sd_db().module
+    with contextlib.closing(library.connect(database or library.default_path(home), write=False)) as connection:
+        row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+                                 "AND key = ?)", (lead_review_key(repository, branch),)).fetchone()
+        record = json.loads(row["body"]) if row else None
+        if not (isinstance(record, dict) and (record.get("repository"), record.get("branch")) == (repository, branch) and head):
+            return None, head, ""
+        return record, head, lane_since(connection, root, repository, branch, row["id"], record)
+
+
+def lane_since(connection: Any, root: pathlib.Path, repository: str, branch: str, lead: int, record: dict) -> str:
+    """Why the lead record at state row `lead` is no base a fix delta may verify from, or "" (sd:14158): an early
+    review newer than it, a lead ruling of its head, or a ship pass of a head its head does not hold. A narrowed
+    review re-checks none of them. A body that does not read raises and a git that cannot answer counts as a later
+    head: unknown either way, so the review runs in full."""
+    early = connection.execute("SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' AND key = ?",
+                               (early_review_key(repository, branch),)).fetchone()
+    if early is not None and early["id"] is not None and early["id"] > lead:
+        return "the lane's early review of the landing is newer than the lead pass"
+    if connection.execute(
+            "SELECT 1 FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:lead:%' AND json_extract(body, "
+            "'$.proposal.bindings.repository') = ? AND json_extract(body, '$.proposal.bindings.branch') = ? AND "
+            "json_extract(body, '$.proposal.bindings.head') = ?", (repository, branch, record.get("head"))).fetchone():
+        return "a ruling answers the lead pass's findings, and judged its head alone"
+    for (body,) in connection.execute(
+            "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship:%' "
+            "GROUP BY key) AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.branch') = ?",
+            (repository, branch)):
+        for reviewed in (row.get("head") for row in json.loads(body).get("passes") or [] if isinstance(row, dict)):
+            if reviewed == record.get("head") or git_output(["merge-base", "--is-ancestor", str(reviewed), str(record.get("head"))], root) is None:
+                return f"the lane reviewed {str(reviewed)[:12]} itself after the lead pass"
+    return ""
+
+
+def is_test_file(path: str) -> bool:
+    """A test file, by a `test`/`tests` folder or its name: a test-only fix is verified as a fix (sd:14158)."""
+    *folders, name = pathlib.PurePosixPath(path).parts or ("",)
+    return bool({"test", "tests"} & set(folders)) or re.match(r"test_|.+[._](test|spec)\.", name) is not None
 
 
 #: The `bindings.source` of a rebuttal `sd-ship adjudicate` recorded from that branch review, not a ship one:
@@ -638,7 +684,7 @@ GITHUB_ORIGIN = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@
 def github_head(root: pathlib.Path | str) -> tuple[str, str, str] | None:
     """`(owner, repo, head sha)` lower-cased, or None unless `origin` is one github.com repository."""
     root = pathlib.Path(root)
-    match = GITHUB_ORIGIN.fullmatch(git_output(["remote", "get-url", "origin"], root) or "")
+    match = GITHUB_ORIGIN.fullmatch(origin_url(root) or "")
     head = git_output(["rev-parse", "HEAD"], root) or ""
     if not match or not re.fullmatch(r"[0-9a-f]{40}", head):
         return None
@@ -815,13 +861,117 @@ def main_worktree_root(root: pathlib.Path) -> pathlib.Path:
     can name `.git` beside any unrelated tree), a submodule and a bare clone
     all answer `--git-dir` with the common one, so its name settles nothing.
     """
-    def path(flag: str) -> pathlib.Path | None:
-        answer = _git(["rev-parse", flag], cwd=root)
-        return (root / answer).resolve() if answer else None
-    common, git_dir = path("--git-common-dir"), path("--git-dir")
-    if common is None or git_dir is None or common.name != ".git":
+    dirs = git_dirs(root)
+    if dirs is None or dirs[0].name != ".git":
         return root
+    common, git_dir = dirs
     return common.parent if git_dir.parent == common / "worktrees" else root
+
+
+#: Per-process answers to the two git questions every command asks many times
+#: (pack sd:14184): a ship test asked `rev-parse` 84 times and `remote get-url`
+#: 28. One entry per root, holding the key it was read under; a read under
+#: another key asks git again. A failed read is never kept: no answer is unknown.
+_LAYOUT_CACHE: dict[str, tuple[tuple, tuple[pathlib.Path, pathlib.Path]]] = {}
+_ORIGIN_CACHE: dict[str, tuple[tuple, str]] = {}
+#: Roots kept per cache before it starts over: a long-lived dashboard reads many.
+_GIT_CACHE_ROOTS = 512
+#: The environment that moves where git finds a repository, or what config it reads.
+_GIT_LAYOUT_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES")
+
+
+def _file_stamp(path: pathlib.Path | str) -> tuple:
+    """What changes when `path` is replaced or rewritten; `()` when it is absent. Another fault raises `OSError`.
+
+    Only a regular file holds content its times describe. A device such as the
+    `/dev/null` a gate sets as `GIT_CONFIG_GLOBAL` has times that move on every
+    write to it and content that never changes: its identity is the whole stamp.
+    """
+    try:
+        found = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    if not stat.S_ISREG(found.st_mode):
+        return found.st_dev, found.st_ino
+    return found.st_dev, found.st_ino, found.st_mtime_ns, found.st_ctime_ns, found.st_size
+
+
+def _layout_key(root: pathlib.Path) -> tuple | None:
+    """What `root`'s git layout depends on, read without git; None when it cannot be read.
+
+    `root/.git` itself: a directory by its identity alone (git rewrites files in
+    it on every commit, and none of them moves the layout), a linked worktree's
+    `gitdir:` file by its stamp and text, and the folder that text names by its
+    identity too. A moved HEAD changes none of these, and none of the answers.
+    None for a root with no `.git` of its own, such as a subfolder: git answers it.
+    """
+    dot = root / ".git"
+    try:
+        found = os.stat(root)
+        marker = os.stat(dot)
+        if stat.S_ISDIR(marker.st_mode):
+            pointer: tuple = ("dir", marker.st_dev, marker.st_ino, _file_stamp(dot / "commondir"))
+        else:
+            text = dot.read_text(encoding="utf-8")
+            target = root / text.strip().removeprefix("gitdir:").strip()
+            held = os.stat(target)
+            pointer = ("file", _file_stamp(dot), text, held.st_dev, held.st_ino, _file_stamp(target / "commondir"))
+    except (OSError, ValueError):
+        return None
+    return (found.st_dev, found.st_ino, pointer, *(os.environ.get(name) for name in _GIT_LAYOUT_ENV))
+
+
+def _remember(cache: dict, name: str, key: tuple, answer: Any) -> None:
+    if len(cache) >= _GIT_CACHE_ROOTS and name not in cache:
+        cache.clear()
+    cache[name] = (key, answer)
+
+
+def git_dirs(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path] | None:
+    """`(common dir, git dir)` of `root`, resolved; None when git gives no answer. Kept per process (pack sd:14184)."""
+    root = pathlib.Path(root)
+    key, name = _layout_key(root), os.path.abspath(root)
+    held = _LAYOUT_CACHE.get(name)
+    if key is not None and held is not None and held[0] == key:
+        return held[1]
+    answer = _git(["rev-parse", "--git-common-dir", "--git-dir"], cwd=root)
+    lines = answer.split("\n") if answer else []
+    if len(lines) != 2 or not all(lines):  # no answer, or a path holding a newline: nothing to keep
+        return None
+    dirs = (root / lines[0]).resolve(), (root / lines[1]).resolve()
+    if key is not None:
+        _remember(_LAYOUT_CACHE, name, key, dirs)
+    return dirs
+
+
+def origin_url(root: pathlib.Path | str) -> str | None:
+    """`git remote get-url origin` in `root`, kept per process while its config files stay put (pack sd:14184).
+
+    None, no origin or a git that gave no answer, is asked again each time.
+    """
+    root = pathlib.Path(root)
+    layout, dirs = _layout_key(root), git_dirs(root)
+    if layout is None or dirs is None:
+        return git_output(["remote", "get-url", "origin"], root)
+    common, git_dir = dirs
+    home = os.environ.get("HOME", "")
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    # The files git reads `remote.origin.url` and a `url.*.insteadOf` from, and the environment naming more.
+    files = (common / "config", git_dir / "config.worktree", os.environ.get("GIT_CONFIG_GLOBAL") or "",
+             os.path.join(home, ".gitconfig"), os.path.join(xdg, "git", "config"))
+    try:
+        key = (layout, *(_file_stamp(path) if path else () for path in files), home, xdg,
+               *sorted((name, value) for name, value in os.environ.items() if name.startswith("GIT_CONFIG")))
+    except OSError:  # a config file that cannot be read: git answers, and nothing is kept
+        return git_output(["remote", "get-url", "origin"], root)
+    name = os.path.abspath(root)
+    held = _ORIGIN_CACHE.get(name)
+    if held is not None and held[0] == key:
+        return held[1]
+    answer = git_output(["remote", "get-url", "origin"], root)
+    if answer:
+        _remember(_ORIGIN_CACHE, name, key, answer)
+    return answer
 
 
 # --------------------------------------------------------------------------
@@ -1452,7 +1602,7 @@ def registered_base(root: pathlib.Path | str, sd_db: Any, connection: Any) -> st
     registered_for = getattr(getattr(sd_db, "repos", None), "registered_for", None)
     if registered_for is None:
         return base
-    origin = git_output(["remote", "get-url", "origin"], here)
+    origin = origin_url(here)
     return stored_repo(registered_for(connection, base, origin or None))
 
 
@@ -1617,7 +1767,7 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
         path = registered_base(here, import_sd_db().module, connection)
         held = repos.declarations(connection, path)
         if held is None:
-            origin = git_output(["remote", "get-url", "origin"], here)
+            origin = origin_url(here)
             shared = [row["path"] for row in connection.execute(
                 "SELECT path, remote FROM repo WHERE remote IS NOT NULL") if origin and repos.same_remote(row["remote"], origin)]
             if len(shared) > 1:
@@ -1638,13 +1788,14 @@ REMOTE_CI = ("github", "jenkins")
 
 
 def remote_ci(root: pathlib.Path | str, database: pathlib.Path | str | None = None) -> str | None:
-    """The CI the row `root` is a checkout of names, `github` or `jenkins`, else None (sd:13214).
+    """The CI the row `root` is a checkout of declares, `github` or `jenkins`, else None (sd:13214).
 
     `sd-ship prepare` skips the local gate for it: the pull request's checks gate the head, and a repository
     whose `make check` needs what this machine lacks failed there every time. It reads the ci `sd db repo
     list` shows, so a row set with `sd db repo ci PATH github` is remote. `database` is the caller's
-    `--database`, as `unmanaged` takes it; without it the default store answers. `local`, no row, and a
-    read that fails answer None, and the gate runs: a misread must not waive a check."""
+    `--database`, as `unmanaged` takes it; without it the default store answers. `local`, no row, a row
+    that declares no ci (the skip is an opt-in, sd:13474; `repo list` shows it as `github`), and a read
+    that fails answer None, and the gate runs: a misread must not waive a check."""
     if import_sd_db().module is None:
         return None
     try:
@@ -1657,17 +1808,31 @@ def remote_ci(root: pathlib.Path | str, database: pathlib.Path | str | None = No
             held = repos.declarations(connection, path)  # None for no row; raises on a column that does not read
         finally:
             connection.close()
-        provider = None if held is None else writes.policy_ci(held)
+        provider = None if held is None else writes.declared_ci(held)
     except Exception:  # noqa: BLE001 - every fault runs the gate; see the docstring
         return None
     return provider if provider in REMOTE_CI else None
 
 
+#: The status of a gate check `remote_ci` skipped (sd:13474): never `pass`, so a skip recorded under a remote
+#: ci is not read as a run once the row turns `local`; `gate_clears` is the one reader that accepts it.
+SKIPPED_CHECK = "skipped"
+
+
 def skipped_gate(provider: str) -> dict[str, Any]:
-    """The gate check `remote_ci` stands for: a pass that names its skip, so no reader takes it for a run."""
+    """The gate check `remote_ci` stands for: its own status, naming its skip, so no reader takes it for a run."""
     summary = f"the local gate is skipped: repo ci is {provider}, whose pull request checks gate this head"
-    return {"status": "pass", "exit_code": None, "detail": "", "checks": None, "summary": summary,
+    return {"status": SKIPPED_CHECK, "exit_code": None, "detail": "", "checks": None, "summary": summary,
             "skipped": provider}
+
+
+def gate_clears(check: Any, provider: str | None) -> bool:
+    """Whether a gate check clears its head: it passed, or it is a skip for `provider`, the remote ci the row
+    declares now (`remote_ci`, read at use, not when the skip was recorded; sd:13474)."""
+    if not isinstance(check, dict):
+        return False
+    status = check.get("status")
+    return status == "pass" or (status == SKIPPED_CHECK and provider is not None and check.get("skipped") == provider)
 
 
 def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:

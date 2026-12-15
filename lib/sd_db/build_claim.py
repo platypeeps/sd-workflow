@@ -43,6 +43,7 @@ from .build_base import (
     OPUS,
     PAUSED,
     PICKUP,
+    PICKUP_GUARD,
     RATE_HELD,
     RATE_LIMITED,
     REPO_CAP,
@@ -79,6 +80,8 @@ from .build_base import (
     _route,
     _strays,
     _work_repo,
+    _worked,
+    asked,
     beside,
     branch,
     design_waits,
@@ -116,8 +119,9 @@ from .writes import (
     add_note,
     create_item,
     read_settings,
+    set_attributed_setting,
     set_item_fields,
-    set_setting,
+    setting_writer,
     transition,
 )
 from .writes import now as clock
@@ -224,14 +228,22 @@ def pickup_state(connection, *, now: str | None = None) -> dict:
     value = read_settings(connection, [AUTO_PICKUP]).get(AUTO_PICKUP)
     row = connection.execute("SELECT timestamp FROM state WHERE kind = 'setting' AND key = ? ORDER BY id DESC LIMIT 1",
                              (AUTO_PICKUP,)).fetchone()
-    return {"on": value == "on", "value": value, "since": row["timestamp"] if row else None}
+    # `who` and `reason` name the last writer (sd:12628); a row from before them names none.
+    return {"on": value == "on", "value": value, "since": row["timestamp"] if row else None,
+            **setting_writer(connection, AUTO_PICKUP)}
 
 
-def set_pickup(connection, on: bool, *, now: str | None = None, before: Any = UNCHECKED) -> dict:
-    """On writes "on"; Off writes none. The state after. `before`, when given, is the value the caller read:
-    one that moved since is `SettingStale`, and nothing is written (pack sd:10001)."""
-    set_setting(connection, AUTO_PICKUP, "on" if on else None, before=before)
+def set_pickup(connection, on: bool, *, who: str, reason: str, now: str | None = None,
+               before: Any = UNCHECKED) -> dict:
+    """On writes "on"; Off writes none, each with `who` and `reason`. The state after. `before`, when given, is the
+    value the caller read: one that moved since is `SettingStale`, and nothing is written (pack sd:10001)."""
+    set_attributed_setting(connection, AUTO_PICKUP, "on" if on else None, before=before, who=who, reason=reason)
     return pickup_state(connection, now=now)
+
+
+def pickup_off(connection, reason: str) -> None:
+    """A safety turn-off: auto-pickup off, written as the build runner's, with `reason`."""
+    set_attributed_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD, reason=reason)
 
 
 def paused_repos(connection) -> dict:
@@ -255,9 +267,10 @@ def is_paused(paused: dict, repo: str | None) -> bool:
     return repo is not None and any(paths.same(repo, key) for key in paused)
 
 
-def set_paused(connection, repo: str, paused: bool, *, by: str, before: Any = UNCHECKED) -> dict:
+def set_paused(connection, repo: str, paused: bool, *, by: str, reason: str, before: Any = UNCHECKED) -> dict:
     """Pause or resume `repo`, a registered repository; the state after. `before` binds the write to the value
-    the caller read, as `set_pickup` does: one that moved since is `SettingStale`."""
+    the caller read, as `set_pickup` does: one that moved since is `SettingStale`. A pause keeps its `reason` on
+    its entry; the row keeps who wrote it and why (sd:12628)."""
     with transaction(connection):
         found = connection.execute(f"SELECT path FROM repo WHERE path IN ({paths.placeholders(paths.keys(repo))})",
                                    paths.keys(repo)).fetchone()
@@ -266,9 +279,10 @@ def set_paused(connection, repo: str, paused: bool, *, by: str, before: Any = UN
         state = paused_repos(connection)
         held = {key: entry for key, entry in state["paused"].items() if not paths.same(key, found["path"])}
         if paused:
-            held[found["path"]] = state["paused"].get(found["path"]) or {"since": clock(), "by": by}
-        set_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
-                    before=state["value"] if before is UNCHECKED else before)
+            held[found["path"]] = state["paused"].get(found["path"]) or {"since": clock(), "by": by,
+                                                                         "reason": " ".join(str(reason).split())}
+        set_attributed_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
+                               before=state["value"] if before is UNCHECKED else before, who=by, reason=reason)
     return paused_repos(connection)
 
 
@@ -587,7 +601,7 @@ def stop_on_blocks(connection, *, now: str | None = None) -> str | None:
     reason = (f"auto-pickup is off: builds {ended[1]['id']} and {ended[0]['id']} ended blocked in a row; "
               f"turn it on again on Queue once they are looked at")
     with transaction(connection):
-        set_setting(connection, AUTO_PICKUP, None)
+        pickup_off(connection, f"builds {ended[1]['id']} and {ended[0]['id']} ended blocked in a row")
         add_note(connection, ended[0]["item"], "comment", reason[0].upper() + reason[1:])
     return reason
 
@@ -598,7 +612,7 @@ def health_failed(connection, ident: str, why: str) -> int:
     row = run(connection, ident)
     title = f"{HEALTH}{row['branch']}"
     with transaction(connection):
-        set_setting(connection, AUTO_PICKUP, None)
+        pickup_off(connection, f"health failed after build run {ident} merged {row['branch']}")
         found = connection.execute("SELECT id FROM item WHERE title = ? AND status != 'done'", (title,)).fetchone()
         if found:
             return found["id"]  # a check run again after a kill files nothing twice
@@ -1249,13 +1263,17 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # Fresh or retried: a retried design row is no ride, and it is aboard all the same (class pass).
         # A paused design is aboard but no ride: a member that waits on it waits (`riders`, sd:11231).
         riding = riders(connection, [row["item"] for row in bundle])
-        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
-                                                    or design_waits(connection, row["item"]))]
         # Ran before means work to resume: a run, a drop's kept work, or members on the lead's branch. A drop's
         # solo row counts a run with no run row (`drop_writes`); held as a retry it would park with nothing for
         # Retry to resume, so it holds as a fresh build does (review of build/sd-1306).
         resumable = (queue_state(connection, bundle[0]["id"])["run"] is not None
                      or _kept_host(connection, bundle[0]) is not None)
+        # A question asked since the press holds a fresh member before its worktree, as the press reads it; a
+        # Retry reads only its run's questions (sd:13626, sd:10819).
+        fresh = not resumable and all(row["parent"] is None for row in bundle)
+        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
+                                                    or design_waits(connection, row["item"])
+                                                    or (fresh and asked(connection, row["item"])))]
         retried = bool(waiting) and (resumable or any(row["parent"] is not None for row in bundle))
         held = "; ".join(f"item {row['item']} {why}" for row, why in waiting)
         stamp = clock()
@@ -1430,7 +1448,7 @@ def _stranded(connection, row) -> bool:
     lead = _lead(row)
     if lead is None:
         return False
-    if connection.execute("SELECT 1 FROM runner_run WHERE build = ?", (lead,)).fetchone() is not None:
+    if _worked(connection, lead) is not None:
         held = _ran_on(connection, lead)
     else:
         lead_row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()

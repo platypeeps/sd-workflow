@@ -954,7 +954,7 @@ class Claim(Case):
         A ride reading normal kept the claim at three, so pickup's eight left five queued past one bundle."""
         ride = self.designed_ride("normal")
         code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), code[:3])
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([*code[:3], ride]))
@@ -970,7 +970,7 @@ class Claim(Case):
         self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
         code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         two = build.room(self.db, **IDLE) | {"used": {}}
         with patch_family(build, "repo_cap", return_value=2):
             picked = build.pickup(self.db, two)
@@ -1075,7 +1075,7 @@ class Claim(Case):
         build.retry(self.db, run["build"], who="operator")
         self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.urgent', json('true')) WHERE id = ?", (member,))
         self.assertIsNone(self.claim(), "the ordinary bundle waits for the repository's running one")
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.item(repo=B, priority=2)
         self.assertEqual(len(build.pickup(self.db, build.room(self.db, **IDLE))), 1,
                          "a press with no room holds nothing")
@@ -1239,26 +1239,26 @@ class Claim(Case):
         held, other = self.item(), self.item(repo=B)
         build.queue(self.db, [held], who="operator")
         build.queue(self.db, [other], who="operator")
-        state = build.set_paused(self.db, A, True, by="operator")
+        state = build.set_paused(self.db, A, True, by="operator", reason="fixture")
         self.assertEqual(list(state["paused"]), [A])
         self.assertEqual(state["paused"][A]["by"], "operator")
         self.assertEqual([m["item"] for m in self.claim()["members"]], [other])
         self.assertIsNone(self.claim(), "the paused repository's build waits")
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", held), 1)
-        self.assertEqual(build.set_paused(self.db, A, False, by="operator")["paused"], {})
+        self.assertEqual(build.set_paused(self.db, A, False, by="operator", reason="fixture")["paused"], {})
         self.assertEqual([m["item"] for m in self.claim()["members"]], [held])
 
     def test_a_design_pressed_in_a_paused_repository_queues_and_its_design_run_waits(self):
         """sd:11820 review: a design item's press queues a design run (`draft.queue_design`), which the
         draft claim started whatever the pause; it waits queued until Resume."""
-        build.set_paused(self.db, A, True, by="operator")
+        build.set_paused(self.db, A, True, by="operator", reason="fixture")
         item = self.item(fields={"work_kind": "design"})
         [run] = build.queue(self.db, [item], who="operator")
         self.assertEqual(run["scope"], build.DRAFT)
         self.assertIsNone(draft.claim(self.db, owner="fixture", available=build.room(self.db, **IDLE)))
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (run["id"],)).fetchone()[0],
                          "queued")
-        build.set_paused(self.db, A, False, by="operator")
+        build.set_paused(self.db, A, False, by="operator", reason="fixture")
         claimed = draft.claim(self.db, owner="fixture", available=build.room(self.db, **IDLE))
         assert claimed is not None
         self.assertEqual(claimed["build"], run["id"])
@@ -1268,25 +1268,43 @@ class Claim(Case):
         leaves, holds no pickup of another repository."""
         held, other = self.item(), self.item(repo=B)
         build.queue(self.db, [self.item()], who="operator")
-        build.set_paused(self.db, A, True, by="operator")
-        build.set_pickup(self.db, True)
+        build.set_paused(self.db, A, True, by="operator", reason="fixture")
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
         self.assertNotIn(held, [row["id"] for row in build.eligible(self.db)])
 
     def test_a_pause_names_a_registered_repository_and_binds_to_the_value_read(self):
         """sd:11820: an unknown path refuses; a write bound to a value that moved since writes nothing."""
         with self.assertRaises(build.BuildRefused):
-            build.set_paused(self.db, "/fixture/unknown", True, by="operator")
-        build.set_paused(self.db, A, True, by="operator")
+            build.set_paused(self.db, "/fixture/unknown", True, by="operator", reason="fixture")
+        build.set_paused(self.db, A, True, by="operator", reason="fixture")
         with self.assertRaises(SettingStale):
-            build.set_paused(self.db, B, True, by="operator", before=None)
+            build.set_paused(self.db, B, True, by="operator", reason="fixture", before=None)
         self.assertEqual(list(build.paused_repos(self.db)["paused"]), [A])
+
+    def test_every_pickup_and_pause_write_names_who_and_why(self):
+        """sd:12628: a write to auto-pickup or the paused repositories without who and reason is refused, the
+        generic setting writer included; one with both keeps them, and pickup_state and the pause entry read them."""
+        for key, value in ((build.AUTO_PICKUP, None), (build.AUTO_PICKUP, "on"), (build.PAUSED, None)):
+            with self.subTest(key=key, value=value), self.assertRaises(SdDbError):
+                set_setting(self.db, key, value)
+            for who, reason in ((None, None), ("operator", None), (None, "fixture"), ("operator", "  ")):
+                with self.subTest(key=key, who=who, reason=reason), self.assertRaises(SdDbError):
+                    build.set_attributed_setting(self.db, key, value, who=who, reason=reason)  # type: ignore[arg-type]
+        self.assertEqual(self.count("SELECT COUNT(*) FROM state WHERE kind = 'setting'"), 0)
+        state = build.set_pickup(self.db, False, who="operator", reason="paid round\nkeeps main still")
+        self.assertEqual((state["on"], state["who"], state["reason"]), (False, "operator", "paid round keeps main still"))
+        held = build.set_paused(self.db, A, True, by="operator", reason="lane hold")["paused"][A]
+        self.assertEqual((held["by"], held["reason"]), ("operator", "lane hold"))
+        build.pickup_off(self.db, "health failed")
+        self.assertEqual({k: build.pickup_state(self.db)[k] for k in ("who", "reason")},
+                         {"who": build.PICKUP_GUARD, "reason": "health failed"})
 
     def test_pickup_queues_an_unmanaged_task(self):
         """Pack sd:7868: auto-pickup, once on, picks what a press takes."""
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
         item = self.item(repo="/fixture/gh")
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         available = build.room(self.db, **IDLE)
         self.assertEqual(build.pickup(self.db, available), [item])
 
@@ -1296,7 +1314,7 @@ class Claim(Case):
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
         self.item(repo="/fixture/gh", priority=1, fields={"work_kind": "design"})
         code = self.item(repo="/fixture/gh", priority=2)
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         one = build.room(self.db, **{**IDLE, "interactive": [{"repo": None, "session_id": None}]
                                                             * (build.machine_cap() - 1)})
         self.assertEqual(build.pickup(self.db, one), [code])
@@ -1363,6 +1381,27 @@ class Claim(Case):
 
 
 class OpenQuestion(Case):
+    def test_an_open_question_holds_the_build_before_any_worktree(self):
+        """sd:13626: a ready item with a question the operator has not answered was claimed, given a worktree
+        and a builder, and skipped (51 runs in 14 days). The press refuses it, pickup leaves it out, and a
+        question asked after the press blocks the claim before any worktree; a ruling frees it."""
+        item = self.item()
+        asked = add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} waits on question note #{asked}"):
+            build.queue(self.db, [item], who="operator")
+        self.assertNotIn(item, [row["id"] for row in build.eligible(self.db)])
+        add_note(self.db, item, "decision", f"Ruling on note #{asked}: A")
+        build.queue(self.db, [item], who="operator")
+        later_asked = add_note(self.db, item, "question", "And?\nOption: C (Recommended)\nOption: D")
+        self.assertIsNone(self.claim())
+        held = self.db.execute("SELECT status, result FROM build WHERE item = ?", (item,)).fetchone()
+        self.assertEqual(held["status"], "blocked")
+        self.assertIn(f"waits on question note #{later_asked}", held["result"])
+        self.assertFalse((self.root / "worktrees").exists() and any((self.root / "worktrees").iterdir()))
+        add_note(self.db, item, "decision", f"Ruling on note #{later_asked}: C")
+        build.queue(self.db, [item], who="operator")
+        self.assertIsNotNone(self.claim())
+
     def test_a_withdrawn_ruling_leaves_its_reopened_question_pending(self):
         """Advisory of PR #1940 (sd:9973): a review withdrawal reopens a question (`resolved_at` cleared) and
         keeps its ruling note, so the pending read found no question and the run waited on none."""
@@ -1827,6 +1866,7 @@ class Writes(Case):
         self.assertEqual(self.statuses(self.items), ["in_progress", "blocked"])
         cancel = operations.build_state(self.db, members[1]["id"])["capabilities"]["cancel"]
         self.assertEqual(cancel, {"allowed": True, "reason": ""})
+        self.answer(self.items[1])  # its question holds a fresh build until answered (sd:13626)
         self.assertEqual([row["item"] for row in self.build_again(self.items[1])], [self.items[1]])
 
     def test_a_skipped_member_closed_while_the_build_ran_stays_done(self):
@@ -1846,6 +1886,7 @@ class Writes(Case):
             with self.subTest(question=question):
                 self.setUp()
                 self.skip(self.items[0], question=question)
+                self.answer(self.items[0])  # its question holds a fresh build until answered (sd:13626)
                 self.assertEqual([row["item"] for row in self.build_again(self.items[0])], [self.items[0]])
 
     def test_a_plain_retry_of_a_skipped_lead_keeps_the_delivered_member(self):
@@ -1953,11 +1994,11 @@ class Writes(Case):
                                  "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
                                  "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
 
-    def lane_pending(self, count, repository="example/repo", status="pending"):
+    def lane_pending(self, count, repository="example/repo", status="pending", **fields):
         """`count` lane entries of `repository`, each `status`, none delivering a queued item."""
         for number in range(count):
             body = {"id": f"crowd-{status}-{number}", "item": 90000 + number, "closes": [], "status": status,
-                    "repository": repository}
+                    "repository": repository, **fields}
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:{repository}:crowd-{status}-{number}", build.clock(), json.dumps(body)))
 
@@ -1984,6 +2025,17 @@ class Writes(Case):
         with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [urgent]), {}, "an urgent item never waits (sd:9700)")
             self.assertEqual(build.lane_holds(self.db, [{**row, "repo": B}]), {}, "B's remote names no lane")
+
+    def test_breaker_held_entries_do_not_crowd_the_lane(self):
+        """Lane review of pack sd:13602: an entry the circuit breaker holds stays pending until the lead releases
+        it, so the runner never drains it; counted toward the cap, seven of them held every fresh build of the
+        repository, the split's too. They count for nothing; an operator's holds still count."""
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        self.lane_pending(build.LANE_PENDING_CAP + 1, status="tripped", breaker=breaker)
+        self.assertEqual(build.crowded_lane(self.db, A), "")
+        self.lane_pending(build.LANE_PENDING_CAP + 1, held=True)  # the same keys, now the operator's holds
+        self.assertIn("more than 6 pending", build.crowded_lane(self.db, A))
 
     def test_the_lane_cap_finds_a_home_repository_by_its_absolute_path(self):
         """Review of sd:13237: the repo row is stored by its `~/` key, so a raw `path = ?` probe with the
@@ -2021,7 +2073,7 @@ class Writes(Case):
                            body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."})
         build.queue(self.db, [held], who="operator")
         other = self.item(repo=B)
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
         with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
@@ -2034,7 +2086,7 @@ class Writes(Case):
         lane_branch = build.run(self.db, self.bundle["id"])["branch"]
         touching = [create_item(self.db, kind="task", title=f"Fix the Health page {n}", repo=A, status="ready",
                                 body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
         with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             picked = build.pickup(self.db, build.room(self.db, **IDLE))
@@ -3124,7 +3176,7 @@ class Reap(Case):
 
     def test_a_second_loss_at_checking_turns_off_and_files(self):
         """pack sd:6094 (c): health unknown after a second loss, so auto-pickup off, an item filed, then cleaning."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.at_lane_step("checking")
         items = self.count("SELECT COUNT(*) FROM item")
         self.assertIsNotNone(self.lose()["retry"], "a first loss at checking retries")
@@ -3863,17 +3915,18 @@ class Park(Case):
         self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]], self.items)
         self.assertEqual(self.parked(), [False, False])
 
-    def test_an_old_question_ahead_of_the_lead_still_builds_fresh(self):
-        """The same class on the `ahead` path (build.py:920): a member the lead waits on, with a question
-        from before the build, leaves to build fresh, unparked."""
+    def test_an_old_question_ahead_of_the_lead_parks_it_too(self):
+        """The `ahead` path (build.py:920): a member the lead waits on leaves to build fresh, and a fresh build
+        reads every question still pending, whenever asked (sd:13626): an old one parks it, as the run's own
+        does; a ruling lets it build fresh, unparked."""
         build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         workflow.edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
-        self.backdate(add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B"))
+        asked = add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.backdate(asked)
         lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
-        self.assertEqual([row["item"] for row in build.retry(self.db, lead, who="operator")["queued"]],
-                         [self.items[1]])
-        self.assertEqual(self.parked()[1], False)
+        self.assertEqual(build.retry(self.db, lead, who="operator")["queued"], [])
+        self.assertEqual(self.parked()[1], True)
 
     def test_build_by_item_press_checks_a_member_with_an_old_question(self):
         """The same class in `_retry_takes` (build.py:1465): an old question skipped the member's press check,
@@ -3955,7 +4008,7 @@ class CancelParks(Case):
         return operations.cancel_build(self.db, build, expected_revision=state["revision"], who="operator")
 
     def pickup(self):
-        build.set_pickup(self.db, True, now=self.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=self.NOW)
         return build.pickup(self.db, build.room(self.db, **IDLE), now=self.NOW)
 
     def test_a_queued_cancel_parks_the_item_and_pickup_skips_it_until_unpark(self):
@@ -5228,9 +5281,9 @@ class OpenPullBundle(Case):
                             (f"contribution:github:{url or self.PULL}", build.clock(),
                              json.dumps({"observation": {"state": state, "observed_at": build.clock()}})))
 
-    def lane(self, status):
+    def lane(self, status, **fields):
         body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
-                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD}
+                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD, **fields}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
@@ -5254,7 +5307,7 @@ class OpenPullBundle(Case):
 
     def test_pickup_queues_nothing_beside_an_open_pull_request(self):
         ready = self.item()
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [])
         self.observed("closed")
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [ready])
@@ -5323,6 +5376,48 @@ class OpenPullBundle(Case):
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
         with patch_family(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_a_breaker_held_entry_holds_no_split_build(self):
+        """Lead review of pack sd:13602: the lane's circuit breaker holds an item's 6th entry until the lead
+        releases it or splits the item, so it runs nowhere. Its branch held the split's build, which cites a
+        file that branch changes, until that branch merged: never. An operator's hold, with no breaker, and a
+        released one still hold, as any live entry does."""
+        touching = create_item(self.db, kind="task", title="Split part", repo=A, status="ready",
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}}
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        for name, status, fields, holds in (("breaker", "tripped", {"breaker": breaker}, False),
+                                            ("operator", "pending", {"held": True}, True),
+                                            ("released", "pending", {"released_trip": breaker}, True)):
+            with self.subTest(name), self.db:
+                self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+            self.lane(status, **fields)
+            with self.subTest(name), patch_family(build, "changed_paths",
+                                                  side_effect=lambda repo, branch, base: changed.get(branch)):
+                self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
+
+    def test_a_breaker_held_entry_of_a_build_run_holds_no_split_build(self):
+        """The class pass of the split: a build's own enqueue leaves its runner run at `enqueued` while its entry
+        is live, and that run listed the branch apart from the entry. A breaker-held entry's run holds nothing
+        either; an operator's hold of it still does."""
+        self.observed("closed")
+        touching = create_item(self.db, kind="task", title="Split part", repo=A, status="ready",
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
+        build.queue(self.db, [self.item()], who="operator")
+        enqueued = self.claim()
+        with self.db:
+            self.db.execute("UPDATE runner_run SET step = 'enqueued', branch = 'build/sd-1' WHERE id = ?",
+                            (enqueued["id"],))
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}, "build/sd-1": {"lib/sd_pack/sd_lane.py"}}
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        for name, status, fields, holds in (("breaker", "tripped", {"breaker": breaker}, False),
+                                            ("operator", "pending", {"held": True}, True)):
+            with self.subTest(name), self.db:
+                self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+            self.lane(status, **fields)
+            with self.subTest(name), patch_family(build, "changed_paths",
+                                                  side_effect=lambda repo, branch, base: changed.get(branch)):
+                self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
 
     def test_only_a_files_or_check_section_cites_a_path_the_lane_holds_by(self):
         """sd:13585: a P1 hotfix waited 4 days because its body cited a historical failure line in prose,
@@ -5490,27 +5585,27 @@ class Pickup(Case):
     NOW = "2026-11-03T20:00:00+00:00"
 
     def on(self):
-        return build.set_pickup(self.db, True, now=self.NOW)
+        return build.set_pickup(self.db, True, who="operator", reason="fixture", now=self.NOW)
 
     def room(self, **inputs):
         return build.room(self.db, **{**IDLE, **inputs})
 
     def test_on_stays_on_until_off(self):
         """pack sd:8930: On has no end; it stays on past 09:00 in the operator's zone and the next day, until Off."""
-        build.set_pickup(self.db, True, now="2026-11-04T15:59:00+00:00")  # 08:59 at UTC-7
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now="2026-11-04T15:59:00+00:00")  # 08:59 at UTC-7
         for later_on in ("2026-11-04T16:01:00+00:00", "2026-11-05T16:01:00+00:00", "2027-07-01T15:00:00+00:00"):
             self.assertTrue(build.pickup_state(self.db, now=later_on)["on"], f"still on at {later_on}")
         self.assertEqual(build.pickup_state(self.db)["value"], "on")
-        self.assertEqual(build.set_pickup(self.db, False, now=self.NOW)["value"], None)
+        self.assertEqual(build.set_pickup(self.db, False, who="operator", reason="fixture", now=self.NOW)["value"], None)
         self.assertFalse(build.pickup_state(self.db)["on"], "Off is off")
 
     def test_a_value_that_does_not_read_on_is_off(self):
         """Only "on" reads on: an old build's end (an ISO timestamp, past or future) or any other text is off."""
         for value in ("2099-01-01T16:00:00+00:00", "2026-11-04T16:00:00+00:00", "tomorrow", "On", "true"):
-            set_setting(self.db, build.AUTO_PICKUP, value)
+            build.set_attributed_setting(self.db, build.AUTO_PICKUP, value, who="operator", reason="fixture")
             self.assertFalse(build.pickup_state(self.db, now=self.NOW)["on"], value)
         set_setting(self.db, "build.auto_pickup_until", "2099-01-01T16:00:00+00:00")
-        set_setting(self.db, build.AUTO_PICKUP, None)
+        build.set_attributed_setting(self.db, build.AUTO_PICKUP, None, who="operator", reason="fixture")
         self.assertFalse(build.pickup_state(self.db, now=self.NOW)["on"], "the old build's key is not read")
 
     def test_pickup_fills_the_room_by_priority_while_on(self):
@@ -5766,7 +5861,7 @@ class Pickup(Case):
 
     def picked_run(self):
         item = self.item()
-        build.set_pickup(self.db, True, now=self.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=self.NOW)
         build.queue(self.db, [item], who=build.PICKUP)
         bundle = self.claim()
         build.write(self.db, bundle["id"], step="enqueuing")
@@ -5833,7 +5928,7 @@ class Hosts(Case):
         """Review round 1: the hub never claims a satellite's press, so it must not hold the hub's pickup."""
         build.queue(self.db, [self.item(repo=SAT)], who="operator")
         ready = self.item()
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "this_host", return_value="hub"):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=HUB), now=Pickup.NOW), [ready])
 
@@ -5889,13 +5984,44 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT status FROM build"), "queued", "skipped, not blocked")
 
     def retried(self, run):
-        """`run`'s bundle ended blocked and released, and queued again as Retry does."""
+        """`run`'s bundle ended blocked and released, and queued again as Retry does. A run still at its claim
+        step built: one that ended there holds no work on any host (sd:13965)."""
         stamp = build.clock()
+        self.db.execute("UPDATE runner_run SET step = 'building' WHERE id = ? AND step = 'claimed'", (run["id"],))
         self.db.execute("UPDATE runner_run SET outcome = 'blocked', released_at = ? WHERE id = ?", (stamp, run["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, run["id"]))
         self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (run["build"],))
         self.db.execute("UPDATE item SET status = 'ready' WHERE id = (SELECT item FROM build WHERE id = ?)",
                         (run["build"],))
+
+    def test_a_retry_whose_runs_never_had_a_worktree_follows_a_lane_move(self):
+        """sd:13965: the hub ran a build that was lost at step worktree; then the repository's lane moved to a
+        satellite. No run had a worktree, so no host holds work: the Retry routes by the lane as it reads now,
+        not to the hub that ran the empty claim, and Build by item retries it there."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        first = self.claim(hosts=HUB)
+        lead = first["build"]
+        self.db.execute("UPDATE runner_run SET step = 'worktree' WHERE id = ?", (first["id"],))
+        self.retried(first)
+        self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = (SELECT repo FROM item WHERE id = ?)",
+                        (item,))
+        self.assertEqual(build._route(self.db, "work", lead), "work")
+        self.assertTrue(build._resumes(self.db, "work", lead))
+        self.assertIsNone(self.claim(hosts=HUB), "the hub holds no work of it")
+        self.assertEqual(self.claim(hosts=WORK)["build"], lead, "the new lane host claims the Retry")
+
+    def test_a_blocked_build_whose_runs_never_had_a_worktree_is_not_stranded(self):
+        """sd:13965: a run lost before its worktree leaves nothing on its host, so a lane move strands nothing."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        first = self.claim(hosts=HUB)
+        self.retried(first)
+        self.db.execute("UPDATE runner_run SET step = 'claimed' WHERE id = ?", (first["id"],))
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE id = ?", (first["build"],))
+        self.db.execute("UPDATE repo SET lane_host = 'work' WHERE path = (SELECT repo FROM item WHERE id = ?)",
+                        (item,))
+        self.assertFalse(build._stranded(self.db, self.lane_row(first["build"])))
 
     def checkout(self):
         """The satellite repository, checked out on this disk too; its path."""
@@ -6059,7 +6185,7 @@ class Hosts(Case):
         self.db.execute("UPDATE repo SET lane_host = NULL WHERE path = ?", (SAT,))
         self.assertIsNone(self.claim(hosts=HUB), "not put back on the hub")
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", retry["build"]), "blocked")
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=HUB), now=Pickup.NOW), [item])
 
     def fallback_retried(self):
@@ -6093,7 +6219,7 @@ class Hosts(Case):
         fallback = self.fallback_retried()
         self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (fallback["build"],))
         self.item()
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "this_host", return_value="hub"):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=HUB), now=Pickup.NOW), [])
 
@@ -6119,7 +6245,7 @@ class Hosts(Case):
         dispatcher picks for its own lanes, under its own caps, and its claim takes the row."""
         hub, satellite = self.item(), self.item(repo=SAT)
         self.assertEqual([row["id"] for row in build.eligible(self.db)], [hub], "the hub picks the hub's lanes")
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "this_host", return_value="work"), \
                 mock.patch("sd_db.hub.configured", return_value=True), \
                 patch_family(build, "hub_host", return_value="hub"), \
@@ -6287,7 +6413,7 @@ class Hosts(Case):
             workflow.edit_item(self.db, items[1], {"work_kind": "design"}, who="operator")
         self.assertIsNone(build.work_kind(self.db, items[1]), "a refusal writes nothing")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2, "no fresh build replaces the bundle's")
@@ -6315,7 +6441,7 @@ class Hosts(Case):
         self.assertIsNone(self.claim(hosts=HUB))
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "lane_hosts", return_value=WORK):
             self.assertNotIn(item, [row["id"] for row in build.eligible(self.db, now=Pickup.NOW)])
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
@@ -6335,7 +6461,7 @@ class Hosts(Case):
         self.assertIsNone(self.claim(hosts=HUB))
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 1,
@@ -6378,7 +6504,7 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
         other = self.item(repo=SAT)
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "lane_hosts", return_value=WORK):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW), [],
                              "the requeued bundle goes first")
@@ -6509,7 +6635,7 @@ class Hosts(Case):
         self.assertIsNone(self.claim(hosts=HUB))
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         other = frozenset({"other"})
         with patch_family(build, "lane_hosts", return_value=other):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=other), now=Pickup.NOW), [item])
@@ -6575,7 +6701,7 @@ class Hosts(Case):
         self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", row) for row in (first, second)],
                          ["blocked", "blocked"])
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        build.set_pickup(self.db, True, now=Pickup.NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=Pickup.NOW)
         with patch_family(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", item), 1)

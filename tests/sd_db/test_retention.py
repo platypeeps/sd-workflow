@@ -179,7 +179,7 @@ class TheSeededExcess(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
 
         self.assertEqual(pruned.counts, {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "skill_uses": 0})
         self.assertFalse(old_log.exists())
         self.assertFalse(old_log.with_suffix(".receipt.json").exists())
         self.assertTrue(young_log.exists())
@@ -199,7 +199,7 @@ class TheSeededExcess(PruneCase):
         self.assertEqual(report["external_id"], f"{JOB}:{snapshot.run_id}")
         provenance = json.loads(report["fields"])["report"]
         self.assertEqual(provenance["removed"], {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "skill_uses": 0})
         self.assertEqual(provenance["source_path"], str(snapshot.directory))
         self.assertIn(report["id"], [row["id"] for row in reporting.reports(self.db)])
         self.assertIn("1 exec output(s) expired, 6 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 0 clean report(s) settled",
@@ -213,7 +213,7 @@ class TheSeededExcess(PruneCase):
         later = run(home=self.home, when=NOW + timedelta(days=1))
         self.assertEqual(prune(self.db, later, now=NOW + timedelta(days=1)).counts,
                          {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "skill_uses": 0})
 
 
 @hub_only
@@ -325,7 +325,7 @@ class TheJob(PruneCase):
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("pruned: 0 exec output(s) expired, 2 stale heartbeat row(s) removed, "
-                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten (report #", completed.stdout)
+                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten, 0 path skill use row(s) removed (report #", completed.stdout)
         self.assertEqual(stubs.calls("notify"), [])
         self.assertEqual(len(self.heartbeat_rows()), 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM item WHERE kind='report' AND source='cron-report'").fetchone()[0], 1)
@@ -476,7 +476,7 @@ class TheCleanReport(PruneCase):
 
         self.assertEqual(pruned.clean_reports, 1)
         self.assertEqual(pruned.counts, {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "skill_uses": 0})
         self.assertEqual([self.status_of(item) for item in (old, young, flagged)], ["done", "planning", "planning"])
         report = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         self.assertEqual(json.loads(report["fields"])["report"]["removed"]["clean_reports"], 1)
@@ -485,7 +485,7 @@ class TheCleanReport(PruneCase):
         self.assertEqual(report["status"], "planning")
         self.assertEqual(str(pruned), "0 exec output(s) expired, 0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, "
                                       "0 untouched item(s) parked, 0 old build log file(s) removed, "
-                                      "0 old runner journal file(s) rewritten")
+                                      "0 old runner journal file(s) rewritten, 0 path skill use row(s) removed")
 
     def test_the_age_is_the_table_s(self):
         self.assertEqual(CLEAN_REPORT_AGE, timedelta(days=7))
@@ -575,7 +575,7 @@ class AnUnreadableReport(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
         row = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         text = (f"sd db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
-                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten; "
+                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten, 0 path skill use row(s) removed; "
                 f"cost rows and exec notes are never pruned.\n")
         stamp = NOW.isoformat(timespec="seconds")
         self.assertEqual(json.loads(row["body"])["text"], text)
@@ -584,7 +584,7 @@ class AnUnreadableReport(PruneCase):
             "source_path": str(snapshot.directory), "truncated": False,
             "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "attention_basis": "explicit report",
             "removed": {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0,
-                         "journals": 0}}})
+                         "journals": 0, "skill_uses": 0}}})
         self.assertEqual(row["title"], f"{JOB}: run report")
         self.assertEqual(self.status_of(clean), "done")
 
@@ -673,6 +673,15 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(self.ids("sd-check-receipt:stale"), other[-1:])
         self.assertEqual(ship.read(self.db, "ship:stale"), (0, {}))
         self.assertEqual(retention.STALE_KEY_AGE, timedelta(days=30))
+
+    def test_a_gate_failure_record_ages_out_as_a_gate_receipt_does(self):
+        """pack sd:14153: a failed gate's record stands six hours as a receipt does; idle a week it keeps its
+        newest row, idle `STALE_KEY_AGE` it goes whole."""
+        idle = self.rows("sd-gate-failure:v1:idle", days=8, count=2)
+        self.rows("sd-gate-failure:v1:stale", days=31, count=1)
+        self.assertEqual(self.compact(), 1 + 1)
+        self.assertEqual(self.ids("sd-gate-failure:v1:idle"), idle[-1:])
+        self.assertEqual(self.ids("sd-gate-failure:v1:stale"), [])
 
     def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
         """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
@@ -907,6 +916,23 @@ class TheRunnerJournal(PruneCase):
         self.assertTrue(passed(self.db, run(home=self.home, when=NOW + timedelta(hours=1))))
 
 
+@hub_only
+class ThePathSkillUse(PruneCase):
+    def test_the_prune_drops_a_skill_use_a_pasted_path_wrote(self):
+        """sd:13583: a prompt opening with a file path once wrote its path as a skill; no skill name holds
+        a slash, so the prune drops each such row, keeps every other, and a second night finds none."""
+        from sd_db.writes import record_skill_use
+
+        for skill in ("tmp/a/b.jpg", "/private/tmp/x.sh", "/", "sd-next", "plugin:skill", "sd.example"):
+            record_skill_use(self.db, skill, surface="claude", mode="direct")
+        pruned = prune(self.db, self.backup(), now=NOW)
+        self.assertEqual(pruned.counts["skill_uses"], 3)
+        self.assertEqual(sorted(row[0] for row in self.db.execute("SELECT skill FROM skill_use")),
+                         ["plugin:skill", "sd-next", "sd.example"])
+        later = run(home=self.home, when=NOW + timedelta(days=1))
+        self.assertEqual(prune(self.db, later, now=NOW + timedelta(days=1)).counts["skill_uses"], 0)
+
+
 class EveryCheckpointWriter(unittest.TestCase):
     """Every file that writes a checkpoint names its key prefixes, and retention classifies each one.
 
@@ -921,6 +947,8 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_pack/sd_ship_cli_close.py": ("ship:",),  # bin/sd-ship's body (sd:11310)
         "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
         "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
+        # A failed gate's record for a later test-only fix (pack sd:14153).
+        "lib/sd_pack/sd_gate_fix.py": ("sd-gate-failure:",),
         "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
         "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),

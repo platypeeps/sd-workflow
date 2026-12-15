@@ -258,50 +258,120 @@ UNDONE = re.compile(r"\A(?:Reversed ruling #([0-9]+)\b|Withdrawn: ruling #([0-9]
 
 
 #: A build run's round-cap question (`FixSteps.capped_end`, pack sd:13825): its numbered lines are the blockers,
-#: and an answer stands only once it rules each of them (`cap_unruled`).
+#: and an answer stands only once it rules each of them (`cap_reading`).
 CAP_QUESTION = re.compile(r"\ABuild run [0-9a-f]{32}: past the cap of ")
-_CAP_EACH = re.compile(r"\b(fix|file|reject)\s+(?:each|every|all)\b", re.I)
-_CAP_NUMBERS = re.compile(r"\b(fix|file|reject)\s+(?:blockers?\s+)?([0-9]+(?:\s*(?:,|and|&|\+)\s*[0-9]+)*)", re.I)
+#: The one form of a round-cap answer (operator ruling 2026-12-14, pack sd:13655): one line per blocker,
+#: `N: fix|file|reject - reason`, the dash `-`, `\u2013` or `\u2014`, the verb in any case, the reason not
+#: empty. Prose is never parsed: two prose parsers in a row read a reason's numbers as blockers.
+_CAP_LINE = re.compile(r"[ \t]*([0-9]{1,6})[ \t]*:[ \t]*(fix|file|reject)[ \t]*[-\u2013\u2014][ \t]*(\S.*?)[ \t]*",
+                       re.I)
+CAP_FORM = "N: fix|file|reject - reason"
+#: The round-cap question's two options (`FixSteps.capped_end`), each one verb for every blocker. An answer that
+#: is exactly one of them, as a button saved it before the one form, reads so; no text like it does.
+CAP_BUTTONS = {"Fix each blocker in the next build": "fix", "Reject each blocker and deliver": "reject"}
 
 
-def cap_unruled(question: str, ruling: str) -> list[int]:
-    """The blocker numbers of round-cap `question` that `ruling` does not rule exactly once FIX, FILE or REJECT
-    (lead ruling, round 2 of pack sd:13825); [] for any other question. The blockers are its numbered lines and
-    the count its overflow line names. `fix each blocker` rules all of them, as the question's options say; a
-    number ruled two ways is unruled: no order says which the lead meant."""
-    if not CAP_QUESTION.match(question or ""):
-        return []
-    numbers = [int(found) for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
-    more = re.search(r"^([0-9]+) more in the ", question, re.M)
-    count = max(numbers, default=0) + (int(more[1]) if more else 0)
+def _cap_count(question: str) -> int:
+    """How many blockers round-cap `question` names: its numbered lines and the count its overflow line names."""
+    numbers = [int(found) for found in re.findall(r"^([0-9]{1,6})\. ", question, re.M)]
+    more = re.search(r"^([0-9]{1,6}) more in the ", question, re.M)
+    return max(numbers, default=0) + (int(more[1]) if more else 0)
+
+
+def _cap_label(option: str) -> str:
+    """Option text less its ` (Recommended)` mark."""
+    return (option or "").strip().removesuffix(" (Recommended)")
+
+
+def _cap_parse(question: str, ruling: str) -> tuple[dict[int, tuple[str, str]] | None, str]:
+    """`ruling` read against round-cap `question`: each blocker's (verb, reason) and "", or None and why the
+    answer rules nothing. Blank lines aside, every line is one `_CAP_LINE`, and every blocker has one; or the
+    whole answer is the exact text of one button (`CAP_BUTTONS`)."""
+    count = _cap_count(question)
+    read: dict[int, tuple[str, str]] = {}
     text = RULING.sub("", ruling or "", count=1)
-    ruled: dict[int, set[str]] = {}
-    for word in _CAP_EACH.findall(text):
-        for number in range(1, count + 1):
-            ruled.setdefault(number, set()).add(word.lower())
-    for word, listed in _CAP_NUMBERS.findall(text):
-        for number in re.findall(r"[0-9]+", listed):
-            ruled.setdefault(int(number), set()).add(word.lower())
-    return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
+    if count and (verb := CAP_BUTTONS.get(_cap_label(text))):
+        return dict.fromkeys(range(1, count + 1), (verb, _cap_label(text))), ""
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        found = _CAP_LINE.fullmatch(line)
+        if found is None:
+            return None, f"the line {line.strip()[:80]!r} is not `{CAP_FORM}`"
+        number = int(found[1])
+        if not 1 <= number <= count:
+            return None, f"blocker {number} is not one of this question's blockers 1-{count}"
+        if number in read:
+            return None, f"blocker {number} has two lines"
+        read[number] = (found[2].lower(), found[3])
+    missing = [number for number in range(1, count + 1) if number not in read]
+    if missing or not read:
+        return None, f"blocker(s) {', '.join(map(str, missing)) or 'none'} have no line"
+    return read, ""
+
+
+def cap_rulings(question: str, ruling: str) -> dict[int, tuple[str, str]] | None:
+    """The (verb, reason) `ruling` gives each blocker of round-cap `question`, or None when it does not parse
+    whole (`_cap_parse`): what stands, and what the next run records for each blocker."""
+    if not CAP_QUESTION.match(question or ""):
+        return None
+    return _cap_parse(question, ruling)[0]
+
+
+def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
+    """`cap_rulings`' verbs alone: the ones the next run's rulings file must copy."""
+    read = cap_rulings(question, ruling)
+    return None if read is None else {number: verb for number, (verb, _reason) in read.items()}
+
+
+def cap_refusal(question: str, ruling: str) -> str:
+    """Why `ruling` rules nothing on round-cap `question`, with an example built from its blockers; "" for an
+    answer that stands or another question. The write check (`workflow`) and every wait message read it."""
+    if not CAP_QUESTION.match(question or ""):
+        return ""
+    why = _cap_parse(question, ruling)[1]
+    return f"{why}; answer one line per blocker, `{CAP_FORM}`, for example: {cap_example(question)}" if why else ""
+
+
+def cap_example(question: str, sep: str = " / ") -> str:
+    """A whole answer to round-cap `question`, one `fix` line per blocker, joined by `sep`: ` / ` for a message,
+    a line break for the Decisions box's placeholder."""
+    return sep.join(f"{number}: fix - <reason>" for number in range(1, _cap_count(question) + 1))
+
+
+def cap_button(question: str, option: str, reason: str = "") -> str:
+    """The strict answer one of round-cap `question`'s buttons (`CAP_BUTTONS`) stands for: its verb on every
+    blocker, with `reason`, or the option as the reason. "" for any other option or question, and for a `reason`
+    that holds a line in the one form: it rules a blocker itself, so the two may disagree."""
+    label = _cap_label(option)
+    if (not CAP_QUESTION.match(question or "") or label not in CAP_BUTTONS
+            or any(_CAP_LINE.fullmatch(line) for line in reason.splitlines())):
+        return ""
+    reason = " ".join(reason.split()) or label
+    return "\n".join(f"{number}: {CAP_BUTTONS[label]} - {reason}" for number in range(1, _cap_count(question) + 1))
 
 
 def cap_waits(connection: sqlite3.Connection, question: int) -> str:
-    """Why round-cap `question` still waits though a ruling answers it: the blockers its newest ruling leaves
-    unruled, for a refusal to name; "" for another question or none."""
+    """Why round-cap `question` still waits though a ruling answers it: why its newest ruling rules nothing,
+    for a refusal to name; "" for another question, no ruling, or one a later note took back."""
     asked = connection.execute("SELECT item, body FROM note WHERE id = ?", (question,)).fetchone()
     if asked is None or not CAP_QUESTION.match(asked["body"] or ""):
         return ""
     ruling = connection.execute("SELECT id, body FROM note WHERE item = ? AND kind = 'decision' AND id > ? AND "
                                 "body LIKE ? ORDER BY id DESC LIMIT 1",
                                 (asked["item"], question, f"Ruling on note #{question}: %")).fetchone()
-    missing = cap_unruled(asked["body"], ruling["body"]) if ruling else []
-    return (f"; its ruling #{ruling['id']} leaves blocker(s) {', '.join(map(str, missing))} unruled: rule every "
-            f"blocker FIX, FILE or REJECT" if missing else "")
+    why = cap_refusal(asked["body"], ruling["body"]) if ruling else ""
+    if not why or any((undone := UNDONE.match(row["body"] or "")) and int(undone[1] or undone[2]) == ruling["id"]
+                      for row in connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'decision' "
+                                                    "AND id > ?", (asked["item"], ruling["id"]))):
+        return ""
+    return f"; its ruling #{ruling['id']} rules nothing: {why}"
 
 
 def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
     """The newest ruling on `question` that no later reversal or withdrawal took back, or None. A round-cap
-    question's ruling that leaves a blocker unruled never stands (`cap_unruled`): the question still waits."""
+    question's ruling that does not parse whole never stands (`cap_reading`), and it still replaces the
+    ruling before it: the question waits, never on an older answer the lead replaced (pack sd:13655)."""
     keys = question.keys()
     asked = question["body"] if "body" in keys else (connection.execute(
         "SELECT body FROM note WHERE id = ?", (question["id"],)).fetchone() or {"body": ""})["body"]
@@ -311,9 +381,7 @@ def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
                                        " ORDER BY id", (question["item"], question["id"])).fetchall():
         body = decision["body"] or ""
         if (ruled := RULING.match(body)) and int(ruled[1]) == question["id"]:
-            if capped and cap_unruled(asked, body):
-                continue
-            standing = decision["id"]
+            standing = None if capped and cap_reading(asked, body) is None else decision["id"]
         elif ((undone := UNDONE.match(body)) and standing is not None and int(undone[1] or undone[2]) == standing
               and (undone[3] is None or int(undone[3]) == question["id"])):
             standing = None

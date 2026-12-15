@@ -561,6 +561,10 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
     # `parent` is the bundle lead: a member builds in its lead's run, not a builder of its own (sd:13775).
     result = {key: row[key] for key in ("id", "item", "title", "role", "provider", "status", "started", "ended",
                                         "scope", "parent", "build_run", "cancel_requested")}
+    # The status `sd builds list` shows: a run at a lane step holds no builder slot (sd:8277), so it is landing,
+    # not running (operator ruling, sd:13980). `status` stays the row's, which watch and cancel read.
+    result["listed"] = ("landing" if row["status"] == "running" and row["build_step"] in build.LANE_STEPS
+                        else row["status"])
     # A queued build lead's cancel parks by `build.parks`, and its confirm names which items park (pack sd:9290):
     # each one's outcome is in the revision, so a park or unpark between preview and confirm refuses.
     parking = []
@@ -626,15 +630,19 @@ def off_lane(connection: sqlite3.Connection, item: int) -> bool:
 
 def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
+    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798); `breaker` names the
+    lane circuit breaker's reason for a tripped one, which ends it (pack sd:13602). A cancelled one
     counts: it is the current attempt's end, and an older merge must not stand in for it. With `since`, the
     watched build's start, an entry enqueued before it is an earlier attempt's and does not count (sd:11279)."""
     found = [entry for _, _, entry in reads.item_lane_entries(connection, item)
              if not _before(entry.get("enqueued_at"), since)]
     if not found:
         return None
-    held = {"delivery_pending": True} if found[-1].get("delivery_pending") is True else {}  # pack sd:9923
-    return {**{key: found[-1].get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
+    last = found[-1]
+    held: dict[str, object] = {"delivery_pending": True} if last.get("delivery_pending") is True else {}  # pack sd:9923
+    if breaker := reads.breaker_hold(last):  # held until the lead releases it: no end comes by waiting
+        held["breaker"] = breaker
+    return {**{key: last.get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
 
 
 def _before(stamp: object, since: str | None) -> bool:
