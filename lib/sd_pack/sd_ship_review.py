@@ -27,7 +27,9 @@ import sd_review_request
 import sd_ship_bindings
 import sd_ship_dispositions
 from sd_ship_history import (
-    AUTOMATIC_CODE_REVIEW_PASSES,
+    AUTOMATIC_CODE_REVIEW_PASSES as AUTOMATIC_CODE_REVIEW_PASSES,
+)
+from sd_ship_history import (
     completed_depth,
     digest,
     reservation,
@@ -1246,7 +1248,7 @@ class SharedReview:
                 "operator_context": "untrusted assertion, not proof of user approval", **self.history.request_fields(self.state)}
 
     def request_history(self, supplied_digest: str | None) -> None:
-        cap = AUTOMATIC_CODE_REVIEW_PASSES
+        cap = self.history.cap(self.state)
         spent = self.history.spent(self.state)
         continuation = self.history.requires_continuation(self.state)
         history_digest = self.history.history_digest(self.state)
@@ -1478,10 +1480,10 @@ class SharedReview:
         return True
 
     def validate_dispatch(self, head: str, prior: dict, retry: bool, additional: bool) -> None:
-        passes = self.history.native(self.state)
-        if not additional and (self.history.spent(self.state) >= AUTOMATIC_CODE_REVIEW_PASSES
+        passes, cap = self.history.native(self.state), self.history.cap(self.state)
+        if not additional and (self.history.spent(self.state) >= cap
                                or self.history.requires_continuation(self.state)):
-            raise Refusal(f"all {AUTOMATIC_CODE_REVIEW_PASSES} automatic code review passes are spent; "
+            raise Refusal(f"all {cap} automatic code review passes are spent; "
                           "further review requires an explicit new request")
         if retry and (not passes or completed_depth(prior)):
             raise Refusal("--retry-review can continue only an incomplete review")
@@ -1538,8 +1540,8 @@ class SharedReview:
                           "this branch still contains every reviewed head, so their findings stand",
                           code="restart_review_unneeded", boundary="input", state="operator_decision",
                           next_action="Prepare again without --restart-review.")
-        if self.history.spent(self.state) >= AUTOMATIC_CODE_REVIEW_PASSES:
-            raise Refusal(f"all {AUTOMATIC_CODE_REVIEW_PASSES} automatic code review passes are spent, "
+        if self.history.spent(self.state) >= (cap := self.history.cap(self.state)):
+            raise Refusal(f"all {cap} automatic code review passes are spent, "
                           "set-aside passes included; a restart spends one more")
         restart = {"reason": reason, "recorded_at": self.runtime.clock(), "head": head, "orphaned": orphaned,
                    "history_digest": self.history.history_digest(self.state),
@@ -1743,7 +1745,7 @@ class SharedReview:
         passes = superseded[-1].get("passes") if superseded and isinstance(superseded[-1], dict) else None
         if (getattr(self.args, "additional_review_for", None) is None or self.history.native(self.state)
                 or not isinstance(passes, list) or not passes or "lead_review_head" not in superseded[-1]
-                or self.history.spent(self.state) < AUTOMATIC_CODE_REVIEW_PASSES):
+                or self.history.spent(self.state) < self.history.cap(self.state)):
             return lambda: None
         keys = ("passes", "superseded_reviews", "review_skipped", "reviewed_head")
         before, revision = {key: self.state.get(key, ABSENT) for key in keys}, self.revision
@@ -1799,7 +1801,9 @@ class SharedReview:
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),
                        # sd:13131: the receipt keeps only its newest closing set; `reads.review_costs` reads this.
-                       "closing": list(self.co_delivered())})
+                       "closing": list(self.co_delivered()),
+                       # pack sd:13602: the cap it ran under; a request is read past it (`unrequested_below`).
+                       "automatic_cap": self.history.cap(self.state)})
         if request:
             passes[-1]["additional_review_request"] = request
         if caught_up is not None:
