@@ -5768,6 +5768,26 @@ roles:
         self.assertTrue(result["delivery_pending"])
         self.assertIn("without delivery evidence", result["delivery_error"])
 
+    def test_a_second_delivery_of_a_delivered_done_task_records_the_merge(self):
+        """sd:13776: an item done at its first delivery takes a second PR's merge as more evidence, not
+        delivery_pending; the item stays done and a replayed reconcile writes the record once."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        first = "f" * 40
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {first} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        commit = result["merge_commit"]
+        self.assertEqual(self.status_of(self.item), "done")
+        wanted = f"Delivered again at {commit} on origin/main"
+        count = "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ?"
+        self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
+
     # -- sd:1913: an associate-only merge is repaired by `sd work deliver` ---
 
     def associated_merge(self) -> str:

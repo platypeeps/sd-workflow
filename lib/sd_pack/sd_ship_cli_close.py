@@ -451,7 +451,11 @@ class CloseSteps(ShipState):
         row = item_state(self.connection, number)["item"]
         if self.delivered_at(commit, number):
             return
-        if row["status"] == "done":
+        notes = list(self.connection.execute("SELECT kind, body FROM note WHERE item = ? ORDER BY id", (number,)))
+        # sd:13776: a done item whose close named a delivery takes a later PR as more evidence; a close by hand
+        # that named none is still no delivery.
+        again = row["status"] == "done" and bool(sd_lib.delivery_receipt(notes))
+        if row["status"] == "done" and not again:
             raise ValueError(f"item {number} is done without delivery evidence for {commit}; "
                              f"reopen it, then run sd-ship reconcile")
         wanted = f"sd:{number}"
@@ -459,6 +463,12 @@ class CloseSteps(ShipState):
         block = sd_lib.trailer_block(message).splitlines()
         if not any(line.partition(":")[0] == "Delivers" and line.partition(":")[2].strip() == wanted for line in block):
             raise ValueError(f"{commit} carries no `Delivers: {wanted}` trailer")
+        if again:
+            from sd_db.writes import add_note
+            record = f"Delivered again at {commit} on {ref}: sd:{number} was already done"
+            if not any(note["kind"] == "comment" and note["body"] == record for note in notes):
+                add_note(self.connection, number, "comment", record, session="sd-ship")
+            return
         from sd_db.progress import waived_suffix
         change_status(self.connection, number, "done", who="sd-ship",
                       reason=f"delivered at {commit} on {ref}{waived_suffix(waived or [])}",
