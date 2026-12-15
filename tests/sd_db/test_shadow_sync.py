@@ -14,6 +14,7 @@ import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from sd_db import connect
@@ -1190,6 +1191,18 @@ class TheLinks(SyncCase):
         self.assertEqual(self.links(), {"1": (None, None)})
 
 
+#: Repository reads that do not prove the 404's repository reads (sd:13715 review): each keeps the row unknown.
+UNPROVEN: tuple[tuple[str, tuple[int, Any]], ...] = (("not found", (404, {"message": "Not Found"})), ("forbidden", (403, {})), ("gone", (410, {})),
+            ("not an object", (200, ["x"])), ("empty object", (200, {})), ("message only", (200, {"message": "x"})),
+            ("number name", (200, {"full_name": 5})), ("another repository", (200, {"full_name": "example-org/else"})),
+            ("blank name", (200, {"full_name": ""})))
+
+
+def not_found_under(slug, answer):
+    """A read answering 404 for every issue or pull of `slug` and `answer` for the repository itself."""
+    return lambda path: answer if path == f"repos/{slug}" else (404, {"message": "Not Found"})
+
+
 class QueryGh(Gh):
     """A `gh` that answers each search from `answer(query)`, or fails the ones `failing(query)` names."""
 
@@ -1406,6 +1419,21 @@ class TheIntakeSearch(SyncCase):
                 self.assertTrue(result.watermark_moved)
                 report = [line for line in result.report() if "intake sweep incomplete" in line]
                 self.assertTrue(report and node(1)["url"] in report[0], result.report())
+
+    def test_an_absent_issue_that_reads_404_closes_only_when_its_own_repository_reads(self):
+        """sd:13715 review: the intake sweep's read of an absent issue closes it on a 404 only when the
+        repository read names that repository; any other answer keeps it open and named."""
+        for name, answer, state in (*((name, answer, "open") for name, answer in UNPROVEN),
+                                    ("reads", (200, {"full_name": self.REPO}), "closed")):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM shadow")
+                self.connection.execute("DELETE FROM state")
+                self.connection.execute(
+                    "INSERT INTO shadow (tracker, repo, url, number, kind, title, state, first_seen, last_seen) "
+                    "VALUES ('github', ?, ?, 1, 'issue', 'old', 'open', 't1', 't1')", (self.REPO, node(1)["url"]))
+                sync(self.connection, now=self.now, runner=QueryGh(
+                    lambda query: [], read=not_found_under(self.REPO, answer), repository=[f"repos/{self.REPO}"]))
+                self.assertEqual(self.reasons()["1"][0], state)
 
     def test_the_read_closes_a_row_only_on_its_own_answer(self):
         """A closed state, a pull request, or another number closes the row. A
@@ -1657,9 +1685,8 @@ class TheStaleRead(SyncCase):
         self.assertEqual(again.paths, [])
 
     def test_a_not_found_row_whose_repository_does_not_read_stays_open(self):
-        """A repository read that fails, is refused or is no object says nothing of the row: it stays unknown."""
-        for name, answer in (("not found", (404, {"message": "Not Found"})), ("forbidden", (403, {})),
-                             ("gone", (410, {})), ("not an object", (200, ["x"]))):
+        """A repository read that fails, is refused or does not name the repository leaves the row unknown."""
+        for name, answer in UNPROVEN:
             with self.subTest(name):
                 self.connection.execute("DELETE FROM shadow")
                 self.connection.execute("DELETE FROM state")
@@ -1789,6 +1816,19 @@ class TheRevisit(SyncCase):
                               runner=QueryGh(lambda query: [], read=lambda path, answer=answer: answer))
                 self.assertEqual(self.states(), {url: ("open", None, None)})
                 self.assertTrue(any(url in line for line in result.report()), result.report())
+
+    def test_a_not_found_pull_closes_only_when_its_own_repository_reads(self):
+        """sd:13715 review: a pull 404 closes the row only when the repository read names that repository."""
+        for name, answer, state in (*((name, answer, "open") for name, answer in UNPROVEN),
+                                    ("reads", (200, {"full_name": self.REPO}), "closed"),
+                                    ("reads, another case", (200, {"full_name": self.REPO.upper()}), "closed")):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM shadow")
+                self.connection.execute("DELETE FROM state")
+                url = self.stored(3)
+                sync(self.connection, now=self.now, runner=QueryGh(
+                    lambda query: [], read=not_found_under(self.REPO, answer), repository=[f"repos/{self.REPO}"]))
+                self.assertEqual(self.states()[url][0], state)
 
     def test_a_redirect_folds_the_row_into_the_new_url(self):
         """A transferred repository answers the old url under the new one."""
