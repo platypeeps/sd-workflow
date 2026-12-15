@@ -1712,6 +1712,26 @@ LANE_KEYS = ("lane:v1:", "lane:v1;")
 LANE_LIVE = ("pending", "running", "prepared")
 
 
+#: The status of an entry the lane circuit breaker tripped (pack sd:13602): no runner claims it, and a reader
+#: that does not know the word counts it live nowhere. `sd-ship lane release` makes it pending once.
+LANE_TRIPPED = "tripped"
+#: The statuses that reserve an item, a member or a branch against another build: a live entry, or a tripped one
+#: until its release or cancel, as the lane's own `refuse_live` reserves it (lead review round 7 of pack sd:13602).
+#: A reader of what will land next reads `LANE_LIVE`; a reader that lets a build start reads this.
+LANE_RESERVED = (*LANE_LIVE, LANE_TRIPPED)
+
+
+def breaker_hold(entry: object) -> str | None:
+    """The lane circuit breaker's reason while it holds `entry` (`LANE_TRIPPED`), else None (pack sd:13602):
+    such an entry runs nowhere until the lead releases it, or cancels it. A watch ends on it, and its branch
+    holds no other build; it still claims its own item and branch against a second enqueue."""
+    if not isinstance(entry, dict) or entry.get("status") != LANE_TRIPPED:
+        return None
+    breaker = entry.get("breaker")
+    return (str(breaker["held"]) if isinstance(breaker, dict) and breaker.get("held")
+            else "held by the lane circuit breaker: split the item, or release this entry once")
+
+
 def lane_entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """The latest `checkpoint` row of each lane entry key, every repository's, resolved or not, in no set order.
 
@@ -1839,8 +1859,8 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "lane_reviewers",
-            "launch_notes", "stale_lane_ended"]
+__all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
+            "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended"]
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:
