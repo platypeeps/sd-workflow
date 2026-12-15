@@ -393,13 +393,16 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 self.heart = None
             undo()
             if result is not None:
-                say(f"{self.describe()} exits: {json.dumps(result, ensure_ascii=False)[:500]}")
+                say(f"{self.describe()} exits: {json.dumps(result, ensure_ascii=False, default=repr)[:500]}")
 
     def describe(self) -> str:
         """The supervisor and the child it holds, from memory only: a signal handler may not read the hub."""
-        last = self.last
-        child = (f", child {last['name']} group {last['pid']}" + (" running" if last.get("exit") is None else
-                                                                  f" exited {last['exit']}")) if last else ""
+        try:
+            last = self.last
+            child = (f", child {last['name']} group {last['pid']}" + (" running" if last.get("exit") is None else
+                                                                      f" exited {last['exit']}")) if last else ""
+        except Exception:  # noqa: BLE001 - an odd resumed child names no child, and the exit line still comes
+            child = ""
         return f"build run {self.ident} supervisor pid {os.getpid()}{child}"
 
     def registered(self) -> dict:
@@ -797,13 +800,16 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     def seen_at_timeout(self, pgid: int, name: str) -> str:
         """What a timed-out child left running, and a claude child's last tool call (ruling #125401 on pack
         sd:13599): the run's detail keeps it, as the group is ended next. Nothing read is no failure of the run."""
-        groups = {pgid, *(build.descendant_groups(pgid) or ()), *(self.groups or {})}
-        call = None
-        if name == "claude":
-            offset = (self.last or {}).get("offset") or 0
-            call = last_tool_call(self.log, offset if isinstance(offset, int) else 0)
-        said = f". Last tool call: {call}" if call else (". No tool call in its stream" if name == "claude" else "")
-        return f"{said}. Its processes then (pid, parent, group, elapsed, command):\n{process_tree(groups)}"
+        try:
+            groups = {pgid, *(build.descendant_groups(pgid) or ()), *(self.groups or {})}
+            call = None
+            if name == "claude":
+                offset = (self.last or {}).get("offset") or 0
+                call = last_tool_call(self.log, offset if isinstance(offset, int) else 0)
+            said = f". Last tool call: {call}" if call else (". No tool call in its stream" if name == "claude" else "")
+            return f"{said}. Its processes then (pid, parent, group, elapsed, program):\n{process_tree(groups)}"
+        except Exception as fault:  # noqa: BLE001 - the kill comes next and must not wait on a diagnostic
+            return f". Its diagnostics unread: {type(fault).__name__}"
 
     def beat(self, process: Any) -> None:
         """Beat when one is due; stop the child's group at a lost run or a requested cancel."""

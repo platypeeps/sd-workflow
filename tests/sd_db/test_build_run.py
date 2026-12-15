@@ -11660,7 +11660,7 @@ class Heartbeat(Case):
             return main_beat(process)
 
         supervisor.building, supervisor.beat = hung, stalled
-        with mock.patch.object(build_run_heart, "build", mock.Mock(beat=recorded)), \
+        with mock.patch.object(build_run_heart.build, "beat", recorded), \
                 mock.patch("sys.stderr", io.StringIO()):
             ended = supervisor.run()
         self.assertEqual(ended["outcome"], "timed_out")
@@ -11686,8 +11686,11 @@ class Heartbeat(Case):
         self.assertEqual(ended["outcome"], "timed_out")
         detail = build.run(self.db, self.ident)["detail"]
         self.assertRegex(detail, r"^a child ran past \d+ s; its group was ended")  # telemetry's pattern
-        self.assertIn('Last tool call: Bash {"command": "sleep 97"} (no result yet)', detail)
-        self.assertIn("sleep 97", detail.split("Its processes then", 1)[1])
+        self.assertIn("Last tool call: Bash, input keys: command (no result yet)", detail)
+        tree = detail.split("Its processes then", 1)[1]
+        self.assertRegex(tree, r"(?m) sleep$")
+        self.assertNotIn("sleep 97", tree, "no argument reaches the row")
+        self.assertNotIn("headless", detail, "a claude child's prompt never reaches the row")
         self.assertIn(f"build run {self.ident} supervisor pid {os.getpid()}", stderr.getvalue())
         self.assertIn('exits: {"run"', stderr.getvalue())
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
@@ -11724,9 +11727,97 @@ class Heartbeat(Case):
         log.write_text(json.dumps({"message": {"content": [{"type": "tool_use", "id": "a", "name": "Grep",
                                                             "input": {"pattern": "x" * 900}}]}}) + "\n" +
                        json.dumps({"message": {"content": [{"type": "tool_result", "tool_use_id": "a"}]}}) + "\n")
-        said = build_run_heart.last_tool_call(log) or ""
-        self.assertTrue(said.startswith("Grep ") and said.endswith(" ... (its result came)"), said)
+        self.assertEqual(build_run_heart.last_tool_call(log), "Grep, input keys: pattern (its result came)")
         self.assertEqual(build_run_heart.last_tool_call(self.root / "missing"), "stream log unread: FileNotFoundError")
+
+    def test_a_tool_call_names_no_input_value(self):
+        """Class pass, sensitive values: a tool input's values (a command, a file's text, a token) never reach the
+        run's detail; its keys and the tool's name do, one line each, capped."""
+        log = self.root / "stream.jsonl"
+        secret = "ghp_" + "s" * 36
+        calls: list[dict[str, Any]] = [{"type": "tool_use", "id": "a", "name": "Bash\nInjected", "input": {
+            "command": f"curl -H 'Authorization: {secret}' https://example.test", "description": secret}},
+            {"type": "tool_use", "id": "b", "name": "W" * 300, "input": {"k" * 300: 1, **{f"k{n}": n for n in range(40)}}},
+            {"type": "tool_use", "id": "c", "name": "Edit", "input": ["not", "a", "dict", secret]}]
+        for call in calls:
+            with self.subTest(call=call["id"]):
+                log.write_text(json.dumps({"message": {"content": [call]}}) + "\n")
+                said = build_run_heart.last_tool_call(log) or ""
+                self.assertNotIn(secret, said)
+                self.assertNotIn("\n", said)
+                self.assertLessEqual(len(said), build_run_heart.CALL_MAX + 40, said)
+        self.assertEqual(said, "Edit, input keys: none (no result yet)")
+
+    def test_the_process_tree_names_programs_not_arguments(self):
+        """Class pass, sensitive values: `process_tree` reads each process's program, never its argv."""
+        secret = "token=" + "s" * 30
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", secret],
+                                 start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        time.sleep(0.3)
+        tree = build_run_heart.process_tree([child.pid])
+        self.assertIn(str(child.pid), tree)
+        self.assertNotIn(secret, tree)
+        self.assertNotIn("time.sleep", tree)
+
+    def test_a_requested_cancel_is_not_beaten(self):
+        """Class pass, the thread bypassing the main thread's checks: a cancel requested at a cancellable step
+        gets no beat from the thread, so a stalled supervisor's cancelled run goes stale; at a step a cancel
+        does not stop, the thread beats as the main thread would."""
+        child = self.sleeper()
+        for step, verdict in (("building", "cancelled"), ("enqueued", "beat")):
+            with self.subTest(step=step):
+                self.db.execute("UPDATE runner_run SET cancel_requested = 'operator', step = ?, heartbeat_at = ? "
+                                "WHERE id = ?", (step, self.old, self.ident))
+                self.db.commit()
+                heart = self.heart()
+                heart.watch(child.pid, time.monotonic() + 30)
+                with mock.patch("builtins.print"):
+                    self.assertEqual(heart.pulse(), verdict)
+                self.assertEqual(self.beat_at() == self.old, verdict == "cancelled")
+                heart.connection.close()
+
+    def test_a_diagnostic_that_raises_still_ends_the_group(self):
+        """Class pass, a diagnostic raising into the kill path: whatever `process_tree` or `last_tool_call` raises,
+        the timed-out child's group is still ended and the run still reads timed_out, naming the fault."""
+        for target in ("process_tree", "last_tool_call"):
+            with self.subTest(target=target):
+                self.setUp()
+                self.plan(claude=["hang_tool"])
+                supervisor = self.supervisor()
+                building = supervisor.building
+
+                def hung(supervisor=supervisor, building=building) -> str | dict:
+                    supervisor.timeout = 2
+                    return building()
+
+                supervisor.building = hung
+                with mock.patch.object(build_run, target, side_effect=RecursionError("deep")), \
+                        mock.patch("sys.stderr", io.StringIO()):
+                    ended = supervisor.run()
+                self.assertEqual(ended["outcome"], "timed_out", ended)
+                self.assertIn("Its diagnostics unread: RecursionError", build.run(self.db, self.ident)["detail"])
+                self.assertFalse(build.Probe.group(supervisor.last["pid"]))
+
+    def test_the_diagnostic_readers_survive_odd_input(self):
+        """Class pass: the readers themselves return a line, never raise, on a negative offset, an unhashable id,
+        a nesting past the recursion limit, or a `ps` whose output does not decode."""
+        log = self.root / "stream.jsonl"
+        log.write_text(json.dumps({"message": {"content": [{"type": "tool_use", "id": ["x"], "name": "Read",
+                                                            "input": {}}]}}) + "\n" + "[" * 100000 + "\n")
+        self.assertEqual(build_run_heart.last_tool_call(log, -5), "Read, input keys: none (no result yet)")
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=b"1 1 1 00:01 \xff\xfe/bin/x\n", stderr=b"")):
+            self.assertIn("x", build_run_heart.process_tree([1]))
+
+    def test_a_result_that_does_not_serialise_still_exits(self):
+        """Class pass: the exit line of `run()` never raises over a result it cannot write as JSON."""
+        supervisor = self.supervisor()
+        with mock.patch.object(supervisor, "registered", return_value={"run": self.ident, "odd": {1, 2}}), \
+                mock.patch("sys.stderr", io.StringIO()) as stderr:
+            self.assertEqual(supervisor.run()["odd"], {1, 2})
+        self.assertIn("exits:", stderr.getvalue())
 
     def test_a_signal_names_the_supervisor_then_acts(self):
         """Failure table, Exit: SIGTERM prints the run and its threads' stacks, then ends the process as it would

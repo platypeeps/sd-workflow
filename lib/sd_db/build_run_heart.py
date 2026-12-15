@@ -38,6 +38,7 @@ SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 TREE_MAX = 2400
 ROW_MAX = 200
 CALL_MAX = 600
+NAME_MAX = 80
 #: How much of the stream log's tail `last_tool_call` reads.
 TAIL_BYTES = 1 << 20
 
@@ -88,7 +89,11 @@ class Heart:
     def loop(self) -> None:
         try:
             while not self.stopping.wait(self.beat_seconds):
-                self.pulse()
+                try:
+                    self.pulse()
+                except Exception as fault:  # noqa: BLE001 - said, and the thread ends: no beat is the safe side
+                    say(f"build run {self.ident}: the heartbeat thread stops on {type(fault).__name__}: {fault}")
+                    return
         finally:
             if self.connection is not None:
                 try:
@@ -97,7 +102,8 @@ class Heart:
                     pass
 
     def pulse(self) -> str:
-        """One beat when the watched child earns it: `idle`, `late`, `gone`, `unknown`, `beat` or `ended`."""
+        """One beat when the watched child earns it: `idle`, `late`, `gone`, `cancelled`, `unknown`, `beat` or
+        `ended`. It beats only where the main thread's own beat would not stop the child (pack sd:13599)."""
         with self.lock:
             child = self.child
         if child is None:
@@ -116,6 +122,12 @@ class Heart:
         try:
             if self.connection is None:
                 self.connection = self.connect()
+            row = build.run(self.connection, self.ident)
+            if row["cancel_requested"] and row["step"] in build.CANCELLABLE:
+                # The main thread's beat ends the group here; a thread that beat on would keep a cancelled run
+                # fresh while its supervisor stalls. No beat: the run goes stale and the reap ends it.
+                self.once(pgid, "cancel", f"build run {self.ident}: a cancel is requested; the thread beats no more")
+                return "cancelled"
             beaten = build.beat(self.connection, self.ident)
         except (*HUB_FAULTS, sqlite3.Error, OSError) as fault:
             self.once(pgid, "fault", f"build run {self.ident}: the heartbeat thread's beat failed: {fault}")
@@ -168,41 +180,57 @@ def diagnose_signals(describe: Callable[[], str]) -> Callable[[], None]:
 
 
 def process_tree(groups: Collection[int]) -> str:
-    """`ps` rows (pid, parent, group, elapsed, command) of every process in `groups`; why, when unread."""
+    """`ps` rows (pid, parent, group, elapsed, program) of every process in `groups`; why, when unread.
+
+    It reads `comm`, the program, never `command`: an argv may carry a token or a prompt, and the row is
+    kept in the workflow database (pack sd:13599). Never raises.
+    """
     try:
-        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,etime=,command="], capture_output=True,
-                              text=True, timeout=10, check=False, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as fault:
+        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,etime=,comm="], capture_output=True,
+                              timeout=10, check=False, stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            return f"process tree unread: ps exited {done.returncode}"
+        wanted = {str(group) for group in groups}
+        rows = []
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            fields = line.split(None, 4)
+            if len(fields) == 5 and fields[2] in wanted:
+                program = one_line(os.path.basename(fields[4]), ROW_MAX)
+                rows.append(" ".join([*fields[:4], program]))
+    except Exception as fault:  # noqa: BLE001 - a diagnostic must never keep the group from being ended
         return f"process tree unread: {type(fault).__name__}"
-    if done.returncode != 0:
-        return f"process tree unread: ps exited {done.returncode}"
-    wanted = {str(group) for group in groups}
-    rows = []
-    for line in done.stdout.splitlines():
-        fields = line.split(None, 4)
-        if len(fields) >= 4 and fields[2] in wanted:
-            row = " ".join(fields)  # a claude child's command holds its whole prompt
-            rows.append(row if len(row) <= ROW_MAX else row[:ROW_MAX] + " ...")
     text = "\n".join(rows) if rows else "no process left in its groups"
     return text if len(text) <= TREE_MAX else text[:TREE_MAX] + " ..."
 
 
+def one_line(text: str, limit: int) -> str:
+    """`text` on one line, its control characters as blanks, cut at `limit`."""
+    flat = " ".join("".join(char if char.isprintable() else " " for char in text).split())
+    return flat if len(flat) <= limit else flat[:limit] + " ..."
+
+
 def last_tool_call(log: Path, offset: int = 0) -> str | None:
-    """The last tool call a claude child's stream log shows from `offset`, and whether its result came;
-    None when it shows none. A log that does not read says so: unread is not "no call"."""
+    """The last tool call a claude child's stream log shows from `offset`: its name, its input's keys and
+    whether its result came; None when it shows none. No input value is kept: a command or a file's text
+    may carry a secret, and the line goes to the workflow database (pack sd:13599). A log that does not
+    read says so, as unread is not "no call". Never raises."""
     try:
-        with open(log, "rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            handle.seek(max(offset, size - TAIL_BYTES))
-            lines = handle.read().decode("utf-8", "replace").splitlines()
-    except OSError as fault:
+        return _last_tool_call(log, offset)
+    except Exception as fault:  # noqa: BLE001 - a diagnostic must never keep the group from being ended
         return f"stream log unread: {type(fault).__name__}"
+
+
+def _last_tool_call(log: Path, offset: int) -> str | None:
+    with open(log, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(offset, size - TAIL_BYTES, 0))
+        lines = handle.read().decode("utf-8", "replace").splitlines()
     call: dict | None = None
     answered: set[str] = set()
     for line in lines:
         try:
             record = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         message = record.get("message") if isinstance(record, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
@@ -215,7 +243,10 @@ def last_tool_call(log: Path, offset: int = 0) -> str | None:
                 answered.add(part["tool_use_id"])
     if call is None:
         return None
-    named = json.dumps(call.get("input"), sort_keys=True, ensure_ascii=False)
-    named = named if len(named) <= CALL_MAX else named[:CALL_MAX] + " ..."
-    state = "its result came" if call.get("id") in answered else "no result yet"
-    return f"{call.get('name')} {named} ({state})"
+    given = call.get("input")
+    keys = sorted(key for key in given if isinstance(key, str)) if isinstance(given, dict) else []
+    named = one_line(str(call.get("name")), NAME_MAX)
+    listed = one_line(", ".join(keys), CALL_MAX - NAME_MAX) if keys else "none"
+    ident = call.get("id")
+    state = "its result came" if isinstance(ident, str) and ident in answered else "no result yet"
+    return f"{named}, input keys: {listed} ({state})"
