@@ -90,8 +90,10 @@ the nightly full run exists (sd:11313), and why CI never runs this.
 from __future__ import annotations
 
 import ast
+import os
 import pathlib
 import re
+import subprocess
 import sys
 
 FULL = "full"
@@ -430,6 +432,26 @@ def import_line_names(text: str) -> frozenset[str]:
                      for name in SIMPLE_NAME.findall(found))
 
 
+def ignored_paths(root: pathlib.Path) -> frozenset[str]:
+    """The untracked paths git ignores in `IMPORTING_TREES`, a whole folder as one.
+
+    A tool's cache is no source: mypy's ignores itself with a `.gitignore`
+    that has no suffix, so it read as Python that does not parse, and every
+    selection in that worktree was the full suite (sd:13982). Where git
+    gives no answer, nothing is left out, which only runs more.
+    """
+
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z",
+             "--", *IMPORTING_TREES], cwd=root, capture_output=True, check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"select-tests: git named no ignored file ({error.__class__.__name__}), "
+              "so each one is read as a source", file=sys.stderr)
+        return frozenset()
+    return frozenset(os.fsdecode(name).rstrip("/") for name in listed.split(b"\0") if name)
+
+
 class Sources:
     """The sources in `IMPORTING_TREES`, read and parsed once per selection.
 
@@ -456,11 +478,15 @@ class Sources:
         self.named: dict[str, set[str]] = {}
         self.reexports: dict[str, set[str]] = {}
         self.unreadable: Unreadable | None = None
+        ignored = ignored_paths(root)
         for tree in IMPORTING_TREES:
             for file in sorted((root / tree).rglob("*")) if (root / tree).is_dir() else ():
+                inside = file.relative_to(root)
+                path = inside.as_posix()
+                if path in ignored or not ignored.isdisjoint(map(str, inside.parents)):
+                    continue
                 if not file.is_file():
                     continue
-                path = file.relative_to(root).as_posix()
                 text = file.read_text(encoding="utf-8", errors="replace")
                 python = is_python(file, text)
                 lines = text
