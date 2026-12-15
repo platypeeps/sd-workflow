@@ -598,8 +598,11 @@ def _publish_attention(connection, state, attention, item=None) -> None:
     state["attention"] = active
     for event in active:
         if event["id"] in state["notifications"]:
-            if state["notifications"][event["id"]].get("note_id"):
-                reopen_note(connection, state["notifications"][event["id"]]["note_id"])
+            note = state["notifications"][event["id"]].get("note_id")
+            # A note on an item that tracks another pull now stays closed: it would hold that pull's close.
+            if note and item is not None and connection.execute(
+                    "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
+                reopen_note(connection, note)
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
