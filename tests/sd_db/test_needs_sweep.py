@@ -480,6 +480,8 @@ class TheCapReading(unittest.TestCase):
         self.assertEqual(needs_sweep.cap_unruled(CAP, f"FIX {huge}; FIX 2; FILE 3"), [1])
         self.assertEqual(needs_sweep.cap_unruled(CAP, f"FIX {huge}, 1; FIX 2; FILE 3"), [], "1 is ruled, the rest none")
         self.assertEqual(needs_sweep.cap_unruled(CAP, "FIX 1, 2; FILE 3, 000000000000000000003"), [])
+        asked = CAP.replace("3. a.py:3 three", f"{huge}. a.py:3 three\n{huge} more in the note")
+        self.assertEqual(needs_sweep.cap_unruled(asked, "FIX each"), [], "a huge line number counts no blocker")
 
     def test_any_answer_reads_one_way_or_holds(self):
         """Property over generated answers: empty, huge and repeated numbers, mixed case, nested quotes. An
