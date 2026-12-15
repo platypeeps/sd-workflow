@@ -8948,6 +8948,22 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "none recorded for tiered; the early review's trees are not this head's")
 
+    def test_a_plain_early_pass_never_stands_for_a_declared_lens_review(self):
+        """Merge of sd:13935 into build/sd-3728 (sd:13401), class: a receipt of one review kind that another
+        kind's branch reuses. The lane's early pass is a plain review; a prose branch in a repository that
+        declares the research-brief lens asks for the lens, so the early pass covers nothing there."""
+        import sd_lane_train
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "clean", verdict)
+        calls.unlink(missing_ok=True)
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; it is a plain pass, and this branch's review "
+                                       "is the declared research-brief lens")
+
     def test_an_early_review_no_reader_read_whole_files_for_records_nothing(self):
         """Ruling #129933, blocker 1: a pass whose only readers got patches (`covers_from` None) read no
         whole file, so it records no early verdict that could waive the full review at the entry's turn."""
