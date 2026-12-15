@@ -14806,14 +14806,14 @@ class EnqueueFromBuild(SharedQueue):
         finally:
             connection.close()
 
-    def lead_pass(self, head: str, status: str = "clean") -> None:
+    def lead_pass(self, head: str, status: str = "clean", **more: str) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
             sd_db.record_state(connection, "checkpoint", key=sd_lane.sd_lib.lead_review_key("example/pack",
                                                                                             self.branch),
                                body={"repository": "example/pack", "branch": self.branch, "head": head,
-                                     "status": status})
+                                     "status": status, **more})
         finally:
             connection.close()
 
@@ -14837,6 +14837,16 @@ class EnqueueFromBuild(SharedQueue):
                          (self.lead, [self.member], self.head, "fix(lane): a build", self.body_text, "deliver",
                           self.branch, str(self.tree)))
         self.assertEqual(self.remote_tip(self.branch), self.head)
+
+    def test_build_takes_only_the_head_from_a_lens_pass(self) -> None:
+        """Lead review of build/sd-3728 (sd:13401): `--build` reads the lead record for the head alone, so a lens
+        pass queues with no review claim, and prepare judges its kind (`sd_ship_review.lead_review`)."""
+        self.lead_pass(self.head, lens="research-brief")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual(entry["expected_head"], self.head)
+        self.assertNotIn("research-brief", json.dumps(entry))
 
     def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:
         """sd:12643: the lane skipped the run's entry (head moved), and `--build` refused the run still open at
