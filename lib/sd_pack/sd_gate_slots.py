@@ -896,12 +896,13 @@ def placement_of(cwd: str) -> str:
     folder = next((p for p in (path, *path.parents) if GATE_FOLDER.fullmatch(p.name)), None)
     if folder is None:
         return ""
-    import sd_tmpdisk  # only for a gate folder
-
+    try:  # only for a gate folder; sd_gate_cache imports this module
+        import sd_gate_cache
+        import sd_tmpdisk
+    except ImportError:  # a lone copy of this file, as the harness fixtures make: a hint, so unknown
+        return ""
     if sd_tmpdisk.within(folder):
         return "ram disk"
-    import sd_gate_cache  # it imports this module
-
     names = (git_text(["ls-tree", "-r", "-z", "--name-only", "HEAD"], cwd) or "").split("\0")
     docker = any(sd_gate_cache.DOCKER_FILE.fullmatch(pathlib.PurePosixPath(name).name) for name in names if name)
     return "off disk: a Docker head (sd:13435)" if docker else "off disk"

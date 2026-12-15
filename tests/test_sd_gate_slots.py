@@ -521,6 +521,23 @@ class SlotCount(unittest.TestCase):
                               if k in ("repo", "placement")},
                              {"repo": "", "placement": ("ram disk" if ram else "off disk") if nested else ""})
         self.assertEqual(sd_gate_slots.where_text({"repo": "", "placement": ""}), "")
+
+    def test_a_lone_copy_of_the_helper_writes_a_record_inside_a_gate_folder(self):
+        """Lead review of sd:13836: the harness fixtures copy `sd_gate_slots.py` alone, and inside a gate's folder
+        the placement read imported modules that copy has not, so the run ended. The placement is only a hint."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary).resolve()
+            tree = root / "sd-local-gate-77-outer" / "tree"
+            tree.mkdir(parents=True)
+            (root / "sd_gate_slots.py").write_bytes(SLOTS.read_bytes())
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import sd_gate_slots; "
+                 "sd_gate_slots.write_info(pathlib.Path(sys.argv[1]) / 'slot.1.lock', 7, 'lone', sys.argv[2])",
+                 str(root), str(tree)], cwd=tree, capture_output=True, text=True, timeout=60, check=False,
+                env=clean_environment())
+            self.assertEqual(done.returncode, 0, done.stderr)
+            record = json.loads((root / "slot.1.info").read_text(encoding="utf-8"))
+        self.assertEqual((record["label"], record["placement"]), ("lone", ""))
         self.assertEqual(sd_gate_slots.slot_text("a\nb"), "a b")
         self.assertEqual(sd_gate_slots.slot_text(["x"]), "")
 
