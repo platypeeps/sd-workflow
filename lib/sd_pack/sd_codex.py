@@ -83,6 +83,18 @@ OVERLAP_DAYS = 1
 PATH_USE = re.compile(r"/\.codex/" + SKILLS_DIR + r"/([A-Za-z0-9][\w.-]*)/" + SKILL_FILE)
 
 
+#: A slash token that names a skill: a name, with an optional `plugin:` prefix (sd:13583). A file path
+#: (`/tmp/a.png`, `//x`) or any other shape is no skill.
+SLASH_SKILL = re.compile(r"/((?:[A-Za-z0-9][\w-]*:)?[A-Za-z0-9][\w-]*)", re.ASCII)
+
+
+def slash_skill(text: str) -> str | None:
+    """The skill a prompt opening `/<name>` names, or None; the Claude hook reads prompts by this too."""
+    first = text.strip().split(maxsplit=1)[:1]
+    found = SLASH_SKILL.fullmatch(first[0]) if first else None
+    return found.group(1) if found else None
+
+
 class CodexRefusal(Exception):
     """Something the operator must settle before the scan can run."""
 
@@ -266,9 +278,8 @@ def uses_of(record: dict, line: str) -> set[tuple[str, str]]:
         text = "\n".join(parts) if parts else None
     if not isinstance(text, str):
         return found
-    first = text.strip().split(maxsplit=1)[:1]
-    if first and first[0].startswith("/") and len(first[0]) > 1:
-        found.add((first[0][1:], "direct"))
+    if skill := slash_skill(text):
+        found.add((skill, "direct"))
     return found
 
 
