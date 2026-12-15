@@ -17,6 +17,7 @@ import json
 import math
 import os
 import pathlib
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -2871,16 +2872,32 @@ class Trees(Lane):
         # under this `HOME`, so the row holds the `~/` key the lane reads: none reads the absolute form (sd:12178).
         seed_declaration(self.tmp, self.repo, "gate_reuse",
                          {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
-        self.commit_files(self.repo, {"declared.txt": "d\n"}, "declare")
-        git(self.repo, "push", "-q", "origin", "main")
-        git(self.repo, "remote", "set-head", "origin", "main")
-        self.first = self.branch("first", {"one.txt": "1\n"})
-        self.second = self.branch("second", {"two.txt": "2\n"})
-        self.commit_files(self.repo, {"base.txt": "b\n"}, "main moved")
-        git(self.repo, "push", "-q", "origin", "main")
+        # The commits, pushes and two worktrees below come from one template per process, copied over the
+        # `Lane` copy (pack sd:14252): `build_trees` makes them as this setUp did, sixteen git children.
+        template = git_template.template(f"trees-{self.repo_name}", self.build_trees)
+        for entry in template.iterdir():
+            shutil.rmtree(self.tmp / entry.name, ignore_errors=True)
+        git_template.copy_template(template, self.tmp)
+        self.first, self.second = self.tmp / "first", self.tmp / "second"
+        for tree in (self.repo, self.first, self.second):  # a copy's new inodes and times; see `copy_template`
+            git(tree, "update-index", "-q", "--refresh")
         self.gates: list[tuple[pathlib.Path, str, str]] = []
         self.events = {name: threading.Event() for name in ("landed", "gated")}
         self.seen: dict[str, bool] = {}
+
+    def build_trees(self, directory: pathlib.Path) -> None:
+        """`build_lane_repositories`, then main declared and pushed, `first` and `second` forked from it, and
+        main moved past them."""
+        build_lane_repositories(directory, self.repo_name)
+        repo = directory / self.repo_name
+        self.commit_files(repo, {"declared.txt": "d\n"}, "declare")
+        git(repo, "push", "-q", "origin", "main")
+        git(repo, "remote", "set-head", "origin", "main")
+        for name, files in (("first", {"one.txt": "1\n"}), ("second", {"two.txt": "2\n"})):
+            git(repo, "worktree", "add", "-q", "-b", name, str(directory / name), "origin/main")
+            self.commit_files(directory / name, files, name)
+        self.commit_files(repo, {"base.txt": "b\n"}, "main moved")
+        git(repo, "push", "-q", "origin", "main")
 
     def commit_files(self, tree: pathlib.Path, files: dict[str, str], message: str) -> None:
         for name, text in files.items():
@@ -2948,6 +2965,24 @@ class Trees(Lane):
                 time.sleep(0.05)
             else:
                 self.fail(f"the speculative gate's child for {tree} outlived the runner")
+
+
+class TreesCopy(Trees):
+    """pack sd:14252: the `Trees` copy's worktrees and pushes reach the copy, never the template, and stand clean."""
+
+    def test_the_copy_reaches_its_own_repositories_and_stands_clean(self) -> None:
+        template = git_template.template(f"trees-{self.repo_name}", self.build_trees)
+        for tree in (self.first, self.second):
+            self.assertEqual(git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                             str(self.repo / ".git"))
+            self.assertEqual(git(tree, "status", "--porcelain"), "")
+            git(tree, "diff-index", "--quiet", "HEAD")  # raises on a tree the copy left stat-dirty
+        self.assertEqual(git(self.repo, "rev-parse", "origin/main"), git(self.origin, "rev-parse", "main"))
+        self.assertEqual(git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/main")
+        git(self.first, "push", "-q", "origin", "first")
+        self.assertEqual(git(self.origin, "rev-parse", "first"), git(self.first, "rev-parse", "HEAD"))
+        self.assertEqual(git(template / "origin.git", "branch", "--list", "first"), "")
+        self.assertEqual(git(template / self.repo_name, "worktree", "list", "--porcelain").count("worktree "), 4)
 
 
 class Speculation(Trees):
@@ -9232,6 +9267,48 @@ class CitedCloses(SharedQueue):
         git(tree, "commit", "-q", "-m", "docs: the base")
         git(tree, "push", "-q", "origin", "HEAD:main")
         git(tree, "fetch", "-q", "origin")
+
+    def test_the_revert_walk_reads_each_object_once(self) -> None:
+        """pack sd:14252: the walk read one commit's tree for the same file, one rename diff and one blob again
+        for every revert, read and parent, about 28 `ls-tree` children a test of this class. Each names a
+        commit or a blob, which never changes, so one read each answers the walk, and the answer is unchanged."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-reads-once")
+        git(tree, "fetch", "-q", "origin")
+        git(tree, "reset", "-q", "--hard", "origin/main")
+        self.on_main(tree, {"one.txt": "one\n", "two.txt": "two\n"})
+        (tree / "one.txt").write_text("one fixed\n", encoding="utf-8")
+        (tree / "two.txt").write_text("two fixed\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: both\n\nCloses: sd:{a}")
+        for step in range(3):
+            (tree / f"side-{step}.txt").write_text("side\n", encoding="utf-8")
+            git(tree, "add", f"side-{step}.txt")
+            git(tree, "commit", "-q", "-m", f"docs: side {step}")
+        (tree / "one.txt").write_text("one\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: one")
+        (tree / "two.txt").write_text("two\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: two")
+        head = git(tree, "rev-parse", "HEAD")
+        reads: list[tuple[str, ...]] = []
+        real = subprocess.run
+
+        def recorded(argv: Any, *args: Any, **kwargs: Any) -> Any:
+            words = [str(word) for word in argv] if isinstance(argv, (list, tuple)) else []
+            if words[:1] == ["git"]:
+                words = [word for word in words[1:] if word != "--literal-pathspecs"]
+                if words[:2] == ["ls-tree", "-z"]:
+                    reads.extend(("ls-tree", words[2], path) for path in words[4:])
+                elif words[:3] == ["diff", "-M", "--raw"]:
+                    reads.append(("renames", *words[4:6]))
+                elif words[:2] == ["cat-file", "blob"]:
+                    reads.append(("blob", words[2]))
+            return real(argv, *args, **kwargs)
+        with mock.patch.object(subprocess, "run", recorded):
+            cited = sd_operations.cited(tree, "origin/main", head, "Words.\n")
+        self.assertEqual(cited, set(), "both files reverted: the close drops")
+        self.assertTrue(reads, "the walk read the commits")
+        self.assertEqual(sorted({read for read in reads if reads.count(read) > 1}), [])
 
     def reverted_reader(self, name: str, before: bytes, fixed: bytes, caller: bytes) -> set[int]:
         """What stays cited when a cited fix turns a base reader from `before` into `fixed`, and a revert puts
