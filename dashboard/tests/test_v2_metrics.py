@@ -132,11 +132,11 @@ class TheDocument(Fixture):
         self.connection.execute("DELETE FROM cost WHERE source = 'meter'")
         self.connection.execute("DELETE FROM state WHERE kind = 'heartbeat'")
         for key, body in (
-                ("usage:codex", {"status": "ok", "read_at": "2026-09-06T11:50:00Z", "windows": [
+                ("usage:codex", {"status": "ok", "read_at": "2026-09-06T11:50:00+00:00", "windows": [
                     {"window_minutes": 300, "used_percent": 12}, {"window_minutes": 10080, "used_percent": 91.5},
                     {"window_minutes": True, "used_percent": 5}, {"window_minutes": 60, "used_percent": "x"}]}),
                 ("usage:claude", {"status": "ok", "read_at": "2026-09-06T11:40:00Z", "accounts": [
-                    {"number": 1, "pct": 10, "fetchedAt": "2026-09-06T11:39:00Z"},
+                    {"number": 1, "pct": 10, "fetchedAt": "2026-09-06T11:39:00Z"}, {"number": 3, "active": True},
                     {"number": 2, "pct": 76, "active": True, "fetchedAt": "2026-09-06T11:38:00Z"}]}),
                 ("usage:kimi", {"status": "unknown", "error": "no key", "windows": [{"window_minutes": 300, "used_percent": 1}]}),
                 ("usage:gone", {"status": "removed"}),

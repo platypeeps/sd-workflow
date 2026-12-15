@@ -1279,18 +1279,19 @@ def _meter(connection) -> list[dict]:
     """Budget used and the week lamps (sd:13866): each `usage:<provider>` heartbeat's windows, the newest row per
     provider, in the shape a `meter` cost row had; claude's is its active cswap account's seven days. A reading not
     ok, and a window whose length or share is not a number, carry nothing (system sd:13554 retires the meter rows)."""
-    from .usage_screen import USAGE_PREFIX, _number
+    from .usage_screen import USAGE_PREFIX, _number, _utc
 
     found = []
     for name, (stamp, body) in usage.newest_heartbeats(connection, USAGE_PREFIX).items():
         if not isinstance(body, dict) or body.get("status") != "ok":
             continue
-        read_at = body["read_at"] if isinstance(body.get("read_at"), str) else stamp
+        read_at = _utc(body.get("read_at")) or stamp
         listed, accounts = (value if isinstance(value, list) else [] for value in (body.get("windows"), body.get("accounts")))
         windows = [(window, read_at) for window in listed if isinstance(window, dict)]
         windows += [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
-                     account["fetchedAt"] if isinstance(account.get("fetchedAt"), str) else read_at)
-                    for account in accounts if isinstance(account, dict) and account.get("active") is True][:1]
+                     _utc(account.get("fetchedAt")) or read_at)
+                    for account in accounts if isinstance(account, dict) and account.get("active") is True
+                    and _number(account.get("pct")) is not None][:1]
         for window, at in windows:
             minutes, used = window.get("window_minutes"), _number(window.get("used_percent"))
             if type(minutes) is int and minutes > 0 and used is not None:
