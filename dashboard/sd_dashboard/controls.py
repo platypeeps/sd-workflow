@@ -121,13 +121,16 @@ def _item_controls(connection, item_id, row, revision):
     inputs = [field("Title", "title", row["title"], required=True, maxlength=500),
               tag("div", select("Priority", "priority", priorities, row["priority"]),
                   field("Due", "due", row["due"], type="date"), class_="field-row")]
+    locked = workflow.folder_row(row)
     if row["kind"] in ("task", "followup"):
         # Not for work, exactly like `body` below and for the same reason: a
         # work item's repository is part of its source identity, and
         # `workflow.edit_item` refuses to reassign it. Rendering the field for
         # a work item would offer a choice whose every non-default value the
         # library rejects -- and rejects the whole save with it, title included.
-        inputs.append(select("Repository", "repo", _checkouts(connection), row["repo"]))
+        # A converted docs/work row keeps its checkout the same way (sd:13589).
+        if not locked:
+            inputs.append(select("Repository", "repo", _checkouts(connection), row["repo"]))
     if row["kind"] == "task":
         # Task only. A work row's kind is its source identity and the library
         # refuses to change it. A followup's is not, but reclassifying one is
@@ -148,8 +151,10 @@ def _item_controls(connection, item_id, row, revision):
             admitted = workflow.schema_kinds(connection)
         except workflow.WorkflowError:
             admitted = (row["kind"],)
-        inputs.append(select("Kind", "kind", [(kind, kind) for kind in workflow.HAND_KINDS if kind in admitted],
-                             row["kind"], id="item-kind"))
+        # A repository-less kind clears the repository a folder row keeps (sd:13589).
+        kinds = [kind for kind in workflow.HAND_KINDS if kind in admitted
+                 and not (locked and kind in workflow.REPO_LESS_KINDS)]
+        inputs.append(select("Kind", "kind", [(kind, kind) for kind in kinds], row["kind"], id="item-kind"))
     if row["kind"] in ("task", "followup"):
         try:
             body = json.loads(row["body"] or "{}")

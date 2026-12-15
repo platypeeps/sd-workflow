@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
@@ -455,6 +456,56 @@ def shim_answer(double: ShipDouble, shim: pathlib.Path, argv, kwargs: dict) -> s
     return subprocess.CompletedProcess(list(argv), code, output, errors)
 
 
+_IN_PROCESS_REVIEW = None
+
+
+def review_answer(root: pathlib.Path, argv, kwargs: dict) -> subprocess.CompletedProcess | None:
+    """What the `sd-review` child of a prepare prints for `argv`, run in this process; None where the child must run.
+
+    Each prepare started `bin/sd-review` twice, `--explain` then the pass,
+    about 0.7 s a child and over a third of this module (pack sd:14249).
+    This calls its `main` with the child's cwd and environment, and returns
+    its stdout, stderr and exit status as `review_process` does. Only argv
+    `[sys.executable, bin/sd-review, ...]` with the `timeout` keyword alone
+    is taken: a test that calls `review_process` with another command, as
+    the watchdog and group tests do, still gets the child. A grandchild's own
+    stderr reaches this process's stderr, not the captured text.
+    """
+    global _IN_PROCESS_REVIEW
+    if (not isinstance(argv, (list, tuple)) or len(argv) < 2 or set(kwargs) - {"timeout"}
+            or [str(word) for word in argv[:2]] != [sys.executable, str(ROOT / "bin/sd-review")]):
+        return None
+    if _IN_PROCESS_REVIEW is None:
+        _IN_PROCESS_REVIEW = sd_review_module()
+    output, errors, code = io.StringIO(), io.StringIO(), 0
+    here = os.getcwd()
+    try:
+        os.chdir(root)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                code = _IN_PROCESS_REVIEW.main([str(word) for word in argv[2:]])
+            except SystemExit as ended:
+                # As the interpreter ends: None is 0, an int its own code, anything else printed and 1.
+                code = 0 if ended.code is None else ended.code if isinstance(ended.code, int) else 1
+                if not isinstance(ended.code, (int, type(None))):
+                    print(ended.code, file=sys.stderr)
+            except Exception:  # an uncaught exception: a traceback on stderr and exit 1, as the child
+                traceback.print_exc()
+                code = 1
+    finally:
+        os.chdir(here)
+    return subprocess.CompletedProcess(list(argv), code, output.getvalue(), errors.getvalue())
+
+
+def fixture_homes(environment: dict[str, str]) -> dict[str, str]:
+    """`environment`'s `HOME` and config roots, which `clean_environment` would point elsewhere (sd:3133).
+
+    A function, not a ShipCase method: other modules borrow `ShipCase.cli`
+    and its setUp without the class, so a method they lack failed there.
+    """
+    return {key: environment[key] for key in ("HOME", "XDG_CONFIG_HOME", "SYSTEM_TOOLS_CONFIG")}
+
+
 REMOTE_URL = "https://github.com/fixture/repo.git"
 _TEMPLATE: pathlib.Path | None = None
 
@@ -475,13 +526,13 @@ def fixture_template() -> pathlib.Path:
         remote = FixtureRemote(directory / "fixture")
         remote.commit_on("topic", "change\n\nAuthored-with: human", files={"src.py": "value = 1\n", "Makefile": "check:\n\t@echo fixture-check-pass\n"})
         root = directory / "clone"
-        subprocess.run(["git", "clone", "-q", str(remote.path), str(root)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote.path), str(root)], check=True, env=clean_environment())
         _git(root, "checkout", "topic")
         _git(root, "config", "user.name", "Fixture")
         _git(root, "config", "user.email", "fixture@example.invalid")
         _git(root, "remote", "set-url", "origin", REMOTE_URL)
         operator = directory / "operator"
-        subprocess.run(["git", "clone", "-q", str(remote.path), str(operator)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote.path), str(operator)], check=True, env=clean_environment())
         _git(operator, "remote", "set-url", "origin", REMOTE_URL)
         _TEMPLATE = directory
     return _TEMPLATE
@@ -624,6 +675,15 @@ roles:
         door = patch.object(subprocess, "run", run)
         door.start()
         self.addCleanup(door.stop)
+        # And each prepare's `sd-review` runs in this process, not as a child (pack sd:14249).
+        real_review = self.real_review = ship.review_process
+
+        def review(root, argv, **kwargs):
+            answered = review_answer(root, argv, kwargs)
+            return answered if answered is not None else real_review(root, argv, **kwargs)
+        in_process = patch_family(ship, "review_process", review)
+        in_process.start()
+        self.addCleanup(in_process.stop)
 
     def args(self, command="prepare", *extra):
         return ship.parser().parse_args([command, "--item", str(self.item), "--json", *extra])
@@ -667,7 +727,9 @@ roles:
 
     def cli(self, command, *extra):
         return subprocess.run([sys.executable, str(ROOT / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
-                              cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+                              cwd=self.root, env=clean_environment(**fixture_homes(self.environment)), text=True, capture_output=True,
+                              timeout=CLI_TIMEOUT)
+
 
     def test_the_in_process_gh_prints_what_the_shim_child_prints(self):
         """pack sd:13611. `shim_answer` stands in for the `SHIM` child, so both say the same for each call shape."""
@@ -709,6 +771,45 @@ roles:
         self.assertIsNone(shim_answer(self.double, shim, argv, kwargs))
         written = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=60)
         self.assertEqual(json.loads(written.stdout)["full_name"], self.remote.slug)
+
+    def test_the_in_process_review_prints_what_the_review_child_prints(self):
+        """pack sd:14249. `review_answer` stands in for the `sd-review` child: the same code, stdout and stderr."""
+        review = [sys.executable, str(ROOT / "bin/sd-review")]
+        planned = sd_ship_review.sd_review_request.review_argv(ROOT / "bin", self.database, SimpleNamespace(), None)
+        calls = [[*planned, "--explain"],  # the plan each prepare asks for first
+                 [*review, "--scope", "brnach", "--json"],  # argparse refuses: exit 2
+                 [*review, "--scope", "branch", "--timeout", "0", "--json"],  # sd-review's own usage error
+                 [*review, "--scope", "branch", "--json", "--database", str(self.database), "--explain",
+                  "--expected-timing", "0" * 64]]  # the pass's timing flag beside --explain
+        here = os.getcwd()
+        for argv in calls:
+            with self.subTest(argv=argv[2:]):
+                child = self.real_review(self.root, argv, timeout=CLI_TIMEOUT)
+                answered = review_answer(self.root, argv, {"timeout": CLI_TIMEOUT})
+                self.assertIsNotNone(answered)
+                # Under the gate the child's interpreter loads the coverage sitecustomize, which may warn.
+                errors = "".join(line for line in child.stderr.splitlines(keepends=True)
+                                 if not line.startswith("sitecustomize: coverage.py"))
+                self.assertEqual((answered.returncode, answered.stdout, answered.stderr),
+                                 (child.returncode, child.stdout, errors))
+        self.assertEqual(os.getcwd(), here, "the cwd is put back")
+
+    def test_another_command_or_a_keyword_runs_the_review_child(self):
+        """pack sd:14249. The door takes only `bin/sd-review` under this interpreter with `timeout`; else a child."""
+        review = [sys.executable, str(ROOT / "bin/sd-review"), "--scope", "brnach"]
+        self.assertIsNotNone(review_answer(self.root, review, {"timeout": 5}))
+        for argv, kwargs in (([sys.executable, "-c", "pass"], {"timeout": 5}),
+                             (["python3", *review[1:]], {"timeout": 5}),
+                             ([sys.executable, str(self.root / "sd-review"), *review[2:]], {"timeout": 5}),
+                             (review, {"timeout": 5, "env": {}}), (review[0], {"timeout": 5})):
+            with self.subTest(argv=argv, kwargs=kwargs):
+                self.assertIsNone(review_answer(self.root, argv, kwargs))
+        here = os.getcwd()
+        with patch.object(importlib.import_module("sd_lib"), "repo_root", side_effect=RuntimeError("boom")):
+            crashed = review_answer(self.root, [*review[:2], "--scope", "branch", "--json"], {"timeout": 5})
+        self.assertEqual((crashed.returncode, crashed.stdout), (1, ""))
+        self.assertIn("RuntimeError: boom", crashed.stderr)
+        self.assertEqual(os.getcwd(), here, "a crash puts the cwd back")
 
 
     # -- criterion 21: a ship leaves `docs/work/archive/` untouched ---------
@@ -1988,6 +2089,84 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_a_freeze_window_lets_its_excepted_item_merge_and_refuses_another(self):
+        """sd:13166. A window that excepts this item lets its merge land; one that excepts another item refuses."""
+        from sd_db.writes import set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item + 1000)
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, "except sd:|is frozen until"):
+                self.merge()
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        from sd_db.writes import freeze_window
+        self.assertIsNone(freeze_window(self.connection, repository),
+                          "a manual merge of the excepted item ends the window, as a lane merge does")
+
+    def test_a_merge_of_another_item_leaves_an_excepting_window_up(self):
+        """sd:13166 class pass: only the excepted item's merge, recorded after the window, lifts it; a merge under
+        no window, of another item, or with no delivery row or one older than the window, by
+        `end_freeze_after_merge` directly, lifts nothing (lane review of sd:13166)."""
+        from sd_db.ship import delivery_key
+        from sd_db.writes import (
+            end_freeze_after_merge,
+            freeze_window,
+            record_state,
+            set_freeze,
+        )
+        repository, old, new = "example/pack", "a" * 40, "b" * 40
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        record_state(self.connection, "verified", key=delivery_key(7, old), body={})
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=7)
+        for other, commit in ((8, new), (None, new), (7, new), (7, old)):
+            record_state(self.connection, "verified", key=delivery_key(8, new), body={})
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+        record_state(self.connection, "verified", key=delivery_key(7, new), body={})
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertIsNone(freeze_window(self.connection, repository))
+
+    def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
+        """Lane review of sd:13166. Merge M1 lands, then freeze F2 excepts the same item for its next slice.
+        Replaying M1, by `reconcile` or a `merge` retry that finds it merged, must leave F2 and the frozen
+        entries alone: M1's delivery row predates F2, so it says nothing about F2's slice."""
+        from sd_db.writes import end_freeze_after_merge, freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        with patch.object(ship.time, "sleep"):
+            first = self.merge()
+        self.assertEqual(first["phase"], "merged")
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "next slice", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a reconcile replay lifted a newer window")
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
+        self.assertEqual(self.prepare()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
+        """Lane review of sd:13166, the step table: a run killed between `note_merge` and the lift leaves the
+        window up; the next reconcile reads the delivery recorded after the window and lifts it."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        with patch.object(ship.time, "sleep"), patch("sd_db.writes.end_freeze_after_merge", return_value=False):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "the kill left the window up")
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertIsNone(freeze_window(self.connection, repository), "the reconcile finished the lift")
+
     def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
         """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
         other = create_item(self.connection, kind="task", title="other", status="in_progress",
@@ -3030,8 +3209,9 @@ roles:
 
     def test_a_declared_remote_ci_skips_the_local_gate_at_prepare(self):
         """sd:13214. A repository whose policy names GitHub or Jenkins as its CI ran the local gate at prepare
-        too, and one whose `make check` cannot run on this machine failed there every time. A remote CI, the
-        `github` a row with no ci reads too, as `repo list` shows it, skips it and says so; `local` runs it."""
+        too, and one whose `make check` cannot run on this machine failed there every time. A declared remote
+        CI skips it and says so; `local` runs it, and so does a row with no ci: the skip is an opt-in
+        (sd:13474). The skip records its own status, never a pass."""
         jenkins = {"provider": "jenkins", "url": "http://127.0.0.1:9", "job": "team/repo/PR-{pr}"}
         for policy in ({"ci": {"provider": "github"}}, {"ci": jenkins}, {}, {"ci": {"provider": "local"}}):
             with self.subTest(policy=policy):
@@ -3041,7 +3221,7 @@ roles:
                 _git(self.root, "fetch", "-q", "origin", "topic")
                 _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
                 set_declaration(self.connection, str(self.operator), "policy", policy)
-                provider = policy.get("ci", {}).get("provider", "github")
+                provider = policy.get("ci", {}).get("provider", "local")
                 if provider == "local":
                     with self.assertRaisesRegex(ship.Refusal, "the repository gate failed"):
                         self.prepare()
@@ -3050,12 +3230,55 @@ roles:
                 with contextlib.redirect_stderr(stderr):
                     self.assertEqual(self.prepare()["phase"], "ready_to_send")
                 check = self.operation().state["passes"][-1]["report"]["check"]
-                self.assertEqual((check["status"], check.get("skipped")), ("pass", provider))
+                self.assertEqual((check["status"], check.get("skipped")), ("skipped", provider))
                 self.assertIn("the local gate is skipped", stderr.getvalue())
                 # sd-ship's own gate runs (a docs-only tier, a carry, an adjudicated review) skip it the same way.
                 with patch.object(sys.modules["sd_ship_review"], "adjudicated_check", side_effect=AssertionError("a gate ran")):
                     check = self.operation().own_gate(_git(self.root, "rev-parse", "HEAD"))
                 self.assertEqual(check.get("skipped"), provider)
+
+    def test_a_skip_stops_counting_once_the_row_turns_local(self):
+        """sd:13474. The skip recorded a pass, so a prepare at the same head after the row turned `local`
+        reused it and the failing gate never ran. A skip holds only while the row still declares its CI.
+
+        Review of build/sd-3766: the stale skip then refused the receipt for good ("its gate status is
+        skipped") at a reviewed head. Prepare runs the gate there instead: a failure refuses as a gate
+        failure, a pass makes the head ready, and merge reads that gate. Before it ran, a read refuses
+        and names the remedy."""
+        for code in (1, 0):
+            with self.subTest(code=code):
+                self.doCleanups()
+                self.setUp()
+                self.remote.commit_on("topic", "gate\n\nAuthored-with: human",
+                                      files={"Makefile": f"check:\n\t@exit {code}\n"})
+                _git(self.root, "fetch", "-q", "origin", "topic")
+                _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
+                head = _git(self.root, "rev-parse", "HEAD")
+                set_ci(self.connection, str(self.operator), "github")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                set_ci(self.connection, str(self.operator), "local")
+                with self.assertRaisesRegex(ship.Refusal, "no longer declares"):
+                    self.operation().review_inputs(head)
+                if code:
+                    with contextlib.redirect_stderr(io.StringIO()), \
+                            self.assertRaisesRegex(ship.Refusal, "the repository gate failed") as caught:
+                        self.prepare()
+                    self.assertNotIn("incomplete", str(caught.exception))
+                    continue
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                operation = self.operation()
+                self.assertEqual((operation.state["adjudicated_gate"]["head"],
+                                  operation.state["adjudicated_gate"]["status"]), (head, "pass"))
+                self.assertEqual(operation.review_inputs(head)["status"], "clean")
+        lib = sys.modules["sd_ship_review"].sd_lib
+        skip = lib.skipped_gate("github")
+        self.assertTrue(lib.gate_clears(skip, "github"))
+        for check, provider in ((skip, None), (skip, "jenkins"), ({"status": "pass"}, None),
+                                ({"status": "fail"}, "github"), ({"status": "skipped"}, None), (None, "github")):
+            with self.subTest(check=check, provider=provider):
+                self.assertEqual(lib.gate_clears(check, provider), (check or {}).get("status") == "pass")
 
     def test_a_row_set_with_repo_ci_github_is_remote(self):
         """Lane review of sd:13214: `remote_ci` read only `policy.ci.provider`, but `sd db repo ci PATH github`
@@ -3071,6 +3294,7 @@ roles:
         the selected store sets `local` skipped its gate on the default store's word. Both sd-ship and
         sd-review hand it their `--database`."""
         lib = sys.modules["sd_ship_review"].sd_lib
+        set_ci(self.connection, str(self.operator), "github")  # the skip is an opt-in (sd:13474)
         other = self.directory / "other.sqlite3"
         with contextlib.closing(sqlite3.connect(self.database)) as source, contextlib.closing(sqlite3.connect(other)) as copy:
             source.backup(copy)
@@ -4291,7 +4515,8 @@ roles:
         body.write_text(self.remote.pull(1).body)
         (self.root / "docs/work").mkdir(parents=True)
         linted = subprocess.run([sys.executable, str(ROOT / "bin/sd-docs-lint"), "--pr-body", str(body)],
-                                cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+                                cwd=self.root, env=clean_environment(**fixture_homes(self.environment)), text=True, capture_output=True,
+                                timeout=CLI_TIMEOUT)
         self.assertEqual(linted.returncode, 0, linted.stdout + linted.stderr)
         self.assertIn("sd-docs-lint: clean", linted.stdout)  # rule 5 is retired (sd:2999)
         result = self.merge()
@@ -5560,7 +5785,7 @@ roles:
         self.assertEqual([debt["item"] for debt in carrier["carried_closes"]], [held])
         message = _git(self.remote.path, "log", "-1", "--format=%B", "main")
         parsed = subprocess.run(["git", "interpret-trailers", "--parse"], input=message, capture_output=True,
-                                text=True, check=True).stdout
+                                text=True, check=True, env=clean_environment()).stdout
         self.assertIn(f"Closes: sd:{held}\n", parsed)
         self.assertNotIn("Authored-with:", parsed)
         self.assertEqual(ship.sd_lib.delivered(self.root, f"sd:{held}"), ship.sd_lib.YES)
@@ -5758,7 +5983,8 @@ roles:
         with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             result = self.merge()
         self.assertTrue(result["delivery_pending"])
-        missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True)
+        missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True,
+                                 env=clean_environment())
         self.assertNotEqual(missing.returncode, 0)
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
         fixed = self.operation("reconcile").reconcile()
@@ -6284,9 +6510,9 @@ roles:
             # rather than left to the caller's three string literals.
             (site / "sd_db").mkdir()
             (site / "sd_db/__init__.py").write_text("raise ImportError('the provisioned copy is broken')\n")
-        environment = {**self.environment, "PYTHONPATH": str(pack / "bin")}
         return subprocess.run([sys.executable, "-S", str(pack / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
-                              cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
+                              cwd=self.root, env=clean_environment(**fixture_homes(self.environment), PYTHONPATH=str(pack / "bin")),
+                              text=True, capture_output=True, timeout=60)
 
     def test_a_python3_without_the_library_ships_off_the_provisioned_copy(self):
         """The defect was every verb on every machine, not a verb on a rare one.
@@ -8253,7 +8479,7 @@ roles:
             "print(json.dumps({'type':'result','subtype':'success','structured_output':{'findings':[],'verdicts':" + FIXED_SCRIPT + "}}))\n")
         if policy:
             self.declare_review(json.loads(policy))
-        if check != "true":  # a gate that must run: a row with no ci reads github, whose prepare skips it (sd:13214)
+        if check != "true":  # a gate that must run, whatever ci the row declares (sd:13214)
             self.enterContext(patch.object(sys.modules["sd_ship_review"].sd_lib, "remote_ci", return_value=None))
         self.remote.commit_on("main", "gate\n\nAuthored-with: human", files={"Makefile": f"check:\n\t@{check}\n"})
         _git(self.root, "fetch", "-q", "origin")
@@ -9433,7 +9659,8 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         operation = self.operation()
         lane = operation.state["passes"]
-        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
+        # Passes this cap dispatched record it: a receipt with none ran under 15 (`ItemHistory.cap`).
+        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40, "automatic_cap": CAP}] * (CAP - 1)}
         operation.save(superseded_reviews=[earlier])
         (self.root / "src.py").write_text("value = 3\n")
         _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
@@ -10015,6 +10242,19 @@ roles:
             self.prepare("--retry-review")
         self.assertEqual(len(self.operation().state["passes"]), CAP)
         self.assertEqual(len(self.remote.pull_requests), 0)
+
+    def test_the_ninth_automatic_pass_is_refused(self):
+        """pack sd:13602 (ruling #125202): 8 automatic passes, literal, so the cap cannot drift unseen."""
+        provider = self.programs / "review-fixture"
+        provider.write_text("#!/usr/bin/env python3\nprint('not a review')\n")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        for _ in range(7):
+            with self.assertRaises(ship.Refusal):
+                self.prepare("--retry-review")
+        with self.assertRaisesRegex(ship.Refusal, "all 8 automatic code review passes are spent"):
+            self.prepare("--retry-review")
+        self.assertEqual(len(self.operation().state["passes"]), 8)
 
     def test_retry_flag_cannot_replace_a_complete_review(self):
         self.prepare()
@@ -10620,7 +10860,7 @@ roles:
                 return sd_review.Completed(0, json.dumps(payload), "")
             report = sd_review.review(root, args, logical_runner, self.environment)
             return subprocess.CompletedProcess(argv, sd_review.STATUS_EXIT.get(report["status"], 0), json.dumps(report), "")
-        # A gate that runs: the fixture's row names no ci, which reads github, whose prepare skips it (sd:13214).
+        # A gate that runs, whatever ci the row declares (sd:13214).
         with patch_family(ship, "review_process", side_effect=child), \
                 patch.object(sd_review.sd_lib, "remote_ci", return_value=None):
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
@@ -12515,7 +12755,9 @@ class DeclaredGapCase(unittest.TestCase):
         """Commit a check that passes in the operator's clone, where `.git` is a
         directory, and runs `failing` in a worktree, where it is a file. Prepare runs
         before the row turns `local`, under a remote ci that skips its gate (sd:13214),
-        so the merge gate's worktree run is the first."""
+        so the merge gate's worktree run is the first. The row declares `github`: the skip is an opt-in
+        (sd:13474)."""
+        set_ci(self.connection, str(self.operator), "github")
         self.commit({"Makefile": f"check:\n\t@test -d .git || {{ {failing}; }}\n"})
 
     def test_ci_local_with_a_failing_check_posts_failure_and_refuses(self):
