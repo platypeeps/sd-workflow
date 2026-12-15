@@ -12,7 +12,7 @@ from pathlib import Path
 from sd_db import build
 from sd_db.testing.family import members
 from sd_db.workflow import WorkflowError, change_status, edit_item, item_state
-from sd_db.writes import set_item_fields
+from sd_db.writes import add_note, set_item_fields
 
 from .test_build import IDLE, Case
 
@@ -560,7 +560,7 @@ class TheBuild(DependencyCase):
     def test_a_done_dependency_lets_the_next_tick_pick_the_item(self):
         first, item = self.item(status="planning"), self.item()
         self.wait(item, first)
-        build.set_pickup(self.db, True, now=NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=NOW)
         available = build.room(self.db, **IDLE)
         self.assertEqual(build.pickup(self.db, available, now=NOW), [], "a waiting item is not picked")
         change_status(self.db, first, "done", who="operator")
@@ -584,7 +584,7 @@ class TheBuild(DependencyCase):
         shared, one, two = self.item(status="done"), self.item(), self.item()
         self.wait(one, shared)
         self.wait(two, shared)
-        build.set_pickup(self.db, True, now="2026-01-01T00:00:00+00:00")
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now="2026-01-01T00:00:00+00:00")
         build.queue(self.db, [one], who=build.PICKUP)
         build.queue(self.db, [two], who=build.PICKUP)
         change_status(self.db, shared, "ready", who="operator")
@@ -721,6 +721,32 @@ class TheBuild(DependencyCase):
         self.assertIn(f"sd:{member} (waits on {tomorrow})", str(refused.exception))
         self.assertNotIn("unpark", str(refused.exception).lower())
 
+    def test_a_paused_member_with_a_pending_question_stays_in_its_bundle(self):
+        """Review of build/sd-3757, the sd:11402 class: the Retry's ahead path reads every pending question
+        (sd:13626), so a member with an old one went to the parked leave, which skipped `_free`'s pause
+        check: a member parked by hand, or held by its opening date, was cancelled out of its bundle. Each
+        pause refuses the Retry before any write, whichever way the member would leave."""
+        from datetime import datetime, timedelta  # noqa: PLC0415
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        for pause in ("hand", "date"):
+            with self.subTest(pause=pause):
+                lead, member = self.item(), self.item()
+                run = self.blocked_bundle(lead, member)
+                self.wait(lead, member)
+                self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE id = ?", (
+                    add_note(self.db, member, "question", "Which?\nOption: A (Recommended)\nOption: B"),))
+                if pause == "hand":
+                    edit_item(self.db, member, {"parked": True}, who="operator", park_reason="hold")
+                    why = f"sd:{member} .*is parked: Parked by operator: hold"
+                else:
+                    self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?",
+                                    (tomorrow, member))
+                    why = f"sd:{member} .waits on {tomorrow}."
+                with self.assertRaisesRegex(build.BuildRefused, why):
+                    build.retry(self.db, run["build"], who="operator")
+                self.assertEqual(self.count("SELECT status FROM build WHERE item = ? AND parent = ?",
+                                            member, run["build"]), "blocked")
+
     def test_a_retry_with_a_finding_refuses_to_build_the_members_its_lead_waits_on(self):
         """Review of build/sd-1306: a Retry with a finding freed the member the lead waits on, queued it
         fresh, reported success and dropped the finding. A fresh build has no builder to send it to."""
@@ -751,7 +777,7 @@ class TheBuild(DependencyCase):
         build.retry(self.db, run["build"], who="operator")
         change_status(self.db, first, "planning", who="operator")
         self.assertIsNone(self.claim())
-        build.set_pickup(self.db, True, now=NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=NOW)
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE), now=NOW), [], "no member built alone")
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2)
         change_status(self.db, first, "done", who="operator")

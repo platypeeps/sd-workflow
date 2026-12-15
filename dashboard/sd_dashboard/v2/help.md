@@ -98,6 +98,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
 # Architecture
 
@@ -105,6 +106,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
+- An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
@@ -123,6 +125,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - A fix to the lane itself can jump the queue. Set Hotfix to Hot on the item's Details, or on its bundle's row in the Queue, or run `sd task edit N --hotfix hot`. The mark is for pack and system items only. Its entry then goes first, behind earlier hot entries. A retry that only merges main again keeps the review that passed, and the gate still runs. Super also pins the hub to the fix before it merges: in the item's worktree, run `sd-ship hotfix pin --item N`. It needs a passing `sd-review --scope branch` at the head and a passing gate there, refuses a change to `lib/sd_db`, and marks the item Super once the hub moved. The hub goes back to main when the entry merges or is cancelled, or after 24 h.
 - A gate that failed only in tests is remembered for 6 h. When the next head changes only `test_*.py` files under `tests/` or `dashboard/tests/`, its gate runs the precheck, then `make test` on the failed and touched test files and the tests that import them, as a scoped lane gate selects them, and reuses the shards that passed. It needs a passing nightly full run, and an installer test always takes the full gate. Its receipt names what ran and what it reused. Any other change runs the full gate (sd:14153).
 - A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824).
+- At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
 
@@ -176,6 +179,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Data loss or a leaked secret always blocks.
 - From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer.
+- From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch` and `sd builds watch` end on it. Run `sd-ship lane release N` to run that one entry, or split the item; a split that reuses its branch cancels it first (`sd-ship lane cancel N`).
+- `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request.
 - The answer rules every blocker by its number, FIX, REJECT or FILE each. A partial answer is refused and the question stays open.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 - The Queue's External filter, off by default, shows the items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`). Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
@@ -186,4 +191,5 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
+- Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
 - [Reports](/reports): the job reports and alerts.
