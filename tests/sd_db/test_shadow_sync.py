@@ -1193,8 +1193,9 @@ class TheLinks(SyncCase):
 class QueryGh(Gh):
     """A `gh` that answers each search from `answer(query)`, or fails the ones `failing(query)` names."""
 
-    def __init__(self, answer, *, failing=lambda query: False, count=None, read=None):
+    def __init__(self, answer, *, failing=lambda query: False, count=None, read=None, repository=()):
         super().__init__()
+        self.repository = repository
         self.answer = answer
         self.failing = failing
         self.counted = count
@@ -1204,8 +1205,10 @@ class QueryGh(Gh):
     def __call__(self, argv):
         if argv[:2] == ["gh", "auth"]:
             return super().__call__(argv)
-        if argv[:3] == ["gh", "api", "--include"] and ("/issues/" in argv[-1] or "/pulls/" in argv[-1]):
-            # A direct issue or pull read: `read(path)` answers `(status, payload)`, or None for a gh failure.
+        if argv[:3] == ["gh", "api", "--include"] and (
+                "/issues/" in argv[-1] or "/pulls/" in argv[-1] or argv[-1] in self.repository):
+            # A direct issue or pull read, or a repository read `repository` names (sd:13715): `read(path)`
+            # answers `(status, payload)`, or None for a gh failure.
             self.paths.append(argv[-1])
             answer = self.read(argv[-1]) if self.read else None
             if answer is None:
@@ -1432,7 +1435,8 @@ class TheIntakeSearch(SyncCase):
         """Pack sd:5415. GitHub answers 410 for a deleted issue and for every
         issue of a repository whose Issues are disabled: no open issue is
         there, and no later read will say otherwise. A 404 stays unknown
-        (above): a token without access to a private repository gets one too."""
+        while its repository does not read (above): a token without access to a
+        private repository gets one too."""
         for message in ("Issues are disabled for this repo", "This issue was deleted"):
             with self.subTest(message):
                 self.connection.execute("DELETE FROM shadow")
@@ -1634,6 +1638,38 @@ class TheStaleRead(SyncCase):
                       runner=QueryGh(lambda query: [], read=lambda path: (404, {"message": "Not Found"})))
         self.assertEqual(self.row(3)["state"], "open")
         self.assertTrue(any(self.url(3) in line for line in result.report()), result.report())
+
+    def test_a_not_found_row_in_a_repository_that_reads_closes(self):
+        """sd:13715: a deleted issue or pull answers 404 on every run while its repository reads, so the token
+        sees the repository and the row is gone: it closes with no date, as a 410 does, and is not read again."""
+        def read(path):
+            return (200, {"full_name": self.OTHER}) if path == f"repos/{self.OTHER}" else (404, {"message": "Not Found"})
+
+        self.stored(3)
+        url = self.url(3)
+        runner = QueryGh(lambda query: [], read=read, repository=[f"repos/{self.OTHER}"])
+        result = sync(self.connection, now=self.now, runner=runner)
+        self.assertEqual(runner.paths, [f"repos/{self.OTHER}/issues/3", f"repos/{self.OTHER}"])
+        self.assertEqual((self.row(3)["state"], self.row(3)["closed_at"]), ("closed", None))
+        self.assertFalse(any(url in line for line in result.report()), result.report())
+        again = QueryGh(lambda query: [], read=read, repository=[f"repos/{self.OTHER}"])
+        sync(self.connection, now=self.now + timedelta(hours=1), runner=again)
+        self.assertEqual(again.paths, [])
+
+    def test_a_not_found_row_whose_repository_does_not_read_stays_open(self):
+        """A repository read that fails, is refused or is no object says nothing of the row: it stays unknown."""
+        for name, answer in (("not found", (404, {"message": "Not Found"})), ("forbidden", (403, {})),
+                             ("gone", (410, {})), ("not an object", (200, ["x"]))):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM shadow")
+                self.connection.execute("DELETE FROM state")
+                self.stored(3)
+                url = self.url(3)
+                result = sync(self.connection, now=self.now, runner=QueryGh(
+                    lambda query: [], read=lambda path, answer=answer: answer if path == f"repos/{self.OTHER}"
+                    else (404, {"message": "Not Found"}), repository=[f"repos/{self.OTHER}"]))
+                self.assertEqual(self.row(3)["state"], "open")
+                self.assertTrue(any(url in line for line in result.report()), result.report())
 
     def test_an_open_answer_is_a_sighting_and_is_not_read_again_at_once(self):
         self.stored(3)
