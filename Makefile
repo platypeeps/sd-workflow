@@ -373,7 +373,8 @@ hooks:
 # changed shows no net diff for it; the commits from the older fork still name
 # it, so a stale base widens the run and never narrows it (sd:11313 review).
 # A narrowed gate run exits 0 and says so; the
-# selector widens to the full suite on lib/, lib/sd_pack/sd_lib.py, this Makefile,
+# selector widens to the full suite on the core of lib/sd_db/ (pack sd:13588),
+# lib/sd_pack/sd_lib.py, this Makefile,
 # .github/ and an empty or failed diff, and the nightly full run
 # (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
 # The fork reaches git as a variable, never as shell text, and only as hex:
