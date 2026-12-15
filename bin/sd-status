@@ -1290,7 +1290,9 @@ LANE_SETTLED = ("merged", "cancelled")
 #: A lane entry in one of these states stopped short of a merge and waits on the operator.
 LANE_FAILED = ("failed", "skipped")
 #: What the section shows of an entry; the body and acceptance texts stay in `sd-ship lane list`.
-LANE_FIELDS = ("item", "branch", "status", "step", "code", "reason", "held", "expected_head")
+LANE_FIELDS = ("item", "branch", "status", "step", "code", "reason", "held", "expected_head", "breaker")
+#: A tripped entry (pack sd:13602) waits on the lead's split or release, as a failed one waits on a retry.
+LANE_TRIPPED = "tripped"
 #: An item in one of these states is finished; a failed lane entry of it is history, and no lane verb clears one (sd:5062).
 ITEM_FINISHED = ("done", "cancelled")
 
@@ -1594,7 +1596,7 @@ CLASSES = (
     Class("unresolved-concern", "c", True, 20, "## Review ledger",
           "a review concern left open by its own ledger row"),
     Class("lane-entry-failed", "l", True, 25, "merge lane queue",
-          "an item whose newest lane entry failed or was skipped short of a merge", ("lane",)),
+          "an item whose newest lane entry failed, was skipped or tripped short of a merge", ("lane",)),
     Class("pr-check-failing", "p", True, 30, "open pull requests",
           "an open pull request with a failing check", ("pull_requests",)),
     Class("pr-check-missing", "p", True, 30, "open PRs + protection",
@@ -2858,6 +2860,15 @@ def _lane_rows(lane: dict[str, Any]) -> list[dict[str, Any]]:
     """Each item whose newest lane entry stopped short of a merge (sd:3495)."""
     rows: list[dict[str, Any]] = []
     for entry in lane.get("entries") or []:
+        if entry.get("status") == LANE_TRIPPED:  # the circuit breaker's: release or split (pack sd:13602)
+            item, breaker = entry.get("item"), entry.get("breaker")
+            held = breaker.get("held") if isinstance(breaker, dict) else None
+            rows.append(_row(
+                "lane-entry-failed", f"sd:{item}", f"{_lane_ref(lane, item)} {entry.get('branch') or ''}".rstrip(),
+                f"tripped: {held or 'held by the lane circuit breaker'}",
+                f"split the item, or `sd-ship lane release {item}` to run the entry once",
+            ))
+            continue
         if entry.get("status") not in LANE_FAILED:
             continue
         item = entry.get("item")

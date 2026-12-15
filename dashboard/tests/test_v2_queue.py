@@ -18,6 +18,7 @@ for is the order `lane list` then reports. `today.js` runs under JavaScriptCore 
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import math
@@ -197,6 +198,38 @@ class TheRows(Lane, ScreenCase):
 
     def doc(self):
         return queue_screen.document(self.connection, now=NOW)
+
+    def test_a_tripped_entry_is_a_held_next_row_naming_its_hold(self):
+        """Lane review of pack sd:13602: the breaker's trip has its own status, so the page must still show it
+        where the operator can release it: a held next row naming the hold, with no move to make."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.list(self.entries() + [{"item": 21, "title": "Tripped", "status": "tripped", "expected_head": "d" * 40,
+                                     "breaker": {"round": 6, "held": reason}}])
+        row = next(row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 21)
+        self.assertEqual((row["state"], row["held"], row["tripped"]), ("next", True, reason))
+
+    TRIP = {"item": 21, "title": "Tripped", "status": "tripped", "id": "e6", "expected_head": "a" * 40,
+            "breaker": {"round": 6, "held": "held by the lane circuit breaker at round 6"}}
+
+    def test_a_tripped_entry_takes_no_place_in_the_pending_order(self):
+        """Lead review advisory of pack sd:13602: a tripped row counted in the positions, so each pending row
+        after it showed a place one too far. It has none; the pending rows keep 1 and 2."""
+        self.list([self.TRIP] + self.entries())
+        rows = [row for row in self.doc()["lanes"][0]["rows"] if row["state"] == "next"]
+        self.assertEqual([(row["item"], row["position"]) for row in rows], [(21, None), (9, 1), (12, 2)])
+
+    def test_the_revision_names_each_tripped_entry_by_id_and_head(self):
+        """Lead review of pack sd:13602: a page read on trip six matched the lane after trip seven replaced it,
+        so its Release released the new head. The revision names each tripped entry's id and head; with none
+        it is the digest an older page holds."""
+        sixth, seventh = self.TRIP, {**self.TRIP, "id": "e7", "expected_head": "b" * 40}
+        entries = self.entries()
+        self.assertNotEqual(queue_screen.lane_revision(entries + [sixth]),
+                            queue_screen.lane_revision(entries + [seventh]))
+        self.assertNotEqual(queue_screen.revision(entries + [sixth]), queue_screen.revision(entries + [seventh]))
+        pending = [[row.get("item"), bool(row.get("held"))] for row in entries if row.get("status") == "pending"]
+        self.assertEqual(queue_screen.lane_revision(entries),
+                         hashlib.sha256(json.dumps(pending).encode()).hexdigest()[:16])
 
     def test_one_page_load_builds_the_queue_document_once(self):
         """pack sd:10077: Today's /api/now and its Queue view's /api/queue each built the ~1 s document."""
@@ -2194,6 +2227,32 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertTrue(all(f[0] == "warning" and f[1] == "■" for f in system if f[3] == "blocked"))
         # Every row has its type in words: no row is told by its colour alone.
         self.assertEqual(len(re.findall(r'<tr class="child"', out["R"]["html"])) + 1, len(found))
+
+    def test_a_tripped_row_offers_release_names_the_hold_and_moves_nothing(self):
+        """Lane review of pack sd:13602: a tripped entry is a held next row whose Release makes it pending once;
+        `lane move` refuses it, so its up, down and top buttons are off, and its line names the breaker's hold."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.list(self.entries() + [{"item": 21, "title": "Tripped", "status": "tripped", "expected_head": "d" * 40,
+                                     "breaker": {"round": 6, "held": reason}}])
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=suggested,ended")
+        group = out["R"]["html"].split('aria-label="Order of sd:21"')[1].split("</div>")[0]
+        buttons = dict(re.findall(r'data-act="(\w+)"[^>]*?( disabled)?>', group))
+        self.assertEqual({act: bool(off) for act, off in buttons.items()},
+                         {"up": True, "down": True, "top": True, "release": False, "cancel": False})
+        line = out["R"]["html"].split('aria-label="Order of sd:21"')[0].rsplit("<tr", 1)[1]
+        self.assertIn(reason, line)
+        self.assertNotIn("skipped until released", line)
+        self.assertIn("tripped, no place", line)
+
+    def test_a_tripped_row_leaves_the_last_pending_rows_down_off(self):
+        """Lead review advisory of pack sd:13602: the tripped row counted as a next row, so the last pending
+        row's Down stayed on and did nothing."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.list(self.entries() + [{"item": 21, "title": "Tripped", "status": "tripped", "expected_head": "d" * 40,
+                                     "breaker": {"round": 6, "held": reason}}])
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=suggested,ended")
+        group = out["R"]["html"].split('aria-label="Order of sd:12"')[1].split("</div>")[0]
+        self.assertRegex(group, r'data-act="down"[^>]*? disabled>')
 
     @staticmethod
     def repo_detail(html, key):

@@ -9459,7 +9459,8 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         operation = self.operation()
         lane = operation.state["passes"]
-        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
+        # Passes this cap dispatched record it: a receipt with none ran under 15 (`ItemHistory.cap`).
+        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40, "automatic_cap": CAP}] * (CAP - 1)}
         operation.save(superseded_reviews=[earlier])
         (self.root / "src.py").write_text("value = 3\n")
         _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
@@ -10041,6 +10042,19 @@ roles:
             self.prepare("--retry-review")
         self.assertEqual(len(self.operation().state["passes"]), CAP)
         self.assertEqual(len(self.remote.pull_requests), 0)
+
+    def test_the_ninth_automatic_pass_is_refused(self):
+        """pack sd:13602 (ruling #125202): 8 automatic passes, literal, so the cap cannot drift unseen."""
+        provider = self.programs / "review-fixture"
+        provider.write_text("#!/usr/bin/env python3\nprint('not a review')\n")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        for _ in range(7):
+            with self.assertRaises(ship.Refusal):
+                self.prepare("--retry-review")
+        with self.assertRaisesRegex(ship.Refusal, "all 8 automatic code review passes are spent"):
+            self.prepare("--retry-review")
+        self.assertEqual(len(self.operation().state["passes"]), 8)
 
     def test_retry_flag_cannot_replace_a_complete_review(self):
         self.prepare()

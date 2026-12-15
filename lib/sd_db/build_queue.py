@@ -338,7 +338,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         held_by = _lane_holds(connection, resumed)
         if held_by:
             raise BuildRefused(f"Retry refused: the lane holds branch {resumed} ({held_by}); "
-                               "wait until its entry ends, or cancel it, then Retry")
+                               "wait until its entry ends, or cancel it, then Retry"
+                               + ("; a tripped entry ends only by `sd-ship lane release` or `sd-ship lane cancel`"
+                                  if held_by == reads.LANE_TRIPPED else ""))
         members = _members(connection, build, current["status"])
         if not members:
             raise BuildRefused(f"Retry refused: build run {ran} has no {current['status']} member")
@@ -1123,7 +1125,7 @@ def rides_elsewhere(connection, item: int, branch: str | None, lane: dict | None
     """Whether a live lane entry on a branch other than `branch` delivers `item`: a hand split moved it to that
     entry, so a send-back of `branch`'s bundle would build it twice (sd:12374). `branch` None: any live entry."""
     entries = reads.item_lane_entries(connection, item) if lane is None else lane.get(item, [])
-    return any(entry.get("status") in reads.LANE_LIVE and isinstance(entry.get("branch"), str)
+    return any(entry.get("status") in reads.LANE_RESERVED and isinstance(entry.get("branch"), str)
                and entry["branch"] != branch for _key, _first, entry in entries)
 
 

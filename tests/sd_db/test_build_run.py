@@ -7792,6 +7792,93 @@ class Tick(Case):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "only a catch-up conflict goes back to a builder")
 
+    BREAKER = {"round": 6, "held": "held by the lane circuit breaker at round 6 (from round 6): split the item"}
+
+    def tripped_bundle(self):
+        """The lead review's fixture (round 7 of pack sd:13602): bundle {0, 1} failed in the lane on its branch,
+        member 1 split off and tripped on split/11, and ready item 12 tripped on feat/12."""
+        run = self.enqueued(2)
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        bundle = build.run(self.db, run["id"])["branch"]
+        split = self.items[1]
+        self.store({"id": "e6", "item": split, "closes": [split], "status": "tripped", "breaker": self.BREAKER},
+                   "split/11")
+        ready = create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
+        self.store({"id": "e7", "item": ready, "closes": [ready], "status": "tripped", "breaker": self.BREAKER},
+                   "feat/12")
+        return run, bundle, split, ready
+
+    def test_a_tripped_entry_reserves_its_item_member_and_branch(self):
+        """Lead review round 7 of pack sd:13602: `LANE_HOLDS` and `LANE_LIVE` left `tripped` out, so a tripped
+        item read as free: auto-pickup and Build with a finding started a build whose enqueue the lane then
+        refused, and a tripped split read as back in its bundle. Each reservation reader counts it, as the base
+        encoding (pending, held) was counted, until its release or cancel."""
+        from sd_db import build_base, build_queue
+
+        run, bundle, split, ready = self.tripped_bundle()
+
+        def fix_refused():
+            try:
+                build.lane_fix_check(self.db, run["id"])
+            except build.BuildRefused as refused:
+                return "left the bundle" in str(refused)
+            return False
+        # One subtest per reader, so a run at the base names each one that reads the trip as free.
+        for name, found, want in (
+                ("lane_waits (auto-pickup, Build with a finding)", build.lane_waits(self.db, ready), True),
+                ("held_elsewhere", build_queue.held_elsewhere(self.db, split, bundle), True),
+                ("left_bundle", build_queue.left_bundle(self.db, split, bundle), True),
+                ("rides_elsewhere", build_queue.rides_elsewhere(self.db, split, bundle), True),
+                ("split_left", build.split_left(self.db, self.items[0]), bundle),
+                ("lane_fix_check", fix_refused(), True),
+                ("_lane_holds (Retry)", build_base._lane_holds(self.db, "feat/12"), "tripped"),
+                ("held_work", "sd-ship lane release" in build_base.held_work(self.db, ready), True)):
+            with self.subTest(name):
+                self.assertEqual(found, want)
+
+    def test_fix_on_a_bundle_whose_lead_tripped_elsewhere_names_the_release(self):
+        """Round 7 of pack sd:13602: with `tripped` in `LANE_HOLDS`, Fix's `_moved_on` reaches a lead split to a
+        tripped entry of its own. It names the step that ends the trip, not a Retry the lane refuses."""
+        from sd_db import build_lane
+
+        run, bundle, _split, _ready = self.tripped_bundle()
+        lead = self.items[0]
+        self.store({"id": "e8", "item": lead, "closes": [lead], "status": "tripped", "breaker": self.BREAKER},
+                   "split/10")
+        said = build_lane._moved_on(self.db, {"build": build.run(self.db, run["id"])["build"], "branch": bundle})
+        self.assertIn("is tripped and holds its work; release or cancel it in the lane", said)
+
+    def test_a_tripped_entry_holds_a_teammate_run_off_its_item(self):
+        """Lead review advisory, round 7 of pack sd:13602: `teammate.lane_holding` read `LANE_LIVE` only, so a
+        teammate run could start on an item a tripped entry still delivers once released."""
+        from sd_db import teammate
+
+        _run, _bundle, split, ready = self.tripped_bundle()
+        for item in (split, ready):
+            said = teammate.lane_holding(self.db, item)
+            self.assertIn("tripped", said or "")
+            self.assertIn("sd-ship lane release", said or "")
+
+    def test_a_breaker_held_entry_ends_the_run_naming_the_hold(self):
+        """Lane review of pack sd:13602: the breaker adds a build's 6th entry tripped, and the watch
+        ended an enqueued run only on a merge or a `LANE_ENDED` status, so the run sat at `enqueued` for
+        good. A breaker hold ends it `lane_failed`, released, its detail naming the hold; an operator's hold,
+        with no breaker, still waits, as any pending entry does."""
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "pending", "held": True}
+        self.tick()
+        self.assertEqual((build.run(self.db, run["id"])["step"], build.run(self.db, run["id"])["outcome"]),
+                         ("enqueued", None), "an operator's hold waits")
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.entries[self.items[0]] = {"id": "e1", "status": "tripped", "breaker": {"round": 6, "held": reason}}
+        self.tick()
+        row = build.run(self.db, run["id"])
+        self.assertEqual((row["outcome"], row["released_at"] is not None), ("lane_failed", True))
+        self.assertIn(reason, row["detail"])
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(self.statuses(), ["in_progress"], "no rebuild: the lead splits or releases")
+
     def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
         """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
         names the lane entry that holds the run; once that is cancelled, the next tick frees the branch."""
@@ -8433,6 +8520,18 @@ class Tick(Case):
                     build.queue_again(self.db, [self.items[0]], who="operator")
                 self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
                 self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
+
+    def test_a_build_frees_no_member_while_a_tripped_entry_holds_the_branch(self):
+        """Lead review round 8 of pack sd:13602: the branch's newest entry tripped. The refusal read it as an end
+        Fix does not take ("takes a failed one"), so it named no way out; the trip holds the branch, as a pending
+        entry does, and the refusal names the release and the cancel."""
+        run = self.lane_failed_bundle(0, 1)
+        self.store({"id": "e1", "status": "tripped", "breaker": {"round": 6, "held": "held at round 6"}},
+                   run["branch"])
+        with self.assertRaisesRegex(build.BuildRefused, "the lane holds branch .* again \\(tripped\\).*"
+                                                        "sd-ship lane release.*sd-ship lane cancel"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
 
     def build_rows(self):
         return self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall()
