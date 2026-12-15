@@ -95,6 +95,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import unicodedata
 
 FULL = "full"
 
@@ -432,8 +433,18 @@ def import_line_names(text: str) -> frozenset[str]:
                      for name in SIMPLE_NAME.findall(found))
 
 
+def composed(path: str) -> str:
+    """`path` in the one Unicode form both listings are compared in.
+
+    git on a Mac prints composed names; HFS+ lists decomposed ones, and
+    APFS lists a name as it was written.
+    """
+
+    return unicodedata.normalize("NFC", path)
+
+
 def ignored_paths(root: pathlib.Path) -> frozenset[str]:
-    """The untracked paths git ignores in `IMPORTING_TREES`, a whole folder as one.
+    """The untracked paths git ignores in `IMPORTING_TREES`, `composed`, a whole folder as one.
 
     A tool's cache is no source: mypy's ignores itself with a `.gitignore`
     that has no suffix, so it read as Python that does not parse, and every
@@ -449,7 +460,7 @@ def ignored_paths(root: pathlib.Path) -> frozenset[str]:
         print(f"select-tests: git named no ignored file ({error.__class__.__name__}), "
               "so each one is read as a source", file=sys.stderr)
         return frozenset()
-    return frozenset(os.fsdecode(name).rstrip("/") for name in listed.split(b"\0") if name)
+    return frozenset(composed(os.fsdecode(name)).rstrip("/") for name in listed.split(b"\0") if name)
 
 
 class Sources:
@@ -481,9 +492,9 @@ class Sources:
         ignored = ignored_paths(root)
         for tree in IMPORTING_TREES:
             for file in sorted((root / tree).rglob("*")) if (root / tree).is_dir() else ():
-                inside = file.relative_to(root)
-                path = inside.as_posix()
-                if path in ignored or not ignored.isdisjoint(map(str, inside.parents)):
+                path = file.relative_to(root).as_posix()
+                inside = pathlib.PurePosixPath(composed(path))
+                if not ignored.isdisjoint(map(str, (inside, *inside.parents))):
                     continue
                 if not file.is_file():
                     continue

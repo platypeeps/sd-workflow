@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import unittest
 import unittest.mock
 
@@ -385,6 +386,27 @@ class TheSelection(TreeCase):
 
         selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
         self.assertEqual(selection, expected, reason)
+
+    def test_an_ignored_name_matches_in_either_unicode_form(self) -> None:
+        """git on a Mac prints a composed name for a file the disk lists
+        decomposed, as HFS+ lists every one; the two name one file. Both as
+        the ignored file itself and as an ignored folder above one."""
+        expected = self.select("bin/sd_beta.py")
+        self.assertIsNotNone(expected)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        (self.root / ".gitignore").write_text("odd*\n")
+        for form in ("NFC", "NFD"):
+            name = unicodedata.normalize(form, "odd-n\u00e4me")
+            folder = self.root / "dashboard" / name
+            folder.mkdir()
+            for path in (self.root / "bin" / name, folder / "entry"):
+                with self.subTest(form=form, path=ascii(path.relative_to(self.root).as_posix())):
+                    path.write_text("no python here")
+                    selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+                    path.unlink()
+                    self.assertEqual(selection, expected, reason)
+            folder.rmdir()
 
     def test_an_untracked_or_tracked_source_still_counts(self) -> None:
         """Only an ignored file is left out: a new file nobody added yet, and
