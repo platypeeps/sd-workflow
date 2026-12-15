@@ -744,7 +744,9 @@ class PurityTests(CheckFixture):
 
 
 #: A fake eslint: any argument file with a line past 80 columns fails, as `max-len` does.
-FAKE_ESLINT = """import sys
+FAKE_ESLINT = """import os, sys
+if not os.path.isdir("node_modules"):
+    sys.exit("eslint: no node_modules to resolve its config from")
 long = [f"{path}:{number}" for path in sys.argv[1:]
         for number, line in enumerate(open(path, encoding="utf-8"), 1) if len(line.rstrip("\\n")) > 80]
 print("max-len", *long) if long else None
@@ -962,6 +964,28 @@ class NodeLintTests(CheckFixture):
                 [named] = [record for record in result["checks"] if record["name"] == name]
                 self.assertEqual((installed, linted(result), named["command"], named["status"]),
                                  ([], False, ["make", name], status), result)
+
+    def test_the_repository_checks_never_see_the_scratch_install(self) -> None:
+        """Lead review of sd:13223 at 4e62d4c4d: the scratch link stood for the whole run, so a
+        repository check `test -d node_modules` passed on an install it never made. The link stands
+        for the lint alone; the fake eslint fails without it."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        (root / "Makefile").write_text("check:\n\t@test -d node_modules\n", encoding="utf-8")
+        result, _ = self.check(root, "--timeout", "300")
+        by_name = {record["name"]: record for record in result["checks"]}
+        self.assertEqual((result["status"], by_name["check"]["status"], by_name["node-lint"]["status"]),
+                         ("fail", "fail", "pass"), by_name)
+        self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the run")
+
+    def test_the_lint_refuses_a_node_modules_that_appeared(self) -> None:
+        """An entry made after the run began is never replaced or removed by the lint."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        (root / "Makefile").write_text("check:\n\t@mkdir node_modules\n", encoding="utf-8")
+        result, _ = self.check(root, "--timeout", "300")
+        by_name = {record["name"]: record for record in result["checks"]}
+        self.assertEqual((result["status"], by_name["node-lint"]["status"]), ("fail", "fail"), by_name)
+        self.assertIn("node_modules", by_name["node-lint"]["stderr"])
+        self.assertTrue((root / "node_modules").is_dir() and not (root / "node_modules").is_symlink())
 
     def test_a_failed_install_fails_the_lint_and_the_check_still_runs(self) -> None:
         root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")

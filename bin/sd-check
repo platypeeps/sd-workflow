@@ -756,8 +756,16 @@ NODE_PACKAGE_NAME = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$
 NODE_PACKAGE_RANGE = re.compile(r"^[0-9A-Za-z.^~<>=|*][0-9A-Za-z.^~<>=|* -]{0,63}$")
 NODE_SOURCES = (".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx")
 NODE_PUBLIC_REGISTRY = "registry.npmjs.org"
-#: The check's one command: eslint on the changed files, then commitlint from the base; both always run.
-NODE_LINT_SCRIPT = ('status=0; eslint=$1; commitlint=$2; base=$3; shift 3; '
+#: The lint's one command. It links the scratch modules into the checkout, runs eslint on the changed
+#: files and commitlint from the base, both always, and removes the link on exit: the link stands for
+#: the lint alone, so no repository check sees a scratch install (lead review of sd:13223 at 4e62d4c4d).
+#: An entry already there is never replaced or removed.
+NODE_LINT_SCRIPT = ('status=0; modules=$1; eslint=$2; commitlint=$3; base=$4; shift 4; '
+                    'if [ -e node_modules ] || [ -L node_modules ]; then '
+                    'echo "sd-check: node_modules appeared; the scratch lint never replaces it" >&2; exit 1; fi; '
+                    'trap \'if [ "$(readlink node_modules)" = "$modules" ]; then rm -f node_modules; fi\' EXIT; '
+                    "trap 'exit 1' HUP INT TERM; "
+                    'ln -s "$modules" node_modules || exit 1; '
                     'if [ -n "$eslint" ] && [ "$#" -gt 0 ]; then "$eslint" "$@" || status=1; fi; '
                     'if [ -n "$commitlint" ]; then "$commitlint" --from "$base" || status=1; fi; exit $status')
 #: Set to "1" by the local gate in its child (`sd_gate_run.GATE_VARIABLE`): the gate never takes the lint.
@@ -927,7 +935,7 @@ def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, pack
         return ["sh", "-c", NODE_LINT_FAILED, "sd-check", f"git could not list the changes since {fork}"]
     if not files and commitlint is None:
         return None
-    return ["sh", "-c", NODE_LINT_SCRIPT, "sd-check", str(eslint) if eslint.exists() else "",
+    return ["sh", "-c", NODE_LINT_SCRIPT, "sd-check", str(modules), str(eslint) if eslint.exists() else "",
             str(commitlint or ""), fork, *files]
 
 
@@ -938,8 +946,10 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
 
     The lint is a row of its own beside the repository's entrypoints, which run as they would without
     it: it never takes a slot the repository owns (review of sd:13223, rounds 5 and 6, and the lane
-    review at d15c929263b1). The link is removed when the run ends. An existing node_modules, even a dangling link, is never replaced (ruling #129933): the
-    caller skips the lint for it. A failed install is a failing check, never a pass.
+    review at d15c929263b1). The lint's own command links the modules in and out (`NODE_LINT_SCRIPT`);
+    a link a killed lint left is removed when the run ends. An existing node_modules, even a dangling
+    link, is never replaced (ruling #129933): the caller skips the lint for it. A failed install is a
+    failing lint, never a pass.
     """
     def with_lint(lint: list[str] | None) -> sd_lib.Detection:
         if lint is None:
@@ -958,7 +968,6 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
         if failed:
             yield with_lint(["sh", "-c", NODE_LINT_FAILED, "sd-check", failed])
             return
-        link.symlink_to(scratch / "node_modules", target_is_directory=True)  # raises where any entry is
         try:
             command = node_lint_command(root, scratch / "node_modules", node_lint_base(root, args, policy), packages)
             yield with_lint(command)
