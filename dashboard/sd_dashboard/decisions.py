@@ -25,7 +25,9 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
   verbs in one transaction under the revision, as `sd task note N "<ruling>" --kind decision --answers <note>` writes.
   `workflow.add_item_note` writes the ruling, a `decision` note `Ruling on note #<note>: <option>`, and
   `workflow.resolve_item_note` resolves the question. A question with two choices or more takes only one of them;
-  a free-text question takes any words. A stale revision writes nothing (`StaleItem`, a 409).
+  a free-text question takes any words. A build's round-cap question (`free`, pack sd:13858) takes one
+  `N: fix|file|reject - reason` line per blocker (`form` is its placeholder), and a button writes those lines for
+  every blocker (pack sd:13655). A stale revision writes nothing (`StaleItem`, a 409).
   `sd task show <item>` prints the ruling and the resolved question.
 
 - `drafts` is the document's `drafts` (pack sd:6361), read by `sd_db.draft.drafted`: each item in planning whose
@@ -65,24 +67,32 @@ REVERSAL = re.compile(r"\AReversed ruling #([0-9]+)\b")
 
 
 def document(connection, *, now: str | None = None) -> dict:
+    from sd_db.needs_sweep import cap_waits  # noqa: PLC0415 - as `_cap` reads it
+
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
                   if row["status"] != "done" and not is_scheduled(row)}
+    capped = set()  # an item its build parked lists its round-cap question alone (pack sd:13655)
     for note in reads.open_notes(connection, "question", batches=False, limit=None):
-        if note["item_status"] == "done" and note["item"] not in open_items:
+        if note["item_status"] in ("done", "parked") and note["item"] not in open_items:
             open_items[note["item"]] = reads.item_by_id(connection, note["item"])
+            if note["item_status"] == "parked":
+                capped.add(note["item"])
     found, batched = [], 0
     batches = reads.review_batches(connection, open_items)  # by its header, not its ref (sd:10981)
     for row in reads.brief_notes(connection, list(open_items)):
         question, options = parse(row["body"])
-        if row["kind"] != "question":
+        if row["kind"] != "question" or row["item"] in capped and not _cap(row["body"]):
             continue
         item = open_items[row["item"]]
         if row["item"] in batches:
             batched += 1
             continue
         found.append({"note": row["id"], "item": row["item"], "title": item["title"], "repo": item["repo"],
-                      "priority": item["priority"], "asked": row["timestamp"], "question": question,
-                      "options": options, "recommended": recommended(row["body"], options)})
+                      "priority": item["priority"], "asked": row["timestamp"],
+                      # A question reopened over an answer that rules nothing says why it waits (pack sd:13655).
+                      "question": question + (f"\nWaiting{why}" if (why := cap_waits(connection, row["id"])) else ""),
+                      "options": options, "recommended": recommended(row["body"], options),
+                      "free": len(options) < 2 or _cap(row["body"]), "form": _form(row["body"])})
     ruled = rulings(connection, now=now)
     drafted = draft.drafted(connection)
     # One batched revision read for every item asking, drafted or ruled on, not an `item_state` per item (sd:3531).
@@ -92,6 +102,19 @@ def document(connection, *, now: str | None = None) -> dict:
         row["revision"] = revisions[row["item"]]
     found.sort(key=lambda d: (d["priority"] is None, d["priority"] or 0, d["asked"], d["note"]))
     return {"decisions": found, "drafts": drafted, "review": batched, "rulings": ruled}
+
+
+def _cap(body: str) -> bool:
+    """Whether question `body` is a build's round-cap question, which takes one line per blocker in its box
+    beside its buttons (pack sd:13858, sd:13655)."""
+    from sd_db.needs_sweep import CAP_QUESTION  # noqa: PLC0415 - as workflow reads it
+    return bool(CAP_QUESTION.match(body or ""))
+
+
+def _form(body: str) -> str:
+    """The lines a round-cap question's box shows as its placeholder, one per blocker; "" for another question."""
+    from sd_db.needs_sweep import cap_example  # noqa: PLC0415 - as `_cap` reads it
+    return cap_example(body, "\n") if _cap(body) else ""
 
 
 def rulings(connection, *, now: str | None = None) -> list[dict]:
@@ -174,9 +197,14 @@ def answer(connection, item: int, note: int, option: str, *, expected_revision: 
             raise workflow.WorkflowError(f"note {note} is not a question: only a question note takes a ruling")
         if row["resolved_at"] is not None:
             raise workflow.WorkflowError(f"note {note} was answered at {row['resolved_at']}")
-        # Two choices or more: one of them. Fewer: a free-text question, answered in words (sd:5064).
-        if len(options) >= 2 and option not in options:
+        # Two choices or more: one of them. Fewer: a free-text question, answered in words (sd:5064). A round-cap
+        # question takes `N: fix|file|reject - reason` lines beside its two buttons, which `add_item_note` checks
+        # whole; a button writes those lines for every blocker (pack sd:13655).
+        if len(options) >= 2 and option not in options and not _cap(row["body"]):
             raise workflow.WorkflowError(f"note {note} offers no option {option!r}")
+        if _cap(row["body"]) and option in options:
+            from sd_db.needs_sweep import cap_button  # noqa: PLC0415 - as `_cap` reads it
+            option = cap_button(row["body"], option) or option
         option = option.strip()
         ruled = workflow.add_item_note(connection, item, kind="decision", who=who,
                                        body=f"Ruling on note #{note}: {option}", expected_revision=expected_revision)

@@ -54,7 +54,6 @@ from .writes import (
     close_shadow,
     open_shadow_issues,
     record_state,
-    resolve_state,
     restate_reasons,
     see_shadow,
     settle_shadow,
@@ -322,14 +321,13 @@ def write_watermark(
     partial collect deliberately leaves the cursor where it was, so the next
     run re-queries the window that was missed instead of stepping over it.
     """
-    row = record_state(
+    return record_state(
         connection,
         WATERMARK,
         key=tracker,
         body={"collected_at": collected_at, "window_start": start},
+        resolved=True,
     )
-    resolve_state(connection, row)
-    return row
 
 
 # ----------------------------------------------------------------- the fetch
