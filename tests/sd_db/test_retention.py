@@ -1439,7 +1439,81 @@ class TheLaneLogs(PruneCase):
 
         self.assertEqual((removed, stuck.exists(), other.exists()), (1, True, False))
         self.assertEqual(len(problems), 1)
-        self.assertIn(f"lane log {stuck} not removed", problems[0])
+        self.assertEqual(problems[0], f"1 lane log(s) not removed: {self.repo.name}/{stuck.name}: Permission denied"
+                                      f" (under {self.lanes})")
+
+    def denied(self):
+        """`os.unlink` refusing every lane log, as a folder the job may not write refuses it."""
+        from sd_db import retention as module
+
+        original = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if Path(path).suffix == ".log" and "lane" in Path(path).parts:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original(path, *args, **kwargs)
+
+        return mock.patch.object(module.os, "unlink", unlink)
+
+    @hub_only
+    def test_twelve_denied_logs_still_file_the_prune_report(self):
+        """Lead review of build/sd-3758 at 4d207b9bc: 12 denied lane logs gave 12 problems, each cut to 200
+        characters but joined unbounded; the 2422-character basis failed `reporting.ingest` (`report
+        provenance exceeds its size limit`) after the removals committed, and the nightly job failed."""
+        logs = [self.log(f"prepare-{self.done}-202608{day:02d}T010203.log", days=40) for day in range(1, 13)]
+
+        with self.denied():
+            pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        fields = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (pruned.report,)).fetchone()[0])
+        basis = fields["report"]["attention_basis"]
+        self.assertLessEqual(len(basis), reporting.MAX_BASIS)
+        self.assertIn(logs[0].name, basis)
+        self.assertIn("and 9 more", basis)
+        self.assertTrue(all(path.exists() for path in logs))
+
+    @hub_only
+    def test_many_problem_lines_still_fit_the_basis(self):
+        """Every problem line goes in the text whole; the basis joins 200 characters of each, so 20 lines
+        from many build roots, beside the lane's, still file the report, cut to `reporting.MAX_BASIS`."""
+        from sd_db import retention as module
+
+        lines = [f"build logs under /{'x' * 300}/{index} not read: denied" for index in range(20)]
+        with mock.patch.object(module, "expire_build_logs", return_value=(0, lines)):
+            pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        row = self.db.execute("SELECT body, fields FROM item WHERE id=?", (pruned.report,)).fetchone()
+        basis = json.loads(row["fields"])["report"]["attention_basis"]
+        self.assertLessEqual(len(basis), reporting.MAX_BASIS)
+        self.assertTrue(basis.endswith("[cut: the report text holds the rest]"))
+        self.assertTrue(all(line in json.loads(row["body"])["text"] for line in lines))
+
+    @hub_only
+    def test_any_count_of_denied_files_under_any_root_files_a_bounded_report(self):
+        """Property over extreme counts and path lengths: the report files, its basis within the limit
+        `reporting` enforces, naming the first file and how many more."""
+        deep = self.root / ("r" * 200) / ("s" * 200) / ("t" * 200) / "lanes"
+        for count in (1, 3, 4, 40, 400):
+            for lanes in (self.lanes, deep):
+                with self.subTest(count=count, root=len(str(lanes))):
+                    shutil.rmtree(self.lanes, ignore_errors=True)
+                    shutil.rmtree(deep, ignore_errors=True)
+                    self.logs = lanes / self.repo.name / "lane" / "logs"
+                    self.logs.mkdir(parents=True)
+                    self.db.execute("DELETE FROM item WHERE kind='report'")
+                    self.db.commit()
+                    logs = [self.log(f"prepare-{self.done}-2026{index // 28 % 12 + 1:02d}{index % 28 + 1:02d}"
+                                     f"T{index // 336:06d}.log", days=40) for index in range(count)]
+
+                    with self.denied():
+                        pruned = prune(self.db, self.backup(), now=NOW, lane_root=lanes)
+
+                    fields = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?",
+                                                        (pruned.report,)).fetchone()[0])
+                    basis = fields["report"]["attention_basis"]
+                    self.assertLessEqual(len(basis), reporting.MAX_BASIS)
+                    self.assertIn(sorted(logs)[0].name, basis)
+                    self.assertEqual(f"and {count - 3} more" in basis, count > 3)
 
     @hub_only
     def test_empty_or_odd_citations_keep_nothing_the_lane_prune_would_remove(self):

@@ -274,6 +274,8 @@ LANE_LOG_AGE = timedelta(days=30)
 #: How long the lane prune removes files under one write lock before it lets writers in and reads the
 #: citations again: the citation read took 0.85 s on the hub (2026-12-14), and a writer waits `BUSY_TIMEOUT`.
 LANE_LOCK_SECONDS = 2.0
+#: How many lane files that did not go the report names, and how much of each.
+DENIED_NAMED, DENIED_CHARS = 3, 200
 #: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
 #: A log the lane writes, each step by its writer's name: `sd_lane_process` (prepare, merge and its
@@ -597,12 +599,12 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
         return 0, []
     found.reverse()  # popped from the end, in scan order
     removed = 0
-    problems: list[str] = []
+    denied: list[str] = []
     while found:
         with transaction(connection):
             cited, unread = _cited(connection)
             if unread:
-                return removed, [*problems, f"no lane log removed: lane entry {', '.join(unread[:5])}"
+                return removed, [*_denied(denied, root), f"no lane log removed: lane entry {', '.join(unread[:5])}"
                                  f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
             folded = {word.casefold() for word in cited}
             closed = {(Path(str(row[1] or "")).name, str(row[0])) for row in connection.execute(
@@ -619,8 +621,19 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
                         continue
                     removed += _unlink(path) if is_log else _remove_shots(path, folded)
                 except OSError as error:
-                    problems.append(f"lane log {path} not removed: {error}")
-    return removed, problems
+                    denied.append(f"{lane}/{path.name}: {error.strerror or error}"[:DENIED_CHARS])
+    return removed, _denied(denied, root)
+
+
+def _denied(denied: list[str], root: Path) -> list[str]:
+    """One problem line for every lane file that did not go, count first: the first `DENIED_NAMED` named
+    by lane folder and file name, each cut to `DENIED_CHARS`, then the root; nothing for none. A line per
+    file grew past the report's limit and failed the nightly job after its removals committed (lead review
+    of build/sd-3758); the basis keeps 200 characters of each line, so the count and first name lead."""
+    if not denied:
+        return []
+    named = f" ({DENIED_NAMED} named and {len(denied) - DENIED_NAMED} more)" if len(denied) > DENIED_NAMED else ""
+    return [f"{len(denied)} lane log(s) not removed{named}: {'; '.join(denied[:DENIED_NAMED])} (under {root})"]
 
 
 def compact_heartbeats(connection, *, now: datetime | None = None) -> int:
@@ -1029,7 +1042,10 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
         refs = [named[item] for item in unreadable]
         text += _unreadable(refs, UNREADABLE_TEXT_IDS) + "\n"
         bases.append(_unreadable(refs, UNREADABLE_BASIS_IDS))
-    attention = {"attention": True, "attention_basis": "; ".join(bases)} if bases else {}
+    basis = "; ".join(bases)
+    if len(basis) > reporting.MAX_BASIS:  # every line is in the text; the basis keeps what fits
+        basis = basis[:reporting.MAX_BASIS - 40] + " [cut: the report text holds the rest]"
+    attention = {"attention": True, "attention_basis": basis} if bases else {}
     # One backup, one prune, one report: the row's identity is the backup's
     # run id, so a second prune against the same snapshot is refused by
     # `ingest` as a report that already exists with different evidence.
