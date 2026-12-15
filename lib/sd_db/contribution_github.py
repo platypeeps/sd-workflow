@@ -344,7 +344,8 @@ def automation_logins(connection):
     return frozenset(login.strip().lower() for login in (value or "").split(",") if login.strip())
 
 
-def _comment(row, kind, url, operator, *, at, automation=frozenset()):
+def _comment(row, kind, url, operator, *, at, created=None, automation=frozenset()):
+    """One comment as an event: `at` is its edit time, which names the event; `created_at` when it was made."""
     actor = identity(row.get("user"))
     # A bot or app post carries its owner's association, not a human ask (sd:8148).
     automated = row["user"].get("type") == "Bot" or actor["login"].endswith("[bot]") \
@@ -355,7 +356,7 @@ def _comment(row, kind, url, operator, *, at, automation=frozenset()):
     return {"id": f"{kind}:{row['id']}:{at}", "actor_id": actor["id"], "kind": "comment", "at": _at(at),
             "maintainer": not automated and row.get("author_association") in MAINTAINERS,
             "mentions_operator": bool(re.search(r"(?<![\w@])@" + re.escape(operator["login"]) + r"(?![\w-])", body, re.I)),
-            "url": row.get("html_url", url)}
+            "url": row.get("html_url", url), "created_at": _at(created) if created is not None else None}
 
 
 def _timeline_events(rows, kinds, url):
@@ -430,10 +431,12 @@ def pull(client, url, operator, *, observed_at, why=(), blocking_labels=(), auto
         reviews.append({"id": f"review:{row['id']}", "actor_id": identity(row.get("user"))["id"],
                         "state": state, "at": _at(row.get("submitted_at"))})
         if row.get("body"):
-            events.append(_comment(row, "review-comment", url, operator, at=row.get("submitted_at"), automation=automation))
+            events.append(_comment(row, "review-comment", url, operator, at=row.get("submitted_at"),
+                                  created=row.get("submitted_at"), automation=automation))
     for endpoint, kind in ((f"{prefix}/issues/{number}/comments", "comment"), (path + "/comments", "inline")):
         for row in client.pages(endpoint):
-            events.append(_comment(row, kind, url, operator, at=row.get("updated_at"), automation=automation))
+            events.append(_comment(row, kind, url, operator, at=row.get("updated_at"), created=row.get("created_at"),
+                                   automation=automation))
     kinds = {"LabeledEvent": "label_added", "UnlabeledEvent": "label_removed",
              "ConvertToDraftEvent": "converted_to_draft", "ReadyForReviewEvent": "ready_for_review",
              "ClosedEvent": "closed", "ReopenedEvent": "reopened",

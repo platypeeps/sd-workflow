@@ -77,8 +77,12 @@ class PullCollection(unittest.TestCase):
             {"id": 5, "user": {"id": 3, "login": "reviewer"}, "body": "@operator please look", "updated_at": AT,
              "author_association": "NONE"},
             {"id": 6, "user": {"id": 1, "login": "operator"}, "body": "own update", "updated_at": AT}]
+        api.rows[ROOT + "/issues/7/comments?per_page=100"][1]["created_at"] = "2026-09-10T00:30:00Z"
         result = api.observation()
         self.assertTrue(result["complete"])
+        # Review of build/sd-3802: a comment keeps when it was made apart from its edit time.
+        self.assertEqual([row.get("created_at") for row in result["events"]],
+                         [AT, None, "2026-09-10T00:30:00Z"])
         self.assertEqual([row["state"] for row in result["reviews"]], ["CHANGES_REQUESTED", "APPROVED"])
         self.assertEqual([row["actor_id"] for row in result["events"]], ["2", "3", "1"])
         self.assertTrue(result["events"][0]["maintainer"])

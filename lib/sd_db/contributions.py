@@ -493,9 +493,11 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
     # before the author asked that reviewer again, and any comment before the author's newest request.
     asked = [(_moment(event["at"]), str(event.get("reviewer_id"))) for event in observation["events"]
              if event["kind"] == "review_requested" and str(event["actor_id"]) == operator]
-    # The operator's later comment, review or push answers a comment too (sd:13741).
-    replies = [_moment(event["at"]) for event in observation["events"]
-               if event["kind"] in {"comment", "pushed"} and str(event["actor_id"]) == operator]
+    # The operator's later comment, review or push answers a comment too (sd:13741). A comment counts from when it
+    # was made: its `at` moves with each edit, so an old comment edited later answers nothing newer.
+    replies = [_moment(event["created_at"] if event["kind"] == "comment" else event["at"])
+               for event in observation["events"] if str(event["actor_id"]) == operator
+               and (event["kind"] == "pushed" or (event["kind"] == "comment" and event.get("created_at")))]
     replies += [_moment(review["at"]) for review in observation["reviews"] if str(review["actor_id"]) == operator]
     answered = max([at for at, _ in asked] + replies, default=None)
     latest = {}
@@ -669,6 +671,8 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
                 if not isinstance(event, dict) or not event.get("id") or not event.get("actor_id"):
                     return _hold(connection, state, "GitHub event identity is unknown")
                 _moment(event.get("at"))
+                if event.get("created_at") is not None:
+                    _moment(event["created_at"])
                 if name == "reviews" and not isinstance(event.get("state"), str):
                     raise WorkflowError("review state is missing")
                 if name == "events" and event.get("kind") not in EVENTS:

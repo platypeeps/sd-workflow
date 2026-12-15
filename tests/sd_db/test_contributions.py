@@ -1949,6 +1949,20 @@ class OperatorReplyAnswers(ContributionCase):
                                     expected_revision=c.snapshot(self.db, "github:" + url)["revision"])
             self.assertEqual(result["attention"], [], index)
 
+    def test_an_edit_of_an_older_operator_comment_answers_nothing_newer(self):
+        """Review of build/sd-3802: a comment's `at` is when it was last edited; only its creation is a reply."""
+        events = [self.event(id="comment:2", at=T2, created_at=T0, actor_id="1", maintainer=False),
+                  self.event(id="comment:1", at=T1)]
+        result = self.observe(observed_at=T3, events=events)
+        self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
+
+    def test_a_comment_with_no_creation_time_answers_nothing(self):
+        events = [self.event(id="comment:2", at=T2, actor_id="1", maintainer=False), self.event(id="comment:1", at=T1)]
+        result = self.observe(observed_at=T3, events=events)
+        self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
+        with self.assertRaises(WorkflowError):
+            self.observe(observed_at=T3, events=[self.event(id="comment:3", actor_id="1", created_at="not a time")])
+
     def test_a_reply_before_the_maintainer_comment_leaves_it_open(self):
         events = [self.event(id="comment:2", at=T0, created_at=T0, actor_id="1", maintainer=False),
                   self.event(id="comment:1", at=T1)]
