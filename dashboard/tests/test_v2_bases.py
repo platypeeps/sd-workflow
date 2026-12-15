@@ -226,6 +226,72 @@ class TheBulkDecline(Bases, ScreenCase):
         self.assertEqual(out["declined"], [self.low])
 
 
+#: The newsroom plugin's `lead` kind: its scores are text, 6 to 9, and a person accepts or declines.
+LEAD = {"root": "/plugins/newsroom", "readable": True, "prefix": "newsroom", "store": {"driver": "db"},
+        "workflow": {"lead": {"status": dict(BLOG_IDEA)}},
+        "rules": {"lead": {**RULES, "fields": ["status", "title", "score", "dateCreated"],
+                           "human-only": {"accept": "accepted", "decline": "declined"}}}}
+
+
+class TheLeadsQueue(Bases, BrowserSession):
+    """sd:14362: the news leads join the bulk Decline, at score 10 and 14 days, since a lead scores 6 to 9."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch("sd_db.records.plugin_entries", return_value=[entry("db"), LEAD])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.old = self.lead("Old lead", "9", days=40)
+        self.due = self.lead("Just past", "6", days=15)
+        self.edge = self.lead("On the day", "6", days=14)
+        self.taken = self.lead("Taken lead", "8", days=40, stage="accepted")
+        self.connection.commit()
+
+    def lead(self, title, score, *, days, stage="inbox"):
+        from datetime import date, timedelta
+
+        made = (date.today() - timedelta(days=days)).isoformat()
+        return create_item(self.connection, kind="idea", title=title, status=BLOG_IDEA[stage], source="vault",
+                           external_id=f"lead:{title}", path=f"lead/{title}.md", stage=stage,
+                           fields={"kind": "lead", "score": score, "dateCreated": made}, created_at=made)
+
+    def read(self):
+        status, _, body = self.request("/api/triage/leads", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def stages(self):
+        return {n: workflow.item_state(self.connection, n)["item"]["stage"]
+                for n in (self.old, self.due, self.edge, self.taken)}
+
+    def test_the_queue_lists_its_inbox_rows_with_score_age_and_the_presss_defaults(self):
+        doc = self.read()
+        self.assertEqual([(row["item"], row["score"], row["age"]) for row in doc["pool"]],
+                         [(self.old, 9.0, 40), (self.due, 6.0, 15), (self.edge, 6.0, 14)])
+        self.assertEqual((doc["defaults"], doc["declined"]), ({"score": 10, "days": 14}, []))
+
+    def test_a_press_declines_only_the_old_leads_at_the_revisions_shown(self):
+        shown = {row["item"]: row["revision"] for row in self.read()["pool"]}
+        taken = workflow.item_state(self.connection, self.taken)["revision"]
+        items = [{"item": n, "revision": r} for n, r in {**shown, self.taken: taken}.items()]
+        payload = {"kind": "lead", "score": 10, "days": 14, "items": items}
+        stale = {**payload, "items": [{"item": self.old, "revision": "0" * 64}]}
+        self.assertEqual(self.post("/api/triage/decline", stale)[2]["declined"], [])
+        status, _, out = self.post("/api/triage/decline", payload)
+        self.assertEqual((status, out["declined"]), (200, [self.old, self.due]), out)
+        self.assertEqual([row["item"] for row in out["refused"]], [self.edge, self.taken])
+        self.assertEqual(self.stages(), {self.old: "declined", self.due: "declined", self.edge: "inbox", self.taken: "accepted"})
+        self.assertEqual({row["by"] for row in self.read()["declined"]}, {"bulk Decline (score below 10, older than 14 days)"})
+
+    def test_only_the_operators_press_can_post_it(self):
+        payload = {"kind": "lead", "score": 10, "days": 14, "items": [
+            {"item": row["item"], "revision": row["revision"]} for row in self.read()["pool"]]}
+        for wrong in ({"X-SD-CSRF": "0" * 64}, {"Cookie": ""}, {"Origin": "https://example.test"}):
+            with self.subTest(wrong=wrong):
+                self.assertGreaterEqual(self.post("/api/triage/decline", payload, **wrong)[0], 400)
+        self.assertEqual(set(self.stages().values()), {"inbox", "accepted"})
+
+
 class TheScriptForBases(Bases, ScreenCase):
     """tasks.js with a base row: the Base filter, the Stage and Score columns, and the stage select."""
 

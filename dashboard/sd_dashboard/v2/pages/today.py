@@ -12,8 +12,8 @@ or cancelled run's Retry posts /api/queue/builds/retry, and its Send to builder 
 sd:7115, sd:7217) read /api/queue/runner (`queue_screen.runner`). Read again on the Queue view posts
 /api/queue/prs/check first (`queue_screen.check_prs`, sd:8375): a merged pull request notes its item.
 
-The bulk Decline (`triage.decline`) posts /api/triage/decline from the sdw plugin's Writing and Watches pages; a
-plugin route sits under /api/sdw/, so this core page keeps it since the core Writing page left (pack sd:11262)."""
+The bulk Decline (`triage.decline`) posts /api/triage/decline from the sdw plugin's Writing and Watches pages
+and from Decide's News leads (sd:14362); a plugin route sits under /api/sdw/, so this core page keeps it since the core Writing page left (pack sd:11262)."""
 
 from __future__ import annotations
 
