@@ -64,6 +64,8 @@ Do not substitute another diff or copy a cap into this procedure.
    A finding at the floor blocks, cited or not; only a repeat of a finding rebutted on this branch needs `evidence` (a check run, or `path:line` and a quote of the current code), and one without posts as advisory, marked `[downgraded: repeats a rebutted finding, no evidence cited]`.
    A finding whose `trigger` is `synthetic`, input no caller or recorded data produces, posts as advisory, marked `[advisory: no caller or recorded data carries the failing input]`, outside planning reviews and the lane's own blockers.
    Input from outside the operator's control (a network reply, another person's file or text, user-typed text) and a data-loss or secret-leak path still block on a synthetic repro.
+   A finding whose `trigger` is `out_of_model` (an interrupt, a kill between two steps, rare timing, an odd setup, and no data loss and no secret leak) posts as advisory, marked `[advisory: outside the threat model: rare timing or an odd setup, no data loss, no secret leak]`, outside planning reviews and the lane's own blockers; the same corner that loses data or leaks a secret is `loss_or_leak` and blocks.
+   The report's `downgraded` counts the findings at the floor posted as advisory, `total` and `out_of_model`.
    A finding whose path and every instance is a work item's `docs/work/<item>/design.md` posts as advisory, marked `[advisory: a work item's design.md only; file it for the repo]`, outside planning reviews; skills, rules and code still block, as do its frontmatter, a copy that differs from HEAD and a data-loss or secret-leak finding.
    A finding takes the newest recorded disposition at its exact path, whole summary (case and spacing folded) and exact line; it posts as advisory only when that one is a listed rebuttal whose file is unchanged since its receipt's head (a failed diff counts as a change), so a finding that moved or whose file changed blocks again, and the lane's own blockers are never rebutted. The prompt lists the rebuttals recorded from 14 days before the base's commit on, at a receipt head that is the base or in base..head, at most 10, each with its line; a reused branch name inherits none, and a retry at the same head reads the receipt recorded after it.
    Preserve each provider's findings and attempt outcome.
@@ -111,8 +113,6 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
 4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run.
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
-The chain adds no verb and no PR body check.
-
 ### A blocking finding class
 
 Trigger: the first blocking round.
@@ -143,8 +143,7 @@ A `codex-json` entry receives the exact `CODEX_HOME` that passed authentication 
 Environment filtering is not filesystem isolation.
 Providers still run as the operator and can read accessible files.
 
-The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode and no custom MCP servers.
-It saves no session.
+The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode, no custom MCP servers and no saved session.
 The `opencode-json` reader attaches that review file with `--file`, runs as a private agent whose permission map is default-deny with a read-only allow-list, so inherited MCP tools and every write, command and fetch are refused without being named, and takes its model from the registry entry, which must pin one.
 Its temporary review file contains the exact diff and required untracked or planning contents.
 URL providers receive equivalent material in the request.
