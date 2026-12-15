@@ -292,6 +292,8 @@ SHOT_FILE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-(?:light|dark)-[0-9]+\.png")
 #: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
 #: sentence puts at a word's ends ("see x.jsonl.").
 CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+#: An escape as JSON writes it: a note may hold JSON text, and its `\\n` joined the file name after it.
+JSON_ESCAPE = re.compile(r"\\(?:[bfnrt]|u[0-9A-Fa-f]{4})")
 #: A run id or `sd-N` stem anywhere, whole: inside a cited file name it cites the run (lead review of
 #: build/sd-2754); a longer id or number around it is another run's.
 CITED_STEM = re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-f]{32}|sd-[0-9]+)(?![0-9A-Za-z])")
@@ -429,8 +431,9 @@ def build_log_roots() -> list[Path]:
 
 def _words(text: str) -> set[str]:
     """The file names, run ids and `sd-N` stems `text` cites, each exact: `CITED_WORD`s with their end
-    punctuation dropped, and every whole `CITED_STEM`."""
-    return {word.strip("._-") for word in CITED_WORD.findall(text)} | set(CITED_STEM.findall(text))
+    punctuation dropped, and every whole `CITED_STEM`; read as written and with each `JSON_ESCAPE` a space."""
+    return {word for read in (text, JSON_ESCAPE.sub(" ", text))
+            for word in (*(word.strip("._-") for word in CITED_WORD.findall(read)), *CITED_STEM.findall(read))}
 
 
 def _strings(value: object) -> list[str]:

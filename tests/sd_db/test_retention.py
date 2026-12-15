@@ -1258,6 +1258,22 @@ class TheLaneLogs(PruneCase):
         self.assertIn("5 old lane log(s) removed", json.loads(report["body"])["text"])
 
     @hub_only
+    def test_a_log_cited_after_an_escaped_newline_in_a_json_note_stays(self):
+        """sd:13650 lead review: a note that holds JSON writes a newline as two letters, and the `n` joined the file
+        name after it, so a cited log and a cited shot both went."""
+        log = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        shots = self.shots(f"shots-{self.done}-20260801T010203", days=40, files=("root-dark-1440.png",))
+        dashed = self.log(f"merge-{self.done}-20260801T010203.log", days=40)
+        add_note(self.db, self.item, "comment", json.dumps(
+            {"detail": f"See logs:\n{log.name}\nroot-dark-1440.png\u2014{dashed.name}"}))
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertEqual([path.exists() for path in (log, shots, dashed)], [True] * 3)
+        self.assertEqual(pruned.counts["lane_logs"], 0)
+
+    @hub_only
     def test_a_symlink_stays_and_its_target_too(self):
         target = self.root / "elsewhere.log"
         target.write_text("not a lane log\n")
