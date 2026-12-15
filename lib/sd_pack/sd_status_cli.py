@@ -1348,7 +1348,7 @@ def _item_statuses(connection: Any, items: list[Any]) -> dict[Any, str]:
     for start in range(0, len(wanted), 500):
         chunk = wanted[start:start + 500]
         found.update(connection.execute(
-            f"SELECT id, status FROM item WHERE id IN ({', '.join('?' for _ in chunk)})", chunk))
+            f"SELECT id, status FROM item WHERE id IN ({', '.join('?' for _ in chunk)})", chunk))  # nosec B608
     return found
 
 
