@@ -52,6 +52,8 @@ CHECK_FILES = (
     "sd_gate_run.py", "sd_gate_receipts.py", "sd_check_scope.py", "sd_gate_cache.py", "sd_tmpdisk.py",
     # sd:14153: sd_gate_run decides a test-only fix's scoped gate through it.
     "sd_gate_fix.py",
+    # sd:13645: the flock pool's mirror and re-exports; `sd_gate_slots` and `sd_review_slots` reach it.
+    "sd_slot_pool.py",
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,

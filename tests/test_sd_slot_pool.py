@@ -73,6 +73,41 @@ class OnePool(Case):
         slot.give_back()
 
 
+class StandsAlone(Case):
+    """Review of build/sd-3793: `sd_gate_slots.py` is stdlib only; `run-tests.sh` fixtures copy it alone."""
+
+    def test_the_gate_module_imports_with_no_sibling(self):
+        folder = self.tmp / "alone"
+        folder.mkdir()
+        (folder / "sd_gate_slots.py").write_bytes((REPO_ROOT / "lib" / "sd_pack" / "sd_gate_slots.py").read_bytes())
+        done = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                               "import sd_gate_slots as g; print(g.try_lock.__module__)", str(folder)],
+                              capture_output=True, text=True, timeout=60, env=clean_environment())
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "sd_gate_slots"), done.stderr)
+
+    def test_a_standalone_gate_takes_and_gives_back_a_slot_without_a_mirror(self):
+        with mock.patch.dict(sys.modules, {"sd_slot_pool": None}):
+            slot = sd_gate_slots.acquire(1, self.environ, stream=io.StringIO(),
+                                         rule=sd_gate_slots.LoadRule(0.0, 0.0, "none"))
+            self.assertIsNotNone(slot)
+            slot.release()
+
+
+class NoMirrorFromTests(Case):
+    """Review of build/sd-3793: a test run's own slot never writes the operator's live heartbeat."""
+
+    def test_a_test_run_slot_mirrors_nothing(self):
+        written = []
+        environ = {"HOME": str(self.tmp), "XDG_STATE_HOME": str(self.tmp / "state"),
+                   "XDG_CONFIG_HOME": str(self.tmp / "config")}
+        with mock.patch.object(pool, "mirror_slots", lambda *args, **kwargs: written.append(args)), \
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):
+            slot = sd_gate_slots.hold_for_tests(environ, io.StringIO(), "tests: example")
+            self.assertIsNotNone(slot)
+            slot.release()
+        self.assertEqual(written, [])
+
+
 class Mirror(Case):
     def setUp(self) -> None:
         super().setUp()
@@ -126,6 +161,22 @@ class Mirror(Case):
                 self.assertIsNotNone(slot)
                 slot.give_back()
                 self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_satellite_mirror_never_fires_the_build_mismatch_hook(self):
+        """Review of build/sd-3793: `hub.on_mismatch` re-execs the process; a mirror thread must not run it."""
+        from sd_db import hub, remote
+
+        config = self.tmp / ".config" / "sd" / "hub.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"hub": "hub.example.test", "port": hub.DEFAULT_PORT}))
+        fired = []
+
+        def mismatch(*_args, **_kwargs):
+            raise remote.BuildMismatch("build", "a", "b")
+        with mock.patch.object(hub, "on_mismatch", fired.append), mock.patch.object(remote, "connect", mismatch):
+            with self.assertRaises(remote.BuildMismatch):
+                pool._write(None, {"HOME": str(self.tmp)}, "host-c.example.test")
+        self.assertEqual(fired, [])
 
     def test_a_private_pool_directory_mirrors_nothing_by_itself(self):
         written = []

@@ -14,20 +14,25 @@ slot taken or given back.
 
 from __future__ import annotations
 
-import datetime
-import fcntl
-import json
-import os
 import pathlib
-import re
 import socket
 import sys
 import threading
 import time
-from typing import Any, Mapping, TextIO
+from typing import Any, Mapping
 
-#: The most digits a pid read back from a lock file may have (as `sd_gate_slots.parse_count`).
-MAX_DIGITS = 18
+# The pool's primitives live in `sd_gate_slots`, which stays stdlib only; one definition for both pools.
+from sd_gate_slots import (  # noqa: F401 - re-exported for `sd_review_slots`
+    as_time,
+    claim_slot,
+    keep_taken_slot,
+    open_slot_files,
+    read_holders,
+    try_lock,
+    utc_stamp,
+    write_info,
+)
+
 #: The mirror's bounds: holders kept per pool, characters per label, and seconds a caller waits for the write.
 MIRROR_HOLDERS = 16
 MIRROR_LABEL = 120
@@ -35,113 +40,6 @@ MIRROR_SECONDS = 2.0
 MIRROR_PREFIX = "slots:"
 #: The variables that point a pool at a private directory; such a pool is not the machine's, and mirrors nothing.
 PRIVATE = ("SD_GATE_SLOTS_DIR", "SD_REVIEW_SLOTS_DIR")
-
-
-def utc_stamp(seconds: float) -> str:
-    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def as_time(value: object) -> float | None:
-    """`value` as a time when it is a number a float holds, else None: float() of an int past 308 digits raises."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        return float(value)
-    except OverflowError:
-        return None
-
-
-def try_lock(fd: int) -> bool:
-    """True when this call took the lock on `fd`'s open file without waiting."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
-def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
-    """`slot.N.info` beside the lock: who holds it, for `status`. Only a hint, as the pid is."""
-    info = lock.with_suffix(".info")
-    try:
-        partial = info.with_name(f"{info.name}.{os.getpid()}")
-        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "since": time.time()}),
-                           encoding="utf-8")
-        os.replace(partial, info)
-    except OSError:
-        pass
-
-
-def open_slot_files(where: pathlib.Path, slots: int) -> list[TextIO]:
-    """`slot.1.lock` to `slot.<slots>.lock` under `where`, opened; raises `OSError` with none left open."""
-    where.mkdir(parents=True, exist_ok=True)
-    handles: list[TextIO] = []
-    try:
-        for number in range(1, slots + 1):
-            handles.append(open(where / f"slot.{number}.lock", "a"))
-    except OSError:
-        for handle in handles:
-            handle.close()
-        raise
-    return handles
-
-
-def keep_taken_slot(handles: list[TextIO], taken: int | None) -> TextIO | None:
-    """Close every handle but the taken one, and return that one."""
-    for index, handle in enumerate(handles):
-        if index != taken:
-            handle.close()
-    return handles[taken] if taken is not None else None
-
-
-def claim_slot(handle: TextIO, lock: pathlib.Path, label: str) -> None:
-    """Name this process as the holder: its pid in the lock file, its label in `slot.N.info`."""
-    try:
-        handle.truncate(0)
-        handle.write(f"{os.getpid()}\n")
-        handle.flush()
-    except OSError:
-        pass
-    write_info(lock, os.getpid(), label, os.getcwd())
-
-
-def read_holders(where: pathlib.Path) -> list[dict]:
-    """Who holds each slot under `where`; the gate calls it under `queue.lock`, so no admission races the probe.
-
-    A slot is held exactly when this process cannot lock it. Its label shows
-    only when `slot.N.info` names the pid the lock file names, so a holder
-    that wrote no info never shows an earlier holder's label.
-    """
-    holders = []
-    numbers = {int(match.group(1)) for path in where.glob("slot.*.lock")
-               if (match := re.fullmatch(r"slot\.([0-9]+)\.lock", path.name))}
-    for number in sorted(numbers):
-        lock = where / f"slot.{number}.lock"
-        try:
-            fd = os.open(lock, os.O_RDWR)
-        except OSError:
-            continue
-        try:
-            if try_lock(fd):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                continue
-            text = lock.read_text(encoding="utf-8", errors="replace").split()
-            pid = (int(text[0].lstrip("0") or "0") if text and text[0].isascii() and text[0].isdigit()
-                   and len(text[0].lstrip("0")) <= MAX_DIGITS else None)
-            try:
-                info = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                info = {}
-            if not isinstance(info, dict) or info.get("pid") != pid:
-                info = {}
-            since = as_time(info.get("since"))
-            if since is None:
-                since = lock.stat().st_mtime
-            holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
-                            "cwd": info.get("cwd", ""), "since": utc_stamp(since)})
-        finally:
-            os.close(fd)
-    return holders
 
 
 # -- the mirror ---------------------------------------------------------------------------------------------------
@@ -187,10 +85,22 @@ def _write(connection: Any, environ: Mapping[str, str], host: str) -> None:
     module = sd_lib.import_sd_db().module
     if module is None:
         return
-    target = module.default_path(environ.get("HOME"))
-    if not target.exists():  # a machine with no database creates none
-        return
-    connection = module.connect(target)
+    from sd_db import database, hub, remote  # noqa: PLC0415
+
+    home = environ.get("HOME")
+    named = hub.read(home)
+    if named is None:
+        target = database.default_path(home)
+        if not target.exists():  # a machine with no database creates none
+            return
+        connection = database.connect(target)
+    else:
+        # Dialled here, not through `Hub.open`: its `on_mismatch` hook re-execs the process (`sd_lib`), which a
+        # mirror thread inside a gate must never do. A mismatch is this write's error, one stderr line.
+        connection = remote.connect(named.host, named.port, None, token=named.token, write=True,
+                                    busy_timeout=database.BUSY_TIMEOUT, timeout=hub.CONNECT_TIMEOUT,
+                                    answer_timeout=hub.ANSWER_TIMEOUT + database.BUSY_TIMEOUT / 1000,
+                                    address=named.address)
     try:
         _replace(connection, host, body)
     finally:

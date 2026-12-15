@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import fcntl
 import functools
 import json
@@ -98,22 +99,6 @@ import sys
 import time
 import typing
 from typing import Callable, Iterator, Mapping, NamedTuple, Sequence, TextIO
-
-# The pool's primitives are `sd_slot_pool`'s, shared with `sd_review_slots` (sd:13645); named here for callers.
-# A caller that loads this file by path (`tests/__init__.py`) finds its sibling here, last, so nothing is shadowed.
-if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
-    sys.path.append(str(pathlib.Path(__file__).resolve().parent))
-from sd_slot_pool import (  # noqa: F401
-    as_time,
-    claim_slot,
-    keep_taken_slot,
-    mirror_slots,
-    open_slot_files,
-    read_holders,
-    try_lock,
-    utc_stamp,
-    write_info,
-)
 
 #: How many gates may run at once; `0` means no cap. A holder exports `0`.
 SLOTS_VARIABLE = "SD_GATE_SLOTS"
@@ -157,6 +142,118 @@ QUEUE_DIR = "queue"
 #: The lock a lane gate holds beside `slot.N.lock` while it holds slot N (sd:5078).
 LANE_MARKER = re.compile(r"slot\.([0-9]+)\.lane")
 NUMBER = re.compile(r"[0-9]+(\.[0-9]+)?")
+
+
+# -- the flock pool (sd:13645) -----------------------------------------------------------------------------
+# One definition, here, so this file stays stdlib only (`run-tests.sh` fixtures copy it alone); `sd_slot_pool`
+# re-exports these for `sd_review_slots` and adds the mirror.
+
+
+def utc_stamp(seconds: float) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def as_time(value: object) -> float | None:
+    """`value` as a time when it is a number a float holds, else None: float() of an int past 308 digits raises."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
+def try_lock(fd: int) -> bool:
+    """True when this call took the lock on `fd`'s open file without waiting."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
+    """`slot.N.info` beside the lock: who holds it, for `status`. Only a hint, as the pid is."""
+    info = lock.with_suffix(".info")
+    try:
+        partial = info.with_name(f"{info.name}.{os.getpid()}")
+        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "since": time.time()}),
+                           encoding="utf-8")
+        os.replace(partial, info)
+    except OSError:
+        pass
+
+
+def open_slot_files(where: pathlib.Path, slots: int) -> list[TextIO]:
+    """`slot.1.lock` to `slot.<slots>.lock` under `where`, opened; raises `OSError` with none left open."""
+    where.mkdir(parents=True, exist_ok=True)
+    handles: list[TextIO] = []
+    try:
+        for number in range(1, slots + 1):
+            handles.append(open(where / f"slot.{number}.lock", "a"))
+    except OSError:
+        for handle in handles:
+            handle.close()
+        raise
+    return handles
+
+
+def keep_taken_slot(handles: list[TextIO], taken: int | None) -> TextIO | None:
+    """Close every handle but the taken one, and return that one."""
+    for index, handle in enumerate(handles):
+        if index != taken:
+            handle.close()
+    return handles[taken] if taken is not None else None
+
+
+def claim_slot(handle: TextIO, lock: pathlib.Path, label: str) -> None:
+    """Name this process as the holder: its pid in the lock file, its label in `slot.N.info`."""
+    try:
+        handle.truncate(0)
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+    except OSError:
+        pass
+    write_info(lock, os.getpid(), label, os.getcwd())
+
+
+def read_holders(where: pathlib.Path) -> list[dict]:
+    """Who holds each slot under `where`; the gate calls it under `queue.lock`, so no admission races the probe.
+
+    A slot is held exactly when this process cannot lock it. Its label shows
+    only when `slot.N.info` names the pid the lock file names, so a holder
+    that wrote no info never shows an earlier holder's label.
+    """
+    holders = []
+    numbers = {int(match.group(1)) for path in where.glob("slot.*.lock")
+               if (match := re.fullmatch(r"slot\.([0-9]+)\.lock", path.name))}
+    for number in sorted(numbers):
+        lock = where / f"slot.{number}.lock"
+        try:
+            fd = os.open(lock, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            if try_lock(fd):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                continue
+            text = lock.read_text(encoding="utf-8", errors="replace").split()
+            pid = (int(text[0].lstrip("0") or "0") if text and text[0].isascii() and text[0].isdigit()
+                   and len(text[0].lstrip("0")) <= MAX_DIGITS else None)
+            try:
+                info = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            if not isinstance(info, dict) or info.get("pid") != pid:
+                info = {}
+            since = as_time(info.get("since"))
+            if since is None:
+                since = lock.stat().st_mtime
+            holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
+                            "cwd": info.get("cwd", ""), "since": utc_stamp(since)})
+        finally:
+            os.close(fd)
+    return holders
 
 
 class LauncherExited(Exception):
@@ -867,7 +964,7 @@ class Slot:
             self.handle.close()
             self.handle = None
             if self.environ is not None:
-                mirror_slots(self.environ)  # best effort, bounded (sd:13645)
+                _mirror(self.environ)  # best effort, bounded (sd:13645)
 
 
 def open_markers(where: pathlib.Path, slots: int, stream: TextIO) -> list[TextIO]:
@@ -900,8 +997,11 @@ def kept_marker(markers: list[TextIO], taken: int | None) -> TextIO | None:
 
 def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: float | None = None,
             rule: LoadRule | None = None, label: str = "", lane: bool = False,
-            room: Callable[[str, list[str]], str] | None = None) -> Slot | None:
+            room: Callable[[str, list[str]], str] | None = None, mirrored: bool = True) -> Slot | None:
     """Take one of `slots` slots for this process, or None when `timeout` passed first.
+
+    `mirrored` copies the pools to the slot mirror when the slot is taken and given back (sd:13645); a test run's
+    own slot does not, so no test process writes the operator's live heartbeat.
 
     `lane` is `wait_for_slot`'s: `sd-check` waits as the lane gate (sd:5078). `SPECULATIVE_VARIABLE`
     set to "1" in `environ` queues it behind every other waiter (sd:13046).
@@ -939,8 +1039,21 @@ def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: 
         return None
     lock = where / f"slot.{taken + 1}.lock"
     claim_slot(held, lock, label or f"pid {os.getpid()}")
-    mirror_slots(environ)
+    if not mirrored:
+        return Slot(held, lock, time.monotonic() - started, marker)
+    _mirror(environ)
     return Slot(held, lock, time.monotonic() - started, marker, environ)
+
+
+def _mirror(environ: Mapping[str, str]) -> None:
+    """`sd_slot_pool.mirror_slots`, best effort; a standalone copy of this file has no `sd_slot_pool`, and no mirror."""
+    try:
+        import sd_slot_pool  # noqa: PLC0415 - optional: this file is stdlib only
+    except ModuleNotFoundError as error:
+        if error.name != "sd_slot_pool":
+            raise
+        return
+    sd_slot_pool.mirror_slots(environ)
 
 
 def cpu_share(slots: int, cores: int | None = None) -> int:
@@ -998,7 +1111,7 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     except ValueError as error:
         stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
         slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
-    slot = acquire(slots, environ, stream=stream, label=label, rule=rule)
+    slot = acquire(slots, environ, stream=stream, label=label, rule=rule, mirrored=False)
     environ.update(holder_environment(environ, slots))
     return slot
 
