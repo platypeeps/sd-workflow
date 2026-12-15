@@ -70,6 +70,7 @@ from .build_base import (
     held_work,
     lane_hosts,
     lane_of,
+    member_lead_asks,
     open_question,
     park,
     parked_why,
@@ -120,7 +121,8 @@ def _item(connection, item: int, *, lead: int | None = None, riding: Collection[
             raise BuildRefused(held_work(connection, item))
     elif status != "ready" and not (status == "blocked" and split_held(connection, item)):
         if status != "blocked" or (since := _rebuild_since(connection, item)) is None:
-            raise BuildRefused(f"item {item} is {status}; a build takes a ready item")
+            raise BuildRefused((status == "in_progress" and member_lead_asks(connection, item))
+                               or f"item {item} is {status}; a build takes a ready item")
         _answered(connection, item, since)
     refused = _press_refusal(connection, row, lead=lead, riding=riding)
     if refused:

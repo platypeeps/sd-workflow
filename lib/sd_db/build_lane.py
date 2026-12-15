@@ -62,6 +62,7 @@ from .build_base import (
     held_work,
     kin,
     lane_waits,
+    lead_asks,
     parked_why,
     paused,
     picked,
@@ -155,6 +156,11 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
             if state and not alone and (state["run"] or {}).get("outcome") == "lane_failed":
                 # The members its lead waits on leave first, so they build on their own (review of build/sd-1306).
                 sent = _sent_back(connection, state["run"])
+                # Fix needs the lead in_progress (`_sent_back`): a lead the run blocked on an operator question
+                # refuses with that reason, or the press fell through to a fresh Build of an in_progress member
+                # and refused with another (sd:13711). Retry of the lead once it is answered resumes the bundle.
+                if not sent and item != state["item"] and (asking := lead_asks(connection, state["item"])):
+                    raise BuildRefused(asking)
                 ahead = _inside(connection, sent[0]["item"], sent)[0] if sent else []
                 if ahead:
                     # Refuse before `_free` writes, as `retry` does (lead triage of build/sd-1306): a finding has
@@ -1010,7 +1016,10 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
         raise BuildRefused(f"build run {run} ended {read['outcome'] or 'nothing yet'}, not lane_failed; Fix sends "
                            "back only a bundle whose lane entry failed")
     if status is None or status[0] != "done":
-        raise BuildRefused(f"the bundle is {status[0] if status else 'gone'} again")
+        # A lead the run blocked on an operator question names it, and Retry once it is answered (sd:13711).
+        lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()
+        raise BuildRefused((lead is not None and lead_asks(connection, lead["item"]))
+                           or f"the bundle is {status[0] if status else 'gone'} again")
     members, behind = _sendable(connection, dict(read))
     if not members:
         raise BuildRefused(_moved_on(connection, dict(read)))

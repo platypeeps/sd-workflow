@@ -14,8 +14,8 @@ from sd_dashboard import builds
 from sd_db import build, runner, ship, upsert_repo, workflow
 from sd_db.testing.family import patch_family
 from sd_db.workflow import item_state
+from sd_db.writes import add_note, park_record, record_state, transition
 from sd_db.writes import now as clock
-from sd_db.writes import park_record, record_state, transition
 from support import NOW
 from test_workflow_actions import BrowserSession
 
@@ -1012,6 +1012,29 @@ class LaneFix(Fixture):
         run = self.lane_failed(items, reason="lane entry None failed: local review blocking: 1/1 completed")
         fix = builds.lane_fix_state(self.connection, run["branch"])
         self.assertEqual((fix["allowed"], fix["reason"]), (True, ""), fix)
+
+    def test_fix_and_build_of_a_member_whose_lead_waits_on_a_question_name_it(self):
+        """sd:13711: the run blocked its lead on an operator question, then the lane entry failed. Fix read "the
+        bundle is blocked again" and a Build of the member "is in_progress"; both name the lead's question and
+        Retry of the lead, and queue nothing."""
+        items = [self.ready(), self.ready()]
+        run = self.claimed(items)
+        asked = add_note(self.connection, items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"], items[1:]))
+        self.entry(run, "failed", items[1], "e-failed")
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), "gate red"))
+        said = f"its lead sd:{items[0]} waits on question note #{asked}; answer it, then Build sd:{items[0]} (Retry)"
+        fix = builds.lane_fix_state(self.connection, run["branch"])
+        self.assertEqual((fix["allowed"], fix["reason"]), (False, said), fix)
+        status, _, body = self.fix(fix)
+        self.assertEqual(status, 400, body)
+        self.assertIn(said, body["error"])
+        status, _, body = self.post("/api/tasks/build", {"items": [items[1]],
+                                                         "revisions": {str(items[1]): self.revision(items[1])}})
+        self.assertEqual(status, 409, body)
+        self.assertIn(said, body["error"])
+        self.assertEqual((self.queued(), self.lane_entry("e-failed")["status"]), (0, "failed"))
 
     def test_retry_without_a_finding_still_refuses_a_lane_failed_run_and_writes_nothing(self):
         run = self.lane_failed([self.ready()])

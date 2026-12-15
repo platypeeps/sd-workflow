@@ -8406,6 +8406,46 @@ class Tick(Case):
         return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
                                (item,)).fetchone()[0]
 
+    def asked_lead_failed(self):
+        """sd:13711: a bundle of two whose lead waits on an operator question at enqueue, so the run blocks the
+        skipped lead (`enqueued`); then its lane entry fails. Answers the question note's id."""
+        self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+                      for _ in range(2)]
+        build.queue(self.db, self.items, who="operator")
+        self.tick()
+        run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")
+        asked = add_note(self.db, self.items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        build.write(self.db, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, run["id"], self.items[1:]))
+        self.spawned.clear()
+        self.entries[self.items[1]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+        return asked
+
+    def test_fix_of_a_member_whose_lead_waits_on_a_question_names_it(self):
+        """sd:13711: Fix needs the lead in_progress, so a press on a member fell through to a fresh Build and
+        refused with the misleading in_progress error. It refuses with the real reason, the lead and its
+        question named, and queues nothing; the entry stays the lane's."""
+        asked = self.asked_lead_failed()
+        with self.assertRaisesRegex(build.BuildRefused,
+                                    rf"its lead sd:{self.items[0]} waits on question note #{asked}; answer it, "
+                                    rf"then Build sd:{self.items[0]} \(Retry\)"):
+            build.queue_again(self.db, [self.items[1]], who="operator")
+        # A finding would set the member ready and build it fresh past the question: refused the same way.
+        with self.assertRaisesRegex(build.BuildRefused, rf"waits on question note #{asked}"):
+            build.queue_again(self.db, [self.items[1]], who="operator", finding="pin the clock")
+        # Tasks' Build (`queue`) names the same reason, and Fix's check, which the Queue's Fix reads.
+        with self.assertRaisesRegex(build.BuildRefused, rf"waits on question note #{asked}"):
+            build.queue(self.db, [self.items[1]], who="operator")
+        run = build.run(self.db, self.latest()["id"])
+        with self.assertRaisesRegex(build.BuildRefused, rf"its lead sd:{self.items[0]} waits on question"):
+            build.lane_fix_check(self.db, run["id"])
+        self.assertEqual((self.queued_builds(self.items[0]), self.queued_builds(self.items[1])), (0, 0))
+        self.assertNotIn("handed_back", self.stored("e1"))
+        self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+
     def test_fix_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
         """Review of build/sd-3003, the sd:11402 class: Fix's check read the pause of the members it sends back
         only, so a member that waits on its lead (`behind`) left the bundle, cancelled, under a park by hand
