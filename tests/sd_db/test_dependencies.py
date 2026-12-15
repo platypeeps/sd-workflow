@@ -686,6 +686,35 @@ class TheBuild(DependencyCase):
         self.assertNotEqual(started["branch"], run["branch"])
         self.assertNotEqual(item_state(self.db, second)["item"]["status"], "parked", "B builds once C is done")
 
+    def test_a_member_its_lead_waits_on_stays_parked_while_the_runs_question_waits(self):
+        """sd:13852 lead review: the run's question sits on the lead alone, and Retry's `ahead` path read only
+        the members' own questions, so it queued the member fresh before the operator answered the lead's."""
+        self.member_waits_on_the_question(lambda run, member: build.retry(self.db, run["build"], who="operator"))
+
+    def test_a_build_of_the_member_its_lead_waits_on_stays_parked_while_the_runs_question_waits(self):
+        """sd:13852 lead review: Build of the member reads the bundle's Retry (`queue_again`): with the lead's
+        question waiting, Retry builds no member, so the Build refuses and queues nothing."""
+        def press(run, member):
+            with self.assertRaisesRegex(build.BuildRefused, "would stay unbuilt"):
+                build.queue_again(self.db, [member], who="operator")
+        self.member_waits_on_the_question(press, parked=False)
+
+    def member_waits_on_the_question(self, press, parked=True):
+        lead, member = self.item(), self.item()
+        build.queue(self.db, [lead, member], who="operator")
+        run = self.claim()
+        build.write(self.db, run["id"], step="building")
+        build.end(self.db, run["id"], "blocked", "the ruling round left 1 blocker(s) to the operator: a.py:2",
+                  question=f"Build run {run['id']} cannot rule on: a.py:2\nOption: Fix it (Recommended)\nOption: No")
+        self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (NOW, run["id"]))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (NOW, run["id"]))
+        self.wait(lead, member)
+        press(run, member)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                                         (member,)).fetchone()[0], 0, "queued before the answer")
+        if parked:
+            self.assertTrue(self.fields(member).get("park"), self.fields(member))
+
     def test_a_member_parked_by_hand_after_the_run_stays_in_its_bundle(self):
         """sd:11402: the lead waits on its member, which the operator parked once the run ended. Retry and a
         Build of the lead cancelled the member out of the bundle (`_free`) and queued nothing; Unpark did not
