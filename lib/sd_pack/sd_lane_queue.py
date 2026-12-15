@@ -953,6 +953,7 @@ def move(root: pathlib.Path, item: int, where: str, environ: dict[str, str], *,
         for entry, slot in zip(rows, slots, strict=True):
             entry["position"] = slot
         drop_passed_anchors(rows, row, now)
+        hold_moved_hotfix(entries, rows, row, now)
         return {"item": item, "position": rows.index(row) + 1, "pending": [entry.get("item") for entry in rows]}
     return update(queue_for(root, environ), reorder)
 
@@ -973,6 +974,20 @@ def drop_passed_anchors(rows: list[dict[str, Any]], row: dict[str, Any], was: in
                     if held is not row and not held.get("hotfix") and held.get("id") in ahead), default=-1)
         if any(not held.get("hotfix") and held.get("id") not in ahead for held in rows[last + 1:at]):
             other["hotfix_slot"] = [held for held in ahead if held != row.get("id")]
+
+
+def hold_moved_hotfix(entries: list[dict[str, Any]], rows: list[dict[str, Any]], row: dict[str, Any],
+                      was: int) -> None:
+    """Record on `row`, moved from index `was` of the pending `rows`, when hot, the ids of the `entries` running
+    now, whenever it was marked: its place is the operator's, so a requeue of one of them goes behind it and
+    passes it no more (`hotfix_moved`, sd:13593). One it passed keeps its record: the move set where `row`
+    stands, not where they do."""
+    if rows.index(row) == was or not row.get("hotfix"):
+        return
+    running = [entry.get("id") for entry in entries if entry.get("status") == "running"]
+    moved = prior if isinstance(prior := row.get("hotfix_moved"), list) else []
+    if new := [held for held in running if held not in moved]:
+        row["hotfix_moved"] = [*moved, *new]
 
 
 def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bool,
