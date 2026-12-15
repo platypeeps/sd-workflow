@@ -368,7 +368,6 @@ function renderRepoPage(el) {
         html`<input class="fld" type="text" data-set="mail_aliases" value="${chAliases(r).join(', ')}" placeholder="label, label" aria-label="Email aliases" autocomplete="off" spellcheck="false">`, html` data-key="mail_aliases"`)}
       ${setRow('Mode', r.mode || html`<span class="no">unset</span>`, lock('set when the repo is registered'))}
       ${setRow('Checks', r.ci, lock('sd db repo ci'))}
-      ${setRow('Writing pieces from', r.pieces, lock('changes only with a database update'))}
       ${setRow('registered', html`<time class="rel" datetime="${r.created}"></time> <span class="no">· updated</span> <time class="rel" datetime="${r.updated}"></time>`)}
     </section>
 
