@@ -2049,6 +2049,20 @@ class ResolvedFollowupAnswers(ContributionCase):
         self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
 
+    def test_a_replaced_pull_that_reopens_leaves_the_items_followups_closed(self):
+        """Lead review of build/sd-3802: the item tracks another pull now, so the old pull's followup is not its own."""
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        note = self.observe(reviews=reviews)["notifications"]["review:review:1"]["note_id"]
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        # The close was an earlier read, not this same second: that would read as a person's answer.
+        self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, note))
+        self.db.commit()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        reopened = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertFalse(self.open_note(note))
+
     def before_upgrade(self, state, *, resolved=None):
         """Store `state` as the version before this branch left it: no word on who resolved a note, and the
         checkpoint and the note's resolve at their own past times."""
