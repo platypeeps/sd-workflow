@@ -192,6 +192,23 @@ class Start(Case):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
         self.start([paid, associated, failed])
 
+    def test_a_second_delivery_pays_its_lane_entry(self):
+        """Lead review of sd:13776: an item already done records a later merge as a comment, and the lane still read
+        that merge's close as owed, so a reopened item took no build. Another commit's record pays nothing."""
+        from sd_db.writes import add_note
+        first, second, other = "a" * 40, "b" * 40, "c" * 40
+        paid, owed, quoted = (self.item(status="ready") for _ in range(3))
+        for item in (paid, owed, quoted):
+            self.lane(f"t{item}", {"id": f"t{item}", "item": item, "status": "merged", "claim": "deliver", "closes": [],
+                                   "merge_commit": second})
+            transition(self.db, item, "done", who="sd-ship", reason=f"delivered at {first} on origin/main")
+        add_note(self.db, paid, "comment", f"Delivered again at {second} on origin/main: sd:{paid} was already done")
+        add_note(self.db, owed, "comment", f"Delivered again at {other} on origin/main: sd:{owed} was already done")
+        add_note(self.db, quoted, "comment", f"Is it true: Delivered again at {second} on origin/main?")
+        self.assertIsNone(teammate.lane_holding(self.db, paid))
+        for item in (owed, quoted):
+            self.assertIn(f"close owed by merged lane entry t{item}", teammate.lane_holding(self.db, item) or "")
+
     def test_a_start_refuses_an_item_a_prepared_lane_entry_delivers(self):
         """A prepared entry waits for a hand merge: still a delivery in flight, item and closes (pack sd:7288)."""
         item, close = self.item(status="ready"), self.item(status="ready")
