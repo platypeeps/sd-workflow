@@ -454,6 +454,30 @@ class Run(unittest.TestCase):
         self.assertIn("Read no sent mail this run", mail)
         self.assertIn("under Gaps", mail)
 
+    def test_every_prompt_part_that_reads_sent_mail_follows_the_sent_query(self):
+        """Lead review of build/sd-3728 at a08774162 (sd:13023): a mail_query whose exclusions do not split forbids sent
+        mail, but the open-wait part still told the model to read the sent message's thread. Class: each part that
+        needs sent mail, the Mail step's search, the wait it files and the open-wait read, asks for it only with a
+        sent search; without one the run names the waits as not checked and takes no id the reply names."""
+        reads = ("Then search Gmail with `in:sent", "from the Mail step's sent mail", "Read that message's thread")
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"), i8=("ready", "others", "work-sweep:gmail-m2"))
+        for realm, item in (("personal", "7"), ("work", "8")):
+            for query, checked in (("in:inbox -\"Example HOA", False), ("in:inbox -to:hoa@example.test", True)):
+                with self.subTest(realm=realm, query=query):
+                    self.set(**{f"sweep.{realm}.mail_query": query})
+                    self.calls.unlink(missing_ok=True)
+                    done = self.sweep("run", realm, STUB_ITEMS=folder, STUB_ANSWERED=item)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    prompt = self.prompts()[-1][self.prompts()[-1].index("-p") + 1]
+                    self.assertEqual([words in prompt for words in reads], [checked] * 3)
+                    self.assertEqual("Read no sent mail this run" in prompt, not checked)
+                    asked = [call for call in self.sd_calls() if call.startswith("task note")]
+                    self.assertEqual(len(asked), int(checked), asked)
+                    record = self.record(realm)
+                    self.assertEqual(record["asked"], [int(item)] if checked else [])
+                    for said in (done.stdout, record["reason"], Path(record["log"]).read_text()):
+                        self.assertEqual("open waits not checked: mail_query's exclusions did not read" in said, not checked, said)
+
     def items(self, **rows):
         """Write each `sd task show N --json` reply the sd stub gives, by id; a fourth value is its notes."""
         folder = self.root / "items"

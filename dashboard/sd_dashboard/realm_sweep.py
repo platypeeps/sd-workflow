@@ -46,6 +46,8 @@ Steps, and what a stop between them leaves:
    close it or keep waiting. The runner closes nothing: the model reads external mail, so its word is no proof
    the person asked replied; the operator closes the wait from its card (round 5 of build/sd-3728). A note sd
    refuses fails the run before the brief; the next run names the wait again, and an asked one is not asked again.
+   With no sent search (`sent_query` gives None) the run checks and files no wait, and its log, reason and last
+   line say so (`UNCHECKED`).
    Then the brief filed with `sd reports brief add --replace`. A stop before it leaves the brief in the run folder. Before
    its model, each run reads today's filed brief, if any, and keeps its changes, so a second run in a day replaces it
    with more; a read that failed for another reason than "no brief" stops the run there.
@@ -201,17 +203,7 @@ Followups. For each action the operator owns, keep one sd item:
   whole asks (a Drive file, a Notion page, a Jira ticket assigned, a review request), add `@` and its modified time
   (`<file id>@2026-10-18T09:00:00Z`). A second action in that same message or comment adds `.2`, `.3`. A refusal
   that names an existing item means this one occurrence is filed already: leave it.
-- A reply the operator waits on from someone else, from the Mail step's sent mail (the operator asked, and the other
-  side has not answered), is a followup they owe the operator. File it the same way, the id the operator's message
-  that asked; Decide lists it under Others owe me (sd:11218):
-  `{wait} --priority 3 --ref {realm}-sweep:gmail-<id> "<title>"`
-
-Open waits. Each open item from that read whose fields say "owed_by": "others" and whose ref starts
-`{realm}-sweep:gmail-` waits on a reply to the message its ref names. Read that message's thread; if a person other
-than the operator, one the message asked, wrote after it, the wait is answered. An out-of-office or vacation note,
-an automatic reply or acknowledgement, a delivery failure or a read receipt is no answer: leave that wait open.
-Name each answered item's id on the `ANSWERED:` line. Close nothing yourself; the runner asks the operator.
-
+{waits}
 Drafts. For each reply the operator owes, save one Gmail draft in {account} with draft_gmail_message, in the
 thread it answers. Search `in:drafts` first and skip a reply a draft already gives; a thread with a draft for
 another message still gets this one. Never send.
@@ -232,6 +224,26 @@ line is `RESULT: ok`,
 or `RESULT: failed, <step>: <reason>` when a step could not finish. A source that could not be read is a gap in the
 brief, not a failure.
 """
+#: The prompt's `{waits}`, both parts that rest on the operator's sent mail: the wait a sent thread files, and the thread
+#: read of each filed one. `sweep` sends it only with a sent search (`sent_query`), as the Mail step's `SENT`.
+WAITS = """- A reply the operator waits on from someone else, from the Mail step's sent mail (the operator asked, and the other
+  side has not answered), is a followup they owe the operator. File it the same way, the id the operator's message
+  that asked; Decide lists it under Others owe me (sd:11218):
+  `{wait} --priority 3 --ref {realm}-sweep:gmail-<id> "<title>"`
+
+Open waits. Each open item from that read whose fields say "owed_by": "others" and whose ref starts
+`{realm}-sweep:gmail-` waits on a reply to the message its ref names. Read that message's thread; if a person other
+than the operator, one the message asked, wrote after it, the wait is answered. An out-of-office or vacation note,
+an automatic reply or acknowledgement, a delivery failure or a read receipt is no answer: leave that wait open.
+Name each answered item's id on the `ANSWERED:` line. Close nothing yourself; the runner asks the operator.
+"""
+#: `{waits}` when the sent search is not known, beside `NO_SENT`: a wait's thread holds the operator's sent mail.
+NO_WAITS = """
+Open waits. Check none this run and file none: each rests on the operator's sent mail, which this run does not read.
+Leave the `ANSWERED:` line empty, and say under Gaps that the open waits were not checked.
+"""
+#: What the run's log, record and last line say then, so a skipped check does not read as "nobody replied".
+UNCHECKED = "open waits not checked: mail_query's exclusions did not read, so the run read no sent mail"
 #: How far back each Mail step reads the operator's sent mail for a reply they wait on (review of build/sd-3311): a
 #: request older than this that nobody answered is not found; one filed already is refused by its ref.
 WAIT_DAYS = 14
@@ -703,6 +715,9 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
     for source in configured:
         since[source] = since[source] or (started - FIRST_WINDOW).isoformat(timespec="seconds")
     write_record(state / "last.json", record)
+    # One condition for every part that reads sent mail: the Mail step's search, the wait it files, the open-wait read.
+    sent, add, wait = (sent_query(found.get("mail_query")), adder(realm, found.get("followups_repo") or ""),
+                       waiter(realm, found.get("followups_repo") or ""))
     prompt = PROMPT.format(
         label=SERIES[realm].lower(), account=address, folder=folder, brief=brief, realm=realm, series=SERIES[realm],
         since="\n".join(f"- {source}: {since[source] if source in configured else 'not configured'}"
@@ -711,12 +726,13 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
         # An unset drive_exclude excludes nothing: "not configured" would read as "skip Drive".
         filters="\n".join(f"- {name}: {value or ('none' if name == 'drive_exclude' else 'not configured')}"
                           for name, value in found.items() if name != "followups_repo"),
-        steps=STEPS[realm].replace(SENT, SENT.replace("<sent>", sent) if (sent := sent_query(found.get("mail_query")))
-                                   else NO_SENT),
-        add=adder(realm, found.get("followups_repo") or ""), wait=waiter(realm, found.get("followups_repo") or ""))
+        steps=STEPS[realm].replace(SENT, SENT.replace("<sent>", sent) if sent else NO_SENT),
+        waits=WAITS.format(realm=realm, wait=wait) if sent else NO_WAITS, add=add)
     argv = claude_argv(claude_binary(), realm, prompt, os.environ.get("WORKSPACE_MCP_URL", "http://127.0.0.1:8083/mcp"),
                        allowed_tools(realm, folder, found.get("followups_repo") or ""))
     with log.open("a", encoding="utf-8") as logged:
+        if not sent:
+            print(UNCHECKED, file=logged, flush=True)
         code, reason, read = ask(argv, folder, int(os.environ.get("REALM_SWEEP_TIMEOUT", TIMEOUT)), logged,
                                  keep=(lock,))
     # Only a configured source the reply names counts as read; the rest keep their checkpoints and show as gaps.
@@ -724,7 +740,8 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
                   gaps=[source for source in configured if source not in read])
     if code != EXIT_OK:
         return end(code, reason)
-    record["asked"], record["not_asked"], problem = ask_waits(realm, answered(log))
+    # A run told to check no wait names none: an id in its reply rests on no read, so it is not asked about.
+    record["asked"], record["not_asked"], problem = ask_waits(realm, answered(log) if sent else [])
     if problem:
         return end(EXIT_ERROR, problem)
     if not brief.is_file():
@@ -735,7 +752,7 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
         return end(EXIT_ERROR, f"the brief was not filed: {error}")
     if filed.returncode != 0:
         return end(EXIT_ERROR, f"the brief was not filed: {(filed.stderr or filed.stdout).strip()[:200]}")
-    return end(EXIT_OK, f"{filed.stdout.strip()}; {reason}")
+    return end(EXIT_OK, f"{filed.stdout.strip()}; {reason}" + ("" if sent else f"; {UNCHECKED}"))
 
 
 def main(argv: list[str], out=None, err=None) -> int:
