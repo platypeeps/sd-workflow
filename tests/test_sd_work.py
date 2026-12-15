@@ -850,6 +850,32 @@ class TaskCLI(unittest.TestCase):
                                      "--answers", plain, "--json").stdout)
         self.assertEqual(state["note"]["body"], f"Ruling on note #{plain}: Build a main-side guard now")
 
+    def test_option_rules_a_round_cap_question_with_its_text_as_the_reason(self):
+        """Lead review at bd0266331: `--answers Q --option LABEL` with a reason wrote `LABEL: TEXT`, which the
+        strict form refused, so neither advertised option worked. A `N: verb` line in TEXT contradicts a whole
+        answer, so that is still refused. A question a run reopened over an older answer is ruled the same way."""
+        body = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4).\n"
+                "1. a.py:1 one\n2. a.py:2 two\nOption: Fix each blocker in the next build (Recommended)\n"
+                "Option: Reject each blocker and deliver")
+        item = json.loads(self.call("task", "add", "--priority", "3", "Capped", "--json").stdout)["item"]["id"]
+        for label, text, lines in (
+                ("Fix each blocker in the next build", "both reproduce,\n2 tests show it",
+                 "1: fix - both reproduce, 2 tests show it\n2: fix - both reproduce, 2 tests show it"),
+                ("Reject each blocker and deliver", "Reject each blocker and deliver",
+                 "1: reject - Reject each blocker and deliver\n2: reject - Reject each blocker and deliver")):
+            with self.subTest(label):
+                asked = self.question(item, body)
+                with database(home=self.home) as connection:
+                    sd_db.add_note(connection, int(item), "decision", f"Ruling on note #{asked}: FIX both")
+                    connection.commit()
+                refused = self.call("task", "note", item, "1: fix - a\n2: file - b", "--kind", "decision",
+                                    "--answers", asked, "--option", label, code=1)
+                self.assertIn("answer one line per blocker", refused.stderr)
+                state = json.loads(self.call("task", "note", item, text, "--kind", "decision", "--answers", asked,
+                                             "--option", label, "--json").stdout)
+                self.assertEqual(state["note"]["body"], f"Ruling on note #{asked}: {lines}")
+                self.assertTrue(next(note for note in state["notes"] if note["id"] == asked)["resolved_at"])
+
     def test_option_takes_the_exact_spelling_before_a_case_folded_one(self):
         """Review of build/sd-1624: with `Use Foo (Recommended)` and `Use foo`, `--option 'Use foo'`
         recorded `Use Foo`, the first case-folded match."""

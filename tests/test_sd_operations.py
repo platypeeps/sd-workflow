@@ -95,6 +95,18 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual((code, output.splitlines()),
                          (0, ["#8  running  author  Lead", "#9  running  author  in #8  Member"]))
 
+    def test_builds_list_shows_a_run_at_a_lane_step_as_landing(self):
+        """Sd:13980, operator ruling: a run at a lane step holds no builder slot (sd:8277), so `running` there
+        read as the dispatcher past sd.machine_cap; it lists as landing."""
+        self.service.inventory.return_value = {"jobs": [], "builds": [
+            {"id": 8, "status": "running", "role": "author", "title": "Building", "parent": None,
+             "listed": "running"},
+            {"id": 9, "status": "running", "role": "author", "title": "Cleaning", "parent": None,
+             "listed": "landing"}]}
+        code, output = self.call("builds", "list")
+        self.assertEqual((code, output.splitlines()),
+                         (0, ["#8  running  author  Building", "#9  landing  author  Cleaning"]))
+
     def test_explicit_revision_is_preserved_for_backend_stale_check(self):
         self.service.retry_job.side_effect = sd_db.SdDbError("state changed")
         with self.assertRaisesRegex(cli.WorkRefusal, "state changed"):

@@ -94,7 +94,7 @@ class Repo(Case):
             self.commit(work, "a.txt", "second\n", "fix: second")
         self.commit(work, "a.txt", "lead fixed\n", f"fix: review round\n\nLane review fix, repo sd:{items[0]}")
         self.commit(work, "c.txt", "third\n", f"feat: third\n\nCloses: sd:{items[2]}")
-        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
         build.end(self.db, run["id"], "blocked", "3 review rounds left blockers: a.txt:1 lead")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         ids = [member["id"] for member in build.run(self.db, run["id"])["members"]]
@@ -1172,7 +1172,7 @@ class Advisories(Repo):
     """pack sd:9863: the review advisories on bundle drop (pack sd:9709)."""
 
     def end(self, run, detail="fixture"):
-        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
         build.end(self.db, run["id"], "blocked", detail)
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
 
@@ -1753,7 +1753,7 @@ class DropMemberReads(LaneFailedRepo):
         git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
         for item, name in zip(items, ("a.txt", "b.txt", "c.txt"), strict=True):
             self.commit(work, name, f"{name}\n", f"feat: {name}\n\nCloses: sd:{item}")
-        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
         build.end(self.db, run["id"], "cancelled", "operator cancelled")
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         return items, run

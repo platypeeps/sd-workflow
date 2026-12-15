@@ -1837,20 +1837,19 @@ def add_item_note(
 
 
 def _whole_cap_ruling(connection: sqlite3.Connection, body: str) -> None:
-    """Refuse an answer to a build's round-cap question that leaves a blocker unruled (round 2 of pack
-    sd:13825), before the CLI or Decisions resolves the question: it stays open, and the refusal names the
-    blockers. Its ruling round carries out a whole ruling, so no blocker goes back to the lead as an `ask`."""
+    """Refuse an answer to a build's round-cap question that is not one `N: fix|file|reject - reason` line per
+    blocker (operator ruling, pack sd:13655), before the CLI or Decisions resolves the question: it stays
+    open, and the refusal says why, with an example. Its ruling round carries out a whole ruling, so no
+    blocker goes back to the lead as an `ask`."""
     from . import needs_sweep  # noqa: PLC0415 - needs_sweep imports this module
     ruled = needs_sweep.RULING.match(body)
     if ruled is None:
         return
     asked = connection.execute("SELECT body FROM note WHERE id = ? AND kind = 'question'",
                                (int(ruled[1]),)).fetchone()
-    missing = needs_sweep.cap_unruled(asked["body"] or "", body) if asked else []
-    if missing:
-        raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: rule every blocker FIX, FILE or "
-                            f"REJECT by number (`FIX 1; REJECT 2, <reason>`); this leaves blocker(s) "
-                            f"{', '.join(map(str, missing))} unruled")
+    why = needs_sweep.cap_refusal(asked["body"] or "", body) if asked else ""
+    if why:
+        raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: {why}")
 
 
 def rule_question(
