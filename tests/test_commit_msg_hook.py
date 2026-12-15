@@ -162,6 +162,7 @@ class HookFixture(unittest.TestCase):
         shutil.copytree(REPO_ROOT / "lib" / "sd_pack", self.root / "lib" / "sd_pack",
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(REPO_ROOT / "Makefile", self.root / "Makefile")
+        shutil.copytree(REPO_ROOT / ".github" / "scripts", self.root / ".github" / "scripts")
         made = subprocess.run(["make", "hooks"], cwd=self.root, env=clean_environment(),
                               capture_output=True, text=True, check=False)
         self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
