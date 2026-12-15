@@ -1086,12 +1086,15 @@ def bin_commands(checkout: Path) -> list[str]:
     """The extensionless executables in `bin/`: `sd` and the `sd-*` commands.
 
     Enumerated from the directory, never from a list here. The `sd_*.py` beside
-    them are modules and are excluded by their suffix.
+    them are modules and are excluded by their suffix. The internal hooks
+    `HOOK_SPECS` names are excluded too: settings.json runs each by its
+    checkout path, and nobody types one (sd:13597).
     """
+    hooks = {Path(command).name for command, _event, _matchers in HOOK_SPECS}
     return sorted(
         entry.name
         for entry in (checkout / "bin").glob("sd*")
-        if entry.suffix == "" and entry.is_file() and os.access(entry, os.X_OK)
+        if entry.suffix == "" and entry.is_file() and os.access(entry, os.X_OK) and entry.name not in hooks
     )
 
 

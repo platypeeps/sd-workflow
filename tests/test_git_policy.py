@@ -63,7 +63,7 @@ VARIANTS = {
                        "git_output folds exit 1 into a failure (sd:11964)",
     "lib/sd_pack/sd_research_review.py": "reads `check-ignore -q`, whose exit 1 is the answer no, and tells a folder "
                                  "with no repository from a failure by git's stderr (sd:11964)",
-    "bin/sd-size-report": "returns bytes, because it reads blobs",
+    "lib/sd_pack/sd_size_report_cli.py": "returns bytes, because it reads blobs",
     "lib/sd_pack/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
                          "checkout reads no repository around it; git_output takes no env (sd:11441)",
     "lib/sd_pack/sd_review_material.py": "needs NUL-delimited unstripped stdout; git_output strips",

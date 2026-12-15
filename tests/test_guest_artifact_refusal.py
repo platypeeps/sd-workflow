@@ -417,7 +417,7 @@ class TheDemotionAnswer(Fixture):
             if "sd_lib.mode(" in path.read_text(encoding="utf-8", errors="replace"):
                 callers.add(path.name)
         self.assertEqual(callers, {"sd_suggest.py", "sd_setup_github.py"}, sorted(callers))
-        status = (REPO_ROOT / "bin" / "sd-status").read_text(encoding="utf-8")
+        status = (REPO_ROOT / "lib" / "sd_pack" / "sd_status_cli.py").read_text(encoding="utf-8")
         self.assertIn("sd_lib.mode_answer(", status)
         self.assertNotIn("sd_lib.mode(", status)
         doc = sd_lib.mode.__doc__ or ""

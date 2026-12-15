@@ -61,7 +61,7 @@ def _load(name: str, module_name: str):
     return module
 
 
-status = _load("sd-status", "sd_status_item_refs")
+status = _load("../lib/sd_pack/sd_status_cli.py", "sd_status_item_refs")
 
 
 def _blank_columns(lines: list[str]) -> list[str]:

@@ -38,7 +38,7 @@ from typing import Any
 
 import sd_lib
 
-ADOPT = sd_lib.sibling("sd_skill_adopt", "sd-skill-adopt")
+ADOPT = sd_lib.sibling("sd_skill_adopt", "sd_skill_adopt_cli.py")
 
 GITHUB = "https://github.com/"
 SKILL_FILE = "SKILL.md"

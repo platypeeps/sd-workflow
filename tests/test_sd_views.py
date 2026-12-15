@@ -203,7 +203,7 @@ Work across the shared database (2)
 
 
 def load_status():
-    path = ROOT / "bin" / "sd-status"
+    path = ROOT / "lib" / "sd_pack" / "sd_status_cli.py"
     loader = importlib.machinery.SourceFileLoader("sd_status_views", str(path))
     spec = importlib.util.spec_from_file_location("sd_status_views", str(path), loader=loader)
     assert spec is not None

@@ -61,7 +61,7 @@ def _load(name: str, module_name: str) -> Any:
     return module
 
 
-status_tool = _load("sd-status", "sd_status_for_status_source")
+status_tool = _load("../lib/sd_pack/sd_status_cli.py", "sd_status_for_status_source")
 review_tool = _load("sd-review", "sd_review_for_status_source")
 lint = _load("sd-docs-lint", "sd_docs_lint_for_status_source")
 

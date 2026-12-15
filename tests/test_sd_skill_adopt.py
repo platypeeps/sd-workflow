@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_cli():
-    path = REPO_ROOT / "bin" / "sd-skill-adopt"
+    path = REPO_ROOT / "lib" / "sd_pack" / "sd_skill_adopt_cli.py"
     loader = importlib.machinery.SourceFileLoader("sd_skill_adopt", str(path))
     spec = importlib.util.spec_from_file_location("sd_skill_adopt", str(path), loader=loader)
     module = importlib.util.module_from_spec(spec)

@@ -184,8 +184,8 @@ RULES: tuple[Rule, ...] = (
         subject="an item idle in `planning` past the 45-day threshold is "
                 "flagged `idle-planning` at rank 100, and the threshold is "
                 "read from `sd_lib.DEFAULT_DAYS` rather than restated",
-        checker="bin/sd-status::_age_rows",
-        proof="replace the `IDLE_DAYS` comparison in `bin/sd-status` with a "
+        checker="lib/sd_pack/sd_status_cli.py::_age_rows",
+        proof="replace the `IDLE_DAYS` comparison in `lib/sd_pack/sd_status_cli.py` with a "
               "condition that is never true; every dated planning item is "
               "then reported idle whatever its age, and "
               "`test_a_planning_item_past_the_threshold_ages_into_a_finding` "

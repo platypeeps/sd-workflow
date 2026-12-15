@@ -50,6 +50,8 @@ from types import ModuleType
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPORT_PATH = REPO_ROOT / "bin" / "sd-size-report"
+#: The code behind `sd size-report`, since sd:13597; `REPORT_PATH` is the shim that runs it.
+MODULE = REPO_ROOT / "lib" / "sd_pack" / "sd_size_report_cli.py"
 
 #: v1.0.0, and the commit `bin/`'s line cap was retired at. Full SHAs: an
 #: abbreviation is not a name, and the history these read is long enough now
@@ -70,7 +72,7 @@ def load_report() -> ModuleType:
 
     spec = importlib.util.spec_from_loader(
         "sd_size_report",
-        importlib.machinery.SourceFileLoader("sd_size_report", str(REPORT_PATH)),
+        importlib.machinery.SourceFileLoader("sd_size_report", str(MODULE)),
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

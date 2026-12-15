@@ -275,7 +275,7 @@ class SdDbImportGateway(unittest.TestCase):
         self.assertIn(("sd_handoff_rows", "library"), self.corpus.gateways)
         importing = {name for (name, _), node in self.corpus.scopes.items() if sd_db_imports(node)}
         self.assertIn("sd_lib.py", importing)
-        self.assertIn("sd-status", importing)
+        self.assertIn("sd_status_cli.py", importing)
         self.assertGreater(len(importing), 10)
 
     def test_every_allow_listed_function_still_needs_its_entry(self) -> None:

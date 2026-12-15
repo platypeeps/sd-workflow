@@ -49,6 +49,8 @@ import sd_rules  # noqa: E402 - the table the verb reads
 from tests.test_doc_citations import points_into_code  # noqa: E402
 
 SCRIPT = REPO_ROOT / "bin" / "sd-rules"
+#: The code behind `sd rules`, since sd:13597; `SCRIPT` is the shim that runs it.
+MODULE = REPO_ROOT / "lib" / "sd_pack" / "sd_rules_cli.py"
 
 
 def load_rules_for() -> ModuleType:
@@ -63,7 +65,7 @@ def load_rules_for() -> ModuleType:
         return sys.modules["sd_rules_for"]
     spec = importlib.util.spec_from_loader(
         "sd_rules_for",
-        importlib.machinery.SourceFileLoader("sd_rules_for", str(SCRIPT)),
+        importlib.machinery.SourceFileLoader("sd_rules_for", str(MODULE)),
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
