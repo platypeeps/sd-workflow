@@ -3224,7 +3224,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         read = "R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html; R.filters = ELS['queue-filters'].html;"
         # A filter that is off: its count is what its press lists, so press it, read the boxes, press it back.
-        pressed = "for (const v of ['suggested', 'parked']) { press(v); await flush(); R[v] = ELS.queue.html; press(v); await flush(); }"
+        pressed = "for (const v of ['suggested', 'parked', 'ended']) { press(v); await flush(); R[v] = ELS.queue.html; press(v); await flush(); }"
         typed = "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'ready 60', view: 'queue' } })); await flush();"
 
         def sums(html):
@@ -3253,6 +3253,13 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                     on = v == "advisory" or v in search
                     self.assertEqual(int(seg.group(1)), (boxes if on else sums(out["R"][v])).get(v, 0),
                                      (v, out["R"]["filters"]))
+                # Ended builds is no box: its count is the ended rows its press shows, which filter text lists.
+                ended = re.search(r'data-v="ended"[^>]*>[^<]*<span class="n">(\d+)</span>', out["R"]["filters"])
+                assert ended is not None, out["R"]["filters"]
+                if "ready 60" in body:
+                    self.assertEqual(int(ended.group(1)), out["R"]["ended"].count('data-type="ended"'), out["R"]["filters"])
+                else:
+                    self.assertGreater(int(ended.group(1)), 0, "the fixture has ended rows to count")
 
     def external_answers(self):
         """sd:13784: a jira: and a github: issue item, each with a shadow row, one jira: item no shadow row names,
