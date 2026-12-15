@@ -110,7 +110,8 @@ def lane_holding(connection, item: int) -> str | None:
     (`reads.lane_delivered`). A merged entry that claimed delivery owes each
     of them a close until a status note on it records `delivered at` the
     merge commit, the sentence every delivering transition writes
-    (`workflow.DELIVERED_AT`); a reopen after that close owes nothing. A
+    (`workflow.DELIVERED_AT`), or the comment a second delivery of a done
+    item leaves (sd:13776); a reopen after that close owes nothing. A
     failed delivering entry whose ship receipt reached `merge_dispatch` may
     have published, so it owes the close the same way, at the receipt's
     commit (`_dispatched`, pack sd:7295). An entry or a receipt that does
@@ -143,8 +144,9 @@ def lane_holding(connection, item: int) -> str | None:
                         "published is unknown; settle it with `sd-ship reconcile` first")
             commit = receipt.get("merge_commit")
         paid = isinstance(commit, str) and commit and connection.execute(
-            "SELECT 1 FROM note WHERE item = ? AND kind = 'status_change' AND instr(body, ?) > 0 LIMIT 1",
-            (item, f"delivered at {commit}")).fetchone()
+            "SELECT 1 FROM note WHERE item = ? AND ((kind = 'status_change' AND instr(body, ?) > 0) "
+            "OR (kind = 'comment' AND instr(body, ?) = 1)) LIMIT 1",
+            (item, f"delivered at {commit}", f"Delivered again at {commit} on ")).fetchone()
         if not paid:
             return (f"item {item} has its close owed by {status} {where} at {commit or 'an unrecorded commit'}; "
                     "settle it with `sd-ship reconcile` first")
