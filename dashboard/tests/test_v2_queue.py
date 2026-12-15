@@ -3181,7 +3181,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
              "url": "https://github.com/example/system/pull/40", "lane": "awaiting_you", "on": "you",
              "since": "2026-09-06T11:00:00+00:00", "waited": 3600}]}
         answers = {"/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
-        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         words = [text.split()[1] for text in re.findall(r">(\d+ [^<]+)</(?:span|a)>", out["R"]["tally"])]
         # sd:12570: in the flow's order, the PR waits (the review box) right after merging.
         # sd:14284: building apart from working, as the boxes split them.
@@ -3196,8 +3196,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             if title.startswith("Parked"):
                 self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
-        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         self.assertIn('<a href="/tasks?parked=1&amp;realm=all">2 parked</a>', out["R"]["tally"])
+        # sd:14284 review: with Parked off its boxes say '–', so the tally, which adds them up, says nothing.
+        off = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        self.assertNotIn("parked", off["R"]["tally"])
         none = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertNotIn("parked", none["R"]["tally"], "no parked task, no tile")
 
@@ -3220,22 +3223,36 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": ids, "row": "on", "show": True, "error": ""}
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         read = "R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html; R.filters = ELS['queue-filters'].html;"
+        # A filter that is off: its count is what its press lists, so press it, read the boxes, press it back.
+        pressed = "for (const v of ['suggested', 'parked']) { press(v); await flush(); R[v] = ELS.queue.html; press(v); await flush(); }"
         typed = "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'ready 60', view: 'queue' } })); await flush();"
-        for name, body in (("no filter text", read), ("filter text", typed + read)):
+
+        def sums(html):
+            boxes: dict[str, int] = {}
+            for label in re.findall(r'<tr class="repo".*?<td class="detail[^"]*" aria-label="([^"]*)"', html, re.S):
+                for n, word in re.findall(r"(\d+) (\w+)", label):
+                    boxes[word] = boxes.get(word, 0) + int(n)
+            return boxes
+        # sd:14284 review, class: a header count over repos the view does not list. "ready 60" matches only
+        # system's suggested row, so with Suggested off no repo is listed and the tally counts nothing.
+        for name, body, search in (("no filter text", read, "?show=suggested,parked"),
+                                   ("filter text", typed + read, "?show=suggested,parked"),
+                                   ("filter text, its only match hidden", typed + read, "?show=parked"),
+                                   ("no filter text, Suggested and Parked off", read, "?show=")):
             with self.subTest(name):
-                out = self.run_view(body, answers=answers, search="?show=suggested,parked")
-                boxes: dict[str, int] = {}
-                for label in re.findall(r'<tr class="repo".*?<td class="detail[^"]*" aria-label="([^"]*)"', out["R"]["html"], re.S):
-                    for n, word in re.findall(r"(\d+) (\w+)", label):
-                        boxes[word] = boxes.get(word, 0) + int(n)
+                out = self.run_view(body + pressed, answers=answers, search=search)
+                boxes = sums(out["R"]["html"])
                 tally = {word: int(n) for n, word in re.findall(r">(\d+) (\w+)[^<]*</(?:span|a)>", out["R"]["tally"])}
                 tally["review"] = tally.pop("PR", 0)
-                self.assertEqual(tally, {k: v for k, v in boxes.items() if v and k not in ("advisory", "suggested")},
+                self.assertEqual({k: v for k, v in tally.items() if v},
+                                 {k: v for k, v in boxes.items() if v and k not in ("advisory", "suggested")},
                                  out["R"]["tally"])
-                for v, box in (("suggested", "suggested"), ("advisory", "advisory"), ("parked", "parked")):
+                for v in ("suggested", "advisory", "parked"):
                     seg = re.search(rf'data-v="{v}"[^>]*>[^<]*<span class="n">(\d+)</span>', out["R"]["filters"])
                     assert seg is not None, (v, out["R"]["filters"])
-                    self.assertEqual(int(seg.group(1)), boxes.get(box, 0), (v, out["R"]["filters"]))
+                    on = v == "advisory" or v in search
+                    self.assertEqual(int(seg.group(1)), (boxes if on else sums(out["R"][v])).get(v, 0),
+                                     (v, out["R"]["filters"]))
 
     def external_answers(self):
         """sd:13784: a jira: and a github: issue item, each with a shadow row, one jira: item no shadow row names,
@@ -3443,7 +3460,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                         (f"advisory:sd:{made}", made))
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [], "row": None, "show": False, "error": ""}
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
-        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         self.assertIn(">1 parked</a>", out["R"]["tally"])
 
     def test_each_repo_row_has_a_parked_box_last_that_shows_its_parked_tasks(self):

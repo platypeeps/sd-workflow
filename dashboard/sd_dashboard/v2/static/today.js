@@ -854,12 +854,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:13784 review: and less the issue items External hides, as qGroups' add drops their rows.
     const opens = QV.tasks ? [...openItems(true).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path) && !extOff([t.id])).length : null;
     // sd:13784: External is no row type, so it has no count to press.
-    // sd:14284: each header count is the sum of its box over the repos the view lists: under filter text, those
-    // with a matching row (a box counts every row of its repo, so a filter hides no count); with none, all of them,
-    // so a box whose Show filter is off still says what its press would show. A tasks read that failed counts none.
-    const counted = query ? all.filter(g => g.rows.some(qMatch)) : all, box = t => counted.reduce((s, g) => s + g.n[t], 0);
+    // sd:14284: each header count is the sum of its box over the repos the view lists (a box counts every row of
+    // its repo, so filter text hides no count). A Show filter that is off counts the repos its press would list as
+    // well: those with a row of its type that the filter text keeps. A tasks read that failed counts none.
+    const listed = new Set(groups), box = t => all.filter(g => listed.has(g) || (QSHOW.includes(t) && !qOn(t) && g.rows.some(c => c.type === t && qMatch(c))))
+      .reduce((s, g) => s + g.n[t], 0);
     const boxed = v => v === 'suggested' || QV.tasks ? box(v) : null;
-    const n = v => v === 'external' ? null : v === 'open' ? opens : BOXES.includes(v) ? boxed(v) : every.filter(c => c.type === v).length;
+    // Ended builds is no box: it counts the ended rows its press would show.
+    const n = v => v === 'external' ? null : v === 'open' ? opens : BOXES.includes(v) ? boxed(v) : every.filter(c => c.type === v && qMatch(c)).length;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
     const adv = DOC.advisories;
     if (adv && adv.error) unread.push(`Advisory items not read: ${adv.error}`);
@@ -871,10 +873,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
     // sd:12211: Parked comes after Advisories; sd:13784: External last.
     put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}`);
-    const prs = prTally(counted.flatMap(g => g.rows));
+    // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
+    // ('–') adds nothing.
+    const prs = prTally(groups.flatMap(g => g.rows));
     // sd:8953: the parked rows' boxes; it opens Tasks' Parked chip. sd:14284: a parked task no box holds (no repo,
     // or another row takes it) is no parked row, so the tally leaves it out as the boxes do.
-    const parked = n('parked') || 0;
+    const parked = qOn('parked') && n('parked') || 0;
     // sd:11499, sd:12570: in the boxes' order, the PR waits (the review box) after merging; building and working
     // apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
     const word = t => box(t) ? html`<span>${String(box(t))} ${t}</span>` : '';
