@@ -188,6 +188,11 @@ HOTFIX_SLOT = "hotfix_slot"
 #: have stood had it been pending (sd:13215). One the entry was placed ahead of by hand is absent, so that move
 #: holds; a requeue drops its id, so a later move holds too.
 HOTFIX_PASSED = "hotfix_passed"
+#: The ids of the entries running when an operator moved this hot entry (`sd_lane.move`), whenever it was marked:
+#: a requeued one goes behind it and moves no entry past it, so the latest move holds. A hot entry placed while
+#: it ran that no move touched moves to just ahead of it instead, as its placement would have had it waited
+#: (sd:13593). A new placement of the entry (`place_hot`) drops the ids running then.
+HOTFIX_MOVED = "hotfix_moved"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
 
@@ -258,7 +263,10 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     cancelled neighbour drops out of it, and an operator's move made before the mark holds (sd:13008).
     An ordinary entry whose mark held goes behind each leading hot entry placed while it ran (`HOTFIX_PASSED`):
     that one was placed among the pending ones, which it was not, so its old position put it ahead (sd:13215).
-    One it was moved ahead of by hand keeps the move. A read that fails raises."""
+    Each such hot entry moves to just ahead of it, so one it was moved ahead of by hand stays behind it, a
+    newer hotfix placed while it ran notwithstanding (sd:13593). A leading hot entry an operator moved while it
+    ran (`HOTFIX_MOVED`), whenever marked, stays: the entry goes behind it and passes none of them, so a later
+    move wins over the entry's own older one. A read that fails raises."""
     passed = [row for row in entries if type(row.get(HOTFIX_PASSED)) is list and entry.get("id") in row[HOTFIX_PASSED]]
     item = entry.get("item")
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
@@ -270,14 +278,22 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
         rows = _pending_order(entries)
         slots = [row.get("position") for row in rows]
         at = rows.index(entry)
-        rows.remove(entry)
-        lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
-        rows.insert(max([at, *(index + 1 for index in range(lead) if any(rows[index] is row for row in passed))]),
-                    entry)
+        rest = [row for row in rows if row is not entry]
+        lead = next((index for index, row in enumerate(rest) if not row.get(HOTFIX)), len(rest))
+        leading = [row for row in rest[:lead] if any(row is held for held in passed)]
+        moved = [index for index, row in enumerate(rest[:lead])
+                 if type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]]
+        at = max([at, *(index + 1 for index in moved)])
+        ahead = [row for index, row in enumerate(rest) if index >= at and index not in moved
+                 and any(row is hot for hot in leading)]
+        rows = [*rest[:at], *ahead, entry, *(row for row in rest[at:] if not any(row is hot for hot in ahead))]
         for row, slot in zip(rows, slots, strict=True):
             row["position"] = slot
     for row in passed:
         row[HOTFIX_PASSED] = [held for held in row[HOTFIX_PASSED] if held != entry.get("id")]
+    for row in entries:
+        if type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]:
+            row[HOTFIX_MOVED] = [held for held in row[HOTFIX_MOVED] if held != entry.get("id")]
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
@@ -364,6 +380,8 @@ def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[
     running = [row.get("id") for row in entries if row.get("status") == "running"]
     held = passed if isinstance(passed := entry.get(HOTFIX_PASSED), list) else []
     entry[HOTFIX_PASSED] = [*(row for row in held if row not in running), *running]
+    if type(entry.get(HOTFIX_MOVED)) is list:  # placed anew while they run: no move set this order
+        entry[HOTFIX_MOVED] = [row for row in entry[HOTFIX_MOVED] if row not in running]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     rows.insert(lead, entry)

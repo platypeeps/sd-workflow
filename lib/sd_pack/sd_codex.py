@@ -62,7 +62,7 @@ NOT_INSTALLED = (
     "sd_db, then run this again."
 )
 
-#: The platform key, from the three `platform_homes` in `bin/sd_install.py` names.
+#: The platform key, from the `platform_homes` in `bin/sd_install.py` names.
 SURFACE = "codex"
 
 #: The `state` row this cursor lives in. `kind` is the schema's, `key` is ours.

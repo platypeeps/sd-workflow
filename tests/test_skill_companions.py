@@ -105,10 +105,6 @@ class FixtureHarness(unittest.TestCase):
     def claude(self) -> Path:
         return self.home / ".claude" / "skills"
 
-    @property
-    def opencode(self) -> Path:
-        return self.home / ".config" / "opencode" / "commands"
-
 
 class LocalCompanionTests(FixtureHarness):
     def test_a_skills_own_files_render_at_their_own_paths(self) -> None:
@@ -135,15 +131,6 @@ class LocalCompanionTests(FixtureHarness):
         self.write("skills/sd-probe/evals/case/history.jsonl", "{}\n")
         extras = [extra.relative for extra in self.surfaces()["sd-probe"].extras]
         self.assertEqual(extras, ["references/local.md"])
-
-    def test_companions_do_not_reach_the_flat_home(self) -> None:
-        """OpenCode's loader reads every file in that directory as a command."""
-
-        self.skill("sd-probe")
-        self.write("skills/sd-probe/references/local.md", "local\n")
-        self.install()
-        self.assertTrue((self.opencode / "sd-probe.md").is_file())
-        self.assertEqual(sorted(p.name for p in self.opencode.iterdir()), ["sd-probe.md"])
 
 
 class SharedReferenceTests(FixtureHarness):

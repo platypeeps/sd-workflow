@@ -210,12 +210,9 @@ remains a separate reviewed operation; there is no generic publish button.
 Park sets a piece aside without changing its stage or files; revive brings it
 back to the active writing list.
 
-The page is `/writing`, the v2 Writing page: a board by stage with
-four gate lamps per piece, read from `GET /api/writing`
-(`writing_screen.document`). Its Stage, Correct, Park and Revive post the item
-routes above; Publish and Capture are copy only. The classic filtered list was
-retired in sd:3402; [`docs/pages/writing.md`](docs/pages/writing.md) names
-what the page does not read yet.
+The Writing page is the sdw plugin's, at `/sdw/writing` (pack sd:11262):
+its Stage, Correct, Park and Revive post the item routes above, and its bulk
+Decline posts the core's `/api/triage/decline`, which Today's page declares.
 
 **Skills** is `/skills`, the v2 Skills page: the command pack's skill
 catalog with each skill's use in the last three weeks, read from
@@ -540,13 +537,9 @@ Every page and screenshot the ledger names passes `designs.resolve()`.
 
 ## Watches
 
-The page is `/watches`, the v2 Watches page. It reads
-`GET /api/watches` (`watches_screen.document`): every `sdw.market` row with
-its status and its last refresh date, read from its profile, and the
-`market-watch` job's state and last run. Refresh all runs that job now;
-Refresh and Add watch run `watch.refresh` and `watch.add` through
-`/api/actions/run`. [`docs/pages/watches.md`](docs/pages/watches.md) has
-the detail.
+Watches is the sdw plugin's page, at `/sdw/watches` (pack sd:11262). Its
+Refresh all posts the core's `/api/jobs/market-watch/retry`; Refresh and Add
+watch run `watch.refresh` and `watch.add` through `/api/actions/run`.
 
 ## Legacy collector reference
 
