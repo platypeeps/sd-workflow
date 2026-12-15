@@ -871,7 +871,8 @@ def read_or_gone(client, slug: str, path: str):
     A token that lost access gets a 404 for the repository too, so that stays
     unknown; a 404 under a repository the token reads is a deleted issue or
     pull request, which no later read will find. A failed or refused
-    repository read keeps the 404 unknown; a spent budget stays `Exhausted`.
+    repository read, or one whose `full_name` is not `slug` (any case),
+    keeps the 404 unknown; a spent budget stays `Exhausted`.
     """
     from .contribution_github import Exhausted, Gone, Unavailable
 
@@ -884,8 +885,11 @@ def read_or_gone(client, slug: str, path: str):
         raise
     except Unavailable as error:  # a 410 here too: it says nothing of this row
         raise Unavailable(f"API HTTP 404, and repository {slug} does not read: {error}") from None
-    if not isinstance(repository, dict):
-        raise Unavailable(f"API HTTP 404, and the read of repository {slug} is not an object")
+    # Only a read naming this repository proves it reads: an empty or malformed object, or one a moved
+    # repository answers under another name, says nothing of the row (sd:13715 review).
+    named = repository.get("full_name") if isinstance(repository, dict) else None
+    if not isinstance(named, str) or named.lower() != slug.lower():
+        raise Unavailable(f"API HTTP 404, and the read of repository {slug} does not name it")
     raise Gone(f"API HTTP 404 while repository {slug} reads: deleted")
 
 
