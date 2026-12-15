@@ -437,6 +437,14 @@ def _holder(connection, lead: int, before: int | None = None):
     return rows.fetchone()
 
 
+def _worked(connection, lead: int):
+    """`_holder` of the bundle `lead` leads, or None when its every run recorded a step before the worktree
+    existed: such a bundle holds no work on any host, so it routes as one that never ran (sd:13965). A run
+    with no step recorded may predate step tracking and counts as holding work, as before."""
+    held = _holder(connection, lead)
+    return None if held is None or held["step"] in _NO_WORK else held
+
+
 def _home(connection, lane: str | None, lead: int | None) -> bool:
     """Whether the bundle `lead` leads, built by the hub under the overload fallback for the satellite lane `lane`,
     goes back to that lane host now (sd:10143): its work's last run reached the lane, which pushed its head
@@ -465,7 +473,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
     lane = lane_of(connection, lane_host)
     if lane is None or lead is None:
         return lane
-    held = _holder(connection, lead)
+    held = _worked(connection, lead)
     if held is None:
         row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
         kept = _kept_host(connection, row) if row is not None else None
@@ -478,7 +486,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
 def _resumes(connection, lane_host: str | None, lead: int) -> bool:
     """Whether the host a claim of the bundle `lead` leads routes to can resume its work: the host that holds it
     (`_ran_on`), or the lane host a pushed fallback bundle goes home to (`_home`)."""
-    return (_ran_on(connection, lead) == _route(connection, lane_host, lead)
+    return (_worked(connection, lead) is None or _ran_on(connection, lead) == _route(connection, lane_host, lead)
             or _home(connection, lane_of(connection, lane_host), lead))
 
 
@@ -586,6 +594,16 @@ def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
     it, so a pause set after the press holds the build too (round 3 of sd:11231)."""
     row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     return waiting_on(connection, row, riding=riding) or held(connection, row)
+
+
+def asked(connection, item: int) -> str:
+    """`waits on question note #N`, the oldest question on `item` still pending on the operator, whenever asked
+    (`open_question`), or "": a fresh build reads it before any worktree, so no builder starts only to skip the
+    item (sd:13626). A design's questions are `design_waits`'s; a Retry reads only its run's (sd:10819)."""
+    if work_kind(connection, item) == DESIGN_KIND:
+        return ""
+    found = open_question(connection, [item], "", pending=True)
+    return (f"waits on question note #{found['id']}; answer or resolve it, then Build it" if found else "")
 
 
 def held(connection, row) -> str:
@@ -1307,7 +1325,11 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
     the evidence that the builder skipped an item, which delivery and the
     class pass read: `sd note resolve` closes the note, not the skip.
     `pending` asks whether the question still waits on the operator, as the
-    run's wait and the `ASKED` block read: a resolved one waits on no one."""
+    run's wait and the `ASKED` block read: a resolved one waits on no one, a
+    round-cap question too: Decisions and `--answers` take no answer on a
+    resolved note, so holding one held Retry for good (operator ruling, pack
+    sd:13655). The Retry's run reopens one whose answer rules nothing before
+    it builds (`ReviewSteps.cap_unanswered`)."""
     if not items:
         return None
     marks = ", ".join("?" for _ in items)
@@ -1436,6 +1458,19 @@ def _leave(connection, members: list[dict], *, who: str, run: str, note: str, pa
         add_note(connection, member["item"], "comment", f"Build {member['id']} {note}")
 
 
+def refuse_paused(connection, ahead: list[dict], *, lead: int) -> None:
+    """Refuse, before any write, while a pause holds one of `ahead` (`held`: a park by hand, an opening day);
+    a run's park is lifted first, as `_leave` lifts it (sd:11275). Every leave of the Retry's ahead path asks
+    it, the parked one too: a pending question sent a paused member there, past this check (sd:13626)."""
+    for member in ahead:
+        unpark(connection, member["item"])
+    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
+        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
+    if holding:
+        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
+        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
+
+
 def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> list[int]:
     """`ahead` leaves its bundle unparked (`_leave`); the items of it free to build now, each that waits on nothing.
     One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done.
@@ -1445,13 +1480,7 @@ def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> li
     was dropped from it for good (sd:11402). Refused, it stays in the bundle; Unpark, then Retry builds it.
     A run's park is lifted first, as `_leave` lifts it, so only a pause it does not lift refuses (sd:11275); a
     refusal rolls the lift back with the caller's transaction."""
-    for member in ahead:
-        unpark(connection, member["item"])
-    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
-        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
-    if holding:
-        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
-        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
+    refuse_paused(connection, ahead, lead=lead)
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
     return [member["item"] for member in ahead if not paused(connection, member["item"])]

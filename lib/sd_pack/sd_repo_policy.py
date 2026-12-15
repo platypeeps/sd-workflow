@@ -404,6 +404,9 @@ def summary(value: dict | None) -> str:
     return "Repository policy (sd db repo declare . policy): " + ", ".join(parts)
 
 
+#: The logins GitHub posts a Copilot review under, folded: one reviewer to a `bot_order` (sd:13575).
+COPILOT_LOGINS = frozenset({"copilot-pull-request-reviewer[bot]", "copilot-pull-request-reviewer", "copilot"})
+
 #: The review states that settle a reviewer's say; a COMMENTED review leaves an earlier one standing.
 DECISIVE = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 
@@ -464,11 +467,13 @@ def _bot_turns(order: list[str], reviews: list, head: str) -> tuple[str | None, 
 
 
 def _bot_reviews(bot: str, reviews: list, head: str) -> list[tuple]:
-    """The turns of `bot`'s submitted, timed reviews of `head`, whole login case-folded."""
+    """The turns of `bot`'s submitted, timed reviews of `head`, whole login case-folded; Copilot under any of
+    its logins (sd:13575)."""
+    logins = COPILOT_LOGINS if bot.lower() in COPILOT_LOGINS else {bot.lower()}
     return [turn for index, review in enumerate(reviews)
             if isinstance(review, dict) and isinstance(review.get("user"), dict)
             and isinstance(review["user"].get("login"), str)
-            and review["user"]["login"].lower() == bot.lower() and review.get("commit_id") == head
+            and review["user"]["login"].lower() in logins and review.get("commit_id") == head
             and review.get("state") != "PENDING" and (turn := _turn(review, index)) is not None]
 
 

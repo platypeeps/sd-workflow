@@ -59,6 +59,7 @@ from .build_base import (
     _standing_rulings,
     _undesigned,
     aboard,
+    asked,
     asked_since,
     branch,
     branch_run,
@@ -73,6 +74,7 @@ from .build_base import (
     park,
     parked_why,
     paused,
+    refuse_paused,
     riders,
     run,
     run_host,
@@ -143,6 +145,9 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     # (sd:9222).
     waiting = paused(connection, item, riding=here | _riding(connection, row["repo"]))
     if waiting:
+        return f"item {item} {waiting}"
+    # A fresh build of an item a question holds would only skip it; a Retry reads its run's questions (sd:13626).
+    if lead is None and (waiting := asked(connection, item)):
         return f"item {item} {waiting}"
     refused = _repo_refusal(row, connection)
     if refused:
@@ -402,7 +407,11 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on {names}, which would "
                                    "build fresh; send the finding once they are done")
             _refuse_in_lane(connection, build, ahead)
-            asked = _asked(connection, ahead, since)  # leaves parked, not queued fresh: its question waits (sd:10819)
+            # Leaves parked, not queued fresh: its question waits (sd:10819). These build fresh, so any question
+            # still pending holds them, as the press reads it (sd:13626).
+            asked = _asked(connection, ahead, "")
+            # A paused member refuses the Retry before either leave writes, as `_free` refuses (sd:11402).
+            refuse_paused(connection, ahead, lead=current["item"])
             _leave(connection, [member for member in ahead if member["item"] in asked], who=who, run=ran, parked=True,
                    note=f"left its bundle: its lead sd:{current['item']} waits on it, and its question waits on "
                         "the operator")
