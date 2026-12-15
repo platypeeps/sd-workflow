@@ -1328,7 +1328,8 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
     run's wait and the `ASKED` block read: a resolved one waits on no one, a
     round-cap question too: Decisions and `--answers` take no answer on a
     resolved note, so holding one held Retry for good (operator ruling, pack
-    sd:13655). A run past the cap asks again at its next blocking round."""
+    sd:13655). The Retry's run reopens one whose answer rules nothing before
+    it builds (`ReviewSteps.cap_unanswered`)."""
     if not items:
         return None
     marks = ", ".join("?" for _ in items)

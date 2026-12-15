@@ -37,6 +37,7 @@ from unittest import mock
 from sd_db import (
     build,
     build_run,
+    build_run_base,
     database,
     draft,
     follow,
@@ -6877,6 +6878,127 @@ class ItemCap(Case):
         with self.assertRaisesRegex(build.BuildRefused, r"rules nothing: the line 'FIX 1, and 2, though I would "
                                                          r"reject 2' is not `N: fix\|file\|reject - reason`"):
             build.retry(self.db, self.bundle["build"], who="operator")
+
+    #: What an older version left on a round-cap question: its decision notes (`{q}` the question, `{n}` the
+    #: note before), whether the question is resolved, and whether a run may build on it.
+    OLDER = {
+        "no ruling, resolved": ([], True, True),
+        "old button text": (["Ruling on note #{q}: Fix each blocker in the next build (Recommended)"], True, True),
+        "old prose": ([f"Ruling on note #{{q}}: {APART}"], True, False),
+        "strict ruling": ([f"Ruling on note #{{q}}: {MIXED}"], True, True),
+        "ruling taken back": ([f"Ruling on note #{{q}}: {MIXED}", "Reversed ruling #{n}"], False, False),
+        "prose taken back, resolved": ([f"Ruling on note #{{q}}: {APART}", "Reversed ruling #{n}"], True, True),
+        "replaced by prose": ([f"Ruling on note #{{q}}: {MIXED}", f"Ruling on note #{{q}}: {APART}"], True, False),
+        "prose replaced by strict": ([f"Ruling on note #{{q}}: {APART}", f"Ruling on note #{{q}}: {MIXED}"], True, True),
+    }
+
+    def test_each_older_answer_builds_or_waits_with_retry_before_and_after_the_upgrade(self):
+        """Lead review at bd0266331: an answer saved before the strict form sits on a resolved question, so
+        Retry went, the run read no ruling and built, and the operator's answer was dropped with no word. A run
+        builds only on an answer that reads, or on a question closed with none; else the question waits again.
+        `before`: the older version queued and claimed the Retry. `after`: this one takes the Retry."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        asked = question["id"]
+
+        def older(notes, resolved):
+            last = 0
+            for body in notes:
+                last = add_note(self.db, self.items[0], "decision", body.format(q=asked, n=last))
+            self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?",
+                            ("2026-12-14T00:00:00+00:00" if resolved else None, asked))
+
+        def retry():
+            build.retry(self.db, self.bundle["build"], who="operator")
+            self.claim_again()
+
+        first = self.bundle
+        for name, (notes, resolved, builds) in self.OLDER.items():
+            for when in ("before", "after"):
+                with self.subTest(name, retry=when):
+                    self.bundle = first
+                    self.db.execute("BEGIN")  # each row reads the same blocked build
+                    try:
+                        if when == "before":
+                            resolve_note(self.db, asked)
+                            retry()
+                        older(notes, resolved)
+                        if when == "after" and not resolved:
+                            with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+                                retry()
+                            continue
+                        if when == "after":
+                            retry()
+                        waits = self.supervisor().cap_unanswered()
+                        self.assertEqual(waits == "", builds, waits)
+                        held = self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (asked,)).fetchone()[0]
+                        self.assertEqual(held is None, not builds, "a held question is open to an answer")
+                        if not builds:
+                            self.assertIn(f"question #{asked}", waits)
+                        if name == "old button text":
+                            answer = self.supervisor().cap_answer() or {"body": ""}
+                            self.assertEqual(needs_sweep.cap_reading(question["body"], answer["body"]),
+                                             {1: "fix", 2: "fix"})
+                    finally:
+                        self.db.execute("ROLLBACK")
+
+    def test_an_older_prose_answer_asks_again_and_a_strict_one_then_builds(self):
+        """The whole way: the run blocks with no builder and says why, the question is open again, a strict
+        answer is written through the same checks the CLI and Decisions use, and the next run carries it out."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.APART}")
+        resolve_note(self.db, question["id"])
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        before = len(self.calls("claude"))
+        real = build.end
+        fired: list[str] = []
+
+        def faulty(*args: Any, **kwargs: Any) -> Any:  # stopped between the reopening and the blocked end
+            if not fired:
+                fired.append("end")
+                raise HubFaults.UNREACHABLE
+            return real(*args, **kwargs)
+
+        with patch_family(build, "end", faulty):
+            ended = self.supervisor().run()
+        self.assertEqual((ended["outcome"], len(self.calls("claude")), fired), ("blocked", before, ["end"]), ended)
+        self.assertIn("rules nothing: the line 'FIX 1, and 2, though I would reject 2' is not", self.latest()["detail"])
+        self.assertIn("for example: 1: fix - <reason> / 2: fix - <reason>", self.latest()["detail"])
+        self.release()
+        with self.assertRaisesRegex(workflow.WorkflowError, "for example: 1: fix"):
+            workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
+                                   body=f"Ruling on note #{question['id']}: {self.APART}")
+        workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
+                               body=f"Ruling on note #{question['id']}: {self.MIXED}")
+        self.assertIsNotNone(workflow.resolve_item_note(self.db, question["id"], who="operator")["note"]["resolved_at"])
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}]))
+        self.assertIn(self.MIXED, build_run.BRIEF.format(**self.supervisor().brief()))
+
+    def test_an_older_prose_answer_already_carried_out_asks_nothing(self):
+        """Live data: older rulings a run applied before the upgrade. The answer was used, not dropped, so a
+        later Retry of the build does not ask for it again."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.APART}")
+        resolve_note(self.db, question["id"])
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        run = self.supervisor()
+        record_state(self.db, "checkpoint", key=f"{build_run_base.RULINGS_APPLIED}{self.bundle['build']}",
+                     body=run.round_mark())
+        self.assertEqual(run.cap_unanswered(), "")
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?",
+                                             (question["id"],)).fetchone()[0])
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""

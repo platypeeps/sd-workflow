@@ -266,6 +266,9 @@ CAP_QUESTION = re.compile(r"\ABuild run [0-9a-f]{32}: past the cap of ")
 _CAP_LINE = re.compile(r"[ \t]*([0-9]{1,6})[ \t]*:[ \t]*(fix|file|reject)[ \t]*[-\u2013\u2014][ \t]*(\S.*?)[ \t]*",
                        re.I)
 CAP_FORM = "N: fix|file|reject - reason"
+#: The round-cap question's two options (`FixSteps.capped_end`), each one verb for every blocker. An answer that
+#: is exactly one of them, as a button saved it before the one form, reads so; no text like it does.
+CAP_BUTTONS = {"Fix each blocker in the next build": "fix", "Reject each blocker and deliver": "reject"}
 
 
 def _cap_count(question: str) -> int:
@@ -275,12 +278,21 @@ def _cap_count(question: str) -> int:
     return max(numbers, default=0) + (int(more[1]) if more else 0)
 
 
+def _cap_label(option: str) -> str:
+    """Option text less its ` (Recommended)` mark."""
+    return (option or "").strip().removesuffix(" (Recommended)")
+
+
 def _cap_parse(question: str, ruling: str) -> tuple[dict[int, str] | None, str]:
     """`ruling` read against round-cap `question`: each blocker's one disposition and "", or None and why the
-    answer rules nothing. Blank lines aside, every line is one `_CAP_LINE`, and every blocker has one."""
+    answer rules nothing. Blank lines aside, every line is one `_CAP_LINE`, and every blocker has one; or the
+    whole answer is the exact text of one button (`CAP_BUTTONS`)."""
     count = _cap_count(question)
     read: dict[int, str] = {}
-    for line in RULING.sub("", ruling or "", count=1).splitlines():
+    text = RULING.sub("", ruling or "", count=1)
+    if count and (verb := CAP_BUTTONS.get(_cap_label(text))):
+        return dict.fromkeys(range(1, count + 1), verb), ""
+    for line in text.splitlines():
         if not line.strip():
             continue
         found = _CAP_LINE.fullmatch(line)
@@ -321,19 +333,21 @@ def cap_example(question: str, sep: str = " / ") -> str:
     return sep.join(f"{number}: fix - <reason>" for number in range(1, _cap_count(question) + 1))
 
 
-def cap_button(question: str, option: str) -> str:
-    """The strict answer one of round-cap `question`'s buttons stands for (`Fix each ...`, `Reject each ...`):
-    its verb on every blocker, the option as the reason. "" for any other option or question."""
-    verb = (option or "").split(" ", 1)[0].lower()
-    if not CAP_QUESTION.match(question or "") or verb not in ("fix", "file", "reject"):
+def cap_button(question: str, option: str, reason: str = "") -> str:
+    """The strict answer one of round-cap `question`'s buttons (`CAP_BUTTONS`) stands for: its verb on every
+    blocker, with `reason`, or the option as the reason. "" for any other option or question, and for a `reason`
+    that holds a line in the one form: it rules a blocker itself, so the two may disagree."""
+    label = _cap_label(option)
+    if (not CAP_QUESTION.match(question or "") or label not in CAP_BUTTONS
+            or any(_CAP_LINE.fullmatch(line) for line in reason.splitlines())):
         return ""
-    reason = re.sub(r"\s*\(Recommended\)\s*\Z", "", option.strip())
-    return "\n".join(f"{number}: {verb} - {reason}" for number in range(1, _cap_count(question) + 1))
+    reason = " ".join(reason.split()) or label
+    return "\n".join(f"{number}: {CAP_BUTTONS[label]} - {reason}" for number in range(1, _cap_count(question) + 1))
 
 
 def cap_waits(connection: sqlite3.Connection, question: int) -> str:
     """Why round-cap `question` still waits though a ruling answers it: why its newest ruling rules nothing,
-    for a refusal to name; "" for another question or none."""
+    for a refusal to name; "" for another question, no ruling, or one a later note took back."""
     asked = connection.execute("SELECT item, body FROM note WHERE id = ?", (question,)).fetchone()
     if asked is None or not CAP_QUESTION.match(asked["body"] or ""):
         return ""
@@ -341,7 +355,11 @@ def cap_waits(connection: sqlite3.Connection, question: int) -> str:
                                 "body LIKE ? ORDER BY id DESC LIMIT 1",
                                 (asked["item"], question, f"Ruling on note #{question}: %")).fetchone()
     why = cap_refusal(asked["body"], ruling["body"]) if ruling else ""
-    return f"; its ruling #{ruling['id']} rules nothing: {why}" if ruling and why else ""
+    if not why or any((undone := UNDONE.match(row["body"] or "")) and int(undone[1] or undone[2]) == ruling["id"]
+                      for row in connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'decision' "
+                                                    "AND id > ?", (asked["item"], ruling["id"]))):
+        return ""
+    return f"; its ruling #{ruling['id']} rules nothing: {why}"
 
 
 def standing_ruling(connection: sqlite3.Connection, question) -> int | None:

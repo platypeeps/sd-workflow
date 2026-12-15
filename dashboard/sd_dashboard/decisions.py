@@ -67,6 +67,8 @@ REVERSAL = re.compile(r"\AReversed ruling #([0-9]+)\b")
 
 
 def document(connection, *, now: str | None = None) -> dict:
+    from sd_db.needs_sweep import cap_waits  # noqa: PLC0415 - as `_cap` reads it
+
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
                   if row["status"] != "done" and not is_scheduled(row)}
     for note in reads.open_notes(connection, "question", batches=False, limit=None):
@@ -83,7 +85,9 @@ def document(connection, *, now: str | None = None) -> dict:
             batched += 1
             continue
         found.append({"note": row["id"], "item": row["item"], "title": item["title"], "repo": item["repo"],
-                      "priority": item["priority"], "asked": row["timestamp"], "question": question,
+                      "priority": item["priority"], "asked": row["timestamp"],
+                      # A question reopened over an answer that rules nothing says why it waits (pack sd:13655).
+                      "question": question + (f"\nWaiting{why}" if (why := cap_waits(connection, row["id"])) else ""),
                       "options": options, "recommended": recommended(row["body"], options),
                       "free": len(options) < 2 or _cap(row["body"]), "form": _form(row["body"])})
     ruled = rulings(connection, now=now)

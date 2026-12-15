@@ -466,6 +466,20 @@ class TheCapReading(unittest.TestCase):
         self.assertEqual(needs_sweep.cap_button(CAP, "Maybe later"), "")
         self.assertEqual(needs_sweep.cap_button(Q, "Fix each"), "")
 
+    def test_only_the_two_exact_button_texts_read_as_one_verb_for_every_blocker(self):
+        """An answer a button saved before the strict form: exact text or nothing, never a phrase like it."""
+        for text, verb in (("Fix each blocker in the next build (Recommended)", "fix"),
+                           ("Fix each blocker in the next build", "fix"),
+                           ("Reject each blocker and deliver", "reject")):
+            with self.subTest(text):
+                self.assertEqual(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {text}"),
+                                 {1: verb, 2: verb, 3: verb})
+        for text in ("Fix each blocker", "fix each blocker in the next build", "Fix each blocker in the next build: but 2",
+                     "Reject each blocker and deliver.", "File each blocker", "Fix each blocker in the next build\n2: file - b"):
+            with self.subTest(text):
+                self.assertIsNone(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {text}"))
+                self.assertEqual(needs_sweep.cap_button(CAP, text), "")
+
     def asked(self):
         item = create_item(self.db, kind="task", title="a task", status="planning")
         question = add_note(self.db, item, "question", CAP, session="build")

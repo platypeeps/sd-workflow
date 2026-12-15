@@ -263,6 +263,22 @@ class TheAnswer(ScreenCase):
         self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: 1: reject - Reject each blocker and "
                                                   f"deliver\n2: reject - Reject each blocker and deliver")
 
+    def test_a_reopened_round_cap_question_says_why_its_older_answer_rules_nothing(self):
+        """Lead review at bd0266331: a run reopens a cap question whose saved answer does not read (pack
+        sd:13655). Decisions lists it with the reason and the lines to write, and takes the new answer."""
+        from sd_db.writes import reopen_note, resolve_note
+        note = self.note(self.ids["item"], self.CAP, kind="question")
+        ruling = self.note(self.ids["item"], f"Ruling on note #{note}: FIX 1; REJECT 2", kind="decision")
+        resolve_note(self.connection, note)
+        self.assertNotIn(note, [row["note"] for row in decisions.document(self.connection)["decisions"]])
+        reopen_note(self.connection, note)
+        row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == note)
+        self.assertIn(f"its ruling #{ruling} rules nothing: the line 'FIX 1; REJECT 2' is not", row["question"])
+        self.assertIn("for example: 1: fix - <reason> / 2: fix - <reason>", row["question"])
+        decisions.answer(self.connection, self.ids["item"], note, "1: fix - a\n2: reject - b",
+                         expected_revision=row["revision"], who="dashboard")
+        self.assertIsNotNone(self.notes()[note]["resolved_at"])
+
     def test_another_question_with_options_still_takes_only_them(self):
         row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
         self.assertFalse(row["free"])

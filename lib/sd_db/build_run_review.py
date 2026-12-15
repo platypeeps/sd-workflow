@@ -63,7 +63,7 @@ from .build_run_judge import (
 )
 from .database import transaction
 from .errors import SdDbError
-from .writes import add_note, create_item, record_state
+from .writes import add_note, create_item, record_state, reopen_note
 
 
 class ReviewSteps:
@@ -172,9 +172,11 @@ class ReviewSteps:
 
     def cap_unanswered(self) -> str:
         """Why this run, before its first review, may not build: the newest round-cap question an earlier run of
-        this build asked is open again with no standing ruling (a ruling taken back reopens it; round-cap
-        review of build/sd-3759); "" otherwise. Built anyway, it ran no ruling round, around the cap. A
-        resolved one holds nothing: no surface takes its answer (operator ruling, pack sd:13655)."""
+        this build asked is open with no standing ruling (a ruling taken back reopens it; round-cap review of
+        build/sd-3759); "" otherwise. Built anyway, it ran no ruling round, around the cap. One resolved with no
+        ruling holds nothing (operator ruling, pack sd:13655). One resolved by an answer that rules nothing, saved
+        before the one form, is reopened here, so Decisions and `--answers` take a new one (lead review at
+        bd0266331), unless a run already applied the rulings of that round: that answer was carried out."""
         from .needs_sweep import cap_waits, standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
         for row in self.db.execute("SELECT id, item, body, resolved_at FROM note WHERE item = ? AND kind = "
                                    "'question' AND body LIKE ? ORDER BY id DESC",
@@ -183,10 +185,15 @@ class ReviewSteps:
             if asker is None or asker[1] == self.ident or not self.db.execute(
                     "SELECT 1 FROM runner_run WHERE id = ? AND build = ?", (asker[1], self.row["build"])).fetchone():
                 continue
-            if row["resolved_at"] is not None or standing_ruling(self.db, row) is not None:
+            if standing_ruling(self.db, row) is not None:
                 return ""
+            if row["resolved_at"] is not None:
+                with transaction(self.db):  # read again with the write: a strict answer may have landed since
+                    if self.rulings_applied() or not cap_waits(self.db, row["id"]):
+                        return ""
+                    reopen_note(self.db, row["id"])
             return (f"the lead's answer to round-cap question #{row['id']} does not stand"
-                    f"{cap_waits(self.db, row['id'])}; rule them again, then Retry")
+                    f"{cap_waits(self.db, row['id'])}. Answer question #{row['id']} again, then Retry")
         return ""
 
     def cap_answer(self) -> dict | None:
