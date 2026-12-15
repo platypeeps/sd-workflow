@@ -1109,6 +1109,10 @@ class OperationsCLI(unittest.TestCase):
                 self.call("builds", "pickup", "--belongs-to", repo)
             code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--reason", "done", "--json")
             self.assertEqual((code, json.loads(output)["paused"], json.loads(output)["on"]), (0, {}, False))
+            # sd:13732: the lifted pause still says who lifted it and why.
+            self.assertEqual([(x["repo"], x["reason"]) for x in json.loads(output)["lifted"]], [(repo, "done")])
+            code, output = self.call("builds", "pickup")
+            self.assertRegex(output, rf"resumed {re.escape(repo)} at \S+ by \S+: done")
         with contextlib.closing(connect(database)) as reader:
             self.assertEqual(build.paused_repos(reader)["paused"], {})
 
