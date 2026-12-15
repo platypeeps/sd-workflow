@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import importlib
 import json
 import sys
 import tempfile
@@ -1062,6 +1063,53 @@ class TheSatellite(unittest.TestCase):
         self.assertEqual(own["summary"]["actions"], 1)
         # `sd today` with no `--only` reads every repository: the hub's lane and the satellite's alike.
         self.assertEqual({row["id"] for row in today.sections(satellite, now=NOW)["actions"]}, {mine, theirs})
+
+
+
+class TheTrippedEntry(TodayCase):
+    """Lane review of pack sd:13602: the breaker's trip was stored as a held pending entry, so `LIVE_LANE`
+    and `LANDING_LANE` counted it live after its build run was released. Its own status counts in neither."""
+
+    def tripped(self, title="Tripped"):
+        stuck = self.item(title)
+        self.connection.execute("UPDATE item SET status = 'in_progress', created_at = ? WHERE id = ?",
+                                ("2026-09-01T00:00:00+00:00", stuck))
+        self.connection.execute("DELETE FROM note WHERE item = ?", (stuck,))
+        create_build(self.connection, role="author", status="blocked", item=stuck)
+        # The entry as the lane writes it: `trip_breaker` on an entry `add_entry` would append.
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
+            sd_lane_base = importlib.import_module("sd_lane_base")
+        entry = {"id": "e6", "item": stuck, "closes": [stuck], "status": "pending", "position": 6}
+        sd_lane_base.trip_breaker(self.connection, entry, 6)
+        self.reason = entry["breaker"]["held"]
+        self.lane("o/r", "e6", **{key: value for key, value in entry.items() if key != "id"})
+        return stuck
+
+    def test_a_tripped_items_released_run_leaves_it_stranded(self):
+        stuck = self.tripped()
+        self.assertEqual([(row["id"], "last lane status tripped" in row["why"])
+                          for row in today.stranded(self.connection, now=NOW)], [(stuck, True)])
+
+    def test_landing_gives_a_tripped_entry_no_place_and_names_the_hold(self):
+        stuck, queued = self.tripped(), self.item("Queued")
+        self.lane("o/r", "e7", item=queued, status="pending", position=7)
+        found = today.landing(self.connection)["entries"]
+        self.assertEqual([(row["id"], row["status"], row["place"]) for row in found],
+                         [(queued, "pending", 1), (stuck, "tripped", None)])
+        self.assertEqual(found[1]["why"], self.reason)
+
+    def test_landing_keeps_a_tripped_entry_of_a_done_item(self):
+        """Lead review advisory, round 7 of pack sd:13602: Landing dropped an uncancelled tripped entry once its
+        item was done, so nothing showed the entry that still waits on a release or cancel."""
+        stuck = self.tripped()
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (stuck,))
+        found = today.landing(self.connection)["entries"]
+        self.assertEqual([(row["id"], row["status"], row["why"]) for row in found], [(stuck, "tripped", self.reason)])
+
+    def test_a_tripped_items_build_followup_is_shown(self):
+        stuck = self.tripped()
+        followup = add_note(self.connection, stuck, "action", f"{workflow.BUILD_FOLLOWUP}the lane tripped it")
+        self.assertEqual([row["note"] for row in today.followups(self.connection)], [followup])
 
 
 if __name__ == "__main__":

@@ -2879,6 +2879,19 @@ class LaneTests(InventoryFixture):
         pending = self.lane({"item": 13, "branch": "task/thirteen", "status": "pending"})
         self.assertEqual([], self.by_check(self.rows(lane=pending), "lane-entry-failed"))
 
+    def test_a_tripped_lane_entry_is_an_abnormal_row_naming_the_release(self) -> None:
+        """Lead review round 8 of pack sd:13602: a tripped entry waits on the lead as a failed one does, but
+        the report raised rows for failed and skipped alone, so nothing asked for the split or release."""
+        held = "held by the lane circuit breaker at round 6: split it, or run `sd-ship lane release 14`"
+        lane = self.lane({"item": 14, "branch": "task/fourteen", "status": "tripped",
+                          "breaker": {"round": 6, "held": held}})
+        found = self.by_check(self.rows(lane=lane), "lane-entry-failed")
+        self.assertEqual([row["key"] for row in found], ["sd:14"])
+        self.assertTrue(found[0]["abnormal"])
+        self.assertIn("tripped: held by the lane circuit breaker at round 6", found[0]["detail"])
+        self.assertIn("sd-ship lane release 14", found[0]["suggest"])
+        self.assertNotIn("lane retry", found[0]["suggest"])
+
     def test_an_unreadable_lane_is_unchecked_not_clear(self) -> None:
         inventory = self.inventory(lane={"available": False, "reason": "the hub is down", "entries": []})
         self.assertEqual(inventory.unchecked["lane-entry-failed"], "the hub is down")

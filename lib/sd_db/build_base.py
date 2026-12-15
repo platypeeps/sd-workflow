@@ -828,14 +828,18 @@ def picked(connection, lead: int) -> bool:
         (lead, *worded(f"Build {lead} queued by {PICKUP}", f"Design build {lead} queued by {PICKUP}"))
     ).fetchone() is not None
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
-LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
+LANE_HOLDS = (*reads.LANE_RESERVED, "failed", "skipped")
 
 
 def held_work(connection, item: int) -> str:
     """Why a Build refuses an in_progress item whose own lane entry or open pull request holds its work (sd:11980),
     with a step that takes it from there (sd:12759): Fix and the lane's Retry refuse a live entry, so that one is
     let end; a failed or skipped one is theirs; a note takes the finding whatever holds it."""
-    if any(entry.get("status") in reads.LANE_LIVE for _key, _first, entry in reads.item_lane_entries(connection, item)):
+    found = [entry.get("status") for _key, _first, entry in reads.item_lane_entries(connection, item)]
+    if reads.LANE_TRIPPED in found:  # the circuit breaker's: it lands only once released (pack sd:13602)
+        step = ("release its tripped lane entry with `sd-ship lane release`, or cancel it with `sd-ship lane "
+                "cancel` and split the item, or note the finding on it")
+    elif any(status in reads.LANE_LIVE for status in found):
         step = "let its live lane entry end, or note the finding on it"
     elif lane_waits(connection, item):
         step = "Fix or Retry it from the lane, or note the finding on it"
@@ -865,7 +869,7 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
         lanes = reads.lane_entries_by_item(connection)
     standing = [(first, entry) for _key, first, entry in lanes.get(item, [])
                 if entry.get("status") != "cancelled"]
-    if not standing or any(entry.get("status") in reads.LANE_LIVE for _first, entry in standing):
+    if not standing or any(entry.get("status") in reads.LANE_RESERVED for _first, entry in standing):
         return bool(standing)
     # A newest merge that owes its delivery holds until `sd-ship reconcile` clears it (sd:12572).
     if standing[-1][1].get("status") == "merged" and standing[-1][1].get("delivery_pending"):
@@ -1403,7 +1407,7 @@ def _refuse_in_lane(connection, lead: int, leaving: list[dict]) -> None:
                     for name, later, other in reads.item_lane_entries(connection, own)):
                 continue
             ran = branch_run(connection, entry["branch"]) if isinstance(entry.get("branch"), str) else None
-            if entry.get("status") in reads.LANE_LIVE and ran is not None and ran["build"] == lead:
+            if entry.get("status") in reads.LANE_RESERVED and ran is not None and ran["build"] == lead:
                 raise BuildRefused(f"Retry refused: sd:{member['item']} is in the lane ({entry.get('status')} entry "
                                    f"{entry['id']} on {entry['branch']}) and this Retry would leave it out; let "
                                    "that entry end, or retry the bundle with it")
@@ -1493,7 +1497,8 @@ def _lane_holds(connection, branch: str | None) -> str | None:
             entry = json.loads(row["body"])
         except (TypeError, ValueError):
             continue
-        if isinstance(entry, dict) and entry.get("branch") == branch and entry.get("status") in ("pending", "running"):
+        if isinstance(entry, dict) and entry.get("branch") == branch and entry.get("status") in (
+                "pending", "running", reads.LANE_TRIPPED):  # tripped: it may land once released (pack sd:13602)
             return entry["status"]
     return None
 
@@ -1537,6 +1542,9 @@ def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str
     _, key, entry = max(found, key=lambda each: each[0])
     if entry.get("status") in ("pending", "running"):
         raise BuildRefused(f"the lane holds branch {branch} again ({entry['status']}); {actor} waits until it ends")
+    if reads.breaker_hold(entry):  # it lands once released: the lead's way out, not Fix's (pack sd:13602)
+        raise BuildRefused(f"the lane holds branch {branch} again (tripped); {actor} waits until the lead runs "
+                           "`sd-ship lane release` or `sd-ship lane cancel` on it")
     if entry.get("status") not in takes:
         raise BuildRefused(f"branch {branch}'s newest lane entry is {entry.get('status')}; {actor} takes a failed one")
     if entry.get("handed_back"):

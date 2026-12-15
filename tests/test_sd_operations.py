@@ -264,6 +264,19 @@ class OperationsCLI(unittest.TestCase):
         code, output = self.call("builds", "watch", "8", "--until", "merged")
         self.assertEqual((code, last(output)["builds"][0]["lane"]["delivery_pending"]), (1, True))
 
+    def test_builds_watch_until_merged_ends_on_a_breaker_hold(self):
+        """Lane review of pack sd:13602: an entry the lane circuit breaker holds runs only once the lead releases
+        it, so the watch polled it to the timeout. It ends at once, exit 1, and names the hold."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+        self.service.lane_state = Mock(return_value={"id": "e1", "status": "tripped", "breaker": reason})
+        sleep = Mock(side_effect=AssertionError("the watch waited on a breaker hold"))
+        with patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, last(output)["ok"], last(output)["builds"][0]["lane"]["breaker"]), (1, False, reason))
+        self.assertIn(reason, output.splitlines()[0])
+
     def test_builds_watch_until_merged_waits_for_a_done_build_to_enter_the_lane(self):
         """Lead review of sd:11279: a teammate build is done before its lead enqueues it, so its first read
         has no lane entry; `--until merged` waits for the entry instead of ending 1 at once."""

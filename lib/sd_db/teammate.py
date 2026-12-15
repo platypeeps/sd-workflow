@@ -128,6 +128,9 @@ def lane_holding(connection, item: int) -> str | None:
         status, where = entry.get("status"), f"lane entry {entry.get('id')} of sd:{entry.get('item')}"
         if status in reads.LANE_LIVE:
             return f"item {item} is delivered by {status} {where}; wait for it to merge or end"
+        if status == reads.LANE_TRIPPED:  # it lands once released (pack sd:13602)
+            return (f"item {item} is delivered by tripped {where}; release it with `sd-ship lane release` "
+                    "or cancel it with `sd-ship lane cancel`")
         if entry.get("claim") != "deliver" or status not in ("merged", "failed"):
             continue
         commit = entry.get("merge_commit")

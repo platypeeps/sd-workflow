@@ -1866,6 +1866,12 @@ class TheHealth(Fixture):
         self.assertEqual(found["last_week"]["lane"], [{"repository": "example/alpha", "entries": 2, "review": 0,
                                                        "gate": 0, "other": 1, "failed_percent": 50}])
 
+    def test_a_tripped_entry_ran_no_lane_step_and_is_not_unreadable(self):
+        """Lane review of pack sd:13602: a tripped entry has no `finished_at`; it ran nothing, as a pending one."""
+        lane_run(self.connection, "t1", "tripped", None)
+        found = metrics_screen.health(self.connection, now=NOW)
+        self.assertEqual((found["unreadable"], found["now"]["lane"]), (0, []))
+
     def test_gate_failures_count_each_named_suite_in_its_repository(self):
         c = self.connection
         lane_run(c, "a1", "failed", "2026-09-05T10:00:00Z", reason=SHARD)
