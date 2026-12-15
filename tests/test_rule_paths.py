@@ -45,10 +45,10 @@ class RulePaths(unittest.TestCase):
         for rule in rules:
             for glob in globs(rule.read_text(encoding="utf-8")):
                 with self.subTest(rule=rule.name, glob=glob):
-                    listed = subprocess.run(["git", "ls-files", "--", f":(glob){glob}"], cwd=ROOT,
+                    listed = subprocess.run(["git", "ls-files", "-z", "--deduplicate", "--", f":(glob){glob}"], cwd=ROOT,
                                             capture_output=True, text=True, env=clean_environment(),
                                             timeout=60, check=True).stdout
-                    self.assertTrue(listed.strip(), f"{rule.name}: {glob} matches no tracked file")
+                    self.assertTrue(listed.strip("\0"), f"{rule.name}: {glob} matches no tracked file")
 
 
 if __name__ == "__main__":
