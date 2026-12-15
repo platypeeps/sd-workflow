@@ -1466,6 +1466,16 @@ def listed_models(answer: Any) -> set[str] | None:
     return names if names or not data else None
 
 
+def probed_host(url: str) -> str:
+    """`url`'s host and port for a readiness error: its userinfo, path and query can each hold a credential."""
+    parts = urlsplit(url)
+    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else str(parts.hostname)
+    try:
+        return f"{host}:{parts.port}" if parts.port else host
+    except ValueError:  # the message would quote the port text
+        return host
+
+
 @functools.lru_cache(maxsize=64)
 def model_probe(url: str, model: str | None, key: str) -> tuple[str, str] | None:
     """`(code, reason)` when the loopback endpoint at `url` does not answer with `model` listed; None when it does.
@@ -1473,27 +1483,29 @@ def model_probe(url: str, model: str | None, key: str) -> tuple[str, str] | None
     Read once per process: a review asks each reader's readiness several times. A server that does not
     answer is `endpoint_unavailable`, never a failure; a model it does not list is `model_missing`, by name.
     Ollama serves `name` as `name:latest`, so that tag counts; nothing else but an exact name does.
+    A reason is printed and stored, so it shows no exception text, no URL beyond `probed_host`, and no key.
     """
-    target = f"{url.rstrip('/')}{MODELS}"
-    request = urllib.request.Request(target, headers={"Authorization": f"{AUTH_SCHEME} {key}"} if key else {},
-                                     method="GET")
+    target, server = f"{url.rstrip('/')}{MODELS}", f"the model server at {probed_host(url)}"
     try:
+        request = urllib.request.Request(target, headers={"Authorization": f"{AUTH_SCHEME} {key}"} if key else {},
+                                         method="GET")
         with _opener(target).open(request, timeout=PROBE_SECONDS) as answer:
             body = answer.read(MAX_MODELS_BYTES + 1)
     except urllib.error.HTTPError as error:
         error.close()
-        return "endpoint_unavailable", f"{target} answered HTTP {error.code}; start the local model server"
+        return "endpoint_unavailable", f"{server} answered HTTP {error.code}; check it, then run the review again"
     except (OSError, ValueError, http.client.HTTPException) as error:  # IncompleteRead: a cut answer
-        return "endpoint_unavailable", f"{target} does not answer ({error}); start the local model server"
+        return "endpoint_unavailable", (
+            f"{server} does not answer ({type(error).__name__}); start it, or check the entry's url and key")
     try:
         names = listed_models(json.loads(body)) if len(body) <= MAX_MODELS_BYTES else None
     except (ValueError, RecursionError):
         names = None
     if names is None:
-        return "endpoint_unavailable", f"{target} answered no model list; is it an OpenAI-compatible server?"
+        return "endpoint_unavailable", f"{server} answered no model list; is it an OpenAI-compatible server?"
     if model is not None and model not in names and f"{model}:latest" not in names:
-        shown = ", ".join(repr(name) for name in sorted(names)[:5]) or "no model"
-        return "model_missing", f"{target} does not list the model {model!r}; it lists {shown}"
+        shown = ", ".join(repr(name) for name in sorted(names)[:5] if not key or key not in name) or "no model"
+        return "model_missing", f"{server} does not list the model {model!r}; it lists {shown}"
     return None
 
 

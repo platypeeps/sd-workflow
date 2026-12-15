@@ -15,7 +15,9 @@ import os
 import subprocess
 import threading
 import unittest
+import urllib.error
 from contextlib import chdir, contextmanager
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -209,7 +211,7 @@ class LocalEndpointTests(unittest.TestCase):
             pass  # the port is closed now
         issues = self.issues(url, "mlx-community/Qwen3-8B-4bit")
         self.assertEqual([(row["code"], row["boundary"]) for row in issues], [("endpoint_unavailable", "runtime")])
-        self.assertIn(url, issues[0]["next_action"])
+        self.assertIn(url.removeprefix("http://").removesuffix("/v1"), issues[0]["next_action"])
 
     def test_a_model_the_server_does_not_list_is_refused_by_name(self):
         for shape, answer in (("llama.cpp", LLAMACPP), ("oMLX", OMLX), ("Ollama", OLLAMA)):
@@ -235,6 +237,38 @@ class LocalEndpointTests(unittest.TestCase):
             opener.return_value.open.return_value = answer
             issues = self.issues("http://127.0.0.1:9/v1", "m")
         self.assertEqual([row["code"] for row in issues], ["endpoint_unavailable"])
+
+    def test_no_probe_error_shows_the_key_or_the_url_credentials(self):
+        """A readiness error is printed and stored, so it names only the host and port (sd:12654)."""
+        key, opened = "fixture-token", mock.MagicMock()
+        opened.__enter__.return_value.read.return_value = b"no list"
+        echoed = mock.MagicMock()
+        echoed.__enter__.return_value.read.return_value = json.dumps({"data": [{"id": f"Bearer {key}"}]}).encode()
+        for case, answer, code in (
+                ("refused", OSError(f"Bearer {key}"), "endpoint_unavailable"),
+                ("wrapped", urllib.error.URLError(f"Bearer {key}"), "endpoint_unavailable"),
+                ("invalid", ValueError(f"Bearer {key}"), "endpoint_unavailable"),
+                ("protocol", http.client.HTTPException(f"Bearer {key}"), "endpoint_unavailable"),
+                ("status", urllib.error.HTTPError(f"http://{key}", 401, key, Message(), None), "endpoint_unavailable"),
+                ("no list", opened, "endpoint_unavailable"), ("echoed", echoed, "model_missing")):
+            with self.subTest(case=case), mock.patch.object(sd_review.sd_registry, "_opener") as opener:
+                sd_review.sd_registry.model_probe.cache_clear()
+                opener.return_value.open.side_effect = [answer]
+                issues = self.issues("http://user:url-secret@127.0.0.1:9/path-secret/v1?key=query-secret", "m",
+                                     {"LOCAL_KEY": key}, env=("LOCAL_KEY",))
+                self.assertEqual([row["code"] for row in issues], [code])
+                self.assertNotRegex(json.dumps(issues), "fixture-token|url-secret|path-secret|query-secret")
+                self.assertIn("127.0.0.1:9", issues[0]["next_action"])
+
+    def test_a_key_that_ends_in_a_newline_or_a_malformed_url_is_not_shown(self):
+        for case, url, key in (("newline key", None, "fixture-token\n"), ("non-latin key", None, "fixture-token\u2713"),
+                               ("bad port", "http://127.0.0.1:fixture-token/v1", "k"),
+                               ("no scheme", "//fixture-token@127.0.0.1:9/v1", "k")):
+            with self.subTest(case=case), models_server(OMLX) as (served, seen):
+                issues = self.issues(url or served, "m", {"LOCAL_KEY": key}, env=("LOCAL_KEY",))
+                self.assertEqual([row["code"] for row in issues], ["endpoint_unavailable"])
+                self.assertNotIn("fixture-token", json.dumps(issues))
+                self.assertEqual(seen, [])
 
     def test_a_declared_key_goes_to_the_probe_and_a_remote_entry_is_not_probed(self):
         with models_server(OMLX) as (url, seen):
