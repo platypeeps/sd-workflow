@@ -81,7 +81,7 @@ class GateBound(ReviewFixture):
             with contextlib.redirect_stderr(io.StringIO()):
                 report = sd_review.review(root, namespace(challenge=True, remote_ci=True), FakeRunner(failing),
                                           self.environment(), self.chatgpt_home())
-            self.assertEqual(report["check"].get("skipped"), "github")
+            self.assertEqual((report["check"]["status"], report["check"].get("skipped")), ("skipped", "github"))
             asked.assert_called_once_with(root, None)  # its --database, here none: never the environment's
 
     def test_remote_ci_runs_the_gate_on_every_read_it_cannot_stand_behind(self) -> None:
@@ -94,7 +94,9 @@ class GateBound(ReviewFixture):
                  ({"return_value": connection}, {"side_effect": RuntimeError("unread column")}, None),
                  ({"return_value": connection}, {"return_value": {"policy": {"ci": {"provider": "local"}}}}, None),
                  ({"return_value": connection}, {"return_value": {"policy": {"ci": {"provider": "jenkins"}}}}, "jenkins"),
-                 ({"return_value": connection}, {"return_value": {}}, "github")]
+                 ({"return_value": connection}, {"return_value": {"policy": {"ci": {"provider": "github"}}}}, "github"),
+                 # sd:13474: the skip is an opt-in; a row with no ci runs the gate.
+                 ({"return_value": connection}, {"return_value": {}}, None)]
         for opened, declared, expected in cases:
             with self.subTest(opened=opened, declared=declared), \
                     mock.patch("sd_db.database.connect", **opened) as connect, \

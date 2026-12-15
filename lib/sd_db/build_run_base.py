@@ -128,8 +128,9 @@ ENQUEUE_TRIES = 3
 #: The once-only writes that belong to one child; every other mark lasts the run.
 CHILD_MARKS = ("cost", "report")
 #: On a replay, the children that ran and passed before a held one in the same step, by name: they are not run again.
-PRECEDES = {"worktree": {"worktree"}, "checking-health": {"checking-sync"}, "checks": {"review", "checks"},
-            "enqueue": {"lint"}, "push": {"lint"}, "pull": {"lint", "push"}}
+#: The review step's body lint runs before its review and checks (sd:13230).
+PRECEDES = {"worktree": {"worktree"}, "checking-health": {"checking-sync"}, "review": {"lint"},
+            "checks": {"lint", "review", "checks"}, "enqueue": {"lint"}, "push": {"lint"}, "pull": {"lint", "push"}}
 
 #: The test selector's marker for a whole-tree rule module the gate runs on every change (sd:13937).
 ALWAYS_RUN_MARKER = "# select-tests: always-run"

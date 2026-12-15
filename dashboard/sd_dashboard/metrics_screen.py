@@ -412,7 +412,7 @@ def health(connection, *, now: str) -> dict:
             entry = json.loads(row["body"]) if isinstance(row["body"], str) else None
             if not isinstance(entry, dict) or not isinstance(entry.get("repository"), str):
                 raise ValueError(row["key"])
-            if entry.get("status") in ("pending", "running", None):
+            if entry.get("status") in ("pending", "running", reads.LANE_TRIPPED, None):  # tripped: pack sd:13602
                 continue
             finished = _stamp(entry["finished_at"]).strftime("%Y-%m-%dT%H:%M:%SZ")
             if entry["status"] == "merged" and isinstance(entry.get("enqueued_at"), str):
