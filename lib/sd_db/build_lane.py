@@ -246,14 +246,14 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         for lead in leads:
             state = queue_state(connection, lead)
             parts[lead] = _part(connection, lead, state["status"], items, detached)
-            # Retry sends a lane-failed run's delivered members back whatever part it names (`_sent_beside`).
+            # Retry sends a lane-failed run's delivered members back too (`_sent_beside`).
             beside = {member["item"] for member in lane_failed_beside(connection, state["run"])}
             takes = {member["item"] for member in _open_members(connection, lead, state["status"])} | beside
             fresh = [item for item in fresh if parts[lead] is not None or item not in takes]
             # The selected items this Retry takes, read before it writes: the part it names, or the whole bundle's
             # open members; a done one it skips (review of build/sd-1654).
             part = parts[lead]
-            named[lead] = set(items) & takes & (takes if part is None else part | beside)
+            named[lead] = set(items) & takes & (takes if part is None else part)
         # A design item with no design runs a design run first (`queue`), which reads no finding, and its code
         # build's window opens after that: the finding would be lost unsaid (lane review of build/sd-1782).
         drafts = [item for item in fresh if work_kind(connection, item) == DESIGN_KIND
@@ -281,8 +281,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
             # A Retry that freed only what the lead waits on leaves the lead and its other members ended, together:
             # a selected one of those builds with the lead's next Retry, once that work is done, so the press goes
             # ahead and says so on the item (lane review of build/sd-1654, build.py:1327).
-            waits = {member["item"] for member in _members(connection, lead, ended)} if built and queue_state(
-                connection, lead)["status"] == ended else set()
+            after = queue_state(connection, lead)
+            waits = {member["item"] for member in _members(connection, lead, ended) + lane_failed_beside(
+                connection, after["run"])} if built and after["status"] == ended else set()
             for item in sorted(named[lead] & waits - {lead_item}):
                 add_note(connection, item, "comment",
                          f"Build by {who} built sd:{', sd:'.join(str(entry['item']) for entry in built)} first: "

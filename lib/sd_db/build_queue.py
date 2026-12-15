@@ -324,25 +324,12 @@ def lane_failed_beside(connection, last: dict | None) -> list[dict]:
             if (repo := items[member["item"]]["repo"]) is not None and paths.same(last["repo"], repo)]
 
 
-def _sent_beside(connection, last: dict | None, lead: int,
-                 members: list[dict]) -> tuple[list[dict], tuple[str, dict] | None]:
-    """What a Retry of `members` under lead item `lead` sends back of `lane_failed_beside`, and the lane entry to
-    hand back, None for a draft pull request's run. A pause on one refuses, as Fix refuses it: the branch would ship
-    its work under that pause. One that waits on the bundle itself, or an entry that does not read as ended, stays
-    out with a note, and the lead goes on: the branch still carries its commits."""
+def _sent_beside(connection, last: dict | None) -> tuple[list[dict], tuple[str, dict] | None]:
+    """What a Retry of run `last` takes of `lane_failed_beside`, and the lane entry to hand back, None for a draft
+    pull request's run. With an entry that does not read as ended, each stays out with a note, and the lead goes on:
+    the branch still carries its commits. `retry` reads these with its blocked members in every check."""
     back = lane_failed_beside(connection, last)
-    if not last or not back:
-        return [], None
-    behind = _inside(connection, lead, [*members, *back])[1]
-    for member in [member for member in back if member in behind]:
-        add_note(connection, member["item"], "comment", f"Build {member['id']} stays out of the Retry of build run "
-                 f"{last['id']}: it waits on its bundle, whose branch holds its commits")
-    back = [member for member in back if member not in behind]
-    riding = riders(connection, [lead, *(member["item"] for member in members + back)])
-    if waiting := "; ".join(f"item {member['item']} {why}" for member in back
-                            if (why := paused(connection, member["item"], riding=riding))):
-        raise BuildRefused(f"Retry refused: {waiting}; the lead's branch holds its work, so Retry once that ends")
-    if not back or (last["detail"] or "").startswith(DRAFT_PULL):
+    if not last or not back or (last["detail"] or "").startswith(DRAFT_PULL):
         return back, None
     try:
         return back, _failed_entry(connection, last, actor="Retry")
@@ -351,6 +338,19 @@ def _sent_beside(connection, last: dict | None, lead: int,
             add_note(connection, member["item"], "comment", f"Build {member['id']} stays out of the Retry of build "
                      f"run {last['id']}, whose branch holds its commits: {refusal}")
         return [], None
+
+
+def _refuse_held_back(connection, lead: int, members: list[dict], back: list[dict], since: str | None) -> None:
+    """Refuse a Retry of `members` under lead item `lead` while a pause or a pending question since `since` holds one
+    of `back`, its delivered members: the lead's branch holds their work, so none can leave the bundle, parked, as a
+    blocked one does, and the branch would ship it under that pause or question."""
+    riding = riders(connection, [lead, *(member["item"] for member in members + back)])
+    asked = _asked(connection, back, since)
+    held_by = {member["item"]: paused(connection, member["item"], riding=riding)
+               or (f"waits on question note #{asked[member['item']]}" if member["item"] in asked else "")
+               for member in back}
+    if waiting := "; ".join(f"item {item} {why}" for item, why in held_by.items() if why):
+        raise BuildRefused(f"Retry refused: {waiting}; the lead's branch holds its work, so Retry once that ends")
 
 
 def lead_asks(connection, lead: int) -> str:
@@ -475,8 +475,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         # A dependency inside the bundle (`_inside`, review of build/sd-1306): a lead that waits on its members
         # cannot retry, so they leave and build fresh on their own branch while the lead stays ended; a member
         # that waits on another item of the bundle leaves this Retry, parked.
+        # The delivered members this Retry sends back count with the blocked ones (lead review of build/sd-3798); one
+        # the lead waits on leaves only when the press names it, else the lead's own check refuses.
+        back, entry = _sent_beside(connection, last)
         ahead, behind = _inside(connection, current["item"],
-                                [member for member in members if _current(connection, member)])
+                                [member for member in members if _current(connection, member)] + back)
+        ahead = [member for member in ahead if only is None or member["item"] in only]
         if ahead:
             if finding:  # these build fresh, with no builder to send it to; the lane-failed path refuses it too
                 names = ", ".join("sd:" + str(member["item"]) for member in ahead)
@@ -533,7 +537,11 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             raise BuildRefused(f"Retry refused: sd:{newer[0]['item']} has a newer build, build {owner}")
         parked = "" if finding or not last else parked_finding(last.get("detail"))
         how = f"{'Send to builder' if finding else 'Retry'} of build run {ran}"
-        back, entry = _sent_beside(connection, last, current["item"], members)
+        for member in [member for member in back if member in behind]:
+            add_note(connection, member["item"], "comment", f"Build {member['id']} stays out of the Retry of build run "
+                     f"{ran}: it waits on its bundle, whose branch holds its commits")
+        back = [member for member in back if member not in behind]
+        _refuse_held_back(connection, current["item"], members, back, since)
         queued = _queue_members(connection, members, items, lead=build, who=who, finding=finding, parked=parked,
                                 how=how, verb="Retry", beside=back)
         if back and last:
@@ -1062,14 +1070,16 @@ def _part(connection, lead: int, status: str, selected: Collection[int],
     the press named a part, so an unnamed open member must not ride along (review of build/sd-1654, build.py:1209).
     `moved`, the items this press's `_leave_moved` took out of their bundle, count as named, then leave the part:
     that leave turned a part into the whole bundle and queued an unnamed member (sd:13101). A member that left
-    before the press is not in it (review of build/sd-3418)."""
+    before the press is not in it (review of build/sd-3418). A lane-failed run's delivered members, which Retry
+    sends back (`lane_failed_beside`), count as named too (lead review of build/sd-3798)."""
     # The press decides part or whole; a member marked design since then leaves the part, as Retry leaves it out,
     # and its design run is its own fresh Build (review round 3 and lane review of build/sd-2933).
     chosen = set(selected)
     detached = [dict(row) for row in connection.execute(
         f"SELECT id, item FROM build WHERE parent = ? AND scope = ? AND COALESCE(result, '') LIKE '{ALONE}%'",
         (lead, SCOPE)) if row["item"] in set(moved) and row["item"] in chosen]
-    named = {member["item"] for member in _members(connection, lead, status) + detached
+    beside = lane_failed_beside(connection, queue_state(connection, lead)["run"])
+    named = {member["item"] for member in _members(connection, lead, status) + beside + detached
              if member["item"] in chosen and _reads(connection, member)}
     kept = named - {member["item"] for member in detached}
     head = connection.execute("SELECT item FROM build WHERE id = ?", (lead,)).fetchone()
@@ -1194,12 +1204,15 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
     members = [member for member in members if part is None or member["item"] in part]
     if not members or not all(_current(connection, member) for member in members):
         return False
-    ahead, behind = _inside(connection, row["item"], members)
+    # With the delivered members Retry sends back, as `retry` reads its split (lead review of build/sd-3798).
+    beside = lane_failed_beside(connection, queue_state(connection, lead)["run"])
+    ahead, behind = _inside(connection, row["item"], members + beside)
+    ahead = [member for member in ahead if part is None or member["item"] in part]
     ran = connection.execute("SELECT id FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                              (lead,)).fetchone()
     since = run(connection, ran["id"])["asked_since"] if ran else None
     asked = _asked(connection, [member for member in members if member["item"] != row["item"]], since)
-    riding = riders(connection, [member["item"] for member in members if member not in behind])
+    riding = riders(connection, [member["item"] for member in members + beside if member not in behind])
     return bool(ahead) or all(
         _press_refusal(connection, connection.execute(_REPO, (member["item"],)).fetchone(), lead=lead,
                        riding=riding) is None
