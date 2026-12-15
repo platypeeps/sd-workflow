@@ -466,6 +466,10 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
             lanes[repo] = []
             from .repos import declarations  # noqa: PLC0415 -- lazy, as `item_text` above
             base = writes.policy_base(declarations(connection, repo)) or "main"
+            entries = reads.lane_entries_by_item(connection) if entries is None else entries
+            # A branch whose entry the breaker tripped runs only once released: its run holds no split either.
+            breaker_held = {entry.get("branch") for found in entries.values() for _key, _first, entry in found
+                            if reads.breaker_hold(entry)}
             for run_row in connection.execute(
                     "SELECT runner_run.build, runner_run.branch FROM runner_run JOIN build "
                     "ON build.id = runner_run.build WHERE runner_run.released_at IS NULL "
@@ -473,6 +477,8 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
                     "AND substr(COALESCE(runner_run.detail, ''), 1, ?) != ? "
                     "AND build.scope = ? AND runner_run.repo = ? ORDER BY runner_run.created_at",
                     (len(DRAFT_PULL), DRAFT_PULL, SCOPE, repo)).fetchall():
+                if run_row["branch"] in breaker_held:
+                    continue
                 areas = {(member["id"], area) for member in connection.execute(
                     "SELECT item.id, item.fields FROM build JOIN item ON item.id = build.item "
                     "WHERE (build.id = ? OR build.parent = ?) AND build.status != 'cancelled'",
@@ -621,7 +627,8 @@ def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
         if receipt.get("phase") == "merged":
             continue
         standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
-        if standing and standing[-1].get("status") in ("pending", "running"):
+        # A tripped one runs only once released, and its open pull request holds no split either (pack sd:13602).
+        if standing and standing[-1].get("status") in ("pending", "running", reads.LANE_TRIPPED):
             continue
         # A first prepare whose review request failed recorded its open pull request apart (bin/sd-ship).
         pull = receipt.get("pull_request") or receipt.get("opened_pull_request")
@@ -1064,7 +1071,9 @@ def _moved_on(connection, read: dict) -> str:
         if entry["status"] == "merged":
             said = f"{moved} merged it"
         else:
-            step = "it lands or fails there" if entry["status"] in reads.LANE_LIVE else "Retry that entry in the lane"
+            step = ("it lands or fails there" if entry["status"] in reads.LANE_LIVE
+                    else "release or cancel it in the lane" if reads.breaker_hold(entry)  # pack sd:13602
+                    else "Retry that entry in the lane")
             said = f"{moved} is {entry['status']} and holds its work; {step}"
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]
