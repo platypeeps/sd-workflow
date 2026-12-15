@@ -994,6 +994,41 @@ def holder_environment(environ: Mapping[str, str], slots: int) -> dict[str, str]
             **{name: thread_cap(environ.get(name), share) for name in CPU_VARIABLES}}
 
 
+def runs_a_suite() -> bool:
+    """Whether this process is a test runner: `python -m unittest` or pytest as its main module. An import of
+    a test package runs no suite: `bin/sd-docs-lint` imports one for two prose readers, and `make docs-lint`,
+    `make precheck` and each body lint queued behind full gates (last round of build/sd-3839)."""
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    named = (spec.name if spec is not None and isinstance(spec.name, str) else "").split(".")[0]
+    return named in ("unittest", "pytest") or pathlib.Path(sys.argv[0] if sys.argv else "").name in ("pytest", "py.test")
+
+
+def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, label: str) -> Slot | None:
+    """A slot for a test run no holder started, held until the process ends; `environ` becomes a holder's.
+
+    A session's hand-made runner started 13 `python -m unittest` processes
+    beside two full gates: only `make test` and `sd-check` took a slot
+    (sd:13991). A test package calls this on import, so a bare run queues as
+    any gate does; an import that runs no suite takes none
+    (`runs_a_suite`). A run with `SD_GATE_SLOTS` set (a holder's `0`, or a
+    count `make test` passed on) or under CI takes none. It waits under
+    the machine's count and load rule, as `sd gate run` does; a setting
+    that cannot be read is the default count and rule.
+    """
+    if SLOTS_VARIABLE in environ or environ.get("CI") or environ.get("GITHUB_ACTIONS") or not runs_a_suite():
+        return None
+    try:  # the count and the load rule from one read, as `sd gate run` takes them (review of build/sd-3839)
+        values = machine_settings(environ, stream=stream)
+        slots, _ = configured(environ, values["gate_slots"])
+        rule = load_rule(environ, values["gate_load_max"], values["gate_settle_seconds"])
+    except ValueError as error:
+        stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
+        slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
+    slot = acquire(slots, environ, stream=stream, label=label, rule=rule)
+    environ.update(holder_environment(environ, slots))
+    return slot
+
+
 def thread_caps(environ: Mapping[str, str]) -> dict[str, str]:
     """The `CPU_VARIABLES` a holder under the machine's slot count hands the checks it runs from `environ`.
 
