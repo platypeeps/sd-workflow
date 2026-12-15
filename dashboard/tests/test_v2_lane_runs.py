@@ -148,10 +148,11 @@ class TheScript(ScreenCase):
                   + "window.shell = { getJSON: p => fetch(p).then(r => r.json().then(o => { if (!r.ok) throw new Error(o.error); return o; })) };\n"
                   + "const flush = async () => { for (let i = 0; i < 50; i++) await null; };\n"
                   # metrics.js, which loads first, sets the page's one Read again (sd:5638).
-                  + "window.PAGE_AGAIN = { title: 'Read the Metrics readings again', run: () => { "
-                  + "OUT.metricsAgain = (OUT.metricsAgain || 0) + 1; return Promise.resolve('metrics'); } };\n"
+                  + "const AGAIN = window.PAGE_AGAIN = { title: 'Read the Metrics readings again', run() {} };\n"
                   + LANE_JS + "\nvar R = {};\n(async () => { try {\n"
-                  + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+                  # metrics.js's own DOMContentLoaded starts the first Metrics read, which says so.
+                  + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
+                  + "document.dispatchEvent(new CustomEvent('metrics:read'));\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; return JSON.stringify(OUT); }\n")
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script],
@@ -186,21 +187,32 @@ class TheScript(ScreenCase):
                                        "/api/metrics/lane-runs?days=30&repo=example%2Falpha&repo=other%2Fbeta",
                                        "/api/metrics/lane-runs?days=30&repo=example%2Falpha"])
 
-    def test_read_again_reads_the_metrics_and_the_lane_queue_with_its_choice(self):
-        """Review of build/sd-4116: Read again, the head button and its r key, reread the Metrics document only, and
-        Lane queue stayed on its first answer."""
+    def test_each_read_of_the_metrics_document_reads_the_lane_queue_with_its_choice(self):
+        """Review of build/sd-4116: the panel joins every read of the Metrics document (`metrics:read`, sent by
+        metrics.js for each caller of its reader), once per read, and leaves the page's Read again as it is."""
         out = self.run_page(
+            "R.first = OUT.gets.length;"
             "ELS['lr-window'].listeners.click[0]({ target: { closest: () => ({ dataset: { lrdays: '1' } }) } }); await flush();"
             "ELS['lr-repos'].listeners.change[0]({ target: { dataset: { lrrepo: 'other/beta' }, checked: true } }); await flush();"
             # The stand-in answers its 7-day document whatever is asked; the redraw shows its new counts.
             "DOC = { ...DOC, summary: { ...DOC.summary, merged: 4, ended: 4, share: 1 } };"
-            "R.title = window.PAGE_AGAIN.title; R.ran = await window.PAGE_AGAIN.run(); await flush();"
-            "R.line = ELS['lr-line'].textContent;")
-        self.assertEqual(out["metricsAgain"], 1)
-        self.assertEqual(out["R"]["title"], "Read the Metrics readings again")
-        self.assertEqual(out["gets"][-1], "/api/metrics/lane-runs?days=1&repo=other%2Fbeta")
-        self.assertEqual(len(out["gets"]), 4)
+            "document.dispatchEvent(new CustomEvent('metrics:read')); await flush();"
+            "R.line = ELS['lr-line'].textContent; R.again = window.PAGE_AGAIN === AGAIN;")
+        self.assertEqual(out["R"]["first"], 1, "the first Metrics read is the panel's first read, not a second one")
+        self.assertEqual(out["gets"], ["/api/metrics/lane-runs?days=7", "/api/metrics/lane-runs?days=1",
+                                       "/api/metrics/lane-runs?days=1&repo=other%2Fbeta",
+                                       "/api/metrics/lane-runs?days=1&repo=other%2Fbeta"])
+        self.assertTrue(out["R"]["again"], "Read again stays the Metrics page's own")
         self.assertTrue(out["R"]["line"].startswith("Lane queue, last 7 days, 1 repository: 4 merges of 4"), out["R"]["line"])
+
+    def test_an_answer_to_an_older_read_is_dropped(self):
+        """Two reads overlap when a Metrics read follows a choice: only the newest answer draws."""
+        out = self.run_page(
+            "let late; const one = DOC; ANSWER = () => new Promise(r => { late = () => r([200, { ...one, summary: { ...one.summary, merged: 9 } }]); });"
+            "document.dispatchEvent(new CustomEvent('metrics:read')); await flush();"
+            "ANSWER = () => [200, one]; document.dispatchEvent(new CustomEvent('metrics:read')); await flush();"
+            "late(); await flush(); R.line = ELS['lr-line'].textContent;")
+        self.assertIn(": 3 merges of 4 ended entries", out["R"]["line"])
 
     def test_a_failed_read_is_unknown_with_its_reason(self):
         out = self.run_page("R.state = ELS['lr-state'].html; R.line = ELS['lr-line'].textContent;",

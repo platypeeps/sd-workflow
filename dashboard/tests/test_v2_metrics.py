@@ -3005,6 +3005,35 @@ C.run(cmd('bill.cap'), OBJ.get('bill:sub')); await flush();""")
         self.assertEqual(out["posts"][0][:2], ["/api/bills/sub/cap", {"revision": self.doc()["controls"]["revision"], "cap_usd_month": None}])
         self.assertEqual(out["toasts"], [["Cap cleared · sub bill", False]])
 
+    def test_every_read_of_the_metrics_document_says_so_whoever_asks(self):
+        """Review of build/sd-4116: a panel that reads its own document (lane-runs.js, sd:14215) joins every read of
+        the Metrics one, so each caller of the reader sends `metrics:read`: the first read, Read again and its r
+        key, the palette's Read Metrics again, a landed write and its Undo, a refused write, and a new phases
+        window, range or month."""
+        out = self.run_page(WRITE + """R.n = [READS];
+const step = async f => { await f(); await flush(); R.n.push(READS); };
+await step(() => window.PAGE_AGAIN.run());
+await step(() => window.PAGE_COMMANDS[0].run());
+await step(() => { open('bill:capped'); FIELD_VALUES = { cap: '50' }; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); });
+await step(() => lastUndo().undo());
+await step(() => { POSTED = () => [400, { error: 'a cap must be a finite number' }]; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); });
+await step(() => ELS['ph-window'].listeners.click[0]({ target: { closest: () => ({ dataset: { phwin: '7d' } }) } }));
+await step(() => ELS.range.listeners.click[0]({ target: { closest: () => ({ dataset: { range: '6mo' }, getAttribute: () => null }) } }));
+await step(() => ELS.month.listeners.change[0]({ target: { value: '2026-08' } }));""",
+                            before="var READS = 0; document.addEventListener('metrics:read', () => { READS++; });\n")
+        self.assertEqual(out["R"]["n"], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        self.assertEqual(len(out["gets"]), 9, "one read of the document for each signal")
+
+    def test_the_lane_queue_reads_with_each_metrics_read_on_the_page(self):
+        """Review of build/sd-4116: metrics.js and lane-runs.js as the page loads them. Each read of the Metrics
+        document comes with one of the lane queue: the first, Read again, the palette's, and a write's reread."""
+        lane = (V2 / "static" / "lane-runs.js").read_text(encoding="utf-8")
+        with mock.patch(f"{__name__}.METRICS_JS", METRICS_JS + lane):
+            out = self.run_page(WRITE + """await window.PAGE_AGAIN.run(); await flush();
+await window.PAGE_COMMANDS[0].run(); await flush();
+open('bill:capped'); FIELD_VALUES = { cap: '50' }; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); await flush();""")
+        self.assertEqual(out["gets"], ["/api/metrics/lane-runs?days=7", "/api/metrics"] * 4)
+
     def test_a_400_or_a_409_says_nothing_was_written_and_reads_again(self):
         for status, error in ((400, "a cap must be a finite number"), (409, "provider configuration changed; reload before saving")):
             with self.subTest(status=status):

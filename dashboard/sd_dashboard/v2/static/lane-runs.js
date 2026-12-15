@@ -2,7 +2,7 @@
 // 30 days, and any set of repositories, none checked meaning every lane. It plots each merged entry's lane time,
 // started to finished, by when it finished, with the median of each local day, so a before and after shows; the
 // table gives per repository the ended entries, merged, failed and other, the merged share, the median and longest
-// lane time and the median wait. A read that failed is unknown with its reason; an answer to an older choice is dropped.
+// lane time and the median wait. A read that failed is unknown with its reason; an answer to an older read is dropped.
 (() => {
   const { html, put, plural } = window.markup;
   const $ = id => document.getElementById(id);
@@ -73,12 +73,9 @@
       if (e.target.checked) chosen.add(r); else chosen.delete(r);
       load();
     });
-    load();
   });
-  // Read again (sd:5638), the head button and its r key, is the page's one reread: metrics.js, loaded first, set it to
-  // read the Metrics document; it reads this panel too, with the window and repositories it shows (review of
-  // build/sd-4116). The shell reads window.PAGE_AGAIN at the click, so the wrap holds for every press.
-  const metrics = window.PAGE_AGAIN;
-  window.PAGE_AGAIN = { title: metrics ? metrics.title : 'Read the lane queue again',
-    run: () => Promise.all([metrics ? metrics.run() : null, load()]).then(([done]) => done) };
+  // The panel reads with every read of the Metrics document, the first one too: metrics.js sends metrics:read for each
+  // caller of its reader (Read again and its r key, the palette, a write's reread, a new window, range or month), so
+  // no reread leaves this panel on an older answer (review of build/sd-4116). It shows the window and repositories kept.
+  document.addEventListener('metrics:read', load);
 })();
