@@ -1320,6 +1320,20 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
         if standing_ruling(connection, row) is None), None)
 
 
+def run_question(connection, lead: int, ran: str, since: str | None) -> int | None:
+    """The note id of run `ran`'s own question on its lead item `lead` that still waits on the operator, or None
+    (sd:13852). A run asks once, on its lead (`build_reap.end`, and the round cap's), and its body opens
+    `Build run <id>` then `:` or a space: any other question on the lead, the builder's own or one by hand, is
+    the lead item's alone and holds no member. `since` None (no run read) finds none."""
+    if since is None or not ran:
+        return None
+    opens = (f"Build run {ran}:", f"Build run {ran} ")
+    return next((row["id"] for row in connection.execute(
+        "SELECT id, item, body FROM note WHERE kind = 'question' AND item = ? AND timestamp >= ? "
+        "AND resolved_at IS NULL ORDER BY id", (lead, since)).fetchall()
+        if (row["body"] or "").startswith(opens) and standing_ruling(connection, row) is None), None)
+
+
 def finished_seconds(connection, *, limit: int = 20) -> list[float]:
     """Claim to release, in seconds, of the last `limit` build runs that ended `done`, newest first.
 

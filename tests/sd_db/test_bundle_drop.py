@@ -1839,6 +1839,18 @@ class DropMemberReads(LaneFailedRepo):
         self.drop(run, items[1])
         self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
 
+    def test_a_member_set_aside_is_not_parked_by_a_lead_question_that_is_not_the_runs(self):
+        """sd:13852 review round 2: the drop read every question on the lead as the run's. The lead's own
+        question, another run's, or one whose body only starts like this run's id, parks no member set aside."""
+        for body in ("Which store?", "Build run other-run cannot rule on: x", "Build run {run}0 cannot rule on: x"):
+            with self.subTest(body):
+                self.setUp()
+                items, run = self.lane_failed_bundle(cited=2)
+                add_note(self.db, items[0], "question",
+                         body.format(run=run["id"]) + "\nOption: A (Recommended)\nOption: B")
+                self.drop(run, items[1])
+                self.assertEqual(self.park_from(items[2]), ("ready", None))
+
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
         row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
