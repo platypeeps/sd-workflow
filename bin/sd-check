@@ -273,8 +273,7 @@ def plan(
         if scope is not None and scope.mode == sd_check_scope.DOCS_ONLY:
             entries.append({"name": name, "command": command, "status": SKIPPED, "reason": "docs-only scope"})
             continue
-        # The scratch lint is no aggregate: it replaces `check` and covers no other entrypoint (sd:13223).
-        if only is None and name != "check" and "check" in commands and detection.source != NODE_LINT_SOURCE:
+        if only is None and name != "check" and "check" in commands:
             entries.append(
                 {
                     "name": name,
@@ -285,6 +284,10 @@ def plan(
             )
             continue
         entries.append({"name": name, "command": command, "status": None, "reason": ""})
+    # The scratch lint runs beside the repository's own entrypoints, never in one's place: both must pass (sd:13223).
+    lint = commands.get(NODE_LINT_SOURCE)
+    if lint is not None and only is None:
+        entries.append({"name": NODE_LINT_SOURCE, "command": lint, "status": None, "reason": ""})
     if scope is not None and scope.mode == sd_check_scope.DOCS_ONLY:
         entries.append({"name": "docs", "command": list(scope.command), "status": None, "reason": ""})
     return entries
@@ -759,8 +762,8 @@ NODE_LINT_SCRIPT = ('status=0; eslint=$1; commitlint=$2; base=$3; shift 3; '
                     'if [ -n "$commitlint" ]; then "$commitlint" --from "$base" || status=1; fi; exit $status')
 #: Set to "1" by the local gate in its child (`sd_gate_run.GATE_VARIABLE`): the gate never takes the lint.
 NODE_GATE_VARIABLE = "SD_LOCAL_GATE"
-#: Every substituted result says so: its pass is the lint's, never the repository's own check.
-NODE_LINT_WARNING = "the repository's own check did not run: a scratch eslint and commitlint ran in its place"
+#: Every run with the lint says so. Its row is its own; the repository's check keeps its verdict (sd:13223).
+NODE_LINT_WARNING = "a scratch eslint and commitlint ran beside the repository's own check"
 NODE_LINT_SOURCE = "node-lint"
 NODE_LINT_FAILED = 'printf "%s\\n" "$1" >&2; exit 1'
 
@@ -843,7 +846,7 @@ def node_lint_packages(root: pathlib.Path) -> list[str]:
 
 
 def node_lint_applies(root: pathlib.Path, args: argparse.Namespace) -> tuple[list[str], dict]:
-    """The packages to install when the scratch lint replaces the repository's check, with the policy read.
+    """The packages to install when the scratch lint runs beside the repository's check, with the policy read.
 
     A hand run only, told by what it reads: the rendered text, which prints the substitution's warning.
     Every tool that runs sd-check reads `--json` (the gate, the receipt, the runner, sd-review's worktree
@@ -898,11 +901,13 @@ def node_changed_sources(root: pathlib.Path, fork: str) -> list[str] | None:
     return [f"./{path}" for path in paths if path.endswith(NODE_SOURCES) and (root / path).is_file()]
 
 
-def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, packages: list[str]) -> list[str]:
-    """The check's argv: `NODE_LINT_SCRIPT` with eslint, commitlint, the fork point and the changed sources.
+def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, packages: list[str]) -> list[str] | None:
+    """The lint's argv: `NODE_LINT_SCRIPT` with eslint, commitlint, the fork point and the changed sources;
+    None when it would run no tool (no changed source and no commitlint).
 
-    A tool `packages` names whose command the install did not provide fails the check: a lint that ran
-    nothing is no pass (review of sd:13223).
+    A tool `packages` names whose command the install did not provide fails the lint: a lint that ran
+    nothing is no pass (review of sd:13223). Lane review at d15c929263b1: a lint with no tool to run
+    passed in place of a failing repository check; it now reports no row, and the check decides.
     """
     fork = sd_lib.git_output(["merge-base", base, "HEAD"], root)
     if not fork:
@@ -920,6 +925,8 @@ def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, pack
     files = node_changed_sources(root, fork)
     if files is None:  # an unread listing is an unknown, never a pass
         return ["sh", "-c", NODE_LINT_FAILED, "sd-check", f"git could not list the changes since {fork}"]
+    if not files and commitlint is None:
+        return None
     return ["sh", "-c", NODE_LINT_SCRIPT, "sd-check", str(eslint) if eslint.exists() else "",
             str(commitlint or ""), fork, *files]
 
@@ -929,17 +936,17 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
                         detection: sd_lib.Detection):
     """The detection the scratch lint runs under (sd:13223): its modules linked into `root`.
 
-    The lint takes the `check` slot, the one it replaces; the repository's `test`, `lint` and precheck
-    still run, each in its own slot, so a failing one is no pass (review of sd:13223, rounds 5 and 6). The link is removed when the run
-    ends. An existing node_modules, even a dangling link, is never replaced (ruling #129933): the
+    The lint is a row of its own beside the repository's entrypoints, which run as they would without
+    it: it never takes a slot the repository owns (review of sd:13223, rounds 5 and 6, and the lane
+    review at d15c929263b1). The link is removed when the run ends. An existing node_modules, even a dangling link, is never replaced (ruling #129933): the
     caller skips the lint for it. A failed install is a failing check, never a pass.
     """
-    reason = f"scratch lint: {root.name} declares its CI elsewhere and has no node_modules"
-    warned = (*detection.warnings, NODE_LINT_WARNING)
-
-    def with_lint(lint: list[str]) -> sd_lib.Detection:
-        return sd_lib.Detection(NODE_LINT_SOURCE, detection.origin, {**detection.commands, "check": lint}, reason,
-                                warned, detection.precheck)
+    def with_lint(lint: list[str] | None) -> sd_lib.Detection:
+        if lint is None:
+            return dataclasses.replace(detection, warnings=(*detection.warnings, (
+                "scratch lint ran no tool: no changed source and no commitlint package")))
+        return dataclasses.replace(detection, commands={**detection.commands, NODE_LINT_SOURCE: lint},
+                                   warnings=(*detection.warnings, NODE_LINT_WARNING))
 
     if args.dry_run:
         yield with_lint(["npm", "install", *packages])
