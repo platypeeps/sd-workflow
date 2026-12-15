@@ -71,14 +71,17 @@ def document(connection, *, now: str | None = None) -> dict:
 
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
                   if row["status"] != "done" and not is_scheduled(row)}
+    capped = set()  # an item its build parked lists its round-cap question alone (pack sd:13655)
     for note in reads.open_notes(connection, "question", batches=False, limit=None):
-        if note["item_status"] == "done" and note["item"] not in open_items:
+        if note["item_status"] in ("done", "parked") and note["item"] not in open_items:
             open_items[note["item"]] = reads.item_by_id(connection, note["item"])
+            if note["item_status"] == "parked":
+                capped.add(note["item"])
     found, batched = [], 0
     batches = reads.review_batches(connection, open_items)  # by its header, not its ref (sd:10981)
     for row in reads.brief_notes(connection, list(open_items)):
         question, options = parse(row["body"])
-        if row["kind"] != "question":
+        if row["kind"] != "question" or row["item"] in capped and not _cap(row["body"]):
             continue
         item = open_items[row["item"]]
         if row["item"] in batches:

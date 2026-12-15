@@ -6970,6 +6970,9 @@ class ItemCap(Case):
         self.assertIn("rules nothing: the line 'FIX 1, and 2, though I would reject 2' is not", self.latest()["detail"])
         self.assertIn("for example: 1: fix - <reason> / 2: fix - <reason>", self.latest()["detail"])
         self.release()
+        writes.park(self.db, self.items[0], who="build")  # as the reap parks a blocked build's item
+        self.assertIn(question["id"], [row["id"] for row in reads.open_notes(self.db, "question", limit=None)],
+                      "Decisions and Today read the parked item's question here")
         with self.assertRaisesRegex(workflow.WorkflowError, "for example: 1: fix"):
             workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
                                    body=f"Ruling on note #{question['id']}: {self.APART}")

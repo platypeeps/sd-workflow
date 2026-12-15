@@ -279,6 +279,32 @@ class TheAnswer(ScreenCase):
                          expected_revision=row["revision"], who="dashboard")
         self.assertIsNotNone(self.notes()[note]["resolved_at"])
 
+    def test_a_round_cap_question_on_an_item_its_build_parked_lists_and_takes_an_answer(self):
+        """Pack sd:13655: a blocked build parks its item and Decisions listed no parked item, so a cap question
+        was hidden from the page that rules it (seen live on pack sd:14043). A park by hand still hides it, and
+        so does a build's park any other question."""
+        from sd_db import today
+        from sd_db.writes import park
+        built, set_aside, other = (self.item(title, status="blocked") for title in ("Capped", "Set aside", "Other"))
+        asked = self.note(built, self.CAP, kind="question")
+        hidden = [self.note(set_aside, self.CAP, kind="question"),
+                  self.note(other, "Which?\nOption: Yes\nOption: No", kind="question")]
+        for item in (built, other):
+            park(self.connection, item, who="build")
+        workflow.edit_item(self.connection, set_aside, {"parked": True}, who="operator",
+                           expected_revision=workflow.item_state(self.connection, set_aside)["revision"])
+        self.assertEqual([workflow.item_state(self.connection, item)["item"]["status"]
+                          for item in (built, set_aside, other)], ["parked"] * 3)
+        rows = {row["note"]: row for row in decisions.document(self.connection)["decisions"]}
+        self.assertIn(asked, rows)
+        self.assertFalse(rows.keys() & set(hidden))
+        counted = {row["note"] for row in today.decisions(self.connection)}
+        self.assertIn(asked, counted, "Today counts what Decisions lists")
+        self.assertFalse(counted & set(hidden))
+        state = decisions.answer(self.connection, built, asked, "1: fix - a\n2: reject - b",
+                                 expected_revision=rows[asked]["revision"], who="dashboard")
+        self.assertIsNotNone(next(note for note in state["notes"] if note["id"] == asked)["resolved_at"])
+
     def test_another_question_with_options_still_takes_only_them(self):
         row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
         self.assertFalse(row["free"])
