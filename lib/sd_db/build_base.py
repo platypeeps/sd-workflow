@@ -1432,6 +1432,19 @@ def _leave(connection, members: list[dict], *, who: str, run: str, note: str, pa
         add_note(connection, member["item"], "comment", f"Build {member['id']} {note}")
 
 
+def refuse_paused(connection, ahead: list[dict], *, lead: int) -> None:
+    """Refuse, before any write, while a pause holds one of `ahead` (`held`: a park by hand, an opening day);
+    a run's park is lifted first, as `_leave` lifts it (sd:11275). Every leave of the Retry's ahead path asks
+    it, the parked one too: a pending question sent a paused member there, past this check (sd:13626)."""
+    for member in ahead:
+        unpark(connection, member["item"])
+    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
+        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
+    if holding:
+        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
+        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
+
+
 def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> list[int]:
     """`ahead` leaves its bundle unparked (`_leave`); the items of it free to build now, each that waits on nothing.
     One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done.
@@ -1441,13 +1454,7 @@ def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> li
     was dropped from it for good (sd:11402). Refused, it stays in the bundle; Unpark, then Retry builds it.
     A run's park is lifted first, as `_leave` lifts it, so only a pause it does not lift refuses (sd:11275); a
     refusal rolls the lift back with the caller's transaction."""
-    for member in ahead:
-        unpark(connection, member["item"])
-    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
-        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
-    if holding:
-        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
-        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
+    refuse_paused(connection, ahead, lead=lead)
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
     return [member["item"] for member in ahead if not paused(connection, member["item"])]
