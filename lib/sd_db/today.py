@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from . import hub
-from .build import HEALTH, waiting_on
+from .build import HEALTH, LANE_STEPS, waiting_on
 from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
@@ -600,7 +600,9 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
              for row in backlog_items(connection, status="ready", now=now)
              if (keep is None or row["repo"] in keep) and row["id"] not in building and not row["scheduled"]
              and row["kind"] in RUNNABLE_KINDS]
-    found += [{"queue": "build", "id": row["item"], "repo": row["repo"], "title": row["title"], "status": row["status"],
+    # A run at a lane step holds no builder slot (sd:8277): it is landing, not running (operator ruling, sd:13980).
+    found += [{"queue": "build", "id": row["item"], "repo": row["repo"], "title": row["title"],
+               "status": "landing" if row["status"] == "running" and row["step"] in LANE_STEPS else row["status"],
                "detail": row["why"] if row["status"] == "blocked" and row["why"] else row["step"] or "-",
                "since": row["since"]} for row in built]
     entries = (lane if lane is not None else landing(connection, repos=keep))["entries"]
