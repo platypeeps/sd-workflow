@@ -98,6 +98,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
 # Architecture
 
@@ -124,6 +125,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - A fix to the lane itself can jump the queue. Set Hotfix to Hot on the item's Details, or on its bundle's row in the Queue, or run `sd task edit N --hotfix hot`. The mark is for pack and system items only. Its entry then goes first, behind earlier hot entries. A retry that only merges main again keeps the review that passed, and the gate still runs. Super also pins the hub to the fix before it merges: in the item's worktree, run `sd-ship hotfix pin --item N`. It needs a passing `sd-review --scope branch` at the head and a passing gate there, refuses a change to `lib/sd_db`, and marks the item Super once the hub moved. The hub goes back to main when the entry merges or is cancelled, or after 24 h.
 - A gate that failed only in tests is remembered for 6 h. When the next head changes only `test_*.py` files under `tests/` or `dashboard/tests/`, its gate runs the precheck, then `make test` on the failed and touched test files and the tests that import them, as a scoped lane gate selects them, and reuses the shards that passed. It needs a passing nightly full run, and an installer test always takes the full gate. Its receipt names what ran and what it reused. Any other change runs the full gate (sd:14153).
 - A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824).
+- At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
 
@@ -189,4 +191,5 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
+- Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
 - [Reports](/reports): the job reports and alerts.

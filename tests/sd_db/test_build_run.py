@@ -2532,6 +2532,21 @@ class Supervise(Case):
         self.assertLess(prompt.index(race), prompt.index(retry), "the most found class comes first")
         self.assertNotIn("went stale", prompt, "neither an old round nor another note counts")
 
+    def test_the_brief_names_the_rule_tests_the_gate_always_runs(self):
+        """sd:13937: 15 of 24 gate failures after a clean review named a rule test the builder never ran.
+        The brief names each test module the worktree marks always-run, and none for a repo with none."""
+        self.press()
+        supervisor = self.supervisor()
+        self.assertEqual(supervisor.brief()["rules"], "")
+        tests = supervisor.work / "tests"
+        tests.mkdir(parents=True, exist_ok=True)
+        (tests / "test_caps.py").write_text("# select-tests: always-run\nimport unittest\n")
+        (tests / "test_names.py").write_text("x = 1\n# select-tests: always-run  \n")
+        (tests / "test_other.py").write_text("# select-tests: always-run, not this one\n")
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
+        self.assertNotIn("test_other", prompt)
+
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""
         self.press()
@@ -5419,11 +5434,27 @@ class Supervise(Case):
         self.assertEqual(len(lines), 2, "one failed send, one that landed, none after")
         self.assertIn(f"-t Build blocked: sd:{self.items[0]} -c ntfy", lines[1])
 
-    def test_a_body_the_lint_refuses_blocks_naming_the_line(self):
-        """Pack sd:6402: the lint's failures go to stderr; the block names them, and the brief warns."""
+    def test_a_body_the_lint_refuses_goes_back_to_the_builder_before_review(self):
+        """sd:13230: the body lint ran only at enqueue, after the review, and blocked the run there: 41 items
+        in 30 days (privacy patterns, mostly). The brief asked the builder to run it, in prose. It is now an
+        enqueue check of the builder's report: a refusal is a fix round, and no review is spent first."""
         self.press()
         self.write_pr()
-        self.plan(claude=["pass"], sd_review=["clean"], sd_docs_lint=["refuse"])
+        self.plan(claude=["pass", "fix"], sd_review=["clean"], sd_docs_lint=["refuse"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("line 3 matches a privacy pattern", fix[fix.index("-p") + 1])
+        self.assertEqual(len(self.calls("sd-review")), 1)
+        self.assertEqual(self.latest()["review_round"] or 0, 0, "a precheck fix counts no review round")
+
+    def test_a_body_the_lint_refuses_blocks_naming_the_line(self):
+        """Pack sd:6402: the lint's failures go to stderr; the block names them, and the brief warns. Its
+        enqueue-time run stays the backstop for the body enqueue publishes (sd:13230): here it passed at the
+        builder's report and refuses at enqueue."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_docs_lint=["default", "refuse"])
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("line 3 matches a privacy pattern", ended["blocked"])
@@ -6188,7 +6219,7 @@ class Supervise(Case):
 
     def picked_to_checking(self):
         self.items = [create_item(self.db, kind="task", title="Picked", repo=str(self.repo), status="ready")]
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         build.queue(self.db, self.items, who=build.PICKUP)
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
@@ -7430,8 +7461,10 @@ class Unmanaged(Case):
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         self.assertEqual(self.supervisor(checks=lambda work: [PASS]).run()["step"], "enqueued")
-        (lint,) = self.calls("sd-docs-lint")
-        self.assertIn("--body-only", lint["argv"])
+        lints = self.calls("sd-docs-lint")
+        self.assertEqual(len(lints), 2, "the builder's report, then enqueue (sd:13230)")
+        for lint in lints:
+            self.assertIn("--body-only", lint["argv"])
 
     def test_a_managed_run_never_calls_gh_or_its_checks(self):
         self.db.execute("UPDATE repo SET managed = 1")
@@ -7740,7 +7773,7 @@ class Tick(Case):
         items = [create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
                  for _ in range(2)]
         self.assertEqual(self.tick()["picked"], [], "off picks nothing")
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(self.tick(load=None)["picked"], [], "an unread load picks nothing")
         result = self.tick()
         self.assertEqual((result["picked"], len(result["claimed"])), (items, 1))
@@ -10229,7 +10262,7 @@ class Drafts(Case):
         waits for a code bundle, so it held every pickup of the host."""
         design = self.designed("draft-plain")
         self.assertEqual(len(self.rides(design)), 1)
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         code = create_item(self.db, kind="task", title="Pick me", repo=str(self.repo), status="ready")
         self.assertEqual(build.pickup(self.db, build.room(self.db, load=1.0, load_cap=40.0, interactive=[])),
                          [code])
@@ -10671,7 +10704,7 @@ class Hosts(Case):
     def test_a_satellite_pick_that_merges_cleans_and_leaves_pickup_on(self):
         """Review of sd:8393: `checking` runs the hub's refresh and dashboard health; on a satellite they fail
         and would turn auto-pickup off for every host. A satellite's merged pick goes to `cleaning`."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         sat = create_item(self.db, kind="task", title="Satellite", repo=str(self.satellite), status="ready")
         with self.on("work"):
             result = self.tick()
@@ -10686,7 +10719,7 @@ class Hosts(Case):
 
     def test_a_satellite_tick_picks_its_own_lanes_and_drafts_nothing(self):
         """Sd:8393: a satellite's tick picks and claims its own lane's ready item; drafts stay the hub's."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         ready = create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
         mine = create_item(self.db, kind="task", title="Mine", repo=str(self.satellite), status="ready")
         planned = create_item(self.db, kind="task", title="Draft", repo=str(self.repo), status="planning")
@@ -11178,7 +11211,7 @@ class HubFaults(Case):
         supervisor.logs.mkdir(parents=True, exist_ok=True)
         build.write(self.db, self.bundle["id"], step="reviewing")
         supervisor.held = {"name": "review", "argv": ["old"], "exit": 0}
-        self.assertEqual(supervisor.child([sys.executable, "-c", "print(1)"], cwd=self.root, name="lint"), 0)
+        self.assertEqual(supervisor.child([sys.executable, "-c", "print(1)"], cwd=self.root, name="push"), 0)
         self.assertIsNone(supervisor.held)
         self.assertEqual(self.row()["builder_pgid"], supervisor.last["pid"], "the child ran")
 
@@ -11198,7 +11231,9 @@ class HubFaults(Case):
         supervisor = self.supervisor()
         output = self.root / "review.out"
         for held, name, kept in (({"name": "claude", "argv": [], "exit": 0, "as": "building"}, "review", False),
-                                 ({"name": "review", "argv": ["x"], "exit": 0}, "lint", False),
+                                 ({"name": "review", "argv": ["x"], "exit": 0}, "push", False),
+                                 # sd:13230: the review step lints the body before its review.
+                                 ({"name": "review", "argv": ["x"], "exit": 0}, "lint", True),
                                  ({"name": "checks", "argv": ["x"], "exit": 0}, "review", True),
                                  ({"name": "enqueue", "argv": ["x"], "exit": 0}, "lint", True)):
             with self.subTest(held=held["name"], name=name):

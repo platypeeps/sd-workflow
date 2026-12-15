@@ -229,18 +229,11 @@ class LaneSteps:
         if not title or len(title) > TITLE_MAX or "\n" in title:
             return self.finish("blocked", f"the title at {self.title} is missing, not UTF-8 text, or over "
                                           f"{TITLE_MAX} characters")
-        errors = self.out("lint.err")
-        self.empty(errors, "lint")
-        # A foreign repository's docs tree follows none of this pack's rules: only the body is linted there.
-        if self.child(self.lint(), cwd=self.work, name="lint") != 0:
-            # The lint prints its failures on stderr; its stdout holds only notes (pack sd:6402).
-            try:
-                failures = [line[5:] for line in errors.read_text(encoding="utf-8").splitlines()
-                            if line.startswith("FAIL ")]
-            except OSError:
-                failures = []
-            return self.finish("blocked", f"sd-docs-lint refused the body at {self.body}: "
-                                          f"{'; '.join(failures[:3]) or 'no FAIL line'}; see {errors}")
+        # The builder's report ran this lint too (`prechecked`, sd:13230); this run checks the body published,
+        # which `with_refs` may have changed since.
+        refused = self.body_lint()
+        if refused:
+            return self.finish("blocked", refused)
         if unmanaged:
             return self.publish(head, title, delivered)
         out = self.out("enqueue")
@@ -539,6 +532,24 @@ class LaneSteps:
         return self.finish("done", f"worktree {self.work} removed")
 
     # ------------------------------------------------------------ helpers
+
+    def body_lint(self) -> str | None:
+        """The body lint's refusal of the body as it is now, naming its first FAIL lines; None when it passes.
+
+        A foreign repository's docs tree follows none of this pack's rules: only the body is linted there.
+        """
+        errors = self.out("lint.err")
+        self.empty(errors, "lint")
+        if self.child(self.lint(), cwd=self.work, name="lint") == 0:
+            return None
+        # The lint prints its failures on stderr; its stdout holds only notes (pack sd:6402).
+        try:
+            failures = [line[5:] for line in errors.read_text(encoding="utf-8").splitlines()
+                        if line.startswith("FAIL ")]
+        except (OSError, ValueError):
+            failures = []
+        return (f"sd-docs-lint refused the body at {self.body}: "
+                f"{'; '.join(failures[:3]) or 'no FAIL line'}; see {errors}")
 
     def lint(self) -> list[str]:
         """The body lint's argv, as the run checks the body and as the brief has the builder run it (sd:11664).
