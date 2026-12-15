@@ -957,10 +957,13 @@ def _readable(directory: Path, database: str, packed: bool | None = None) -> Ite
 def _unpack(packed: Path, target: Path) -> None:
     from compression import zstd  # type: ignore[import-untyped,unused-ignore]
 
+    # EOFError is a file cut short: with ZstdError alone it left this function
+    # as no BackupError, and one damaged copy stopped a prune or a restore
+    # walk over every other one (review round 3).
     try:
         with zstd.open(packed, "rb") as source, target.open("xb") as sink:
             shutil.copyfileobj(source, sink, 1 << 20)
-    except zstd.ZstdError as error:
+    except (zstd.ZstdError, EOFError) as error:
         raise BackupError(f"{packed.name} did not decompress: {error}") from None
 
 
@@ -980,7 +983,8 @@ def _settle_compression(directory: Path, value: dict) -> None:
     hashes to the manifest and the database the manifest names verifies.
     Both files present and the manifest still raw: the raw backup is proven,
     so the `.zst` it never named goes. Both present and the manifest
-    compressed: the unpacked `.zst` is proven, so the raw file goes.
+    compressed: the unpacked `.zst` is proven, so the raw file goes. Either
+    goes only when the `.zst` unpacks byte-identical to the raw file.
     A directory that fails keeps both files and is reported.
     """
     database = value["database"]
@@ -988,7 +992,16 @@ def _settle_compression(directory: Path, value: dict) -> None:
     if not (raw.is_file() and packed.is_file()):
         return
     extra = raw if value.get("compressed") == "zstd" else packed
-    _check_backup(directory, ignore=extra.name)
+    identity = _check_backup(directory, ignore=extra.name)
+    # The check proves the file the manifest names. The other one goes only
+    # as its byte-identical twin: a `.zst` that unpacks to something else, or
+    # a raw file written since, is not this backup's to delete (round 3).
+    with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
+        _unpack(packed, Path(stage) / database)
+        if _file_hash(Path(stage) / database) != _file_hash(raw):
+            raise BackupError(f"it holds {raw.name} and {packed.name}, and one is no copy of the other")
+    if _manifest_identity(directory) != identity:
+        raise BackupError("it changed while its stopped compression was checked")
     extra.unlink()
     _sync_directory(directory)
 
@@ -1004,7 +1017,9 @@ def _compress(directory: Path) -> bool:
     from compression import zstd  # type: ignore[import-untyped,unused-ignore]
 
     value = json.loads((directory / BACKUP_MANIFEST).read_bytes())
-    if not isinstance(value, dict) or not isinstance(value.get("database"), str):
+    if (not isinstance(value, dict) or not isinstance(value.get("database"), str)
+            or Path(value["database"]).name != value["database"] or value["database"] in ("", ".", "..")
+            or not isinstance(value.get("entries"), dict)):
         raise BackupError("its manifest is not a backup manifest")
     _settle_compression(directory, value)
     if value.get("compressed") == "zstd":
@@ -1032,7 +1047,7 @@ def _compress(directory: Path) -> bool:
         packed_hash = _file_hash(stage)
         os.replace(stage, directory / (database + PACKED_SUFFIX))
         _sync_directory(directory)
-    except zstd.ZstdError as error:
+    except (zstd.ZstdError, EOFError) as error:
         raise BackupError(f"{database} did not compress: {error}") from None
     finally:
         if ours:
@@ -1450,8 +1465,13 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
         if not isinstance(database, str) or Path(database).name != database:
             raise ValueError("the manifest names no database file")
         # A compressed copy is unpacked to read its row: the manifest's word is
-        # no date, and an age prune deletes by it (review round 1).
-        with _readable(directory, database, value.get("compressed") == "zstd") as readable:
+        # no date, and an age prune deletes by it (review round 1). It must
+        # first hash to the manifest, so the row read is this backup's own.
+        packed = value.get("compressed") == "zstd"
+        if packed and _file_hash(directory / (database + PACKED_SUFFIX)) != value["entries"].get(
+                database + PACKED_SUFFIX):
+            raise BackupError("its compressed database differs from its manifest")
+        with _readable(directory, database, packed) as readable:
             connection = sqlite3.connect(f"file:{readable}?mode=ro", uri=True)
             try:
                 row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
@@ -1467,7 +1487,7 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
         taken, current = _checkpoint_time(row[0])
     except BackupError:
         raise
-    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as error:
         raise BackupError(f"its checkpoint time could not be read: {error}") from None
     if taken.tzinfo is None:
         raise BackupError("its checkpoint time names no zone")

@@ -165,6 +165,91 @@ class Compression(BackupCase):
         self.assertFalse(raw.exists())
         self.assertIsNotNone(backup._owned_backup(first.directory))
 
+    # Class: a compressed copy read before it is bound to its manifest, or whose
+    # read failure leaves its own directory (review round 3).
+
+    def truncated(self):
+        """Three snapshots: the first compressed and cut short, the second compressed, the third raw."""
+        first, second, third = self.snapshot(), self.snapshot(1), self.snapshot(2)
+        packed = first.directory / "sd.db.zst"
+        packed.write_bytes(packed.read_bytes()[:-20])
+        return first, second, third
+
+    def test_a_truncated_copy_does_not_stop_the_age_prune(self):
+        first, second, _ = self.truncated()
+        said: list[str] = []
+        root = backup.backup_root(self.home)
+        removed = backup.prune_older(root, 7, now=datetime(2026, 6, 1, tzinfo=UTC), report=said.append)
+        self.assertIn(second.directory, removed)
+        self.assertTrue(first.directory.is_dir())
+        self.assertTrue(any(first.directory.name in line and "kept" in line for line in said), said)
+
+    def test_a_truncated_copy_does_not_stop_the_moved_age_prune(self):
+        first, second, third = self.truncated()
+        mirror = self.home / "mirror"
+        shutil.copytree(backup.backup_root(self.home), mirror)
+        removed = backup.prune_older(mirror, 7, now=datetime(2026, 6, 1, tzinfo=UTC), moved=True)
+        self.assertEqual(sorted(path.name for path in removed), [second.directory.name, third.directory.name])
+        self.assertTrue((mirror / first.directory.name).is_dir())
+
+    def test_a_truncated_copy_does_not_stop_the_count_prune(self):
+        first, second, third = self.truncated()
+        self.assertEqual(backup.prune(backup.backup_root(self.home), 1), [second.directory])
+        self.assertTrue(first.directory.is_dir())
+        self.assertTrue(third.directory.is_dir())
+
+    def test_a_truncated_copy_does_not_stop_the_newest_restorable_walk(self):
+        first, _, third = self.truncated()
+        found = backup.newest_restorable([backup.backup_root(self.home)])
+        self.assertEqual(found.snapshot, third.directory)
+        self.assertIn(first.directory, [path for path, _ in found.refused])
+
+    def test_a_truncated_copy_is_a_backup_error_to_restore(self):
+        first, _, _ = self.truncated()
+        with self.assertRaises(backup.BackupError):
+            backup.restore(first.directory, home=self.home)
+
+    def test_a_read_back_that_ends_early_keeps_the_raw_file_and_the_run(self):
+        first = self.snapshot()
+        with patch.object(backup, "_file_hash", side_effect=EOFError("ended early")):
+            second = self.snapshot(1)
+        self.assertEqual(second.compressed, [])
+        self.assertIn("ended early", second.kept_raw[0])
+        self.assertTrue((first.directory / "sd.db").is_file())
+
+    def test_a_zst_that_is_no_copy_of_the_raw_file_is_not_deleted(self):
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+        first = self.snapshot()
+        foreign = first.directory / "sd.db.zst"
+        foreign.write_bytes(zstd.compress(b"someone else's"))
+        second = self.snapshot(1)
+        self.assertTrue(foreign.is_file())
+        self.assertTrue((first.directory / "sd.db").is_file())
+        self.assertTrue(any(first.directory.name in reason for reason in second.kept_raw), second.kept_raw)
+
+    def test_a_raw_file_that_differs_from_the_zst_is_not_deleted(self):
+        first = self.snapshot()
+        self.stopped_before_unlink(first.directory)
+        raw = first.directory / "sd.db"
+        raw.write_bytes(raw.read_bytes() + b"written since")
+        with self.assertRaises(backup.BackupError):
+            backup._compress(first.directory)
+        self.assertTrue(raw.is_file())
+
+    def test_a_zst_that_does_not_hash_to_its_manifest_dates_nothing(self):
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+        first = self.snapshot()
+        self.snapshot(1)
+        packed = first.directory / "sd.db.zst"
+        packed.write_bytes(zstd.compress(zstd.decompress(packed.read_bytes()), level=19))
+        with self.assertRaises(backup.BackupError):
+            backup._taken_at(first.directory)
+        mirror = self.home / "mirror"
+        shutil.copytree(backup.backup_root(self.home), mirror)
+        removed = backup.prune_older(mirror, 7, now=datetime(2026, 6, 1, tzinfo=UTC), moved=True)
+        self.assertNotIn(mirror / first.directory.name, removed)
+        self.assertTrue((mirror / first.directory.name).is_dir())
+
     def test_the_newest_restorable_walk_takes_a_compressed_snapshot(self):
         first = self.snapshot()
         second = self.snapshot(1)
