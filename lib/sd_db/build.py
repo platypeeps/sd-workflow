@@ -1322,6 +1322,10 @@ def drop_plan(connection, item: int) -> dict:
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
     if held_elsewhere(connection, item, last["branch"]):
         raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{item}'s work; let it end first")
+    # A run or live teammate holding the dropped item owns it: the question path parks it past the queue that
+    # refused it, so the drop refuses before any write (ruling round of sd:13170).
+    if holder := _held(connection, item):
+        raise BuildRefused(f"Drop refused: {holder}")
     members = _members(connection, lead, current["status"])
     # A lane-failed bundle's rows all stay `done`, whatever its items did since: a member taken to planning and
     # back kept its row and replayed its old commits. Its members are the ones Fix sends back, in_progress and no
@@ -1526,9 +1530,12 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             # Under a park by hand, which stays, the move lands under it, as `_leave` moves one.
             status = writes.status_under_park(connection.execute(
                 "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
-            if status in ("in_progress", "blocked"):
+            # A member off the bundle's branch that waits blocked was blocked by hand: the block stays, and
+            # no question parks it; its row still leaves (ruling round of sd:13170).
+            by_hand = row["id"] != plan["item"] and row["branch"] != plan["branch"] and status == "blocked"
+            if status in ("in_progress", "blocked") and not by_hand:
                 transition(connection, row["id"], "ready", who=who, reason=how)
-            if row["id"] in questions:
+            if row["id"] in questions and not by_hand:
                 held.add(row["id"])
                 park(connection, row["id"], ("ready",), stamp,
                      f"Left its bundle in a {how}: its question note #{questions[row['id']]} waits on the operator; "

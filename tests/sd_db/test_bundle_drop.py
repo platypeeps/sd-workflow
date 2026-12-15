@@ -1967,6 +1967,34 @@ class DropMemberReads(LaneFailedRepo):
                                          (items[2], run["build"])).fetchone()[0], "cancelled")
 
 
+    def test_dropping_an_item_a_live_teammate_holds_refuses_and_writes_nothing(self):
+        """Ruling round of sd:13170 (build.py:1532): a dropped item with an open question that a teammate
+        holds (an `in_session` build) was set ready and parked under the teammate, as the question path skips
+        the queue that refused it. The drop refuses before any write, naming the holder."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.db:
+            self.db.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'in_session')",
+                            (items[1],))
+        with self.assertRaisesRegex(DROP.DropRefused, "in_session build"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.unmade(run)
+        self.assertEqual(self.statuses(items), ["in_progress"] * 3)
+
+    def test_a_member_blocked_by_hand_off_the_bundle_branch_stays_blocked(self):
+        """Ruling round of sd:13170 (build.py:1517): members are taken by id, so a member the operator
+        blocked by hand and whose branch field they cleared was moved to ready, open to auto-pickup. Its
+        row leaves the bundle; its status stays blocked."""
+        items, run = self.lane_failed_bundle()
+        writes.transition(self.db, items[2], "blocked", who="operator", reason="waits on a vendor")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[2],))
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.statuses(items[2:]), ["blocked"])
+        self.assertTrue(self.db.execute("SELECT result FROM build WHERE item = ? AND parent = ?",
+                                        (items[2], run["build"])).fetchone()[0].startswith(build.ALONE))
+
     def test_a_kept_member_under_a_run_park_queues_again(self):
         """The kept members' move to ready read the raw status: one under a build's own park read `parked`,
         stayed in_progress once the queue lifted the park, and the queue refused the drop."""
