@@ -144,7 +144,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - A session reports each item by its state. See it yourself on [Today](/today) (the Queue's lane rows and builds), [Activity](/activity) and [Decide](/decide).
 - The Queue shows each item once, in the box of its current state: a build, lane entry or PR wait before parked, suggested and advisory. A lane entry stopped prepared, waiting on a person's review, counts in review.
-- The boxes, and the tally above them, follow the flow, left to right; hover a label for its line:
+- The boxes, and the tally above them, follow the flow, left to right; the tally is the sum of the lit boxes over the repos listed, and an off filter's count is what its press would list; hover a label for its line:
   - `mrg` Merging: the lane runner claimed it and is merging it into main.
   - `rev` Review: the lane's merge review and gate run on the pull request.
   - `nxt` Next: built and lead-reviewed, queued in the lane, waiting its turn.
