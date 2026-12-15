@@ -269,7 +269,12 @@ _CAP_DIRECTIVE = re.compile(
     r"\b" + _CAP_ACTION + rf"({_CAP_NUMBER}(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|\+\s*){_CAP_NUMBER})*))", re.I)
 #: What may stand before a directive, spaces aside: the answer's start, a punctuation mark, a bullet or `and`.
 #: An action word after any other word (`the fix 3 lines up`, `as fix 1 would`) is part of a reason.
-_CAP_START = re.compile(r"(?:\A|[;.,:!?()\n*\-]|\band)\s*\Z", re.I)
+#: Matched against the text before the directive as it stands, its line break kept (advisory at 77b395f56).
+_CAP_START = re.compile(r"(?:\A|[;.,:!?()\n*\-]|\band)[ \t]*\Z", re.I)
+#: What may follow a counted blocker number, spaces aside: a mark, a line end, the text's end, a dash before a
+#: reason, or the next directive. A number before a word (`2 tests`, `3 times`, `1 more`) is prose, and so is
+#: one `and`, `&` or `+` joins only to such a number (lead review at 77b395f56).
+_CAP_END = re.compile(r"[ \t]*(?:\Z|[,;.:()\n]|[-\u2013\u2014](?=\s)|(?:and[ \t]+)?(?:fix|file|reject)\b)", re.I)
 #: An action word and numbers anywhere, a reason's words and partial numbers (`2x`) too: a superset of what
 #: `_CAP_DIRECTIVE` and the parser before pack sd:13858 read, so a ruling they would read another way holds.
 _CAP_MENTION = re.compile(r"\b" + _CAP_ACTION + r"([0-9]+(?:\s*(?:,(?:\s*and)?|and|&|\+)\s*[0-9]+)*))", re.I)
@@ -289,12 +294,31 @@ def _cap_count(question: str) -> int:
     return max(numbers, default=0) + ((_number(more[1], 999999) or 0) if more else 0)
 
 
-def _ruled(found: re.Match, count: int, ruled: dict[int, set[str]]) -> None:
-    """Add what directive `found` rules, of blockers 1..`count`, to `ruled`."""
-    word, each, listed = found[1].lower(), found[2], found[3]
-    for number in range(1, count + 1) if each else (_number(text, count) for text in re.findall(r"[0-9]+", listed)):
+def _ruled(found: re.Match, count: int, ruled: dict[int, set[str]], listed: list[str] | None = None) -> None:
+    """Add what directive `found` rules, of blockers 1..`count`, to `ruled`: every number it lists, or those
+    of `listed`."""
+    word, each = found[1].lower(), found[2]
+    numbers = re.findall(r"[0-9]+", found[3]) if listed is None and not each else listed or []
+    for number in range(1, count + 1) if each else (_number(text, count) for text in numbers):
         if number is not None:
             ruled.setdefault(number, set()).add(word)
+
+
+def _counted(text: str, found: re.Match) -> list[str]:
+    """The numbers directive `found` in `text` counts (`_CAP_END`): the last where a mark, the end or the next
+    directive follows it; an earlier one where a comma ends it, or where it joins a counted number. In
+    `REJECT 1, and 2 tests cover it` only 1 counts."""
+    if found[2]:
+        return []
+    numbers = list(re.finditer(r"[0-9]+", found[3]))
+    counted: list[str] = []
+    joined = _CAP_END.match(text, found.end(3)) is not None
+    for index in range(len(numbers) - 1, -1, -1):
+        if index < len(numbers) - 1:
+            joined = found[3][numbers[index].end():numbers[index + 1].start()].lstrip().startswith(",") or joined
+        if joined:
+            counted.append(numbers[index][0])
+    return counted
 
 
 def cap_rulings(question: str, ruling: str) -> dict[int, set[str]]:
@@ -302,7 +326,8 @@ def cap_rulings(question: str, ruling: str) -> dict[int, set[str]]:
     {} for any other question. The blockers are its numbered lines and the count its overflow line names. A
     directive starts the answer, a clause or a sentence, or follows a mark, `and` or another directive:
     `FIX 1: why. REJECT 2 (why) and FILE 3` rules all three, and `FIX 1; REJECT 2, the fix 3 lines up is
-    wrong` rules 3 nothing. `fix each blocker` rules all of them, as the question's options say."""
+    wrong` rules 3 nothing. A number before a word is prose (`_counted`). `fix each blocker` rules all of
+    them, as the question's options say."""
     if not CAP_QUESTION.match(question or ""):
         return {}
     count = _cap_count(question)
@@ -312,8 +337,8 @@ def cap_rulings(question: str, ruling: str) -> dict[int, set[str]]:
     for found in _CAP_DIRECTIVE.finditer(text):
         # A bounded look back: a run of spaces past it reads as a break, as a line apart does.
         before = text[max(last, found.start() - 64):found.start()]
-        if not before.strip() and len(before) == 64 or _CAP_START.search(before.rstrip()):
-            _ruled(found, count, ruled)
+        if not before.strip() and len(before) == 64 or _CAP_START.search(before):
+            _ruled(found, count, ruled, _counted(text, found))
             last = found.end()
     return ruled
 

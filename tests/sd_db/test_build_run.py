@@ -6777,7 +6777,7 @@ class ItemCap(Case):
             "FIX 0 and 99999999999999999999999": [1, 2, 3, 4, 5],
             "fixes 1, files 2": [1, 2, 3, 4, 5],
             "FIX \u0661": [1, 2, 3, 4, 5],  # a non-ASCII digit is no number
-            "FIX 1\nREJECT 2\nFILE 3 4 5": [4, 5],
+            "FIX 1\nREJECT 2\nFILE 3 4 5": [3, 4, 5],  # no mark ends 3: the list waits whole
         }
         for ruling, missing in cases.items():
             with self.subTest(ruling):

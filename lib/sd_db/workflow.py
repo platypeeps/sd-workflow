@@ -1794,7 +1794,8 @@ def _whole_cap_ruling(connection: sqlite3.Connection, body: str) -> None:
     if missing:
         raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: rule every blocker FIX, FILE or "
                             f"REJECT by number (`FIX 1; REJECT 2, <reason>`); this leaves blocker(s) "
-                            f"{', '.join(map(str, missing))} unruled")
+                            f"{', '.join(map(str, missing))} unruled; a number before a word is prose "
+                            f"(`FIX 1 and 2 by ...`): end the list with `:` or `,`")
 
 
 def resolve_item_note(
