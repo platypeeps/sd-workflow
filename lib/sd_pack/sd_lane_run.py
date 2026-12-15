@@ -95,7 +95,8 @@ from sd_lane_train import (
     clock,
     default_gate,
     fetched_tip,
-    freeze_stop,
+    freeze_of,
+    freeze_said,
     held,
     hub_fault_of,
     sent_train_settled,
@@ -214,19 +215,24 @@ def next_claim(queue: Queue, environ: dict[str, str], deadline: float,
         answer["stopped"] = "the run spent its budget; the next run takes the pending entries"
         return None, ""
     try:
-        held = freeze_stop(queue)
+        window = freeze_of(queue)
     except LaneError as error:
         answer["stopped"] = str(error)
         return None, ""
-    if held is not None:
-        answer["stopped"] = held
+    only = window.get("except") if window is not None else None
+    if window is not None and only is None:
+        answer["stopped"] = freeze_said(queue, window)
         return None, ""
     if waiting := refresh_waiting(environ):
         answer["stopped"] = waiting
         return None, ""
     token = secrets.token_hex(16)
     try:
-        return claim_entry(queue, token), token
+        # sd:13166: a window that excepts one item claims that item's entry alone; the rest wait in order.
+        entry = claim_entry(queue, token, only=only)
+        if window is not None and entry is None:
+            answer["stopped"] = freeze_said(queue, window)
+        return entry, token
     except Stop as error:  # the claim may have landed unseen
         answer["stopped"] = record_hub_stop(queue, token, error)
     except LaneError as error:  # moved, unknown or busy

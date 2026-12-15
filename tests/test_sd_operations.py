@@ -95,6 +95,18 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual((code, output.splitlines()),
                          (0, ["#8  running  author  Lead", "#9  running  author  in #8  Member"]))
 
+    def test_builds_list_shows_a_run_at_a_lane_step_as_landing(self):
+        """Sd:13980, operator ruling: a run at a lane step holds no builder slot (sd:8277), so `running` there
+        read as the dispatcher past sd.machine_cap; it lists as landing."""
+        self.service.inventory.return_value = {"jobs": [], "builds": [
+            {"id": 8, "status": "running", "role": "author", "title": "Building", "parent": None,
+             "listed": "running"},
+            {"id": 9, "status": "running", "role": "author", "title": "Cleaning", "parent": None,
+             "listed": "landing"}]}
+        code, output = self.call("builds", "list")
+        self.assertEqual((code, output.splitlines()),
+                         (0, ["#8  running  author  Building", "#9  landing  author  Cleaning"]))
+
     def test_explicit_revision_is_preserved_for_backend_stale_check(self):
         self.service.retry_job.side_effect = sd_db.SdDbError("state changed")
         with self.assertRaisesRegex(cli.WorkRefusal, "state changed"):
@@ -251,6 +263,19 @@ class OperationsCLI(unittest.TestCase):
         self.service.lane_state = Mock(return_value={"id": "e1", "status": "merged", "delivery_pending": True})
         code, output = self.call("builds", "watch", "8", "--until", "merged")
         self.assertEqual((code, last(output)["builds"][0]["lane"]["delivery_pending"]), (1, True))
+
+    def test_builds_watch_until_merged_ends_on_a_breaker_hold(self):
+        """Lane review of pack sd:13602: an entry the lane circuit breaker holds runs only once the lead releases
+        it, so the watch polled it to the timeout. It ends at once, exit 1, and names the hold."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+        self.service.lane_state = Mock(return_value={"id": "e1", "status": "tripped", "breaker": reason})
+        sleep = Mock(side_effect=AssertionError("the watch waited on a breaker hold"))
+        with patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, last(output)["ok"], last(output)["builds"][0]["lane"]["breaker"]), (1, False, reason))
+        self.assertIn(reason, output.splitlines()[0])
 
     def test_builds_watch_until_merged_waits_for_a_done_build_to_enter_the_lane(self):
         """Lead review of sd:11279: a teammate build is done before its lead enqueues it, so its first read
@@ -1045,16 +1070,32 @@ class OperationsCLI(unittest.TestCase):
         with patch.object(cli, "kickstart_dispatch", kick, create=True):
             code, output = self.call("builds", "pickup")
             self.assertEqual((code, output.split()[:2]), (0, ["auto-pickup", "off"]))
-            code, output = self.call("builds", "pickup", "on", "--json")
+            code, output = self.call("builds", "pickup", "on", "--reason", "back from review", "--json")
             self.assertEqual((code, json.loads(output)["on"]), (0, True))
+            self.assertEqual(json.loads(output)["reason"], "back from review")
+            self.assertTrue(json.loads(output)["who"])
             kick.assert_called_once_with()
             with contextlib.closing(connect(database)) as reader:
                 self.assertTrue(build.pickup_state(reader)["on"])
-            code, output = self.call("builds", "pickup", "off")
+            code, output = self.call("builds", "pickup", "off", "--reason", "paid round")
             self.assertEqual((code, output.split()[:2]), (0, ["auto-pickup", "off"]))
+            self.assertRegex(output, r"since \S+ by \S+: paid round")
             self.assertEqual(kick.call_count, 1)
         with contextlib.closing(connect(database)) as reader:
             self.assertFalse(build.pickup_state(reader)["on"])
+
+    def test_builds_pickup_refuses_a_write_with_no_reason(self):
+        """sd:12628: on or off without --reason writes nothing; auto-pickup once went off with no writer named."""
+        build = importlib.import_module("sd_db.build")
+        from sd_db.database import connect
+        database = self.pickup_database()
+        with patch.object(cli, "kickstart_dispatch", Mock(return_value={"ok": True, "why": ""}), create=True):
+            for words in (("on",), ("off",), ("on", "--reason", "  ")):
+                with self.subTest(words=words), self.assertRaises(cli.WorkRefusal):
+                    self.call("builds", "pickup", *words)
+        with contextlib.closing(connect(database)) as reader:
+            self.assertEqual(build.pickup_state(reader)["value"], None)
+            self.assertEqual(reader.execute("SELECT COUNT(*) FROM state WHERE kind = 'setting'").fetchone()[0], 0)
 
     def test_builds_pickup_pauses_and_resumes_one_repository(self):
         """sd:11820: `pickup off --belongs-to` pauses that repository alone, bare `pickup` lists it with since and who,
@@ -1068,17 +1109,17 @@ class OperationsCLI(unittest.TestCase):
             upsert_repo(writer, repo, remote="/fixture/remote", managed=1)
             writer.commit()
         with patch.object(cli, "kickstart_dispatch", Mock(return_value={"ok": True, "why": ""}), create=True):
-            code, output = self.call("builds", "pickup", "off", "--belongs-to", repo)
+            code, output = self.call("builds", "pickup", "off", "--belongs-to", repo, "--reason", "fixture hold")
             self.assertEqual(code, 0)
             self.assertIn(f"paused {repo} since ", output)
             code, output = self.call("builds", "pickup")
             self.assertEqual(output.split()[:2], ["auto-pickup", "off"])
-            self.assertRegex(output, rf"paused {re.escape(repo)} since \S+ by \S+")
+            self.assertRegex(output, rf"paused {re.escape(repo)} since \S+ by \S+: fixture hold")
             with self.assertRaises(cli.WorkRefusal):
-                self.call("builds", "pickup", "off", "--belongs-to", "/fixture/not-registered")
+                self.call("builds", "pickup", "off", "--belongs-to", "/fixture/not-registered", "--reason", "x")
             with self.assertRaises(cli.WorkRefusal):
                 self.call("builds", "pickup", "--belongs-to", repo)
-            code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--json")
+            code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--reason", "done", "--json")
             self.assertEqual((code, json.loads(output)["paused"], json.loads(output)["on"]), (0, {}, False))
         with contextlib.closing(connect(database)) as reader:
             self.assertEqual(build.paused_repos(reader)["paused"], {})
@@ -1181,7 +1222,7 @@ class OperationsCLI(unittest.TestCase):
         kick = Mock()
         with patch.object(cli, "kickstart_dispatch", kick, create=True), \
                 patch_family(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
-            code, _ = self.call("builds", "pickup", "off")
+            code, _ = self.call("builds", "pickup", "off", "--reason", "fixture")
         self.assertEqual(code, 1)
         self.assertIn("changed since", error.getvalue())
         kick.assert_not_called()

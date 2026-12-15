@@ -356,10 +356,18 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
               f"'$.{KEPT_FOLLOWUPS}'))")
 
 
+#: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s
+#: `hand`). The block that asks parks the item, and only its answer lets Retry go on (pack sd:13655).
+_CAP_PARKED = ("(note.kind = 'question' AND note.body LIKE 'Build run %: past the cap of %' AND item.status = 'parked' "
+               "AND CASE WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
+               "AND json_type(item.fields, '$.park.hand') IS NULL ELSE 0 END)")
+
+
 def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None = 200,
                batches: bool = True, repos: set[str | None] | None = None,
                without: Iterable[int] = ()) -> list[sqlite3.Row]:
-    """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501).
+    """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501), and the round-cap question
+    of an item its build parked (`_CAP_PARKED`).
 
     A followup on a done item is not owed, so only an open item's lists,
     unless the delivery that closed it kept it open (sd:9869). A
@@ -390,8 +398,8 @@ def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None =
               FROM note JOIN item ON item.id = note.item
              WHERE note.kind = ? AND note.resolved_at IS NULL
                AND (item.status != 'done' OR note.kind = 'question' OR {_KEPT_OPEN})
-               AND {_unparked_clause(connection, documents=True)} AND {"1" if batches else "NOT " + REVIEW_BATCH}
-               AND {where}
+               AND ({_unparked_clause(connection, documents=True)} OR {_CAP_PARKED})
+               AND {"1" if batches else "NOT " + REVIEW_BATCH} AND {where}
              ORDER BY note.timestamp ASC, note.id ASC
              LIMIT ?
             """,
@@ -1712,6 +1720,26 @@ LANE_KEYS = ("lane:v1:", "lane:v1;")
 LANE_LIVE = ("pending", "running", "prepared")
 
 
+#: The status of an entry the lane circuit breaker tripped (pack sd:13602): no runner claims it, and a reader
+#: that does not know the word counts it live nowhere. `sd-ship lane release` makes it pending once.
+LANE_TRIPPED = "tripped"
+#: The statuses that reserve an item, a member or a branch against another build: a live entry, or a tripped one
+#: until its release or cancel, as the lane's own `refuse_live` reserves it (lead review round 7 of pack sd:13602).
+#: A reader of what will land next reads `LANE_LIVE`; a reader that lets a build start reads this.
+LANE_RESERVED = (*LANE_LIVE, LANE_TRIPPED)
+
+
+def breaker_hold(entry: object) -> str | None:
+    """The lane circuit breaker's reason while it holds `entry` (`LANE_TRIPPED`), else None (pack sd:13602):
+    such an entry runs nowhere until the lead releases it, or cancels it. A watch ends on it, and its branch
+    holds no other build; it still claims its own item and branch against a second enqueue."""
+    if not isinstance(entry, dict) or entry.get("status") != LANE_TRIPPED:
+        return None
+    breaker = entry.get("breaker")
+    return (str(breaker["held"]) if isinstance(breaker, dict) and breaker.get("held")
+            else "held by the lane circuit breaker: split the item, or release this entry once")
+
+
 def lane_entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """The latest `checkpoint` row of each lane entry key, every repository's, resolved or not, in no set order.
 
@@ -1757,6 +1785,15 @@ def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple
     for entries in found.values():
         entries.sort(key=lambda each: each[1])
     return found
+
+
+def newest_lane_rows(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """Each lane entry's newest checkpoint row (`key`, `body`) among the rows stamped at or after `since`, UTC
+    (sd:14215)."""
+    return connection.execute(
+        "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' "
+        "AND key >= ? AND key < ? AND timestamp >= ? GROUP BY key) AS newest ON state.id = newest.id",
+        (*LANE_KEYS, since)).fetchall()
 
 
 def _lane_shaped(entry: Any) -> bool:
@@ -1839,8 +1876,8 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "lane_reviewers",
-            "launch_notes", "stale_lane_ended"]
+__all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
+            "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended"]
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:

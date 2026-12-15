@@ -44,12 +44,17 @@ GATE_FILES = (
     "sd_ship_cli.py", "sd_ship_cli_base.py", "sd_ship_cli_renewal.py", "sd_ship_cli_copilot.py",
     "sd_ship_cli_gate.py", "sd_ship_cli_prepare.py", "sd_ship_cli_close.py", "sd_ship_cli_merge.py",
     "sd_ship_cli_observe.py",
+    # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
+    # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
+    "sd_repo_policy.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",
     # sd:2041, sd:2072. The gate check sd-review runs, its receipts and its docs-only scope;
     # prepare and the merge gate run them again live. sd:2493: its Rust build cache. sd:7557: its RAM disk.
     "sd_gate_run.py", "sd_gate_receipts.py", "sd_check_scope.py", "sd_gate_cache.py", "sd_tmpdisk.py",
+    # sd:14153: sd_gate_run decides a test-only fix's scoped gate through it.
+    "sd_gate_fix.py",
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,

@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from sd_db import connect, contributions, create_build, create_item, upsert_repo
@@ -346,7 +347,80 @@ class StatusGuards(WorkflowCase):
         row = item_by_id(self.db, item)
         assert row is not None
         fields = json.loads(row["fields"] or "{}")
-        self.assertEqual(fields.get("completion"), delivered)
+        self.assertEqual({key: value for key, value in fields["completion"].items() if key != "reopened"},
+                         delivered)
+
+    def test_a_plain_done_after_reopen_is_no_delivery(self):
+        # sd:13589: the receipt a reopen keeps proved the earlier landing,
+        # not the next done; a plain done must not read it as delivered.
+        from sd_db.progress import completion_record
+        upsert_repo(self.db, "/repos/work")
+        item = create_item(self.db, kind="task", title="A converted work row", repo="/repos/work")
+        change_status(self.db, item, "done", who="operator")
+        shipped = "2026-01-02T03:04:05+00:00"
+        delivered = {"outcome": "delivered", "item": item, "repo": "/repos/work", "at": shipped,
+                     "who": "operator", "commit": "a" * 40, "verified_tip": "b" * 40,
+                     "verified_ref": "refs/heads/main", "shipped_at": shipped}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered}, shipped_at=shipped)
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertEqual(completion_record(row), delivered)
+        change_status(self.db, item, "planning", who="operator")
+        change_status(self.db, item, "done", who="operator")
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertIsNone(completion_record(row))
+        self.assertEqual(json.loads(row["fields"])["completion"]["commit"], "a" * 40)
+
+    def delivered_row(self):
+        upsert_repo(self.db, "/repos/work")
+        item = create_item(self.db, kind="task", title="A converted work row", repo="/repos/work")
+        change_status(self.db, item, "done", who="operator")
+        shipped = "2026-01-02T03:04:05+00:00"
+        delivered = {"outcome": "delivered", "item": item, "repo": "/repos/work", "at": shipped,
+                     "who": "operator", "commit": "a" * 40, "verified_tip": "b" * 40,
+                     "verified_ref": "refs/heads/main", "shipped_at": shipped}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered}, shipped_at=shipped)
+        return item, delivered
+
+    def test_the_undo_of_a_reopen_returns_the_delivery(self):
+        # sd:13589 review: the reopen answers with the mark it wrote, and its
+        # Undo sends it back, so the row reads delivered again.
+        from sd_db.progress import completion_record
+        item, delivered = self.delivered_row()
+        reopened = change_status(self.db, item, "planning", who="operator")
+        token = reopened["left_receipt"]
+        self.assertEqual(set(token), {"reopened"})
+        back = change_status(self.db, item, "done", who="operator", restore=token,
+                             expected_revision=reopened["revision"])
+        self.assertNotIn("left_receipt", back)
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertEqual(completion_record(row), delivered)
+        self.assertEqual(json.loads(row["fields"])["completion"], delivered)
+
+    def test_a_restore_naming_another_reopen_leaves_the_mark(self):
+        from sd_db.progress import completion_record
+        item, _ = self.delivered_row()
+        change_status(self.db, item, "planning", who="operator")
+        change_status(self.db, item, "done", who="operator", restore={"reopened": "2000-01-01T00:00:00+00:00"})
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertIsNone(completion_record(row))
+
+    def test_a_receipt_restore_has_one_shape_and_goes_with_done(self):
+        item, _ = self.delivered_row()
+        change_status(self.db, item, "planning", who="operator")
+        before = item_state(self.db, item)
+        shapes: list[tuple[str, Any]] = [("done", {"reopened": 1}), ("done", {"reopened": ""}),
+                                         ("done", {"reopened": "t", "from": "ready"}), ("done", ["t"]),
+                                         ("ready", {"reopened": "t"})]
+        for target, restore in shapes:
+            with self.subTest(target=target, restore=restore), self.assertRaises(TransitionRefused):
+                change_status(self.db, item, target, who="operator", restore=restore)
+        self.assertEqual(item_state(self.db, item), before)
 
     def test_cancelling_a_reopened_former_work_row_keeps_its_delivery_receipt(self):
         # The receipt a reopen keeps is not overwritten by a cancel either
@@ -362,7 +436,8 @@ class StatusGuards(WorkflowCase):
             cancel_work(self.db, item, reason="stop it", who="operator", guard=task_guard)
         row = item_by_id(self.db, item)
         assert row is not None
-        self.assertEqual(json.loads(row["fields"] or "{}").get("completion"), delivered)
+        kept = json.loads(row["fields"] or "{}")["completion"]
+        self.assertEqual({key: value for key, value in kept.items() if key != "reopened"}, delivered)
         self.assertEqual(row["status"], "planning")
 
     def test_reopening_a_cancelled_task_drops_its_cancel_receipt(self):

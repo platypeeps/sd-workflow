@@ -302,6 +302,7 @@ from sd_lane_base import BIN as BIN
 from sd_lane_base import BLOCKED as BLOCKED
 from sd_lane_base import BRANCH_BUSY as BRANCH_BUSY
 from sd_lane_base import BRANCH_DIVERGED as BRANCH_DIVERGED
+from sd_lane_base import BREAKER_ROUND as BREAKER_ROUND
 from sd_lane_base import CANCEL_SECONDS as CANCEL_SECONDS
 from sd_lane_base import CATCH_UPS as CATCH_UPS
 from sd_lane_base import CLAIM_LOST as CLAIM_LOST
@@ -338,6 +339,7 @@ from sd_lane_base import BuildRefused as BuildRefused
 from sd_lane_base import Queue as Queue
 from sd_lane_base import Stop as Stop
 from sd_lane_base import add_entry as add_entry
+from sd_lane_base import breaker_holds as breaker_holds
 from sd_lane_base import entry_id as entry_id
 from sd_lane_base import entry_seconds as entry_seconds
 from sd_lane_base import hub_database as hub_database
@@ -356,6 +358,7 @@ from sd_lane_base import runner_write as runner_write
 from sd_lane_base import stamp_now as stamp_now
 from sd_lane_base import store as store
 from sd_lane_base import this_host as this_host
+from sd_lane_base import trip_breaker as trip_breaker
 from sd_lane_base import update as update
 from sd_lane_checks import TRAIN_MERGING as TRAIN_MERGING
 from sd_lane_checks import branch_commits as branch_commits

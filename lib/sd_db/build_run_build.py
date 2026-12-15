@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from . import build, draft
 from .build_run_base import (
     ADJUDICATE,
+    ALWAYS_RUN_MARKER,
     BLOCKER_CLASSES,
     BRIEF,
     CAP_ASKED,
@@ -259,6 +260,8 @@ class BuildSteps:
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
         session = self.fresh()["session_id"]
+        if not session and not (self.fresh()["review_round"] or 0) and (waits := self.cap_unanswered()):
+            return self.finish("blocked", waits)
         if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
             # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
             self.rulings.unlink(missing_ok=True)
@@ -277,7 +280,24 @@ class BuildSteps:
         return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint())}
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules()}
+
+    def rules(self) -> str:
+        """The brief's line naming the test modules the worktree marks always-run; "" for none (sd:13937).
+
+        The lane gate runs them on every change, and 15 of 24 gate failures after a clean review named one a
+        builder never ran. A module joins by the marker line the test selector reads, matched whole.
+        """
+        try:
+            found = sorted(path.stem for path in (self.work / "tests").glob("test_*.py") if any(
+                line.rstrip() == ALWAYS_RUN_MARKER for line in path.read_text(encoding="utf-8").splitlines()))
+        except (OSError, UnicodeDecodeError):
+            return ""
+        if not found:
+            return ""
+        return ("- Before your report, run the rule tests the lane gate runs on every change, each a few\n"
+                "  seconds (sd:13937): " + " ".join(["python3 -m unittest", *(f"tests.{name}" for name in found)])
+                + "\n")
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
@@ -426,8 +446,14 @@ class BuildSteps:
                     f"instruction: check each against the code, and fix the ones that hold, fail-first, as a new\n"
                     f"commit:\n{reviewed}\n")
         if cap:
+            # The supervisor's reading beside the lead's lines: `ruled` refuses a copy whose verbs differ from
+            # it, and records the lead's reasons (`cap_ruled`).
+            capped_by = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
+            read = needs_sweep.cap_reading(capped_by["body"] if capped_by else "", cap["body"]) or {}
             out += CAP_RULING.format(question=cap["question"], answer=cap["id"], rulings=self.rulings,
-                                     ruling=cap["body"].strip(), blockers=self.numbered(self.round_blockers()))
+                                     ruling=cap["body"].strip() + "\nRead per blocker, the rulings to copy: "
+                                     + ", ".join(f"{number} {ruling}" for number, ruling in sorted(read.items())),
+                                     blockers=self.numbered(self.round_blockers()))
         return out
 
     def cap_ruling(self) -> dict | None:
