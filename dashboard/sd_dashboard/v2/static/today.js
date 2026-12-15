@@ -497,7 +497,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const leadPulls = id => { const nums = urls => new Set(urls.map(pullNo).filter(n => n != null)), is = n => Number(n) === Number(id);
     const waits = (((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && is(p.item));
     if (waits.length) return nums(waits.map(p => p.url));
-    const runs = (QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => is(m.item)));
+    // A wait or run that was not read may name a newer pull request than an entry does: every rider keeps its row.
+    if (((QV.lanes || {}).prs || {}).error || !QV.built || QV.built.error) return new Set();
+    const runs = (QV.built.runs || []).filter(r => (r.items || []).some(m => is(m.item)));
     const named = (QV.lanes ? QV.lanes.lanes || [] : []).flatMap(l => l.rows || []).filter(r => is(r.item) || (r.closes || []).some(is));
     const live = named.filter(r => ['merging', 'next'].includes(r.state)), stopped = named.filter(r => r.state === 'blocked');
     const source = runs.length ? runs : live.length ? live : stopped;

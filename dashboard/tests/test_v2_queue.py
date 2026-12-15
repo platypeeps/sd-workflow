@@ -4164,6 +4164,27 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                      (name, rider))
                 self.assertEqual("2 riders on #60" in out["R"]["html"], folds, name)
 
+    def test_a_failed_read_folds_no_rider_by_an_older_source(self):
+        """sd:13216 lane review: with the builds or PR waits unread, a replaced draft's old lane entry answered for the
+        lead and hid its riders. A source that outranks the entry and was not read leaves every rider its own row."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        stop = next(r for r in doc["lanes"][0]["rows"] if r["state"] == "blocked" and r["status"] != "prepared")
+        doc["lanes"][0]["rows"] = [{**stop, "item": lead, "title": "Lead of the PR", "closes": [],
+                                    "pull": "https://github.com/example/system/pull/60"}]
+        read, waits = [200, {**self.BUILDS, "runs": []}], doc["prs"]
+        for name, builds, prs, folds in (("both read", read, waits, True),
+                                         ("builds failed", [500, {"error": "busy"}], waits, False),
+                                         ("builds answered an error", [200, {"error": "busy"}], waits, False),
+                                         ("PR waits failed", read, {"rows": [], "error": "busy"}, False)):
+            with self.subTest(name):
+                answers["/api/queue/builds?show=all"], doc["prs"] = builds, prs
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                drawn = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in drawn if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (name, rider))
+
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
         it, so a rider's link selected the lead. A rider's link is left to the browser, which opens the rider."""
