@@ -1042,7 +1042,10 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
         refs = [named[item] for item in unreadable]
         text += _unreadable(refs, UNREADABLE_TEXT_IDS) + "\n"
         bases.append(_unreadable(refs, UNREADABLE_BASIS_IDS))
-    basis = "; ".join(bases)
+    # The backup's run id leads, ahead of the cut: `ingest` folds a run into an open report of the same basis, and
+    # a problem that lasts two nights would leave the second prune no report of its own, so its counts would be
+    # lost and the guard above would admit its backup again (lead review of build/sd-3758).
+    basis = f"backup {backup.run_id}: " + "; ".join(bases)
     if len(basis) > reporting.MAX_BASIS:  # every line is in the text; the basis keeps what fits
         basis = basis[:reporting.MAX_BASIS - 40] + " [cut: the report text holds the rest]"
     attention = {"attention": True, "attention_basis": basis} if bases else {}

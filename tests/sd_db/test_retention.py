@@ -543,7 +543,7 @@ class AnUnreadableReport(PruneCase):
         self.assertEqual(len(followups), 1)
         line = f"1 report(s) in planning have unreadable fields: fleet sd:{broken}"
         self.assertIn(line + "\n", text)
-        self.assertEqual(fields["report"]["attention_basis"], line)
+        self.assertEqual(fields["report"]["attention_basis"], f"backup {fields['report']['run_id']}: {line}")
 
     @hub_only
     def test_absent_empty_and_malformed_fields_are_one_case_named_for_a_person(self):
@@ -1442,14 +1442,14 @@ class TheLaneLogs(PruneCase):
         self.assertEqual(problems[0], f"1 lane log(s) not removed: {self.repo.name}/{stuck.name}: Permission denied"
                                       f" (under {self.lanes})")
 
-    def denied(self):
-        """`os.unlink` refusing every lane log, as a folder the job may not write refuses it."""
+    def denied(self, only=None):
+        """`os.unlink` refusing every lane log, or `only` that one, as a file the job may not remove refuses it."""
         from sd_db import retention as module
 
         original = os.unlink
 
         def unlink(path, *args, **kwargs):
-            if Path(path).suffix == ".log" and "lane" in Path(path).parts:
+            if Path(path).suffix == ".log" and "lane" in Path(path).parts and only in (None, Path(path)):
                 raise PermissionError(13, "Permission denied", str(path))
             return original(path, *args, **kwargs)
 
@@ -1471,6 +1471,80 @@ class TheLaneLogs(PruneCase):
         self.assertIn(logs[0].name, basis)
         self.assertIn("and 9 more", basis)
         self.assertTrue(all(path.exists() for path in logs))
+
+    def receipt(self, snapshot):
+        """The report row the one-backup-one-prune guard looks for, or None."""
+        return self.db.execute("SELECT id, fields FROM item WHERE source='cron-report' AND external_id=?",
+                               (f"{JOB}:{snapshot.run_id}",)).fetchone()
+
+    @hub_only
+    def test_a_file_denied_on_two_nights_leaves_each_prune_its_own_receipt(self):
+        """Lead review of build/sd-3758 at 5c703be48: one log denied on two nights gave one basis, so `ingest`
+        folded night two into night one's report. Night two's counts were lost, and its snapshot, with no
+        report of its own, admitted a second destructive prune. The lane folder's name is long because night
+        one's followup cites the denied file: a name the basis holds whole is kept, not tried, on night two,
+        and one the 200-character cut breaks is denied again."""
+        repo = self.root / ("r" * 180)
+        repo.mkdir()
+        upsert_repo(self.db, str(repo), remote="https://example.invalid/long.git")
+        done = create_item(self.db, kind="task", title="Long", repo=str(repo), branch="item/long", status="ready")
+        self.db.execute("UPDATE item SET status='done' WHERE id=?", (done,))
+        self.db.commit()
+        self.logs = self.lanes / repo.name / "lane" / "logs"
+        self.logs.mkdir(parents=True)
+        stuck = self.log(f"merge-{done}-20260801T010203.log", days=40)
+        later = NOW + timedelta(days=1)
+        with self.denied(only=stuck):
+            first = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+            expired = self.log(f"prepare-{done}-20260802T010203.log", days=40)
+            snapshot = run(home=self.home, when=later)
+            second = prune(self.db, snapshot, now=later, lane_root=self.lanes)
+            unreported = self.log(f"prepare-{done}-20260803T010203.log", days=40)
+
+            self.assertEqual((first.lane_logs, second.lane_logs, expired.exists()), (0, 1, False))
+            row = self.receipt(snapshot)
+            self.assertIsNotNone(row, "night two left no receipt of its own")
+            self.assertNotEqual(first.report, second.report)
+            self.assertEqual(json.loads(row["fields"])["report"]["removed"]["lane_logs"], 1)
+            with self.assertRaisesRegex(RetentionRefused, "already has its prune report"):
+                prune(self.db, snapshot, now=later, lane_root=self.lanes)
+        self.assertTrue(stuck.exists() and unreported.exists())
+
+    @hub_only
+    def test_every_basis_the_prune_emits_twice_leaves_two_receipts(self):
+        """Each problem the prune can ask a person about, the same on two nights: no basis folds."""
+        from sd_db import retention as module
+
+        bases = {
+            "lane files denied": ([], ["2 lane log(s) not removed: repo/a.log: Permission denied (under /lanes)"]),
+            "lane root not read": ([], ["lane logs under /lanes not read: denied"]),
+            "lane entry not read, lane logs": ([], ["no lane log removed: lane entry lane:v1:x does not read"]),
+            "lane entry not read, build logs": (["no build log removed: lane entry lane:v1:x does not read"], []),
+            "build root not read": (["build logs under /bulk not read: denied"], []),
+            "cut basis": ([f"build logs under /{'x' * 300}/{index} not read: denied" for index in range(20)], []),
+            "unreadable reports": ([], []),
+        }
+        day = 0
+        for name, (build, lane) in bases.items():
+            with self.subTest(basis=name), mock.patch.object(module, "expire_build_logs", return_value=(0, build)), \
+                    mock.patch.object(module, "expire_lane_logs", return_value=(1, lane)):
+                if name == "unreadable reports":  # last: the row stays for the nights after it
+                    broken = create_item(self.db, kind="report", title="broken", status="planning")
+                    self.db.execute("UPDATE item SET fields='{not json' WHERE id=?", (broken,))
+                    self.db.commit()
+                for _ in range(2):
+                    day += 1
+                    when = NOW + timedelta(days=day)
+                    snapshot = run(home=self.home, when=when)
+                    prune(self.db, snapshot, now=when)
+                    row = self.receipt(snapshot)
+                    self.assertIsNotNone(row, f"{name}: the report folded")
+                    fields = json.loads(row["fields"])
+                    self.assertIs(fields["attention"], True)
+                    self.assertEqual(fields["report"]["removed"]["lane_logs"], 1)
+                    self.assertLessEqual(len(fields["report"]["attention_basis"]), reporting.MAX_BASIS)
+                    with self.assertRaisesRegex(RetentionRefused, "already has its prune report"):
+                        prune(self.db, snapshot, now=when)
 
     @hub_only
     def test_many_problem_lines_still_fit_the_basis(self):
