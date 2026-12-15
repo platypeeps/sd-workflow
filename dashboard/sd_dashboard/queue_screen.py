@@ -624,7 +624,10 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
             gate = entry.get("speculation") or {}
             following.append({**base, "state": "next", "position": len(following) + 1, "held": bool(entry.get("held")),
                               "head": str(entry.get("expected_head") or "")[:12],
-                              "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason")})
+                              "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
+                              # sd:13935: the lane's early review of the predicted landing, a turn before prepare.
+                              "review": str((gate.get("review") or {}).get("status") or "") or None
+                              if isinstance(gate.get("review"), dict) else None})
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:

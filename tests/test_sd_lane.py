@@ -41,6 +41,7 @@ REAL_NOTE = sd_lane.default_note
 real_scratch_git = sd_lane.scratch_git
 import sd_ship_body  # noqa: E402
 
+from tests import git_template  # noqa: E402
 from tests.clean_env import clean_environment  # noqa: E402
 from tests.row_seed import seed_declaration  # noqa: E402
 
@@ -153,6 +154,30 @@ def end_group(group: int) -> None:
         os.killpg(group, signal.SIGKILL)
 
 
+def build_lane_repositories(directory: pathlib.Path, name: str) -> None:
+    """`name`, a checkout on `main` with one empty commit; `origin.git`, its bare origin; `feature`, a worktree.
+
+    A lane needs a GitHub origin; Git resolves this one to the bare repository.
+    """
+    repo = directory / name
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.test")
+    git(repo, "config", "user.name", "t")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "a")
+    origin = directory / "origin.git"
+    git(directory, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(repo, "remote", "add", "origin", "https://github.com/example/pack.git")
+    git(repo, "config", f"url.{origin}.insteadOf", "https://github.com/example/pack.git")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "worktree", "add", "-q", "-b", "feature", str(directory / "feature"))
+
+
+def lane_template(name: str) -> pathlib.Path:
+    """`build_lane_repositories` for `name`, built once per process (pack sd:13611)."""
+    return git_template.template(f"lane-{name}", lambda directory: build_lane_repositories(directory, name))
+
+
 class Lane(unittest.TestCase):
     #: `repo.runner_merge` for a suite with no database (sd:3132); None reads the suite's own database.
     runner_merge: str | None = "manual"
@@ -169,21 +194,15 @@ class Lane(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = pathlib.Path(tmp.name).resolve()
+        # The checkout, its origin and the `feature` worktree come from one
+        # template per process and repository name, copied (pack sd:13611):
+        # `build_lane_repositories` makes them as this setUp did, ten git children.
+        git_template.copy_template(lane_template(self.repo_name), self.tmp)
         self.repo = self.tmp / self.repo_name
-        self.repo.mkdir()
-        git(self.repo, "init", "-q", "-b", "main")
-        git(self.repo, "config", "user.email", "t@example.test")
-        git(self.repo, "config", "user.name", "t")
-        git(self.repo, "commit", "-q", "--allow-empty", "-m", "a")
         # The queue is in the hub database (sd:3282): a scratch one under this `HOME`, never the operator's.
-        # A lane needs a GitHub origin; Git resolves this one to a bare repository here.
         self.origin = self.tmp / "origin.git"
-        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
-        git(self.repo, "remote", "add", "origin", "https://github.com/example/pack.git")
-        git(self.repo, "config", f"url.{self.origin}.insteadOf", "https://github.com/example/pack.git")
-        git(self.repo, "push", "-q", "origin", "main")
         # The lane publishes and prepares a feature branch only; `self.repo` stays the main checkout on main.
-        self.feature = self.worktree("feature")
+        self.feature = self.tmp / "feature"
         import sd_db
         sd_db.initialise(home=self.tmp)
         self.root = self.tmp / "lanes"
@@ -373,6 +392,23 @@ class QueueOutlivesTheProcess(Lane):
         self.assertEqual(done.returncode, 3, done.stderr + done.stdout)
         self.assertIn("--associate-only", json.loads(done.stdout)["error"])
         self.assertEqual(self.entries(), [])
+
+
+class TemplateCopy(Lane):
+    """pack sd:13611: a test's copied repositories reach each other, never the template they came from."""
+
+    def test_the_copy_pushes_to_its_own_origin_through_its_own_worktree(self) -> None:
+        template = lane_template(self.repo_name)
+        self.assertEqual(git(self.repo, "config", "--get", f"url.{self.origin}.insteadOf"),
+                         "https://github.com/example/pack.git")
+        self.assertEqual(git(self.feature, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                         str(self.repo / ".git"))
+        self.assertIn(f"worktree {self.feature}\n", git(self.repo, "worktree", "list", "--porcelain") + "\n")
+        git(self.feature, "commit", "-q", "--allow-empty", "-m", "b")
+        git(self.feature, "push", "-q", "origin", "feature")
+        self.assertEqual(git(self.origin, "rev-parse", "feature"), git(self.feature, "rev-parse", "HEAD"))
+        self.assertEqual(git(template / "origin.git", "branch", "--list", "feature"), "")
+        self.assertEqual(git(template / self.repo_name, "worktree", "list", "--porcelain").count("worktree "), 2)
 
 
 class Enqueue(Lane):

@@ -13,11 +13,14 @@ import copy
 import dataclasses
 import importlib
 import io
+import json
 import os
 import pathlib
 import sys
+import time
 import unittest
 import unittest.mock
+from typing import Callable
 
 from tests import test_sd_review as review_tests
 from tests import test_sd_ship_provider as provider_tests
@@ -26,6 +29,7 @@ from tests.test_sd_review import FakeRunner, sd_review
 ship = provider_tests.ship
 # After the fixture import, which puts `bin/` on the path.
 sd_ship_review = importlib.import_module("sd_ship_review")
+sd_gate_fix = importlib.import_module("sd_gate_fix")
 HEAD = provider_tests.HEAD
 
 GATE_FAILED = {"status": "gate_failed", "check": {"status": "fail", "exit_code": 1, "detail": "timed out after 900s"},
@@ -1392,6 +1396,282 @@ class ReviewKindSwitch(unittest.TestCase):
         review, argv = self.switched("research-brief", "research-brief")
         self.assertIn("--verify-report", argv)
         self.assertNotIn("review_kind_switch", review.state["passes"][-1])
+
+from tests import test_sd_local_gate as local_gate_tests  # noqa: E402 -- after the fixtures put lib on the path
+
+#: The failed gate's output: shard tests.test_other passed, tests.test_example failed in one test (sd:14153).
+FIX_BASE = "refs/remotes/origin/main"
+#: The failed run's whole output once `run-tests.sh` assembled its log, as a real failed gate leaves it.
+ASSEMBLED_OUTPUT = OUTPUT.replace("make: ***", "\nslowest shards:\n  shard tests.test_example: 4s exit=1\n\nmake: ***")
+#: Every guard `run-tests.sh` and `make test` write outside a shard when they fail the run (sd:14153 round 3).
+RUNNER_GUARDS = {
+    "PYTHON_BIN": "error: PYTHON_BIN must resolve to an executable (got 'x')",
+    "TEST_WORKERS": "error: TEST_WORKERS must be a positive integer (got 'x')",
+    "temporary directory": "error: cannot create a temporary directory for test shards",
+    "no modules": "error: no test modules found under tests/",
+    "split-module fixture": "error: tests.test_x is in SPLIT_MODULES, but a split by test id would run these once",
+    "interrupted": "error: test run interrupted; shard processes terminated.",
+    "launcher exited": "error: the process that started this test run exited; terminating the run and its shards.",
+    "SD_GATE_SLOTS": "error: SD_GATE_SLOTS must be a non-negative integer (got 'x')",
+    "slot helper": "error: the gate slot helper failed (exit 3)",
+    "log assembly": "error: could not assemble this run's log under /tmp/x; nothing was published.",
+    "publish": "error: could not publish this run's results to /tmp/x; the files there are not this run's.",
+    "gh guard": "real gh calls: each test below must put its own gh stub first on PATH\n  gh api (from tests.t)",
+    "skip gate": "Tests skipped locally; install required tools or make the skip explicit.",
+    "scoped nightly": "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing",
+    "fast path": "Changed-files fast path: coverage combine and the installer gate were not run.",
+}
+#: What `make test`'s post-test checks read (coverage combine, the installer gate) and what the selector runs in
+#: full for, each changed anywhere in the branch before the failed head.
+FULL_INPUTS = {"bin/sd_install.py": "I = 1\n", ".coveragerc": "[run]\n",
+               ".github/scripts/check-installer-coverage.sh": "exit 0\n",
+               ".github/scripts/check-coverage-include.py": "X = 1\n", "tests/test_sd_install_more.py": "I = 1\n",
+               "Makefile": "check:\n\t@true\ntest:\n\t@true\n# moved\n"}
+
+
+class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
+    """sd:14153. A gate that failed in tests alone, then a fix that touches only test files: the next gate runs the
+    precheck, then `make test` on the failed and touched files through the runner's own selection, reuses the rest,
+    and says so in its receipt. Anything else runs the full gate."""
+
+    FILES = {"Makefile": "check:\n\t@true\ntest:\n\t@true\n", "lib/x.py": "X = 1\n", "tests/__init__.py": "",
+             "tests/test_example.py": "A = 1\n", "tests/test_other.py": "import tests.test_third\n",
+             "tests/test_third.py": "C = 1\n", "tests/test_far.py": "from tests import test_other\n",
+             "tests/test_near.py": "D = 1\n", "tests/test_sd_install.py": "I = 1\n",
+             "tests/test_always.py": "# select-tests: always-run\n",
+             "tests/test_f0.py": "# lib/x.py\n", **{f"tests/test_f{n}.py": f"F = {n}\n" for n in range(1, 8)}}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.log = self.root.parent / "check.log"
+        self.log.write_text(ASSEMBLED_OUTPUT, encoding="utf-8")
+        self.full, self.tests, self.nightly = 0, [], True
+        self.answer = (0, json.dumps({"status": "pass", "checks": [{"name": "test", "status": "pass"}]}), "")
+        selector = pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/select-tests.py"
+        self.write({**self.FILES, ".github/scripts/select-tests.py": selector.read_text(encoding="utf-8")})
+        local_gate_tests.git(self.root, "update-ref", FIX_BASE, "HEAD")
+        self.failed = self.write({"lib/x.py": "X = 2\n"})
+        self.assertEqual(self.gate_at(self.failed)["status"], "failure")
+        self.full = 0
+
+    def write(self, files: dict, deleted: tuple = ()) -> str:
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text, encoding="utf-8")
+        for name in deleted:
+            (self.root / name).unlink()
+        local_gate_tests.git(self.root, "add", "-A")
+        local_gate_tests.git(self.root, "commit", "-q", "-m", "c")
+        return local_gate_tests.git(self.root, "rev-parse", "HEAD")
+
+    def checker(self, argv, env, tree, timeout):  # type: ignore[no-untyped-def]
+        """The `sd-check` child: a precheck passes; `--only test` answers `self.answer`; a full run fails at the
+        failed head and passes after."""
+        only = argv[argv.index("--only") + 1] if "--only" in argv else None
+        if only == "precheck":
+            return 0, json.dumps({"status": "pass", "checks": []}), ""
+        if only == "test":
+            self.tests.append((local_gate_tests.git(tree, "rev-parse", "HEAD"), env.get("MAKEFLAGS")))
+            return self.answer
+        self.full += 1
+        if local_gate_tests.git(tree, "rev-parse", "HEAD") == getattr(self, "failed", None) or not hasattr(self, "failed"):
+            row = {"name": "check", "status": "fail", "exit_code": 2, "output_path": str(self.log),
+                   "failed_shards": [SHARD], "failed_steps": [SHARD, "make target test"]}
+            return 1, json.dumps({"status": "fail", "checks": [row]}), ""
+        return 0, json.dumps({"status": "pass", "checks": []}), ""
+
+    def gate_at(self, head: str) -> dict:
+        with unittest.mock.patch.object(sd_gate_fix.sd_gate_receipts, "nightly_pass", return_value=self.nightly):
+            return self.gate(head, base=FIX_BASE, run=self.checker)
+
+    def scoped(self, head: str) -> dict:
+        result = self.gate_at(head)
+        self.assertEqual((result["status"], self.full), ("success", 0), result.get("summary"))
+        return result["report"]["scoped_fix"]
+
+    def test_a_test_only_fix_runs_the_failed_and_touched_files_and_reuses_the_rest(self) -> None:
+        fixed = self.write({"tests/test_example.py": "A = 2\n", "tests/test_near.py": "D = 2\n"})
+        scoped = self.scoped(fixed)
+        self.assertEqual((scoped["from"], scoped["reused"]), (self.failed, ["tests.test_other"]))
+        self.assertEqual(scoped["rerun"], ["tests.test_always", "tests.test_example", "tests.test_near"])
+        again = self.gate_at(fixed)
+        self.assertEqual((again["status"], again["report"]["scoped_fix"]["reused"]), ("success", ["tests.test_other"]),
+                         "the receipt the merge gate reuses names the reused shards")
+        self.assertIn("scoped fix gate", again["summary"])
+        self.assertEqual((self.full, len(self.tests)), (0, 1))
+
+    def test_the_scoped_tests_run_through_make_test_and_its_selection(self) -> None:
+        """Lead review of sd:14153 (3): `sd-check --only test`, so `run-tests.sh` runs them with its split-module
+        fixture checks and skip gate, `CHANGED` and `GATE_SCOPED=1` as make's command line."""
+        fixed = self.write({"tests/test_near.py": "D = 2\n"})
+        self.scoped(fixed)
+        self.assertEqual(self.tests, [(fixed, "CHANGED=tests/test_example.py\\ tests/test_near.py GATE_SCOPED=1")])
+
+    def test_a_fix_reruns_every_test_module_that_imports_it_transitively(self) -> None:
+        """Lead review of sd:14153 (2): test_far imports test_other, which imports the fixed test_third."""
+        scoped = self.scoped(self.write({"tests/test_third.py": "C = 2\n"}))
+        self.assertLessEqual({"tests.test_third", "tests.test_other", "tests.test_far"}, set(scoped["rerun"]))
+
+    def test_a_failing_scoped_run_keeps_sd_checks_own_rows_and_leaves_no_receipt(self) -> None:
+        """Lead review of sd:14153 (1): the failure is sd-check's row, which its reporter renders."""
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+
+        path = str(pathlib.Path(__file__).resolve().parents[1] / "bin/sd-check")
+        spec = spec_from_loader("sd_check_render", SourceFileLoader("sd_check_render", path))
+        assert spec is not None and spec.loader is not None
+        sd_check = module_from_spec(spec)
+        spec.loader.exec_module(sd_check)
+        row = {"name": "test", "status": "fail", "exit_code": 2, "stdout": "", "stderr": "FAILED (failures=1)",
+               "output_path": str(self.log), "failed_shards": [SHARD], "failed_steps": [SHARD], "failure": "FAIL"}
+        self.answer = (1, json.dumps({"status": "fail", "checks": [row]}), "")
+        fixed = self.write({"tests/test_example.py": "A = 2\n"})
+        result = self.gate_at(fixed)
+        self.assertEqual((result["status"], self.full), ("failure", 0))
+        failing = [entry for entry in result["report"]["checks"] if entry.get("status") == "fail"]
+        self.assertEqual(failing, [row])
+        for entry in failing:
+            sd_check.render_failure(entry, io.StringIO())
+        self.answer = (0, json.dumps({"status": "pass", "checks": []}), "")
+        self.assertEqual(self.gate_at(fixed)["status"], "success", "a second scoped run, no stored pass")
+        self.assertEqual((self.full, len(self.tests)), (0, 2))
+
+    def assert_full(self, head: str) -> None:
+        result = self.gate_at(head)
+        self.assertEqual((result["status"], self.full, self.tests), ("success", 1, []), result.get("summary"))
+        self.assertNotIn("scoped_fix", result["report"])
+
+    def test_a_fix_that_touches_the_installer_test_runs_the_full_gate(self) -> None:
+        """Lead review of sd:14153 (4): only the full suite meets the installer coverage gate."""
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n", "tests/test_sd_install.py": "I = 2\n"}))
+
+    def test_a_binding_without_a_passing_nightly_run_runs_the_full_gate(self) -> None:
+        """Lead review of sd:14153 (4): the nightly full run answers for what a scoped run skips."""
+        self.nightly = False
+        self.assertEqual(self.gate_at(self.failed)["status"], "failure", "the failed gate, recorded without a night")
+        self.full = 0
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_fix_that_also_touches_lib_runs_the_full_gate(self) -> None:
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n", "lib/x.py": "X = 3\n"}))
+
+    def test_a_fix_that_touches_a_test_helper_runs_the_full_gate(self) -> None:
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n", "tests/support.py": "S = 1\n"}))
+
+    def test_a_main_move_with_code_merged_in_runs_the_full_gate(self) -> None:
+        git = local_gate_tests.git
+        git(self.root, "checkout", "-q", "-b", "upstream", FIX_BASE)
+        moved = self.write({"lib/y.py": "Y = 1\n"})
+        git(self.root, "update-ref", FIX_BASE, moved)
+        git(self.root, "checkout", "-q", "main")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "merge main", "upstream")
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_no_failed_gate_record_runs_the_full_gate(self) -> None:
+        local_gate_tests.git(self.root, "checkout", "-q", "-b", "other", FIX_BASE)
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_stale_failed_gate_record_runs_the_full_gate(self) -> None:
+        fixed = self.write({"tests/test_example.py": "A = 2\n"})
+        later = time.time() + sd_gate_fix.FAILURE_WINDOW_SECONDS + 60
+        with unittest.mock.patch.object(sd_gate_fix.time, "time", return_value=later):
+            self.assert_full(fixed)
+
+    def test_a_failed_gate_whose_whole_output_is_gone_runs_the_full_gate(self) -> None:
+        self.log.unlink()
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_fix_that_deletes_a_test_file_runs_the_full_gate(self) -> None:
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}, deleted=("tests/test_near.py",)))
+
+    def test_a_failed_run_with_any_runner_guard_takes_the_full_gate(self) -> None:
+        """Lead review of sd:14153 round 3 (a): a guard outside the shards failed the run too, so its tests alone
+        passing proves nothing. One case per guard `run-tests.sh` and `make test` write."""
+        for name, line in {**RUNNER_GUARDS, "skipped test": None, "unassembled log": ""}.items():
+            with self.subTest(name):
+                if line is None:
+                    text = ASSEMBLED_OUTPUT.replace("Ran 3 tests\nFAILED (failures=1)", "Ran 3 tests\nFAILED (failures=1, skipped=1)")
+                elif line == "":
+                    text = OUTPUT
+                else:
+                    text = ASSEMBLED_OUTPUT.replace("make: ***", f"{line}\nmake: ***")
+                self.log.write_text(text, encoding="utf-8")
+                self.full = 0
+                self.assert_full(self.write({"tests/test_example.py": f"A = {name!r}\n"}))
+
+    def test_a_branch_that_touches_a_post_test_input_takes_the_full_gate(self) -> None:
+        """Lead review of sd:14153 round 3 (b): coverage combine and the installer gate never ran in the failed run
+        and do not run in a scoped one, so a branch that changed what they read, before the failed head, runs the
+        full gate."""
+        for path, text in FULL_INPUTS.items():
+            with self.subTest(path):
+                local_gate_tests.git(self.root, "checkout", "-q", "-B", f"b{abs(hash(path))}", FIX_BASE)
+                self.write({path: text})
+                self.failed = self.write({"lib/x.py": "X = 2\n"})
+                self.assertEqual(self.gate_at(self.failed)["status"], "failure")
+                self.full = 0
+                self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_moved_binding_runs_the_full_gate(self) -> None:
+        fixed = self.write({"tests/test_example.py": "A = 2\n"})
+        with unittest.mock.patch.dict(os.environ, {"SD_EXAMPLE_KNOB": "1"}):
+            self.assert_full(fixed)
+
+    FEATURE = "refs/heads/feature"
+
+    def failed_against(self, base: str) -> None:
+        """Main, then `feature` with a production change and a failing head on it, gated against `base`."""
+        git = local_gate_tests.git
+        git(self.root, "checkout", "-q", "-B", "wide", FIX_BASE)
+        git(self.root, "update-ref", self.FEATURE, self.write({"lib/x.py": "X = 5\n"}))
+        self.failed = self.write({"tests/test_near.py": "D = 5\n"})
+        with unittest.mock.patch.object(sd_gate_fix.sd_gate_receipts, "nightly_pass", return_value=True):
+            self.assertEqual(self.gate(self.failed, base=base, run=self.checker)["status"], "failure")
+        self.full = 0
+
+    def test_a_failure_against_a_narrower_base_clears_no_wider_branch(self) -> None:
+        """Lane review of sd:14153 (round 4): the failed run against `feature` selected feature's descendants
+        only, so lib/x.py's tests never ran; a fix gated against main runs the full gate."""
+        self.failed_against(self.FEATURE)
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_failure_against_a_wider_base_covers_a_narrower_one(self) -> None:
+        """The failed run against main selected lib/x.py's tests too, so a fix gated against feature is scoped."""
+        self.failed_against(FIX_BASE)
+        fixed = self.write({"tests/test_example.py": "A = 2\n"})
+        with unittest.mock.patch.object(sd_gate_fix.sd_gate_receipts, "nightly_pass", return_value=True):
+            result = self.gate(fixed, base=self.FEATURE, run=self.checker)
+        self.assertEqual((result["status"], self.full), ("success", 0), result.get("summary"))
+        self.assertEqual(result["report"]["scoped_fix"]["from"], self.failed)
+
+    def edit_record(self, change: Callable[[dict], None]) -> None:
+        from sd_db import ship as ship_store  # noqa: PLC0415
+
+        key = sd_gate_fix.failure_key(self.root, self.failed)
+        with contextlib.closing(sd_gate_fix.sd_gate_receipts._connect(self.database, write=True)) as connection:
+            revision, row = ship_store.read(connection, key)
+            change(row)
+            ship_store.save(connection, key, revision, row)
+
+    def test_a_record_without_its_fork_runs_the_full_gate(self) -> None:
+        """A record the previous version left names no fork, so its selection is unknown."""
+        self.edit_record(lambda row: row.pop("fork", None))
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_record_whose_fork_git_cannot_read_runs_the_full_gate(self) -> None:
+        self.edit_record(lambda row: row.update(fork="0" * 40))
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
+
+    def test_a_record_whose_scope_mode_or_command_differs_runs_the_full_gate(self) -> None:
+        """The binding's scope, its fork aside, must be the one this gate runs under."""
+        kept: dict = {}
+        self.edit_record(lambda row: kept.update(row["binding"]["scope"]))
+        for field, value in {"mode": "docs-only", "command": ["make", "docs"]}.items():
+            with self.subTest(field):
+                scope = {**kept, field: value}
+                self.edit_record(lambda row, scope=scope: row["binding"].update(scope=scope))
+                self.full = 0
+                self.assert_full(self.write({"tests/test_example.py": f"A = {field!r}\n"}))
 
 
 if __name__ == "__main__":
