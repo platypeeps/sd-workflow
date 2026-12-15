@@ -356,10 +356,18 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
               f"'$.{KEPT_FOLLOWUPS}'))")
 
 
+#: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s
+#: `hand`). The block that asks parks the item, and only its answer lets Retry go on (pack sd:13655).
+_CAP_PARKED = ("(note.kind = 'question' AND note.body LIKE 'Build run %: past the cap of %' AND item.status = 'parked' "
+               "AND CASE WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
+               "AND json_type(item.fields, '$.park.hand') IS NULL ELSE 0 END)")
+
+
 def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None = 200,
                batches: bool = True, repos: set[str | None] | None = None,
                without: Iterable[int] = ()) -> list[sqlite3.Row]:
-    """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501).
+    """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501), and the round-cap question
+    of an item its build parked (`_CAP_PARKED`).
 
     A followup on a done item is not owed, so only an open item's lists,
     unless the delivery that closed it kept it open (sd:9869). A
@@ -390,8 +398,8 @@ def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None =
               FROM note JOIN item ON item.id = note.item
              WHERE note.kind = ? AND note.resolved_at IS NULL
                AND (item.status != 'done' OR note.kind = 'question' OR {_KEPT_OPEN})
-               AND {_unparked_clause(connection, documents=True)} AND {"1" if batches else "NOT " + REVIEW_BATCH}
-               AND {where}
+               AND ({_unparked_clause(connection, documents=True)} OR {_CAP_PARKED})
+               AND {"1" if batches else "NOT " + REVIEW_BATCH} AND {where}
              ORDER BY note.timestamp ASC, note.id ASC
              LIMIT ?
             """,
