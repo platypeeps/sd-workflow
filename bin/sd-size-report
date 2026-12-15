@@ -63,6 +63,12 @@ from sd_lib import GIT_TIMEOUT_SECONDS, parse_in_directory, repo_root  # noqa: E
 TREND_DAYS = 30
 TREND_STEP = 7
 
+#: The pack's code: `bin/` and, since sd:11310 moved the helpers out of it,
+#: `lib/sd_pack/`. Measuring `bin/` alone counted that move as deleted code
+#: (sd:13835). A revision before the move has no `lib/sd_pack/`, so the
+#: recorded anchors measure as they did.
+TREES = ("bin", "lib/sd_pack")
+
 
 @dataclass(frozen=True)
 class Size:
@@ -104,7 +110,7 @@ def _blobs(root: pathlib.Path, revision: str) -> dict[str, str]:
     and touching the working tree to do it would be both slow and destructive.
     """
 
-    listing = _git(root, "ls-tree", "-r", "-z", revision, "--", "bin").decode()
+    listing = _git(root, "ls-tree", "-r", "-z", revision, "--", *TREES).decode()
     found = {}
     for entry in listing.split("\0"):
         if not entry:
@@ -199,7 +205,7 @@ def size_of_worktree(root: pathlib.Path) -> Size:
     repository 900 lines heavier than it was by sweeping up `__pycache__`.
     """
 
-    listing = _git(root, "ls-files", "-z", "--deduplicate", "--", "bin").decode()
+    listing = _git(root, "ls-files", "-z", "--deduplicate", "--", *TREES).decode()
     sources = {}
     for name in listing.split("\0"):
         path = root / name
@@ -289,7 +295,7 @@ def render_report(root: pathlib.Path) -> list[str]:
     """The whole report, as lines, ready for stdout or a CI step summary."""
 
     now = size_of_worktree(root)
-    out = ["## `bin/` size", "",
+    out = ["## `bin/` and `lib/sd_pack/` size", "",
            "| | lines | definitions | commands | lines/definition |",
            "|---|---:|---:|---:|---:|",
            _row("now", now)]
