@@ -262,105 +262,92 @@ UNDONE = re.compile(r"\A(?:Reversed ruling #([0-9]+)\b|Withdrawn: ruling #([0-9]
 CAP_QUESTION = re.compile(r"\ABuild run [0-9a-f]{32}: past the cap of ")
 #: One whole blocker number: no digit, letter or decimal part runs on from it, so `2x` or `1.5` rules nothing.
 _CAP_NUMBER = r"[0-9]+(?![0-9A-Za-z_]|\.[0-9])"
-#: One directive at a clause's start or right after another: `FIX 1, 2, and 3`, `reject each`, `FILE blocker 4`.
-#: What follows the last directive is its reason, so an action word inside a reason rules nothing (pack sd:13858).
+#: An action word and what it rules: every blocker (group 2) or a list of numbers (group 3).
+_CAP_ACTION = r"(fix|file|reject)\s+(?:(each|every|all)\b|(?:blockers?\s+)?"
+#: One directive: `FIX 1, 2, and 3`, `reject each`, `FILE blocker 4`; it counts only where `_CAP_START` allows.
 _CAP_DIRECTIVE = re.compile(
-    r"[\s,*\-]*(fix|file|reject)\s+(?:(each|every|all)\b|(?:blockers?\s+)?"
-    rf"({_CAP_NUMBER}(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|\+\s*){_CAP_NUMBER})*))", re.I)
+    r"\b" + _CAP_ACTION + rf"({_CAP_NUMBER}(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|\+\s*){_CAP_NUMBER})*))", re.I)
+#: What may stand before a directive, spaces aside: the answer's start, a punctuation mark, a bullet or `and`.
+#: An action word after any other word (`the fix 3 lines up`, `as fix 1 would`) is part of a reason.
+_CAP_START = re.compile(r"(?:\A|[;.,:!?()\n*\-]|\band)\s*\Z", re.I)
+#: An action word and numbers anywhere, a reason's words and partial numbers (`2x`) too: a superset of what
+#: `_CAP_DIRECTIVE` and the parser before pack sd:13858 read, so a ruling they would read another way holds.
+_CAP_MENTION = re.compile(r"\b" + _CAP_ACTION + r"([0-9]+(?:\s*(?:,(?:\s*and)?|and|&|\+)\s*[0-9]+)*))", re.I)
+
+
+def _number(text: str, count: int) -> int | None:
+    """Blocker number `text` of 1..`count`, or None: a number past six digits names no blocker, and `int()`
+    refuses one past 4300 digits, so it is never converted."""
+    digits = text.lstrip("0")
+    return int(digits) if digits and len(digits) <= 6 and int(digits) <= count else None
 
 
 def _cap_count(question: str) -> int:
     """How many blockers round-cap `question` names: its numbered lines and the count its overflow line names."""
-    numbers = [int(found) for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
+    numbers = [_number(found, 999999) or 0 for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
     more = re.search(r"^([0-9]+) more in the ", question, re.M)
-    return max(numbers, default=0) + (int(more[1]) if more else 0)
+    return max(numbers, default=0) + ((_number(more[1], 999999) or 0) if more else 0)
+
+
+def _ruled(found: re.Match, count: int, ruled: dict[int, set[str]]) -> None:
+    """Add what directive `found` rules, of blockers 1..`count`, to `ruled`."""
+    word, each, listed = found[1].lower(), found[2], found[3]
+    for number in range(1, count + 1) if each else (_number(text, count) for text in re.findall(r"[0-9]+", listed)):
+        if number is not None:
+            ruled.setdefault(number, set()).add(word)
 
 
 def cap_rulings(question: str, ruling: str) -> dict[int, set[str]]:
     """Each blocker number of round-cap `question` with the rulings `ruling` gives it: `fix`, `file`, `reject`;
-    {} for any other question. The blockers are its numbered lines and the count its overflow line names. The
-    answer reads clause by clause (`;` or a line apart), each clause one or more directives then its reason:
-    `FIX 1; REJECT 2, the fix 3 lines up is wrong` rules 2 reject and nothing else. `fix each blocker` rules
-    all of them, as the question's options say."""
-    if not CAP_QUESTION.match(question or ""):
-        return {}
-    count = _cap_count(question)
-    ruled: dict[int, set[str]] = {}
-    for clause in re.split(r"[;\n]", RULING.sub("", ruling or "", count=1)):
-        at = 0
-        while (found := _CAP_DIRECTIVE.match(clause, at)) is not None:
-            word, each, listed = found[1].lower(), found[2], found[3]
-            for number in range(1, count + 1) if each else map(int, re.findall(r"[0-9]+", listed)):
-                if 1 <= number <= count:
-                    ruled.setdefault(number, set()).add(word)
-            at = found.end()
-    return ruled
-
-
-#: The parser before pack sd:13858: a directive anywhere in the answer, a reason's words too. Kept to read a
-#: saved answer as it read when it was accepted (`cap_reading`); no new answer is checked by it alone.
-_LEGACY_EACH = re.compile(r"\b(fix|file|reject)\s+(?:each|every|all)\b", re.I)
-_LEGACY_NUMBERS = re.compile(r"\b(fix|file|reject)\s+(?:blockers?\s+)?([0-9]+(?:\s*(?:,|and|&|\+)\s*[0-9]+)*)", re.I)
-
-
-def _legacy_rulings(question: str, ruling: str) -> dict[int, set[str]]:
-    """`cap_rulings` as the parser before pack sd:13858 read `ruling`: every directive, wherever it stands."""
+    {} for any other question. The blockers are its numbered lines and the count its overflow line names. A
+    directive starts the answer, a clause or a sentence, or follows a mark, `and` or another directive:
+    `FIX 1: why. REJECT 2 (why) and FILE 3` rules all three, and `FIX 1; REJECT 2, the fix 3 lines up is
+    wrong` rules 3 nothing. `fix each blocker` rules all of them, as the question's options say."""
     if not CAP_QUESTION.match(question or ""):
         return {}
     count = _cap_count(question)
     text = RULING.sub("", ruling or "", count=1)
     ruled: dict[int, set[str]] = {}
-    for word in _LEGACY_EACH.findall(text):
-        for number in range(1, count + 1):
-            ruled.setdefault(number, set()).add(word.lower())
-    for word, listed in _LEGACY_NUMBERS.findall(text):
-        for number in re.findall(r"[0-9]+", listed):
-            if 1 <= int(number) <= count:
-                ruled.setdefault(int(number), set()).add(word.lower())
+    last = 0
+    for found in _CAP_DIRECTIVE.finditer(text):
+        # A bounded look back: a run of spaces past it reads as a break, as a line apart does.
+        before = text[max(last, found.start() - 64):found.start()]
+        if not before.strip() and len(before) == 64 or _CAP_START.search(before.rstrip()):
+            _ruled(found, count, ruled)
+            last = found.end()
     return ruled
 
 
-def _whole(ruled: dict[int, set[str]], count: int) -> dict[int, str] | None:
-    """`ruled` as one ruling per blocker 1..`count`, or None when it leaves one unruled or ruled two ways."""
-    if any(len(ruled.get(number, ())) != 1 for number in range(1, count + 1)):
-        return None
-    return {number: next(iter(ruled[number])) for number in range(1, count + 1)}
-
-
-def _apart(question: str, ruling: str) -> list[int]:
-    """The blocker numbers the parser before pack sd:13858 rules exactly once and the directive parser rules
-    otherwise. A number the older parser ruled two ways it never accepted, so no saved reading is at stake."""
-    old, new = _legacy_rulings(question, ruling), cap_rulings(question, ruling)
-    return sorted(number for number in old.keys() & new.keys() if len(old[number]) == 1 and old[number] != new[number])
-
-
-def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
-    """The one ruling `ruling` gives each blocker of round-cap `question`, or None when it does not rule every
-    blocker exactly once: what stands, and what the next run's rulings file must copy.
-
-    No reading rules a blocker against what either parser reads (round-cap review of build/sd-3759): an
-    answer the two read apart on a blocker stands for neither, so the question waits for the lead to rule
-    it again rather than a Retry reversing a FIX. Otherwise a saved answer the older parser read whole keeps
-    that reading (`FIX 1 and reject 2`), and any other takes the directive reading (`cap_rulings`)."""
-    if not CAP_QUESTION.match(question or "") or _apart(question, ruling):
-        return None
+def _cap_mentions(question: str, ruling: str) -> dict[int, set[str]]:
+    """`cap_rulings` read from every action word in `ruling`, wherever it stands (`_CAP_MENTION`)."""
     count = _cap_count(question)
-    saved = _whole(_legacy_rulings(question, ruling), count)
-    return saved if saved is not None else _whole(cap_rulings(question, ruling), count)
+    ruled: dict[int, set[str]] = {}
+    for found in _CAP_MENTION.finditer(RULING.sub("", ruling or "", count=1)):
+        _ruled(found, count, ruled)
+    return ruled
 
 
 def cap_unruled(question: str, ruling: str) -> list[int]:
-    """The blocker numbers of round-cap `question` that a new answer `ruling` does not rule exactly once FIX,
-    FILE or REJECT (lead ruling, round 2 of pack sd:13825); [] for any other question. The write check: read
-    by directives (`cap_rulings`), so a number ruled two ways is unruled, as no order says which the lead
-    meant. So is a number the older parser reads another way (`_apart`): such an answer stands for neither
-    reading (`cap_reading`), and an answer must not read one way at the write and another after it."""
+    """The blocker numbers of round-cap `question` that `ruling` does not rule exactly one way (lead ruling,
+    round 2 of pack sd:13825); [] for any other question. The one check, at the write and every read after:
+    a blocker the directives (`cap_rulings`) leave unruled or rule two ways is unruled, and so is one that any
+    action word in the answer, a reason's too, rules another way (`_cap_mentions`): `REJECT 2. FIX 2` or
+    `FIX 1, and 2, though I would reject 2`. No order says which the lead meant, so the question waits for
+    the lead to rule it again (lane review of build/sd-3759, pack sd:13655)."""
     if not CAP_QUESTION.match(question or ""):
         return []
     count = _cap_count(question)
-    ruled = cap_rulings(question, ruling)
-    apart = set(_apart(question, ruling))
-    return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1 or number in apart]
+    ruled, mentioned = cap_rulings(question, ruling), _cap_mentions(question, ruling)
+    return [number for number in range(1, count + 1)
+            if len(ruled.get(number, ())) != 1 or mentioned.get(number, set()) != ruled[number]]
+
+
+def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
+    """The one ruling `ruling` gives each blocker of round-cap `question`, or None when `cap_unruled` names
+    any: what stands, and what the next run's rulings file must copy."""
+    if not CAP_QUESTION.match(question or "") or cap_unruled(question, ruling):
+        return None
+    return {number: next(iter(words)) for number, words in cap_rulings(question, ruling).items()}
 
 
 def cap_waits(connection: sqlite3.Connection, question: int) -> str:
@@ -372,16 +359,15 @@ def cap_waits(connection: sqlite3.Connection, question: int) -> str:
     ruling = connection.execute("SELECT id, body FROM note WHERE item = ? AND kind = 'decision' AND id > ? AND "
                                 "body LIKE ? ORDER BY id DESC LIMIT 1",
                                 (asked["item"], question, f"Ruling on note #{question}: %")).fetchone()
-    # Named only for a ruling that does not stand (`cap_reading`): a saved answer the older parser read whole does.
-    missing = (cap_unruled(asked["body"], ruling["body"])
-               if ruling and cap_reading(asked["body"], ruling["body"]) is None else [])
+    missing = cap_unruled(asked["body"], ruling["body"]) if ruling else []
     return (f"; its ruling #{ruling['id']} leaves blocker(s) {', '.join(map(str, missing))} unruled: rule every "
             f"blocker FIX, FILE or REJECT" if missing else "")
 
 
 def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
     """The newest ruling on `question` that no later reversal or withdrawal took back, or None. A round-cap
-    question's ruling that leaves a blocker unruled never stands (`cap_reading`): the question still waits."""
+    question's ruling that leaves a blocker unruled never stands (`cap_reading`), and it still replaces the
+    ruling before it: the question waits, never on an older answer the lead replaced (pack sd:13655)."""
     keys = question.keys()
     asked = question["body"] if "body" in keys else (connection.execute(
         "SELECT body FROM note WHERE id = ?", (question["id"],)).fetchone() or {"body": ""})["body"]
@@ -391,9 +377,7 @@ def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
                                        " ORDER BY id", (question["item"], question["id"])).fetchall():
         body = decision["body"] or ""
         if (ruled := RULING.match(body)) and int(ruled[1]) == question["id"]:
-            if capped and cap_reading(asked, body) is None:
-                continue
-            standing = decision["id"]
+            standing = None if capped and cap_reading(asked, body) is None else decision["id"]
         elif ((undone := UNDONE.match(body)) and standing is not None and int(undone[1] or undone[2]) == standing
               and (undone[3] is None or int(undone[3]) == question["id"])):
             standing = None

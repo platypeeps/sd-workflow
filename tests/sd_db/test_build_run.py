@@ -16,7 +16,6 @@ import io
 import json
 import math
 import os
-import random
 import re
 import shlex
 import shutil
@@ -6805,13 +6804,16 @@ class ItemCap(Case):
                  "1. a.py:1 one\n2. a.py:2 two\n3. a.py:3 three\nOption: x (Recommended)")
         cases = {
             "FIX 1, 2, and 3": [],
-            "FIX 1; REJECT 2, the fix 3 lines up is wrong; FILE 3": [],
-            "REJECT 1, 2, and 3, as fix 1 would break the pin": [],
+            # An action word in a reason rules nothing, but one that reads as another ruling of a ruled
+            # blocker holds it: no order says which the lead meant (lane review of build/sd-3759).
+            "FIX 1; REJECT 2, the fix 3 lines up is wrong; FILE 3": [3],
+            "REJECT 1, 2, and 3, as fix 1 would break the pin": [1],
+            "FIX 1; REJECT 2, the pin is checked in b.py:9; FILE 3": [],
             "FIX 1; REJECT 2, a reason that says reject 3": [3],
             "FIX 1, FILE 2, REJECT 3": [],
             "FIX 1, 2x; FILE 3": [2],
             "FIX 1.5, 2, 3": [1, 2, 3],
-            "FIX 1. REJECT 2 and 3.": [2, 3],
+            "FIX 1. REJECT 2 and 3.": [],  # a sentence starts a directive, as leads write them
             "- FIX 1\n- REJECT 2 & 3, both predate": [],
             "FIX 1 " + "and 1 " * 5000: [2, 3],
             "x" * 100000 + " fix 1": [1, 2, 3],
@@ -6921,21 +6923,7 @@ class ItemCap(Case):
         self.assertEqual(needs_sweep.cap_unruled(asked, apart), [3], "a new answer that reads two ways is refused")
         self.assertIsNone(needs_sweep.cap_reading(asked, "FIX 1"))
         self.assertEqual(needs_sweep.cap_reading(asked, "FIX 1, 2, and 3"), {1: "fix", 2: "fix", 3: "fix"})
-        words = ["fix", "FILE", "reject", "1", "2", "3", "and", ",", ";", "\n", "each", "blocker", "the", "2x", "1.5",
-                 "0", "9" * 30, "\u0661", "<b>", "&", "+", ".", "-"]
-        rng = random.Random(13858)
-        for _ in range(3000):
-            text = " ".join(rng.choice(words) for _ in range(rng.randint(0, 12)))
-            old, new = needs_sweep._legacy_rulings(asked, text), needs_sweep.cap_rulings(asked, text)
-            read = needs_sweep.cap_reading(asked, text)
-            if read is not None:  # never against a blocker the older parser read once: no saved reading reverses
-                for number in (1, 2, 3):
-                    if len(old.get(number, ())) == 1:
-                        self.assertEqual(old[number], {read[number]}, text)
-            elif all(len(old.get(number, ())) == 1 for number in (1, 2, 3)):
-                self.assertNotEqual(needs_sweep.cap_unruled(asked, text), [], text)
-            if not needs_sweep.cap_unruled(asked, text):
-                self.assertEqual(read, {number: next(iter(new[number])) for number in (1, 2, 3)}, text)
+        # The generated-answer invariant, against the older parser too, is `TheCapReading` in test_needs_sweep.
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""

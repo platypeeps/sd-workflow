@@ -1,6 +1,8 @@
 """The Needs you sweep (sd:9759): each close rule, and a row it cannot prove stays open."""
 
 import contextlib
+import random
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -380,6 +382,139 @@ class TheSweep(unittest.TestCase):
         self.assertEqual([row["item"] for row in out["closed"]], [item, task])
         self.assertEqual((self.status(item), self.note(asked)["resolved_at"]), ("planning", None))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note").fetchone()[0], before)
+
+
+#: A round-cap question with three blockers, as `FixSteps.capped_end` asks it.
+CAP = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
+       "1. a.py:1 one\n2. a.py:2 two\n3. a.py:3 three\nOption: x (Recommended)\nOption: y")
+
+
+def _old_rulings(question: str, ruling: str) -> dict[int, set[str]]:
+    """The parser before pack sd:13858, every directive wherever it stands: what a saved answer read as."""
+    count = 3 if question == CAP else 0
+    text = needs_sweep.RULING.sub("", ruling, count=1)
+    ruled: dict[int, set[str]] = {}
+    for word in re.findall(r"\b(fix|file|reject)\s+(?:each|every|all)\b", text, re.I):
+        for number in range(1, count + 1):
+            ruled.setdefault(number, set()).add(word.lower())
+    for word, listed in re.findall(r"\b(fix|file|reject)\s+(?:blockers?\s+)?([0-9]+(?:\s*(?:,|and|&|\+)\s*[0-9]+)*)",
+                                   text, re.I):
+        for number in re.findall(r"[0-9]+", listed):
+            if len(number) < 4 and 1 <= int(number) <= count:
+                ruled.setdefault(int(number), set()).add(word.lower())
+    return ruled
+
+
+class TheCapReading(unittest.TestCase):
+    """Lane review of build/sd-3759 (pack sd:13655): the round-cap answer parser resolved ambiguity silently.
+    Ruling: two dispositions for one blocker, or a replacement that does not stand, holds; nothing picks one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        initialise(Path(self.tmp.name) / "sd.db")
+        self.db = connect(Path(self.tmp.name) / "sd.db")
+        self.addCleanup(self.db.close)
+
+    def test_a_second_ruling_for_one_blocker_holds_it_wherever_it_stands(self):
+        """Finding 1: `FIX 1; REJECT 2. FIX 2` read 2 reject, the FIX after the period taken as a reason."""
+        for ruling in ("FIX 1; REJECT 2. FIX 2; FILE 3", "FIX 1; REJECT 2 and FILE 2; FILE 3",
+                       "FIX 1; REJECT 2, though FIX 2 might do; FILE 3", 'FIX 1; REJECT 2, "fix 2" is wrong; FILE 3',
+                       "FIX 1; reject 2, Fix 2x later; FILE 3", "FILE 3; REJECT 2; fix 1. FIX 2"):
+            with self.subTest(ruling):
+                self.assertEqual(needs_sweep.cap_unruled(CAP, f"Ruling on note #9: {ruling}"), [2])
+                self.assertIsNone(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {ruling}"))
+
+    def test_rulings_written_as_sentences_read_whole(self):
+        """The shapes saved rulings take (33 on the hub read alike before and after this change): a directive
+        after a sentence, a colon, a parenthetical and `and`, each with a reason holding paths and numbers."""
+        cases = {
+            "FILE 1, sd:13964: no input fails. FIX 2: reproduced by the lead. REJECT 3": {1: "file", 2: "fix",
+                                                                                         3: "reject"},
+            "REJECT 1 (a.py:1001 denied) and REJECT 2 (:986 blocks): false positives. FILE 3 (:687 opts)":
+                {1: "reject", 2: "reject", 3: "file"},
+            "FIX 3: a.py:746, :118. FIX 1 and 2 by one class rule, fail closed.": {1: "fix", 2: "fix", 3: "fix"},
+            "FIX 1 and reject 2; file 3": {1: "fix", 2: "reject", 3: "file"},
+            "fix each blocker in the next build (Recommended)": {1: "fix", 2: "fix", 3: "fix"},
+        }
+        for ruling, read in cases.items():
+            with self.subTest(ruling[:40]):
+                self.assertEqual(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {ruling}"), read)
+        self.assertEqual(needs_sweep.cap_unruled(CAP, "FIX 1; FILE 2; the fix 3 lines up"), [3], "a reason rules nothing")
+
+    def asked(self):
+        item = create_item(self.db, kind="task", title="a task", status="planning")
+        question = add_note(self.db, item, "question", CAP, session="build")
+        return item, question
+
+    def saved(self, item, question, answer):
+        """A ruling as an older version or a direct write left it, past today's write check."""
+        cursor = self.db.execute("INSERT INTO note (item, kind, body, timestamp, session) VALUES (?, 'decision', ?, "
+                                 "'2026-12-14T00:00:00+00:00', 'operator')",
+                                 (item, f"Ruling on note #{question}: {answer}"))
+        self.db.commit()
+        return cursor.lastrowid
+
+    def standing(self, question):
+        return needs_sweep.standing_ruling(self.db, self.db.execute(
+            "SELECT id, item, body FROM note WHERE id = ?", (question,)).fetchone())
+
+    def test_a_replacement_that_does_not_stand_holds_and_never_resurrects_the_older(self):
+        """Finding 2: a whole ruling, then one read two ways, left the first standing, so Retry built on it."""
+        for replacement in ("FIX 1, and 2, though I would reject 2; FILE 3", "FIX 1", "FIX 1; REJECT 2. FIX 2; FILE 3",
+                            "", "FIX " + "9" * 5000):
+            with self.subTest(replacement[:40]):
+                item, question = self.asked()
+                first = self.saved(item, question, "Reject each blocker and deliver")
+                self.assertEqual(self.standing(question), first)
+                second = self.saved(item, question, replacement)
+                self.assertIsNone(self.standing(question), "the older ruling stays replaced")
+                add_note(self.db, item, "decision", f"Reversed ruling #{second}", session="operator")
+                self.assertIsNone(self.standing(question), "taking back the replacement restores nothing")
+                third = self.saved(item, question, "FIX each")
+                self.assertEqual(self.standing(question), third, "a whole ruling stands again")
+
+    def test_a_number_too_long_to_read_rules_nothing_and_raises_nothing(self):
+        """Odd input: Python refuses `int()` past 4300 digits, so a long number crashed the write check."""
+        huge = "9" * 5000
+        self.assertEqual(needs_sweep.cap_unruled(CAP, f"FIX {huge}; FIX 2; FILE 3"), [1])
+        self.assertEqual(needs_sweep.cap_unruled(CAP, f"FIX {huge}, 1; FIX 2; FILE 3"), [], "1 is ruled, the rest none")
+        self.assertEqual(needs_sweep.cap_unruled(CAP, "FIX 1, 2; FILE 3, 000000000000000000003"), [])
+
+    def test_any_answer_reads_one_way_or_holds(self):
+        """Property over generated answers: empty, huge and repeated numbers, mixed case, nested quotes. An
+        answer stands exactly when the write check accepts it; a reading rules no blocker two ways, none that
+        any directive in the answer (the older parser's too) rules otherwise, and only blockers the
+        directive reading names; a replacement never leaves an older ruling standing."""
+        words = ["fix", "FIX", "Fix", "fIlE", "reject", "REJECT", "1", "2", "3", "1", "1", "and", ",", ";", "\n",
+                 ".", "each", "all", "blocker", "blockers", "the", "2x", "1.5", "0", "01", "9" * 30, "9" * 5000,
+                 "\u0661", '"', "'", "(", ")", ":", '"fix 2"', "'reject \"1\"'", "&", "+", "-", "*", "though", ""]
+        rng = random.Random(13655)
+        for _ in range(4000):
+            text = " ".join(rng.choice(words) for _ in range(rng.randint(0, 14)))
+            read = needs_sweep.cap_reading(CAP, text)
+            unruled = needs_sweep.cap_unruled(CAP, text)
+            self.assertEqual(read is None, unruled != [], text)
+            for number in (1, 2, 3):  # what holds a conflict reads every directive either parser reads
+                self.assertLessEqual(needs_sweep.cap_rulings(CAP, text).get(number, set())
+                                     | _old_rulings(CAP, text).get(number, set()),
+                                     needs_sweep._cap_mentions(CAP, text).get(number, set()), text)
+            if read is None:
+                continue
+            directive, old = needs_sweep.cap_rulings(CAP, text), _old_rulings(CAP, text)
+            mentioned = needs_sweep._cap_mentions(CAP, text)
+            for number in (1, 2, 3):
+                self.assertEqual(directive[number], {read[number]}, text)
+                self.assertLessEqual(old.get(number, set()), {read[number]}, text)
+                self.assertEqual(mentioned[number], {read[number]}, text)
+        item, question = self.asked()
+        newest = None
+        for _ in range(60):
+            if newest is not None and rng.random() < 0.2:
+                add_note(self.db, item, "decision", f"Reversed ruling #{newest}", session="operator")
+            else:
+                newest = self.saved(item, question, " ".join(rng.choice(words) for _ in range(rng.randint(0, 8))))
+            self.assertIn(self.standing(question), (None, newest))
 
 
 if __name__ == "__main__":
