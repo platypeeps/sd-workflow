@@ -40,6 +40,8 @@ ALL = (".", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: `lib/sd_pack/` stays in: the helpers moved there from bin/ (sd:11310).
 CODE = (*GOVERNED, ":(exclude)lib/sd_db", ":(exclude)lib/_build.py", ":(exclude)lib/pyproject.toml",
         ":(exclude)lib/.gitignore", ":(exclude)tests/sd_db", ":(exclude)dashboard")
+#: The live prose: the design pages, skills and top-level documents, less history.
+PROSE = ("docs", "skills", "*.md", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: The pages that once prescribed a gate run before review (sd:5800, sd:8843).
 GATE_PAGES = ("WORKFLOW.md", "skills/sd-review/SKILL.md",
               "skills/sd-ship/SKILL.md", "skills/sd-check/SKILL.md")
@@ -109,6 +111,12 @@ DENIED = (
     ("the `authors` policy key (sd:10 31b2)",
      r'"authors"[^:]|"authors":\s*[^"\s]', CODE, '    "authors": [],'),
     ("the constant `posted` key (sd:10 31c)", r'"posted"', CODE, '"posted": False,'),
+    # sd:3015 made a row with `sd task add`; the register verb left with it (sd:13545 review).
+    ("the retired `sd work register` (sd:3015)", phrase("work register"), PROSE,
+     "$SD_PACK_ROOT/bin/sd-db work register docs/work/x/prd.md"),
+    # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
+    ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
+     "- **`repo.merge_policy`** is the runner's switch"),
     ("a gate run before review (sd:5800, sd:8843)",
      "|".join(phrase(text) for text in (
          "--gate-check main", "gate check --base",
