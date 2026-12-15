@@ -42,10 +42,12 @@
     const box = hint => html`<form class="answer" data-note="${d.note}"><label class="sr" for="${`answer-${d.note}`}">${`Answer note ${d.note}`}</label><input id="${`answer-${d.note}`}" name="answer" autocomplete="off" maxlength="4000" placeholder="${hint}" value="${DRAFT.get(d.note) || ''}"${off}><button type="submit" class="btn sm"${off}>Answer</button></form>`;
     if (d.options.length < 2) return html`${box(d.options[0] || 'Your answer')}${refused(d)}`;
     // sd:5306: the server names the recommended option; a filled button picks it, the others stay quiet in written order.
-    // Pack sd:13858: a round-cap question (`free`) keeps its buttons and takes a mixed ruling in the box too.
+    // Pack sd:13858: a round-cap question (`free`) keeps its buttons and takes a ruling in a box too: one
+    // `N: fix|file|reject - reason` line per blocker (pack sd:13655), so a multi-line box, its placeholder `form`.
+    const area = hint => html`<form class="answer" data-note="${d.note}"><label class="sr" for="${`answer-${d.note}`}">${`Answer note ${d.note}, one line per blocker`}</label><textarea id="${`answer-${d.note}`}" name="answer" autocomplete="off" maxlength="4000" rows="${Math.min(8, hint.split('\n').length)}" placeholder="${hint}"${off}>${DRAFT.get(d.note) || ''}</textarea><button type="submit" class="btn sm"${off}>Answer</button></form>`;
     const rec = d.options[d.recommended];
     return html`<div class="choices" role="group" aria-label="${`Choose for note ${d.note}`}">${rec != null ? html`<button type="button" class="btn sm" data-note="${d.note}" data-option="${d.recommended}" title="${rec}"${off}><span>Choose recommended</span></button>` : ''}${d.options.map((o, i) => html`<button type="button" class="btn quiet sm" data-note="${d.note}" data-option="${i}" title="${o}"${off}><span>${label(o)}</span></button>`)}</div>
-      ${d.free ? box('FIX 1; REJECT 2, reason') : ''}${refused(d)}`;
+      ${d.free ? area(d.form || '1: fix - reason') : ''}${refused(d)}`;
   }
 
   // A session id is long; its first block names it, as sd today prints it.

@@ -25,8 +25,9 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
   verbs in one transaction under the revision, as `sd task note N "<ruling>" --kind decision --answers <note>` writes.
   `workflow.add_item_note` writes the ruling, a `decision` note `Ruling on note #<note>: <option>`, and
   `workflow.resolve_item_note` resolves the question. A question with two choices or more takes only one of them;
-  a free-text question takes any words, and so does a build's round-cap question (`free`, pack sd:13858), whose
-  words must rule every blocker. A stale revision writes nothing (`StaleItem`, a 409).
+  a free-text question takes any words. A build's round-cap question (`free`, pack sd:13858) takes one
+  `N: fix|file|reject - reason` line per blocker (`form` is its placeholder), and a button writes those lines for
+  every blocker (pack sd:13655). A stale revision writes nothing (`StaleItem`, a 409).
   `sd task show <item>` prints the ruling and the resolved question.
 
 - `drafts` is the document's `drafts` (pack sd:6361), read by `sd_db.draft.drafted`: each item in planning whose
@@ -84,7 +85,7 @@ def document(connection, *, now: str | None = None) -> dict:
         found.append({"note": row["id"], "item": row["item"], "title": item["title"], "repo": item["repo"],
                       "priority": item["priority"], "asked": row["timestamp"], "question": question,
                       "options": options, "recommended": recommended(row["body"], options),
-                      "free": len(options) < 2 or _cap(row["body"])})
+                      "free": len(options) < 2 or _cap(row["body"]), "form": _form(row["body"])})
     ruled = rulings(connection, now=now)
     drafted = draft.drafted(connection)
     # One batched revision read for every item asking, drafted or ruled on, not an `item_state` per item (sd:3531).
@@ -97,9 +98,16 @@ def document(connection, *, now: str | None = None) -> dict:
 
 
 def _cap(body: str) -> bool:
-    """Whether question `body` is a build's round-cap question, which takes a mixed ruling in words (pack sd:13858)."""
+    """Whether question `body` is a build's round-cap question, which takes one line per blocker in its box
+    beside its buttons (pack sd:13858, sd:13655)."""
     from sd_db.needs_sweep import CAP_QUESTION  # noqa: PLC0415 - as workflow reads it
     return bool(CAP_QUESTION.match(body or ""))
+
+
+def _form(body: str) -> str:
+    """The lines a round-cap question's box shows as its placeholder, one per blocker; "" for another question."""
+    from sd_db.needs_sweep import cap_example  # noqa: PLC0415 - as `_cap` reads it
+    return cap_example(body, "\n") if _cap(body) else ""
 
 
 def rulings(connection, *, now: str | None = None) -> list[dict]:
@@ -183,9 +191,13 @@ def answer(connection, item: int, note: int, option: str, *, expected_revision: 
         if row["resolved_at"] is not None:
             raise workflow.WorkflowError(f"note {note} was answered at {row['resolved_at']}")
         # Two choices or more: one of them. Fewer: a free-text question, answered in words (sd:5064). A round-cap
-        # question takes words beside its two buttons: a mixed ruling, which `add_item_note` checks whole.
+        # question takes `N: fix|file|reject - reason` lines beside its two buttons, which `add_item_note` checks
+        # whole; a button writes those lines for every blocker (pack sd:13655).
         if len(options) >= 2 and option not in options and not _cap(row["body"]):
             raise workflow.WorkflowError(f"note {note} offers no option {option!r}")
+        if _cap(row["body"]) and option in options:
+            from sd_db.needs_sweep import cap_button  # noqa: PLC0415 - as `_cap` reads it
+            option = cap_button(row["body"], option) or option
         option = option.strip()
         ruled = workflow.add_item_note(connection, item, kind="decision", who=who,
                                        body=f"Ruling on note #{note}: {option}", expected_revision=expected_revision)

@@ -109,8 +109,9 @@ class FixSteps:
         does not read as `REVIEW_PARKED`: a Retry must not send the reviewer's class pass against the ruling."""
         counted = ", ".join(f"sd:{item} {count}" for item, count in sorted(capped.items()))
         head = (f"Build run {self.ident}: {CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item "
-                f"({counted}), so no fix round runs. Rule every blocker below by number, FIX, FILE or REJECT "
-                f"(`FIX 1; REJECT 2, <reason>`), in a decision note that answers this question, then Retry:")
+                f"({counted}), so no fix round runs. Rule every blocker below, one line each, "
+                f"`N: fix|file|reject - reason` (`1: fix - <reason>`), in a decision note that answers this "
+                f"question, then Retry:")
         options = "\nOption: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"
         room = build.FINDING_MAX - len(head) - len(options) - 80
         lines: list[str] = []

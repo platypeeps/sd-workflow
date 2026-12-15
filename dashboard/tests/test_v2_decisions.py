@@ -237,17 +237,31 @@ class TheAnswer(ScreenCase):
 
     def test_a_round_cap_question_takes_a_mixed_ruling_in_words(self):
         """Pack sd:13858: Decisions offered a cap question only its two whole-answer buttons, so a mixed ruling
-        (`FIX 1; REJECT 2, <reason>`) needed the CLI. It takes words too, refused while a blocker is unruled."""
+        needed the CLI. It takes one `N: fix|file|reject - reason` line per blocker in its box (operator ruling,
+        pack sd:13655), refused in any other form with an example, and shows those lines as the placeholder."""
         note = self.note(self.ids["item"], self.CAP, kind="question")
         row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == note)
         self.assertTrue(row["free"])
+        self.assertEqual(row["form"], "1: fix - <reason>\n2: fix - <reason>")
         revision = workflow.item_state(self.connection, self.ids["item"])["revision"]
-        with self.assertRaisesRegex(workflow.WorkflowError, r"leaves blocker\(s\) 2 unruled"):
-            decisions.answer(self.connection, self.ids["item"], note, "FIX 1", expected_revision=revision, who="dashboard")
-        state = decisions.answer(self.connection, self.ids["item"], note, "FIX 1; REJECT 2, the pin is checked",
+        for words, why in (("1: fix - a", r"blocker\(s\) 2 have no line"),
+                           ("FIX 1; REJECT 2, the pin is checked", r"for example: 1: fix - <reason> / 2: fix")):
+            with self.assertRaisesRegex(workflow.WorkflowError, why):
+                decisions.answer(self.connection, self.ids["item"], note, words, expected_revision=revision,
+                                 who="dashboard")
+        state = decisions.answer(self.connection, self.ids["item"], note, "1: fix - a\n2: reject - the pin is checked",
                                  expected_revision=revision, who="dashboard")
-        self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: FIX 1; REJECT 2, the pin is checked")
+        self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: 1: fix - a\n2: reject - the pin is checked")
         self.assertIsNotNone(self.notes()[note]["resolved_at"])
+
+    def test_a_round_cap_button_writes_one_line_per_blocker(self):
+        """A button answer is in the one form too, so it stands (pack sd:13655)."""
+        note = self.note(self.ids["item"], self.CAP, kind="question")
+        revision = workflow.item_state(self.connection, self.ids["item"])["revision"]
+        state = decisions.answer(self.connection, self.ids["item"], note, "Reject each blocker and deliver",
+                                 expected_revision=revision, who="dashboard")
+        self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: 1: reject - Reject each blocker and "
+                                                  f"deliver\n2: reject - Reject each blocker and deliver")
 
     def test_another_question_with_options_still_takes_only_them(self):
         row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
@@ -482,17 +496,20 @@ class TheScript(unittest.TestCase):
 
     def test_a_round_cap_question_draws_its_buttons_and_a_box_for_a_mixed_ruling(self):
         """Pack sd:13858: a `free` row with options keeps its buttons and adds the answer box; its words post."""
-        doc = json.dumps({"decisions": [decision_row(free=True)]})
+        doc = json.dumps({"decisions": [decision_row(free=True, form="1: fix - <reason>\n2: fix - <reason>")]})
         submit = ("const submit = (note, value) => ELS.decisions.listeners.submit[0]({ preventDefault() {}, target: { closest: s => s === 'form.answer'"
                   " ? { dataset: { note: String(note) }, elements: { answer: { value } } } : null } });\n")
-        out = self.run_page(submit + "R.rows = ELS.decisions.html; submit(7, 'FIX 1; REJECT 2, why'); await flush();",
+        out = self.run_page(submit + "R.rows = ELS.decisions.html; submit(7, '1: fix - a\\n2: reject - why'); await flush();",
                             f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
                                 : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
         rows = out["R"]["rows"]
         self.assertEqual(rows.count('data-option="'), 2)
         self.assertEqual(rows.count('<form class="answer" data-note="7"'), 1)
+        # One line per blocker (pack sd:13655): a multi-line box, its placeholder the question's own lines.
+        self.assertIn('<textarea id="answer-7" name="answer"', rows)
+        self.assertIn('rows="2" placeholder="1: fix - &lt;reason&gt;\n2: fix - &lt;reason&gt;"', rows)
         self.assertEqual(out["posts"], [["/api/decisions/answer", {"item": 3012, "note": 7, "revision": "a" * 64,
-                                                                   "option": "FIX 1; REJECT 2, why"}, 64]])
+                                                                   "option": "1: fix - a\n2: reject - why"}, 64]])
 
     def test_a_stale_answer_reads_the_list_again_and_says_why(self):
         doc = json.dumps({"decisions": [decision_row()]})

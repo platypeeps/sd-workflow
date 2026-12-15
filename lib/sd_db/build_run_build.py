@@ -428,8 +428,8 @@ class BuildSteps:
                     f"instruction: check each against the code, and fix the ones that hold, fail-first, as a new\n"
                     f"commit:\n{reviewed}\n")
         if cap:
-            # The supervisor's reading beside the lead's words: `ruled` refuses a copy that differs from it
-            # (`cap_differs`), and a saved answer reads as it was accepted (review of build/sd-3759).
+            # The supervisor's reading beside the lead's lines: `ruled` refuses a copy that differs from it
+            # (`cap_differs`).
             capped_by = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
             read = needs_sweep.cap_reading(capped_by["body"] if capped_by else "", cap["body"]) or {}
             out += CAP_RULING.format(question=cap["question"], answer=cap["id"], rulings=self.rulings,
