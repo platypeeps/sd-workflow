@@ -344,9 +344,9 @@ class HubRestartNeeded(RemoteError):
         )
 
 
-#: Sessions this process opened on a hub. `follow.attempt` reads it: a
-#: process past its first session is part way through a verb, and a re-run
-#: would do that part twice (sd:4748).
+#: Write sessions this process opened on a hub. `follow.attempt` reads it:
+#: a process past its first one is part way through a verb, and a re-run
+#: would do that part twice (sd:4748). A read-only session is not counted.
 _opened = 0
 
 
@@ -887,8 +887,13 @@ class Connection:
                 f"name {self.host} in NO_PROXY to dial it directly"))
         self._call("open", path=self._path, write=self._write,
                    create=self._create, busy_timeout=self._busy_timeout, token=token, **handshake())
-        global _opened
-        _opened += 1
+        # A write session only, as `check_handshake` holds only it to the
+        # build: a read-only one may open on a hub of another build, and a
+        # re-run repeats no write it made, so it must not stop the follow
+        # the next write session's refusal needs (review of build/sd-3780).
+        if self._write is not False:
+            global _opened
+            _opened += 1
 
     def _reopen(self, lost: HubUnreachable | None) -> None:
         """A new session in place of one that dropped while it held nothing (sd:3336).

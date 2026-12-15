@@ -9,6 +9,7 @@ are the properties that run proves nothing about.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import socket
@@ -557,6 +558,31 @@ class TheHandshake(ServedCase):
             with self.assertRaises(remote.BuildMismatch) as caught:
                 hub.connect(write=False)
         self.assertEqual(caught.exception.field, "schema")
+
+    def test_a_read_only_session_first_leaves_the_follow_open(self):
+        """Review of build/sd-3780: a read that opened on a hub of another build counted as a session,
+        so the write's refusal that came next found `sessions_opened()` past zero and did not follow.
+
+        Only a write session counts: a re-run repeats no write a read-only session made."""
+        from sd_db import follow
+
+        build, _version = newer_build(self.root)
+        hub = Served(self.root, "follow.db", build=build)
+        self.addCleanup(hub.stop)
+        with mock.patch.object(remote, "_opened", 0):
+            wire = hub.connect(write=False)
+            self.addCleanup(wire.close)
+            self.assertEqual(remote.sessions_opened(), 0)
+            with self.assertRaises(remote.BuildMismatch) as caught:
+                hub.connect()
+            said = io.StringIO()
+            follow.attempt(caught.exception, [], environ={}, out=said, stdin=-1)
+            self.assertNotIn("the hub changed while this command ran", said.getvalue())
+            self.assertIn("no registered plugin holds", said.getvalue())
+            # A write session on this build is still counted.
+            own = self.served.connect()
+            self.addCleanup(own.close)
+            self.assertEqual(remote.sessions_opened(), 1)
 
     def test_only_a_boolean_false_relaxes_the_handshake(self):
         """A `write` that is not exactly False is a write session: a string "false" is truthy input."""
