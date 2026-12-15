@@ -639,6 +639,67 @@ class TheOwnership(OutcomeCase):
         self.assertEqual(len({remote.new_request_id(1_700_000_000.0) for _ in range(1000)}), 1000)
 
 
+class TheBoundedServer(OutcomeCase):
+    """sd:13656: `Owners._seen` stays bounded, the listen backlog is 64, and sessions past the cap are a retryable
+    refusal that the client retries."""
+
+    def test_a_committed_id_leaves_seen_and_its_row_still_refuses_it(self):
+        client = self.connect()
+        with transaction(client):  # type: ignore[arg-type]
+            client.execute("INSERT INTO probe (name) VALUES ('once')")
+        raw = sqlite3.connect(self.path)
+        [(rid,)] = raw.execute("SELECT id FROM request_outcome").fetchall()
+        raw.close()
+        self.assertNotIn(rid, self.hub.server.owners._seen)
+        refused = self.execute(self.raw(), "BEGIN IMMEDIATE", rid=rid)
+        self.assertFalse(refused["ok"])
+        self.assertIn("committed before", refused["error"]["text"])
+
+    def test_unsettled_ids_are_bounded_and_an_owned_one_is_never_readmitted(self):
+        owners = serve.Owners()
+        with mock.patch.object(serve, "SEEN_LIMIT", 3):
+            self.assertTrue(owners.admit("held", 1))
+            for number in range(10):
+                self.assertTrue(owners.admit(f"aborted-{number}", 2))
+                owners.settle(f"aborted-{number}")
+            self.assertLessEqual(len(owners._seen), 3)
+            self.assertFalse(owners.admit("held", 3))
+            self.assertFalse(owners.admit("aborted-9", 3))
+
+    def test_the_listen_backlog_is_64(self):
+        self.assertEqual(serve.Server.request_queue_size, 64)
+
+    def test_a_session_past_the_cap_is_a_retryable_refusal_the_client_retries(self):
+        with mock.patch.object(serve, "MAX_SESSIONS", 1):
+            first = self.connect()
+            sock = socket.create_connection(("127.0.0.1", self.hub.port))
+            self.addCleanup(sock.close)
+            refused = self.ask(sock, "open", path=str(self.path), write=True, create=False, busy_timeout=5000,
+                               token=self.hub.token, **remote.handshake())
+            self.assertFalse(refused["ok"])
+            self.assertEqual(refused["error"]["name"], "HubBusy")
+            sock.close()
+            waits = []
+
+            def wait(seconds):
+                waits.append(seconds)
+                if len(waits) == 2:
+                    first.close()
+                time.sleep(min(seconds, 0.2))  # the hub ends the closed session on its own thread
+            with mock.patch.object(remote, "_sleep", wait):
+                second = self.connect()
+            self.assertGreaterEqual(len(waits), 2)
+            self.assertEqual(waits, sorted(waits))
+            self.assertEqual(second.execute("SELECT count(*) FROM probe").fetchone()[0], 0)
+
+    def test_a_client_gives_up_on_a_busy_hub_after_its_retries(self):
+        with mock.patch.object(serve, "MAX_SESSIONS", 1):
+            self.connect()
+            with mock.patch.object(remote, "_sleep", lambda _seconds: None):
+                with self.assertRaises(remote.HubBusy):
+                    self.connect()
+
+
 class TheReadTransaction(OutcomeCase):
     """Gap C2: a plain BEGIN is a read transaction, with no id and no row."""
 
