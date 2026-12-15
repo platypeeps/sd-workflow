@@ -59,6 +59,7 @@ from .build_base import (
     _standing_rulings,
     _undesigned,
     aboard,
+    asked,
     asked_since,
     branch,
     branch_run,
@@ -73,6 +74,7 @@ from .build_base import (
     park,
     parked_why,
     paused,
+    refuse_paused,
     riders,
     run,
     run_host,
@@ -142,6 +144,9 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     # (sd:9222).
     waiting = paused(connection, item, riding=here | _riding(connection, row["repo"]))
     if waiting:
+        return f"item {item} {waiting}"
+    # A fresh build of an item a question holds would only skip it; a Retry reads its run's questions (sd:13626).
+    if lead is None and (waiting := asked(connection, item)):
         return f"item {item} {waiting}"
     refused = _repo_refusal(row, connection)
     if refused:
@@ -338,7 +343,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         held_by = _lane_holds(connection, resumed)
         if held_by:
             raise BuildRefused(f"Retry refused: the lane holds branch {resumed} ({held_by}); "
-                               "wait until its entry ends, or cancel it, then Retry")
+                               "wait until its entry ends, or cancel it, then Retry"
+                               + ("; a tripped entry ends only by `sd-ship lane release` or `sd-ship lane cancel`"
+                                  if held_by == reads.LANE_TRIPPED else ""))
         members = _members(connection, build, current["status"])
         if not members:
             raise BuildRefused(f"Retry refused: build run {ran} has no {current['status']} member")
@@ -393,7 +400,11 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on {names}, which would "
                                    "build fresh; send the finding once they are done")
             _refuse_in_lane(connection, build, ahead)
-            asked = _asked(connection, ahead, since)  # leaves parked, not queued fresh: its question waits (sd:10819)
+            # Leaves parked, not queued fresh: its question waits (sd:10819). These build fresh, so any question
+            # still pending holds them, as the press reads it (sd:13626).
+            asked = _asked(connection, ahead, "")
+            # A paused member refuses the Retry before either leave writes, as `_free` refuses (sd:11402).
+            refuse_paused(connection, ahead, lead=current["item"])
             _leave(connection, [member for member in ahead if member["item"] in asked], who=who, run=ran, parked=True,
                    note=f"left its bundle: its lead sd:{current['item']} waits on it, and its question waits on "
                         "the operator")
@@ -1123,7 +1134,7 @@ def rides_elsewhere(connection, item: int, branch: str | None, lane: dict | None
     """Whether a live lane entry on a branch other than `branch` delivers `item`: a hand split moved it to that
     entry, so a send-back of `branch`'s bundle would build it twice (sd:12374). `branch` None: any live entry."""
     entries = reads.item_lane_entries(connection, item) if lane is None else lane.get(item, [])
-    return any(entry.get("status") in reads.LANE_LIVE and isinstance(entry.get("branch"), str)
+    return any(entry.get("status") in reads.LANE_RESERVED and isinstance(entry.get("branch"), str)
                and entry["branch"] != branch for _key, _first, entry in entries)
 
 

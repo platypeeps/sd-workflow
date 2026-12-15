@@ -12,7 +12,19 @@ from sd_ship_remote import Refusal
 #: The *Development / Code, before merge* row of the review table in
 #: `.claude/rules/sd-planning-adversarial-review.md` states this cap, and
 #: every site that counts passes reads it here rather than spelling a number.
-AUTOMATIC_CODE_REVIEW_PASSES = 15
+AUTOMATIC_CODE_REVIEW_PASSES = 8
+#: The cap before pack sd:13602 lowered it, which a pass that records no
+#: `automatic_cap` was dispatched under (`unrequested_below`).
+EARLIER_AUTOMATIC_PASSES = 15
+
+
+def unrequested_below(entry: dict) -> int:
+    """The index below which `entry` may carry no request: the cap it was
+    dispatched under. A pass records it (`automatic_cap`, pack sd:13602); one
+    from before records none and ran under the earlier cap, so a receipt an
+    item was mid-review on still validates."""
+    cap = entry.get("automatic_cap")
+    return cap if type(cap) is int else EARLIER_AUTOMATIC_PASSES
 
 
 def digest(value) -> str:
@@ -123,7 +135,7 @@ def validate_additional_requests(passes: list[dict]) -> None:
     """
     for index, entry in enumerate(passes):
         request = entry.get("additional_review_request")
-        if request is None and index < AUTOMATIC_CODE_REVIEW_PASSES:
+        if request is None and index < unrequested_below(entry):
             continue
         if (not isinstance(request, dict) or request.get("head") != entry.get("head")
                 or not isinstance(request.get("reason"), str) or not request["reason"].strip()
@@ -227,6 +239,15 @@ class ReviewHistory:
         # Passes a `--restart-review` set aside still count (sd:2600): a restart
         # is a fresh review, not a fresh budget.
         return len(self._records(state)) + set_aside(state)
+
+    def cap(self, state: dict) -> int:
+        """The automatic cap this receipt runs under: its first pass's (`unrequested_below`), a set-aside one
+        too, so a receipt begun under the cap of 15 keeps it, `--restart-review` included (lead review of pack
+        sd:13602); a receipt with no pass, today's `AUTOMATIC_CODE_REVIEW_PASSES`."""
+        restarts = [restart for restart in state.get("superseded_reviews") or [] if isinstance(restart, dict)]
+        first = next((entry for entry in [*(entry for restart in restarts for entry in restart.get("passes") or []),
+                                          *self.native(state)] if isinstance(entry, dict)), None)
+        return AUTOMATIC_CODE_REVIEW_PASSES if first is None else unrequested_below(first)
 
     def history_digest(self, state: dict) -> str:
         return self._digest(state)

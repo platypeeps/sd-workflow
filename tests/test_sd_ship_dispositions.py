@@ -1158,7 +1158,7 @@ class DispositionTests(unittest.TestCase):
         return head
 
     def gate_runs_here(self):
-        """The fixture's row names no ci, which reads github, whose prepare skips the gate (sd:13214): run it."""
+        """A gate that runs, whatever ci the row declares (sd:13214, an opt-in since sd:13474)."""
         pin = patch.object(sd_ship_review.sd_lib, "remote_ci", return_value=None)
         pin.start()
         self.addCleanup(pin.stop)

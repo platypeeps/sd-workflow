@@ -1788,13 +1788,14 @@ REMOTE_CI = ("github", "jenkins")
 
 
 def remote_ci(root: pathlib.Path | str, database: pathlib.Path | str | None = None) -> str | None:
-    """The CI the row `root` is a checkout of names, `github` or `jenkins`, else None (sd:13214).
+    """The CI the row `root` is a checkout of declares, `github` or `jenkins`, else None (sd:13214).
 
     `sd-ship prepare` skips the local gate for it: the pull request's checks gate the head, and a repository
     whose `make check` needs what this machine lacks failed there every time. It reads the ci `sd db repo
     list` shows, so a row set with `sd db repo ci PATH github` is remote. `database` is the caller's
-    `--database`, as `unmanaged` takes it; without it the default store answers. `local`, no row, and a
-    read that fails answer None, and the gate runs: a misread must not waive a check."""
+    `--database`, as `unmanaged` takes it; without it the default store answers. `local`, no row, a row
+    that declares no ci (the skip is an opt-in, sd:13474; `repo list` shows it as `github`), and a read
+    that fails answer None, and the gate runs: a misread must not waive a check."""
     if import_sd_db().module is None:
         return None
     try:
@@ -1807,17 +1808,31 @@ def remote_ci(root: pathlib.Path | str, database: pathlib.Path | str | None = No
             held = repos.declarations(connection, path)  # None for no row; raises on a column that does not read
         finally:
             connection.close()
-        provider = None if held is None else writes.policy_ci(held)
+        provider = None if held is None else writes.declared_ci(held)
     except Exception:  # noqa: BLE001 - every fault runs the gate; see the docstring
         return None
     return provider if provider in REMOTE_CI else None
 
 
+#: The status of a gate check `remote_ci` skipped (sd:13474): never `pass`, so a skip recorded under a remote
+#: ci is not read as a run once the row turns `local`; `gate_clears` is the one reader that accepts it.
+SKIPPED_CHECK = "skipped"
+
+
 def skipped_gate(provider: str) -> dict[str, Any]:
-    """The gate check `remote_ci` stands for: a pass that names its skip, so no reader takes it for a run."""
+    """The gate check `remote_ci` stands for: its own status, naming its skip, so no reader takes it for a run."""
     summary = f"the local gate is skipped: repo ci is {provider}, whose pull request checks gate this head"
-    return {"status": "pass", "exit_code": None, "detail": "", "checks": None, "summary": summary,
+    return {"status": SKIPPED_CHECK, "exit_code": None, "detail": "", "checks": None, "summary": summary,
             "skipped": provider}
+
+
+def gate_clears(check: Any, provider: str | None) -> bool:
+    """Whether a gate check clears its head: it passed, or it is a skip for `provider`, the remote ci the row
+    declares now (`remote_ci`, read at use, not when the skip was recorded; sd:13474)."""
+    if not isinstance(check, dict):
+        return False
+    status = check.get("status")
+    return status == "pass" or (status == SKIPPED_CHECK and provider is not None and check.get("skipped") == provider)
 
 
 def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:

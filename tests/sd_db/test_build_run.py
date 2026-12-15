@@ -2532,6 +2532,21 @@ class Supervise(Case):
         self.assertLess(prompt.index(race), prompt.index(retry), "the most found class comes first")
         self.assertNotIn("went stale", prompt, "neither an old round nor another note counts")
 
+    def test_the_brief_names_the_rule_tests_the_gate_always_runs(self):
+        """sd:13937: 15 of 24 gate failures after a clean review named a rule test the builder never ran.
+        The brief names each test module the worktree marks always-run, and none for a repo with none."""
+        self.press()
+        supervisor = self.supervisor()
+        self.assertEqual(supervisor.brief()["rules"], "")
+        tests = supervisor.work / "tests"
+        tests.mkdir(parents=True, exist_ok=True)
+        (tests / "test_caps.py").write_text("# select-tests: always-run\nimport unittest\n")
+        (tests / "test_names.py").write_text("x = 1\n# select-tests: always-run  \n")
+        (tests / "test_other.py").write_text("# select-tests: always-run, not this one\n")
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
+        self.assertNotIn("test_other", prompt)
+
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""
         self.press()
@@ -4470,12 +4485,16 @@ class Supervise(Case):
         prompt = self.calls("claude")[-1]["argv"]
         self.assertNotIn(f"- sd:{self.items[2]}", prompt[prompt.index("-p") + 1])
 
-    def test_a_question_holds_no_build_of_a_held_split(self):
-        """Lane review of build/sd-1867: Build of a held split's items read their questions too, so a
-        pending one held a fresh Build that worked before; the press takes a held split as it stands."""
+    def test_a_pending_question_holds_a_build_of_a_held_split_until_resolved(self):
+        """A held split's items build fresh, so a question still pending holds them as it holds any fresh build
+        (sd:13626, reversing the lane review of build/sd-1867): its builder would only skip the item. Resolving
+        the unrelated question lets the press take the held split as it stands."""
         self.assert_split_first(self.left_out_of_a_retry())
         self.release_all()
-        add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        asked = add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+            build.queue_again(self.db, self.items[:2], who="operator")
+        resolve_note(self.db, asked)
         queued = build.queue_again(self.db, self.items[:2], who="operator")
         self.assertEqual(sorted(entry["item"] for entry in queued), sorted(self.items[:2]))
 
@@ -5419,11 +5438,27 @@ class Supervise(Case):
         self.assertEqual(len(lines), 2, "one failed send, one that landed, none after")
         self.assertIn(f"-t Build blocked: sd:{self.items[0]} -c ntfy", lines[1])
 
-    def test_a_body_the_lint_refuses_blocks_naming_the_line(self):
-        """Pack sd:6402: the lint's failures go to stderr; the block names them, and the brief warns."""
+    def test_a_body_the_lint_refuses_goes_back_to_the_builder_before_review(self):
+        """sd:13230: the body lint ran only at enqueue, after the review, and blocked the run there: 41 items
+        in 30 days (privacy patterns, mostly). The brief asked the builder to run it, in prose. It is now an
+        enqueue check of the builder's report: a refusal is a fix round, and no review is spent first."""
         self.press()
         self.write_pr()
-        self.plan(claude=["pass"], sd_review=["clean"], sd_docs_lint=["refuse"])
+        self.plan(claude=["pass", "fix"], sd_review=["clean"], sd_docs_lint=["refuse"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("line 3 matches a privacy pattern", fix[fix.index("-p") + 1])
+        self.assertEqual(len(self.calls("sd-review")), 1)
+        self.assertEqual(self.latest()["review_round"] or 0, 0, "a precheck fix counts no review round")
+
+    def test_a_body_the_lint_refuses_blocks_naming_the_line(self):
+        """Pack sd:6402: the lint's failures go to stderr; the block names them, and the brief warns. Its
+        enqueue-time run stays the backstop for the body enqueue publishes (sd:13230): here it passed at the
+        builder's report and refuses at enqueue."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"], sd_docs_lint=["default", "refuse"])
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("line 3 matches a privacy pattern", ended["blocked"])
@@ -6188,7 +6223,7 @@ class Supervise(Case):
 
     def picked_to_checking(self):
         self.items = [create_item(self.db, kind="task", title="Picked", repo=str(self.repo), status="ready")]
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         build.queue(self.db, self.items, who=build.PICKUP)
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
@@ -7430,8 +7465,10 @@ class Unmanaged(Case):
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         self.assertEqual(self.supervisor(checks=lambda work: [PASS]).run()["step"], "enqueued")
-        (lint,) = self.calls("sd-docs-lint")
-        self.assertIn("--body-only", lint["argv"])
+        lints = self.calls("sd-docs-lint")
+        self.assertEqual(len(lints), 2, "the builder's report, then enqueue (sd:13230)")
+        for lint in lints:
+            self.assertIn("--body-only", lint["argv"])
 
     def test_a_managed_run_never_calls_gh_or_its_checks(self):
         self.db.execute("UPDATE repo SET managed = 1")
@@ -7740,7 +7777,7 @@ class Tick(Case):
         items = [create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
                  for _ in range(2)]
         self.assertEqual(self.tick()["picked"], [], "off picks nothing")
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(self.tick(load=None)["picked"], [], "an unread load picks nothing")
         result = self.tick()
         self.assertEqual((result["picked"], len(result["claimed"])), (items, 1))
@@ -7773,6 +7810,93 @@ class Tick(Case):
         self.assertIn("gate red", row["detail"])
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "only a catch-up conflict goes back to a builder")
+
+    BREAKER = {"round": 6, "held": "held by the lane circuit breaker at round 6 (from round 6): split the item"}
+
+    def tripped_bundle(self):
+        """The lead review's fixture (round 7 of pack sd:13602): bundle {0, 1} failed in the lane on its branch,
+        member 1 split off and tripped on split/11, and ready item 12 tripped on feat/12."""
+        run = self.enqueued(2)
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        bundle = build.run(self.db, run["id"])["branch"]
+        split = self.items[1]
+        self.store({"id": "e6", "item": split, "closes": [split], "status": "tripped", "breaker": self.BREAKER},
+                   "split/11")
+        ready = create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
+        self.store({"id": "e7", "item": ready, "closes": [ready], "status": "tripped", "breaker": self.BREAKER},
+                   "feat/12")
+        return run, bundle, split, ready
+
+    def test_a_tripped_entry_reserves_its_item_member_and_branch(self):
+        """Lead review round 7 of pack sd:13602: `LANE_HOLDS` and `LANE_LIVE` left `tripped` out, so a tripped
+        item read as free: auto-pickup and Build with a finding started a build whose enqueue the lane then
+        refused, and a tripped split read as back in its bundle. Each reservation reader counts it, as the base
+        encoding (pending, held) was counted, until its release or cancel."""
+        from sd_db import build_base, build_queue
+
+        run, bundle, split, ready = self.tripped_bundle()
+
+        def fix_refused():
+            try:
+                build.lane_fix_check(self.db, run["id"])
+            except build.BuildRefused as refused:
+                return "left the bundle" in str(refused)
+            return False
+        # One subtest per reader, so a run at the base names each one that reads the trip as free.
+        for name, found, want in (
+                ("lane_waits (auto-pickup, Build with a finding)", build.lane_waits(self.db, ready), True),
+                ("held_elsewhere", build_queue.held_elsewhere(self.db, split, bundle), True),
+                ("left_bundle", build_queue.left_bundle(self.db, split, bundle), True),
+                ("rides_elsewhere", build_queue.rides_elsewhere(self.db, split, bundle), True),
+                ("split_left", build.split_left(self.db, self.items[0]), bundle),
+                ("lane_fix_check", fix_refused(), True),
+                ("_lane_holds (Retry)", build_base._lane_holds(self.db, "feat/12"), "tripped"),
+                ("held_work", "sd-ship lane release" in build_base.held_work(self.db, ready), True)):
+            with self.subTest(name):
+                self.assertEqual(found, want)
+
+    def test_fix_on_a_bundle_whose_lead_tripped_elsewhere_names_the_release(self):
+        """Round 7 of pack sd:13602: with `tripped` in `LANE_HOLDS`, Fix's `_moved_on` reaches a lead split to a
+        tripped entry of its own. It names the step that ends the trip, not a Retry the lane refuses."""
+        from sd_db import build_lane
+
+        run, bundle, _split, _ready = self.tripped_bundle()
+        lead = self.items[0]
+        self.store({"id": "e8", "item": lead, "closes": [lead], "status": "tripped", "breaker": self.BREAKER},
+                   "split/10")
+        said = build_lane._moved_on(self.db, {"build": build.run(self.db, run["id"])["build"], "branch": bundle})
+        self.assertIn("is tripped and holds its work; release or cancel it in the lane", said)
+
+    def test_a_tripped_entry_holds_a_teammate_run_off_its_item(self):
+        """Lead review advisory, round 7 of pack sd:13602: `teammate.lane_holding` read `LANE_LIVE` only, so a
+        teammate run could start on an item a tripped entry still delivers once released."""
+        from sd_db import teammate
+
+        _run, _bundle, split, ready = self.tripped_bundle()
+        for item in (split, ready):
+            said = teammate.lane_holding(self.db, item)
+            self.assertIn("tripped", said or "")
+            self.assertIn("sd-ship lane release", said or "")
+
+    def test_a_breaker_held_entry_ends_the_run_naming_the_hold(self):
+        """Lane review of pack sd:13602: the breaker adds a build's 6th entry tripped, and the watch
+        ended an enqueued run only on a merge or a `LANE_ENDED` status, so the run sat at `enqueued` for
+        good. A breaker hold ends it `lane_failed`, released, its detail naming the hold; an operator's hold,
+        with no breaker, still waits, as any pending entry does."""
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "pending", "held": True}
+        self.tick()
+        self.assertEqual((build.run(self.db, run["id"])["step"], build.run(self.db, run["id"])["outcome"]),
+                         ("enqueued", None), "an operator's hold waits")
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.entries[self.items[0]] = {"id": "e1", "status": "tripped", "breaker": {"round": 6, "held": reason}}
+        self.tick()
+        row = build.run(self.db, run["id"])
+        self.assertEqual((row["outcome"], row["released_at"] is not None), ("lane_failed", True))
+        self.assertIn(reason, row["detail"])
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(self.statuses(), ["in_progress"], "no rebuild: the lead splits or releases")
 
     def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
         """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
@@ -8444,6 +8568,18 @@ class Tick(Case):
                     build.queue_again(self.db, [self.items[0]], who="operator")
                 self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
                 self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
+
+    def test_a_build_frees_no_member_while_a_tripped_entry_holds_the_branch(self):
+        """Lead review round 8 of pack sd:13602: the branch's newest entry tripped. The refusal read it as an end
+        Fix does not take ("takes a failed one"), so it named no way out; the trip holds the branch, as a pending
+        entry does, and the refusal names the release and the cancel."""
+        run = self.lane_failed_bundle(0, 1)
+        self.store({"id": "e1", "status": "tripped", "breaker": {"round": 6, "held": "held at round 6"}},
+                   run["branch"])
+        with self.assertRaisesRegex(build.BuildRefused, "the lane holds branch .* again \\(tripped\\).*"
+                                                        "sd-ship lane release.*sd-ship lane cancel"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
 
     def build_rows(self):
         return self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall()
@@ -10111,13 +10247,17 @@ class Drafts(Case):
         self.assertEqual(build._blocking_run(self.db, 1, "build run " + "f" * 32 + " ended"), None,
                          "a run id no run of this bundle holds")
 
-    def test_build_reads_only_the_questions_its_blocking_run_raised(self):
-        """Lane review of build/sd-1867: Build refused a run-blocked item on any pending question, so an
-        unrelated one asked before that build was queued held a Build that worked before."""
+    def test_build_reads_every_pending_question_before_a_fresh_build(self):
+        """sd:13626, reversing the lane review of build/sd-1867: an unrelated question asked before the press
+        still waits on the operator, so its builder would only skip the item; the press refuses until it is
+        resolved, and the rebuild after the run's own question waits for that ruling."""
         first, second = (create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo),
                                      status="ready") for n in (1, 2))
         older = add_note(self.db, second, "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
         self.db.execute("UPDATE note SET timestamp = ? WHERE id = ?", ("2000-01-01T00:00:00Z", older))
+        with self.assertRaisesRegex(build.BuildRefused, f"item {second} waits on question note #{older}"):
+            build.queue(self.db, [first, second], who="operator")
+        resolve_note(self.db, older)
         build.queue(self.db, [first, second], who="operator")
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
@@ -10159,7 +10299,7 @@ class Drafts(Case):
         waits for a code bundle, so it held every pickup of the host."""
         design = self.designed("draft-plain")
         self.assertEqual(len(self.rides(design)), 1)
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         code = create_item(self.db, kind="task", title="Pick me", repo=str(self.repo), status="ready")
         self.assertEqual(build.pickup(self.db, build.room(self.db, load=1.0, load_cap=40.0, interactive=[])),
                          [code])
@@ -10601,7 +10741,7 @@ class Hosts(Case):
     def test_a_satellite_pick_that_merges_cleans_and_leaves_pickup_on(self):
         """Review of sd:8393: `checking` runs the hub's refresh and dashboard health; on a satellite they fail
         and would turn auto-pickup off for every host. A satellite's merged pick goes to `cleaning`."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         sat = create_item(self.db, kind="task", title="Satellite", repo=str(self.satellite), status="ready")
         with self.on("work"):
             result = self.tick()
@@ -10616,7 +10756,7 @@ class Hosts(Case):
 
     def test_a_satellite_tick_picks_its_own_lanes_and_drafts_nothing(self):
         """Sd:8393: a satellite's tick picks and claims its own lane's ready item; drafts stay the hub's."""
-        build.set_pickup(self.db, True)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
         ready = create_item(self.db, kind="task", title="Ready", repo=str(self.repo), status="ready")
         mine = create_item(self.db, kind="task", title="Mine", repo=str(self.satellite), status="ready")
         planned = create_item(self.db, kind="task", title="Draft", repo=str(self.repo), status="planning")
@@ -11108,7 +11248,7 @@ class HubFaults(Case):
         supervisor.logs.mkdir(parents=True, exist_ok=True)
         build.write(self.db, self.bundle["id"], step="reviewing")
         supervisor.held = {"name": "review", "argv": ["old"], "exit": 0}
-        self.assertEqual(supervisor.child([sys.executable, "-c", "print(1)"], cwd=self.root, name="lint"), 0)
+        self.assertEqual(supervisor.child([sys.executable, "-c", "print(1)"], cwd=self.root, name="push"), 0)
         self.assertIsNone(supervisor.held)
         self.assertEqual(self.row()["builder_pgid"], supervisor.last["pid"], "the child ran")
 
@@ -11128,7 +11268,9 @@ class HubFaults(Case):
         supervisor = self.supervisor()
         output = self.root / "review.out"
         for held, name, kept in (({"name": "claude", "argv": [], "exit": 0, "as": "building"}, "review", False),
-                                 ({"name": "review", "argv": ["x"], "exit": 0}, "lint", False),
+                                 ({"name": "review", "argv": ["x"], "exit": 0}, "push", False),
+                                 # sd:13230: the review step lints the body before its review.
+                                 ({"name": "review", "argv": ["x"], "exit": 0}, "lint", True),
                                  ({"name": "checks", "argv": ["x"], "exit": 0}, "review", True),
                                  ({"name": "enqueue", "argv": ["x"], "exit": 0}, "lint", True)):
             with self.subTest(held=held["name"], name=name):

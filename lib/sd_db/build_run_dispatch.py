@@ -21,7 +21,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Callable
 
-from . import build, contributions, draft, paths, remote, repos, runner_journal
+from . import build, contributions, draft, paths, reads, remote, repos, runner_journal
 from .build import Probe
 from .build_run_judge import (
     Unread,
@@ -119,12 +119,16 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
         except Unread:
             continue
         status = entry.get("status") if entry else None
+        # A tripped entry runs only once the lead releases it or splits the item: an end, not a wait, and no
+        # rebuild, as its reason names no conflict (pack sd:13602).
+        held = reads.breaker_hold(entry)
         if status == "merged" and build.verdict(row, probe=probe)[0] == build.GONE:
             if build.merged(connection, row):
                 moved.append({"run": row["id"], "step": build.run(connection, row["id"])["step"]})
-        elif (entry is not None and status in LANE_ENDED
+        elif (entry is not None and (status in LANE_ENDED or held)
               and build.verdict(row, probe=probe)[0] == build.GONE):  # a rebuild must not share a live worktree
-            reason = f"lane entry {entry.get('id')} {status}: {entry.get('reason') or entry.get('code') or 'no reason'}"
+            reason = (f"lane entry {entry.get('id')} {held}" if held else
+                      f"lane entry {entry.get('id')} {status}: {entry.get('reason') or entry.get('code') or 'no reason'}")
             if build.lane_failed(connection, row, reason, entry=entry.get("id")):
                 moved.append({"run": row["id"], "outcome": "lane_failed"})
     return moved

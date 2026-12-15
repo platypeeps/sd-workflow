@@ -36,6 +36,7 @@ from sd_lane_base import (
     LaneError,
     Queue,
     add_entry,
+    breaker_holds,
     enqueue_order,
     entry_id,
     hub_database,
@@ -536,10 +537,13 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
     """
     commits = set(branch_parents(worktree, base, head))
     for row in entries:
-        if (row.get("status") in ("pending", "running") and row.get("branch") != branch
+        if (row.get("status") in ("pending", "running", "tripped") and row.get("branch") != branch
                 and row.get("expected_head") != head and row.get("expected_head") in commits):
+            # A breaker-held entry lands only once released: the way out names that step (pack sd:13602).
+            freed = f" It lands only once released: `sd-ship lane release {row.get('item')}`." \
+                if breaker_holds(row) else ""
             raise LaneError(f"{branch} is stacked on {row.get('branch')}, the open entry of sd:{row.get('item')}: "
-                            f"it holds {row.get('expected_head')}. Nothing was queued or pushed. Let that entry "
+                            f"it holds {row.get('expected_head')}. Nothing was queued or pushed.{freed} Let that entry "
                             f"land, then move {branch} with `git rebase --onto origin/{base} "
                             f"{row.get('expected_head')}` (a merge of origin/{base} can restore lines "
                             f"{branch} deleted) and enqueue again.", code=STACKED)
@@ -1502,7 +1506,11 @@ def queue_revision(entries: list[dict[str, Any]]) -> str:
     a revision it already holds still compares equal.
     """
     pending = [[row.get("item"), bool(row.get("held"))] for row in entries if row.get("status") == "pending"]
-    return hashlib.sha256(json.dumps(pending).encode()).hexdigest()[:16]
+    # A tripped entry by id and head: Release and Cancel pick it by item, so a read of an earlier trip must not
+    # match a newer one (lead review of pack sd:13602). With none, the digest is the one older readers hold.
+    tripped = [[row.get("item"), row.get("id"), row.get("expected_head")] for row in entries
+               if row.get("status") == "tripped"]
+    return hashlib.sha256(json.dumps([pending, tripped] if tripped else pending).encode()).hexdigest()[:16]
 
 
 def check_revision(entries: list[dict[str, Any]], expected: str | None) -> None:

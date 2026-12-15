@@ -174,7 +174,7 @@ class GateSteps(ShipState):
             return False
         if self.history.native(self.state) and not self.lead_supersedes(head):
             return False
-        if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
+        if skipped.get("head") == head and self.gate_held(skipped.get("check")):
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
             # The lead pass it stood for no longer covers `head`, or a lens declared since asks for its prose to
@@ -190,7 +190,7 @@ class GateSteps(ShipState):
         if getattr(self.args, "defer_gate", False):  # sd:13236: the train's tip gate stands in for this one
             return self.defer_gate(head, tiered)
         check = self.own_gate(head)
-        passed = check["status"] == "pass"
+        passed = self.gate_held(check)
         self.save(review_skipped={**tiered, "head": head, "check": check, "recorded_at": self.runtime.clock()},
                   reviewed_head=head if passed else None)
         if not passed:

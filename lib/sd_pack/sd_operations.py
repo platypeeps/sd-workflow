@@ -135,7 +135,7 @@ def watch_builds(args: argparse.Namespace) -> int:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
     merged = args.until == "merged"
     deadline = time.monotonic() + 60 * (240 if args.timeout is None else args.timeout)
-    seen: dict[int, tuple[Any, Any]] = {}
+    seen: dict[int, tuple[Any, ...]] = {}
     try:
         identities = list(dict.fromkeys([*args.identity, *newest(sd_db, operations, args.items)]))
         while True:
@@ -164,13 +164,14 @@ def watch_ended(states: list[dict], *, merged: bool) -> bool:
             and not {"pending", "running"} & set(lanes))
 
 
-def print_changes(states: list[dict], seen: dict[int, tuple[Any, Any]]) -> None:
+def print_changes(states: list[dict], seen: dict[int, tuple[Any, ...]]) -> None:
     """One flushed line per build whose state, or lane entry's, changed since `seen`, which it updates."""
     for state in states:
-        now = (state["status"], (state.get("lane") or {}).get("status"))
+        entry = state.get("lane") or {}
+        now = (state["status"], entry.get("status"), entry.get("breaker"))
         if seen.get(state["id"]) != now:
             seen[state["id"]] = now
-            lane = f"  lane {now[1]}" if now[1] else ""
+            lane = (f"  lane {now[1]}" if now[1] else "") + (f": {now[2]}" if now[2] else "")
             item = f"  sd:{state['item']}" if state.get("item") else ""
             print(f"#{state['id']}{item}  {state['status']}{lane}", flush=True)
 
@@ -359,6 +360,26 @@ def prune_worktrees(args: argparse.Namespace) -> int:
     return 0 if status == 200 else 1
 
 
+def pickup_reason(args: argparse.Namespace) -> str:
+    """`--reason` as one line; on or off needs one, a bare read takes none (sd:12628)."""
+    if args.repo is not None and args.state is None:
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
+    reason = " ".join((args.reason or "").split())
+    if args.state is not None and not reason:
+        raise WorkRefusal("on or off takes --reason TEXT: the row names who turned it and why (sd:12628)")
+    if args.state is None and args.reason is not None:
+        raise WorkRefusal("--reason goes with on or off")
+    return reason
+
+
+def print_pickup(state: dict, paused: dict) -> None:
+    """Auto-pickup's line, with who and why when a row set it, then each paused repository's."""
+    print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else "")
+          + (f" by {state['who'] or 'unrecorded'}: {state['reason'] or 'no reason recorded'}" if state["since"] else ""))
+    for repo, held in sorted(paused.items()):
+        print(f"paused {repo} since {held.get('since')} by {held.get('by')}: {held.get('reason') or 'no reason recorded'}")
+
+
 def pickup_control(args: argparse.Namespace) -> int:
     """`sd builds pickup [on|off]`: auto-pickup's state; with on or off, write it bound to the value read,
     as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1."""
@@ -368,17 +389,17 @@ def pickup_control(args: argparse.Namespace) -> int:
         from sd_db.writes import SettingStale
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
-    if args.repo is not None and args.state is None:
-        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
+    reason = pickup_reason(args)
     connection = sd_handoff_rows.connect(sd_db, write=args.state is not None)
     try:
         if args.repo is not None:  # sd:11820: off pauses one repository's builds, on resumes them
             held = build.paused_repos(connection)
             build.set_paused(connection, os.path.abspath(os.path.expanduser(args.repo)), args.state == "off",
-                             by=getpass.getuser(), before=held["value"])
+                             by=getpass.getuser(), reason=reason, before=held["value"])
         state = build.pickup_state(connection)
         if args.state is not None and args.repo is None:
-            state = build.set_pickup(connection, args.state == "on", before=state["value"])
+            state = build.set_pickup(connection, args.state == "on", who=getpass.getuser(), reason=reason,
+                                     before=state["value"])
         paused = build.paused_repos(connection)["paused"]
     except build.BuildRefused as refused:
         raise WorkRefusal(str(refused)) from None
@@ -389,14 +410,13 @@ def pickup_control(args: argparse.Namespace) -> int:
         raise WorkRefusal(str(error)) from error
     finally:
         connection.close()
-    result = {"on": state["on"], "value": state["value"], "since": state["since"], "paused": paused,
+    result = {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
+              "reason": state["reason"], "paused": paused,
               "kickstart": kickstart_dispatch() if args.state == "on" and state["on"] else None}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else ""))
-    for repo, held in sorted(paused.items()):
-        print(f"paused {repo} since {held.get('since')} by {held.get('by')}")
+    print_pickup(state, paused)
     if result["kickstart"] and not result["kickstart"]["ok"]:
         print(f"the dispatcher starts at its next slot: {result['kickstart']['why']}", file=sys.stderr)
     return 0
@@ -991,6 +1011,7 @@ def builds_controls(verbs: Any) -> None:
     parser.add_argument("--belongs-to", dest="repo", metavar="PATH",
                         help="off pauses this registered checkout's builds, on resumes them; auto-pickup's own "
                              "state is left as it is")
+    parser.add_argument("--reason", metavar="TEXT", help="why, required with on or off; stored with who wrote it")
     parser.add_argument("--json", action="store_true")
 
 

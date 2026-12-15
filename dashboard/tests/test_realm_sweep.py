@@ -394,7 +394,8 @@ class Run(unittest.TestCase):
 
     def test_the_sent_search_keeps_only_the_exclusions_of_a_mail_query(self):
         """Round 4 of build/sd-3311 (sd:11218): `sent_query` keeps each top-level term `mail_query` leaves out (`-term`,
-        `NOT term`), a quoted or bracketed one whole, and nothing else. A query that does not split (an open quote or
+        `NOT term`), a quoted or bracketed one whole, and nothing else. A group holding an exclusion it does not leave out
+        whole gives None (sd:13574). A query that does not split (an open quote or
         bracket) gives None, and the run reads no sent mail and says so, as its exclusions are not known."""
         base = f"in:sent newer_than:{realm_sweep.WAIT_DAYS}d"
         for query, wanted in (
@@ -403,7 +404,9 @@ class Run(unittest.TestCase):
                 ("-{to:a@example.test to:b@example.test} label:x -from:\"Example HOA\"",
                  f"{base} -{{to:a@example.test to:b@example.test}} -from:\"Example HOA\""),
                 ("in:inbox NOT to:hoa@example.test newer_than:2d", f"{base} -to:hoa@example.test"),
-                ("(in:inbox -label:kept) -label:émigré", f"{base} -label:émigré"),
+                ("(in:inbox -label:kept) -label:émigré", None), ("{-from:x@example.test -to:y@example.test}", None),
+                ("in:inbox NOT(from:x@example.test)", f"{base} -(from:x@example.test)"),
+                ("NOT (a -b) (from:a OR from:b)", f"{base} -(a -b)"), ("label:\"(a -b)\" -c", f"{base} -c"),
                 ("is:unread -(to:a@example.test OR to:b@example.test)", f"{base} -(to:a@example.test OR to:b@example.test)"),
                 ("in:inbox -", base), ("in:inbox NOT", base),
                 ("in:inbox -\"open quote", None), ("in:inbox -{to:a@example.test", None), ("in:inbox )", None),

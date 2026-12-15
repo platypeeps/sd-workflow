@@ -250,7 +250,14 @@ def sent_query(mail_query: str | None) -> str | None:
     the exclusions are not known, and the run reads no sent mail rather than too much.
     """
     base = f"in:sent newer_than:{WAIT_DAYS}d"
-    text = (mail_query or "").strip()
+    left_out = _left_out((mail_query or "").strip())
+    return None if left_out is None else " ".join([base, *left_out])
+
+
+def _left_out(text: str) -> list[str] | None:
+    """`sent_query`'s top-level exclusions of `text`, or None when they are not known (sd:13574): a group that is
+    not itself left out but holds an exclusion, as `(in:inbox -label:kept)`, excludes mail no top-level term names,
+    so the run reads no sent mail rather than the mail that exclusion keeps out."""
     if any(mark in text for mark in "\n\r`"):
         return None
     terms, term, depth, quoted = [], "", 0, False
@@ -273,14 +280,25 @@ def sent_query(mail_query: str | None) -> str | None:
         return None
     if term:
         terms.append(term)
-    left_out = []
+    left_out, negated = [], False
     for index, term in enumerate(terms):
         after = terms[index + 1] if index + 1 < len(terms) else ""
+        if term[:4] in ("NOT(", "NOT{"):
+            term = f"-{term[3:]}"
         if term == "NOT" and after and not after.startswith("-") and after != "NOT":
             left_out.append(f"-{after}")
-        elif term.startswith("-") and len(term) > 1:
+            negated = True  # the next term is that one, left out whole
+            continue
+        if term.startswith("-") and len(term) > 1:
             left_out.append(term)
-    return " ".join([base, *left_out])
+        elif not negated and any(mark in term for mark in "({") and _left_out(term.translate(GROUP_MARKS)) != []:
+            return None
+        negated = False
+    return left_out
+
+
+#: Brackets as spaces: a group's terms read as top-level ones, to find an exclusion inside it (sd:13574).
+GROUP_MARKS = str.maketrans("(){}", "    ")
 
 
 STEPS = {

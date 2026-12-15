@@ -1988,6 +1988,84 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_a_freeze_window_lets_its_excepted_item_merge_and_refuses_another(self):
+        """sd:13166. A window that excepts this item lets its merge land; one that excepts another item refuses."""
+        from sd_db.writes import set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item + 1000)
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, "except sd:|is frozen until"):
+                self.merge()
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        from sd_db.writes import freeze_window
+        self.assertIsNone(freeze_window(self.connection, repository),
+                          "a manual merge of the excepted item ends the window, as a lane merge does")
+
+    def test_a_merge_of_another_item_leaves_an_excepting_window_up(self):
+        """sd:13166 class pass: only the excepted item's merge, recorded after the window, lifts it; a merge under
+        no window, of another item, or with no delivery row or one older than the window, by
+        `end_freeze_after_merge` directly, lifts nothing (lane review of sd:13166)."""
+        from sd_db.ship import delivery_key
+        from sd_db.writes import (
+            end_freeze_after_merge,
+            freeze_window,
+            record_state,
+            set_freeze,
+        )
+        repository, old, new = "example/pack", "a" * 40, "b" * 40
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        record_state(self.connection, "verified", key=delivery_key(7, old), body={})
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=7)
+        for other, commit in ((8, new), (None, new), (7, new), (7, old)):
+            record_state(self.connection, "verified", key=delivery_key(8, new), body={})
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+        record_state(self.connection, "verified", key=delivery_key(7, new), body={})
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertIsNone(freeze_window(self.connection, repository))
+
+    def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
+        """Lane review of sd:13166. Merge M1 lands, then freeze F2 excepts the same item for its next slice.
+        Replaying M1, by `reconcile` or a `merge` retry that finds it merged, must leave F2 and the frozen
+        entries alone: M1's delivery row predates F2, so it says nothing about F2's slice."""
+        from sd_db.writes import end_freeze_after_merge, freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        with patch.object(ship.time, "sleep"):
+            first = self.merge()
+        self.assertEqual(first["phase"], "merged")
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "next slice", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a reconcile replay lifted a newer window")
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
+        self.assertEqual(self.prepare()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
+        """Lane review of sd:13166, the step table: a run killed between `note_merge` and the lift leaves the
+        window up; the next reconcile reads the delivery recorded after the window and lifts it."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        with patch.object(ship.time, "sleep"), patch("sd_db.writes.end_freeze_after_merge", return_value=False):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertIsNotNone(freeze_window(self.connection, repository), "the kill left the window up")
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertIsNone(freeze_window(self.connection, repository), "the reconcile finished the lift")
+
     def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
         """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
         other = create_item(self.connection, kind="task", title="other", status="in_progress",
@@ -3011,8 +3089,9 @@ roles:
 
     def test_a_declared_remote_ci_skips_the_local_gate_at_prepare(self):
         """sd:13214. A repository whose policy names GitHub or Jenkins as its CI ran the local gate at prepare
-        too, and one whose `make check` cannot run on this machine failed there every time. A remote CI, the
-        `github` a row with no ci reads too, as `repo list` shows it, skips it and says so; `local` runs it."""
+        too, and one whose `make check` cannot run on this machine failed there every time. A declared remote
+        CI skips it and says so; `local` runs it, and so does a row with no ci: the skip is an opt-in
+        (sd:13474). The skip records its own status, never a pass."""
         jenkins = {"provider": "jenkins", "url": "http://127.0.0.1:9", "job": "team/repo/PR-{pr}"}
         for policy in ({"ci": {"provider": "github"}}, {"ci": jenkins}, {}, {"ci": {"provider": "local"}}):
             with self.subTest(policy=policy):
@@ -3022,7 +3101,7 @@ roles:
                 _git(self.root, "fetch", "-q", "origin", "topic")
                 _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
                 set_declaration(self.connection, str(self.operator), "policy", policy)
-                provider = policy.get("ci", {}).get("provider", "github")
+                provider = policy.get("ci", {}).get("provider", "local")
                 if provider == "local":
                     with self.assertRaisesRegex(ship.Refusal, "the repository gate failed"):
                         self.prepare()
@@ -3031,12 +3110,55 @@ roles:
                 with contextlib.redirect_stderr(stderr):
                     self.assertEqual(self.prepare()["phase"], "ready_to_send")
                 check = self.operation().state["passes"][-1]["report"]["check"]
-                self.assertEqual((check["status"], check.get("skipped")), ("pass", provider))
+                self.assertEqual((check["status"], check.get("skipped")), ("skipped", provider))
                 self.assertIn("the local gate is skipped", stderr.getvalue())
                 # sd-ship's own gate runs (a docs-only tier, a carry, an adjudicated review) skip it the same way.
                 with patch.object(sys.modules["sd_ship_review"], "adjudicated_check", side_effect=AssertionError("a gate ran")):
                     check = self.operation().own_gate(_git(self.root, "rev-parse", "HEAD"))
                 self.assertEqual(check.get("skipped"), provider)
+
+    def test_a_skip_stops_counting_once_the_row_turns_local(self):
+        """sd:13474. The skip recorded a pass, so a prepare at the same head after the row turned `local`
+        reused it and the failing gate never ran. A skip holds only while the row still declares its CI.
+
+        Review of build/sd-3766: the stale skip then refused the receipt for good ("its gate status is
+        skipped") at a reviewed head. Prepare runs the gate there instead: a failure refuses as a gate
+        failure, a pass makes the head ready, and merge reads that gate. Before it ran, a read refuses
+        and names the remedy."""
+        for code in (1, 0):
+            with self.subTest(code=code):
+                self.doCleanups()
+                self.setUp()
+                self.remote.commit_on("topic", "gate\n\nAuthored-with: human",
+                                      files={"Makefile": f"check:\n\t@exit {code}\n"})
+                _git(self.root, "fetch", "-q", "origin", "topic")
+                _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
+                head = _git(self.root, "rev-parse", "HEAD")
+                set_ci(self.connection, str(self.operator), "github")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                set_ci(self.connection, str(self.operator), "local")
+                with self.assertRaisesRegex(ship.Refusal, "no longer declares"):
+                    self.operation().review_inputs(head)
+                if code:
+                    with contextlib.redirect_stderr(io.StringIO()), \
+                            self.assertRaisesRegex(ship.Refusal, "the repository gate failed") as caught:
+                        self.prepare()
+                    self.assertNotIn("incomplete", str(caught.exception))
+                    continue
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                operation = self.operation()
+                self.assertEqual((operation.state["adjudicated_gate"]["head"],
+                                  operation.state["adjudicated_gate"]["status"]), (head, "pass"))
+                self.assertEqual(operation.review_inputs(head)["status"], "clean")
+        lib = sys.modules["sd_ship_review"].sd_lib
+        skip = lib.skipped_gate("github")
+        self.assertTrue(lib.gate_clears(skip, "github"))
+        for check, provider in ((skip, None), (skip, "jenkins"), ({"status": "pass"}, None),
+                                ({"status": "fail"}, "github"), ({"status": "skipped"}, None), (None, "github")):
+            with self.subTest(check=check, provider=provider):
+                self.assertEqual(lib.gate_clears(check, provider), (check or {}).get("status") == "pass")
 
     def test_a_row_set_with_repo_ci_github_is_remote(self):
         """Lane review of sd:13214: `remote_ci` read only `policy.ci.provider`, but `sd db repo ci PATH github`
@@ -3052,6 +3174,7 @@ roles:
         the selected store sets `local` skipped its gate on the default store's word. Both sd-ship and
         sd-review hand it their `--database`."""
         lib = sys.modules["sd_ship_review"].sd_lib
+        set_ci(self.connection, str(self.operator), "github")  # the skip is an opt-in (sd:13474)
         other = self.directory / "other.sqlite3"
         with contextlib.closing(sqlite3.connect(self.database)) as source, contextlib.closing(sqlite3.connect(other)) as copy:
             source.backup(copy)
@@ -8234,7 +8357,7 @@ roles:
             "print(json.dumps({'type':'result','subtype':'success','structured_output':{'findings':[],'verdicts':" + FIXED_SCRIPT + "}}))\n")
         if policy:
             self.declare_review(json.loads(policy))
-        if check != "true":  # a gate that must run: a row with no ci reads github, whose prepare skips it (sd:13214)
+        if check != "true":  # a gate that must run, whatever ci the row declares (sd:13214)
             self.enterContext(patch.object(sys.modules["sd_ship_review"].sd_lib, "remote_ci", return_value=None))
         self.remote.commit_on("main", "gate\n\nAuthored-with: human", files={"Makefile": f"check:\n\t@{check}\n"})
         _git(self.root, "fetch", "-q", "origin")
@@ -9605,7 +9728,8 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         operation = self.operation()
         lane = operation.state["passes"]
-        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
+        # Passes this cap dispatched record it: a receipt with none ran under 15 (`ItemHistory.cap`).
+        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40, "automatic_cap": CAP}] * (CAP - 1)}
         operation.save(superseded_reviews=[earlier])
         (self.root / "src.py").write_text("value = 3\n")
         _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
@@ -10187,6 +10311,19 @@ roles:
             self.prepare("--retry-review")
         self.assertEqual(len(self.operation().state["passes"]), CAP)
         self.assertEqual(len(self.remote.pull_requests), 0)
+
+    def test_the_ninth_automatic_pass_is_refused(self):
+        """pack sd:13602 (ruling #125202): 8 automatic passes, literal, so the cap cannot drift unseen."""
+        provider = self.programs / "review-fixture"
+        provider.write_text("#!/usr/bin/env python3\nprint('not a review')\n")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        for _ in range(7):
+            with self.assertRaises(ship.Refusal):
+                self.prepare("--retry-review")
+        with self.assertRaisesRegex(ship.Refusal, "all 8 automatic code review passes are spent"):
+            self.prepare("--retry-review")
+        self.assertEqual(len(self.operation().state["passes"]), 8)
 
     def test_retry_flag_cannot_replace_a_complete_review(self):
         self.prepare()
@@ -10792,7 +10929,7 @@ roles:
                 return sd_review.Completed(0, json.dumps(payload), "")
             report = sd_review.review(root, args, logical_runner, self.environment)
             return subprocess.CompletedProcess(argv, sd_review.STATUS_EXIT.get(report["status"], 0), json.dumps(report), "")
-        # A gate that runs: the fixture's row names no ci, which reads github, whose prepare skips it (sd:13214).
+        # A gate that runs, whatever ci the row declares (sd:13214).
         with patch_family(ship, "review_process", side_effect=child), \
                 patch.object(sd_review.sd_lib, "remote_ci", return_value=None):
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
@@ -12687,7 +12824,9 @@ class DeclaredGapCase(unittest.TestCase):
         """Commit a check that passes in the operator's clone, where `.git` is a
         directory, and runs `failing` in a worktree, where it is a file. Prepare runs
         before the row turns `local`, under a remote ci that skips its gate (sd:13214),
-        so the merge gate's worktree run is the first."""
+        so the merge gate's worktree run is the first. The row declares `github`: the skip is an opt-in
+        (sd:13474)."""
+        set_ci(self.connection, str(self.operator), "github")
         self.commit({"Makefile": f"check:\n\t@test -d .git || {{ {failing}; }}\n"})
 
     def test_ci_local_with_a_failing_check_posts_failure_and_refuses(self):
