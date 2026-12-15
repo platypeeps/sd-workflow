@@ -26,7 +26,8 @@ fleet key. A failed database read fails the run: it is unknown, not unset.
 The run has an exact allowlist, `--permission-mode dontAsk`, and never skips permission checks. Its MCP tools read
 (`MCP_READS`); its one write is `draft_gmail_message`. No tool that sends, forwards or labels mail, writes Drive, Notion
 or Jira, or comments on GitHub is allowed, and `DENIED` names them as well. Bash runs only `sd store items`,
-`sd task show|note` and the realm's `sd task add`; Write reaches only the run folder. Each run loads its servers alone
+`sd task show|note` and the realm's `sd task add`; Write reaches only the run folder. `sd` refuses its note unless it is
+an action (`SD_NOTE_KINDS`): mail anyone can send must not answer a question or close a wait. Each run loads its servers alone
 (`--strict-mcp-config`): the Personal run workspace-mcp, the Work run also notion, jira and github (`WORK_MCP`), whose
 credentials come from env.sh by name, never in argv or a file.
 
@@ -159,6 +160,9 @@ TOLD = (
     "the run starts: if ToolSearch reports it still connecting, wait and search again, up to five times, before "
     "treating that source as unreachable."
 )
+#: What the model's `sd` reads (`sd_work.NOTE_KINDS_ENV`): it writes action notes alone, so no decision and no
+#: `--answers`, which closes a wait (sd:13023). The runner's own `sd` calls do not carry it.
+RUN_LIMITS = {"SD_HANDOFF_RESTORE": "0", "SD_NOTE_KINDS": "action"}
 RUN_ENV_DEFAULTS = {"MCP_CONNECT_TIMEOUT_MS": "60000", "MCP_TOOL_TIMEOUT": "600000"}
 # The dashboard server under launchd has no token. env.sh holds it as CUSTOM_CLAUDE_CODE_OAUTH_TOKEN, so SHELL_ENV
 # (claude_env) sources env.sh and maps it (sd:5791). A machine without the file runs on.
@@ -454,7 +458,7 @@ def ask(argv: list[str], cwd: Path, timeout: int, out, keep: tuple[int, ...] = (
     children too. SD_HANDOFF_RESTORE=0: an unattended run must not consume a handoff written for a person's session.
     `keep` are descriptors the run inherits, such as the lock its caller holds.
     """
-    env = {**RUN_ENV_DEFAULTS, **os.environ, "SD_HANDOFF_RESTORE": "0"}
+    env = {**RUN_ENV_DEFAULTS, **os.environ, **RUN_LIMITS}
     try:
         proc = subprocess.Popen(["sh", "-c", WITH_TOKEN, "claude-run", *argv], cwd=cwd, env=env, text=True,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

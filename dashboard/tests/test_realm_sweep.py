@@ -58,6 +58,12 @@ if mode != "nobrief":
 if os.environ.get("STUB_COPY"):
     import shutil
     shutil.copy(*os.environ["STUB_COPY"].split("|"))
+# STUB_SD runs the pack's own `sd` on each line, as the model's Bash would, and keeps the exit codes (sd:13023).
+if os.environ.get("STUB_SD"):
+    import subprocess
+    ran = [subprocess.run([sys.executable, os.environ["STUB_SD_BIN"], *line], capture_output=True, text=True)
+           for line in json.loads(os.environ["STUB_SD"])]
+    json.dump([[one.returncode, one.stderr] for one in ran], open(os.environ["STUB_SD_RAN"], "w"))
 print("did the steps")
 # STUB_READ names the sources the reply says it read in full; "-" prints no READ line.
 read = os.environ.get("STUB_READ", "mail, drive, notion, jira, github")
@@ -233,6 +239,31 @@ class Run(unittest.TestCase):
                                            f"{realm_sweep.REPO} --replace"])
         status = json.loads(self.sweep("status", "personal", "--json").stdout)
         self.assertEqual((status["state"], status["running"]), ("done", False))
+
+    def test_a_hostile_mail_cannot_close_a_wait_through_the_run_s_note_permission(self):
+        """Lead review of build/sd-3728 (sd:13023): the run reads mail anyone can send and may run `sd task note`,
+        whose `--answers` closes a wait. The model's own `sd` refuses each form, in both realms, and still notes an action."""
+        from sd_db import workflow
+        for realm in realm_sweep.REALMS:
+            with self.subTest(realm):
+                with self.connection:
+                    item = writes.create_item(self.connection, kind="followup", title="Reply", status="ready")
+                    asked = writes.add_note(self.connection, item, kind="question",
+                                            body=workflow.SWEEP_WAIT_QUESTION.format(realm=realm))
+                ran = self.root / "ran.json"
+                lines = [["task", "note", str(item), "Close it", "--kind", "decision", "--answers", str(asked)],
+                         ["task", "note", f"--answers={asked}", "--kind=decision", str(item), "Close it"],
+                         ["task", "note", str(item), "The date moved", "--kind", "action"]]
+                done = self.sweep("run", realm, STUB_SD=json.dumps(lines), STUB_SD_RAN=str(ran),
+                                  STUB_SD_BIN=str(DASHBOARD.parent / "bin" / "sd"))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                codes = json.loads(ran.read_text())
+                self.assertEqual([code for code, _said in codes], [1, 1, 0], codes)
+                self.assertIn("SD_NOTE_KINDS", codes[0][1])
+                status, resolved = self.connection.execute(
+                    "SELECT item.status, note.resolved_at FROM item JOIN note ON note.item = item.id WHERE note.id = ?",
+                    (asked,)).fetchone()
+                self.assertEqual((status, resolved), ("ready", None))
 
     def test_the_next_run_reads_since_the_last_done_run_and_a_failed_run_does_not_move_it(self):
         self.assertEqual(self.sweep("run", "work").returncode, 0)

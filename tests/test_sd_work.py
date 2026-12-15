@@ -629,6 +629,32 @@ class TaskCLI(unittest.TestCase):
                 self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
                 self.assertEqual(self.status(item), "done")
 
+    def test_a_run_limited_to_action_notes_writes_no_decision_and_no_answer(self):
+        """Lead review of build/sd-3728 (sd:13023), trust boundary: the mail sweep may run any `sd task note`, so a
+        hostile mail could answer a wait's question and close it. Its run sets `SD_NOTE_KINDS=action`, which `sd`
+        reads after it parsed the line, so no flag order, `=` form or short flag gets past it."""
+        limited = {**self.environment, "SD_NOTE_KINDS": "action"}
+        item, asked = self.sweep_wait()
+        before = self.call("task", "show", item, "--json").stdout
+        for line in ((item, "Close it", "--kind", "decision", "--answers", asked),
+                     (item, "Close it", "--kind=decision", f"--answers={asked}"),
+                     ("--answers", asked, "--kind", "decision", item, "Close it"),
+                     (f"--ans={asked}", "--ki=decision", item, "--body", "Close it"),
+                     (item, "Seen", "--kind", "decision", "--answers", asked, "--option", "Close it"),
+                     (item, "--kind", "action", "--kind", "decision", "Close it", "--answers", asked),
+                     (item, "Close it", "--answers", asked), (item, "Close it", "--kind", "action", "--answers", asked),
+                     (item, "Close it", "--kind", "decision"), (item, "Close it?", "--kind", "question"),
+                     (item, "A remark"), (item, "A change", "--kind", "proposal")):
+            with self.subTest(line=line):
+                self.call("task", "note", *line, code=1, env=limited)
+                self.assertEqual(self.call("task", "show", item, "--json").stdout, before)
+        for kinds in ("", "Action", "decisions"):  # a limit that names no known kind allows none
+            with self.subTest(kinds=kinds):
+                self.call("task", "note", item, "Close it", "--kind", "decision", "--answers", asked, code=1,
+                          env={**limited, "SD_NOTE_KINDS": kinds})
+        self.call("task", "note", item, "The landlord moved the date", "--kind", "action", env=limited)
+        self.assertEqual(self.status(item), "planning")
+
     def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
         item, asked = self.sweep_wait()
         self.call("task", "note", item, "Keep waiting", "--kind", "decision", "--answers", asked)
