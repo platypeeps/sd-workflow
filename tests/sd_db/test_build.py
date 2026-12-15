@@ -1611,6 +1611,28 @@ class DesignRulings(Case):
         with self.assertRaisesRegex(build.BuildRefused, "waits on design question"):
             build.retry(self.db, bundle["build"], who="operator")
 
+    def test_a_run_ends_question_lands_on_the_lead_alone_so_retry_keeps_the_members(self):
+        """sd:13852: a ruling round's ask ended the run with its question on every member. Answering the lead's
+        copy left the members' open, so Retry left them out, parked, with their commits on the branch."""
+        lead, member = self.item(), self.item()
+        build.queue(self.db, [lead, member], who="operator")
+        bundle = self.claim()
+        self.assertEqual([m["item"] for m in build.run(self.db, bundle["id"])["members"]], [lead, member])
+        build.write(self.db, bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, bundle["id"], "blocked", "the ruling round left 1 blocker(s) to the operator: a.py:2",
+                  question=f"Build run {bundle['id']} cannot rule on: a.py:2\n"
+                           "Option: Fix it in this build (Recommended)\nOption: Reject it and deliver")
+        asked = {item: [row[0] for row in self.db.execute(
+            "SELECT id FROM note WHERE item = ? AND kind = 'question'", (item,))] for item in (lead, member)}
+        self.assertEqual((len(asked[lead]), asked[member]), (1, []))
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        self.rule(lead, asked[lead][0], "Fix it in this build")
+        build.retry(self.db, bundle["build"], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE scope = ? AND item = ? AND status = 'queued'",
+                                    build.SCOPE, member), 1)
+        self.assertFalse(self.count("SELECT COUNT(*) FROM build WHERE scope = ? AND item = ? AND result LIKE ?",
+                                    build.SCOPE, member, f"%{build.LEFT_OUT}%"))
+
     def test_a_p1_design_rides_an_ordinary_code_bundle(self):
         """Review of sd:10096: a P1 row joined only a P1 lead of its area, and a ride never leads, so a P1
         design waited while ordinary code bundles shipped. A ride takes no slot: it joins any fresh bundle."""

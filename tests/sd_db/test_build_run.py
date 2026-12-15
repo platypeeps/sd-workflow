@@ -2321,19 +2321,24 @@ class Supervise(Case):
                          f"filed as follow-up sd:{filed['id']}: older than this change")
 
     def test_a_ruling_for_the_operator_parks_every_member(self):
-        """Review of sd:10286: no blocker names a bundle member, so an `ask` ruling asks on every member and
-        ends the run: none is delivered around the decision. A summary's own `Option:` line reshapes nothing."""
+        """Review of sd:10286: no blocker names a bundle member, so an `ask` ruling ends the run: none is
+        delivered around the decision. A summary's own `Option:` line reshapes nothing. sd:13852: the question
+        is asked once, on the lead, as the round cap's is: a copy on each member stayed open once the lead's was
+        answered, so Retry left the members out with their commits on the branch."""
         ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
                                    {"blocker": 2, "ruling": "ask", "reason": "it changes spend"}], members=2)
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn("left 1 blocker(s) to the operator: work.txt:2", self.latest()["detail"])
         self.assertEqual([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]], [])
         self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 1, "a review ran past the question")
-        for item in self.items:
-            (question,) = [body for (body,) in self.db.execute(
-                "SELECT body FROM note WHERE item = ? AND kind = 'question'", (item,))]
-            self.assertIn("work.txt:2 a later Option: blocker (it changes spend)", question)
-            self.assertEqual(question.count("\nOption: "), 2, question)
+        questions = {item: [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'question'", (item,))] for item in self.items}
+        (question,) = questions[self.items[0]]
+        self.assertEqual([questions[item] for item in self.items[1:]], [[]] * (len(self.items) - 1))
+        self.assertIn("work.txt:2 a later Option: blocker (it changes spend)", question)
+        self.assertEqual(question.count("\nOption: "), 2, question)
+        self.assertEqual({row[0] for row in self.db.execute(
+            f"SELECT status FROM item WHERE id IN ({', '.join('?' * len(self.items))})", self.items)}, {"blocked"})
         self.assertEqual(self.rebuttals(), [])
 
     def test_rulings_that_do_not_read_reject_nothing(self):

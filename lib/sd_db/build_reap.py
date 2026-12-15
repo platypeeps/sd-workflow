@@ -72,7 +72,7 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
     a `LOSSES` outcome retries once at the `RESUME` step, `blocked` blocks
     the bundle with `detail` (held until a reap reads the supervisor gone),
     `RATE_LIMITED` queues it again and holds its host, and `done` releases
-    it. `question` adds a question note on each item. `skipped` names
+    it. `question` adds a question note on the lead (sd:13852). `skipped` names
     the members no commit cites while another's does: a block leaves them
     out (`_settle`, sd:11248).
     """
@@ -85,7 +85,9 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             return None
         row = dict(connection.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone())
         if question:
-            for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running"):
+            # On the lead alone (sd:13852): the question is the run's, and Retry leaves out each member whose copy
+            # still waits, parked, with its commits on the branch, once the lead's copy is answered.
+            for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running")[:1]:
                 add_note(connection, member["item"], "question", question)
         if outcome == "done":
             stamp = clock()
