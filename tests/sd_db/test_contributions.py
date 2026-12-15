@@ -1937,3 +1937,27 @@ class ResolvedFollowupAnswers(ContributionCase):
         again = self.observe(observed_at=T1, events=[self.event()])
         self.assertEqual(again["attention"], [], "the next read does not raise it again")
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_a_change_request_the_observer_closed_returns_on_reopen(self):
+        """Review of build/sd-3802: closing the pull resolves its followup, which is the observer's own close,
+        not the operator's answer; the reopened pull shows the change request on you again."""
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        first = self.observe(reviews=reviews)
+        note = first["notifications"]["review:review:1"]["note_id"]
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id=?", (note,)).fetchone()[0])
+        reopened = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id=?", (note,)).fetchone()[0])
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_you")
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
+
+    def test_an_answer_the_operator_gave_holds_through_a_close_and_reopen(self):
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        note = self.observe(reviews=reviews)["notifications"]["review:review:1"]["note_id"]
+        resolve_note(self.db, note)
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")

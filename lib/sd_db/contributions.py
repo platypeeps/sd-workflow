@@ -36,6 +36,7 @@ from .writes import (
     add_note,
     now,
     record_state,
+    reopen_note,
     resolve_note,
     set_item_fields,
     stamp,
@@ -565,8 +566,10 @@ def _unanswered(connection, state, attention) -> list[dict]:
 
     The note and the checkpoint record one fact, so the lane reads the note's resolution, however it was resolved.
     """
+    # A note the observer closed when its event went away is no answer (review of build/sd-3802).
+    closed = set(state.get("observer_closed") or [])
     notes = {notice["note_id"]: identifier for identifier, notice in state["notifications"].items()
-             if isinstance(notice, dict) and isinstance(notice.get("note_id"), int)}
+             if isinstance(notice, dict) and isinstance(notice.get("note_id"), int) and identifier not in closed}
     if not notes or not attention:
         return attention
     marks = ",".join("?" * len(notes))
@@ -576,14 +579,30 @@ def _unanswered(connection, state, attention) -> list[dict]:
 
 
 def _publish_attention(connection, state, attention, item=None) -> None:
+    """Publish `attention`: a note per new event; the observer closes the note of an event that went away and
+    reopens it when the event returns (a reopened pull), so only the operator's own resolve answers it.
+
+    `observer_closed` names the events whose note the observer closed; a note the operator had resolved first
+    stays theirs. The key is written only when it holds an event, so an older checkpoint keeps its revision.
+    """
     unique = {event["id"]: event for event in attention}
-    active = _unanswered(connection, state, [event for identifier, event in unique.items()
-                                             if identifier not in state["acknowledged"]])
+    closed = set(state.get("observer_closed") or [])
+    for identifier in closed & set(unique):
+        notice = state["notifications"].get(identifier, {})
+        if isinstance(notice, dict) and notice.get("note_id"):
+            reopen_note(connection, notice["note_id"])
+    closed -= set(unique)
+    active = _unanswered(connection, {**state, "observer_closed": sorted(closed)},
+                         [event for identifier, event in unique.items() if identifier not in state["acknowledged"]])
     for old in state["attention"]:
         if old["id"] not in unique:
             notice = state["notifications"].get(old["id"], {})
-            if notice.get("note_id"):
-                resolve_note(connection, notice["note_id"])
+            if notice.get("note_id") and resolve_note(connection, notice["note_id"]):
+                closed.add(old["id"])
+    if closed:
+        state["observer_closed"] = sorted(closed)
+    else:
+        state.pop("observer_closed", None)
     state["attention"] = active
     for event in active:
         if event["id"] in state["notifications"]:
