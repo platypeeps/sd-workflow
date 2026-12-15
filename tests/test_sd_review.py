@@ -2105,6 +2105,25 @@ class TheUrlEntryRunsTests(ReviewFixture):
                     self.assertEqual(seen, [])
                     self.assertNotIn("endpoint_unavailable", codes)
 
+    def test_a_reader_the_probe_refused_takes_no_fallback_slot(self) -> None:
+        """sd:12654: a model the local server does not list never reviews, even when the CLI reader fails."""
+        dispatched: list[str] = []
+        real = sd_review.run_provider
+        def run(provider, *rest, **kw):  # type: ignore[no-untyped-def]
+            dispatched.append(provider.name)
+            return sd_review._outcome(provider.name, sd_review.CLEAN, "") if provider.url else real(provider, *rest, **kw)
+        with unittest.mock.patch.object(sd_review.sd_registry, "endpoint_issue",
+                                        lambda provider, environ: ("model_missing", "fixture") if provider.url else None), \
+                unittest.mock.patch.object(sd_review, "run_provider", run):
+            sd_review.review(
+                self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(),
+                FakeRunner({"sd-check": sd_review.Completed(0, "{}", ""),
+                            "second": sd_review.Completed(0, "not an answer", "")}),
+                self.environment(HOME=str(self.home_with("http://127.0.0.1:9/v1")), REMOTE_KEY="secret"),
+                self.chatgpt_home(), None)
+        self.assertIn("second", dispatched)
+        self.assertNotIn("remote", dispatched)
+
     def test_a_think_block_and_reasoning_content_yield_a_clean_finding_list(self) -> None:
         """Criterion 6, against a fixture response carrying both."""
         client = FakeClient(

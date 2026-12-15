@@ -2793,8 +2793,7 @@ def review(
     skills = skills_report(SKILLS_NOT_PROBED, "", "no codex-json entry is selected" if codex_entry is None
                            else "the codex auth preflight refused, so no codex process started" if not auth["ok"]
                            else "no codex process started here; see --explain on a ready lane")
-    # A local endpoint is asked for its models (sd:12654); an injected client has no server behind it.
-    probe = sd_registry.endpoint_issue if client is None else None
+    probe = sd_registry.endpoint_issue if client is None else None  # an injected client has no server to ask (sd:12654)
     def unready(provider: sd_registry.Provider) -> bool:  # an unready reader blocks no ready one (sd:12530)
         return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest, probe=probe))
     local_ready = sd_review_readiness.review_readiness(
@@ -2951,7 +2950,8 @@ def review(
             looks = (held,) if reads_checkout(provider) and subject.scope != "planning" else ()
             return measured, _attempts(provider, lambda: partial(unlocated(run_provider(provider, root, subject, prompt, runner, env, phase,
                 codex_auth_home, client, ledger, measured or skills), cited, result["severity_floor"], *looks), unread))
-        answers = sd_lib.fill_slots(chosen, depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
+        # A reader the model probe refused is no fallback either: its server may answer with another model (sd:12654).
+        answers = sd_lib.fill_slots([provider for provider in chosen if not (probe and probe(provider, sd_registry.provider_environment(provider, env)))], depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
         # The result key carries the first binary that ignored the key, else the last measured; each outcome its own.
         measures = [measured for measured, _attempts_made in answers if measured is not None]
         result["codex_skill_suppression"] = next((row for row in measures if row["state"] != SKILLS_SUPPRESSED), measures[-1]) if measures else skills
