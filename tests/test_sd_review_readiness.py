@@ -9,6 +9,7 @@ assertion below names that call rather than relaxing to "some calls".
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -225,6 +226,15 @@ class LocalEndpointTests(unittest.TestCase):
                        b"\xff\xfe", b"{" * 100_000):
             with self.subTest(answer=str(answer)[:40]), models_server(answer) as (url, _seen):
                 self.assertEqual([row["code"] for row in self.issues(url, "m")], ["endpoint_unavailable"])
+
+    def test_an_interrupted_model_list_is_unavailable_not_a_crash(self):
+        """A server that drops `/models` mid-answer is down; the review goes on (sd:12654)."""
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"")
+        with mock.patch.object(sd_review.sd_registry, "_opener") as opener:
+            opener.return_value.open.return_value = answer
+            issues = self.issues("http://127.0.0.1:9/v1", "m")
+        self.assertEqual([row["code"] for row in issues], ["endpoint_unavailable"])
 
     def test_a_declared_key_goes_to_the_probe_and_a_remote_entry_is_not_probed(self):
         with models_server(OMLX) as (url, seen):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -1482,7 +1483,7 @@ def model_probe(url: str, model: str | None, key: str) -> tuple[str, str] | None
     except urllib.error.HTTPError as error:
         error.close()
         return "endpoint_unavailable", f"{target} answered HTTP {error.code}; start the local model server"
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:  # IncompleteRead: a cut answer
         return "endpoint_unavailable", f"{target} does not answer ({error}); start the local model server"
     try:
         names = listed_models(json.loads(body)) if len(body) <= MAX_MODELS_BYTES else None
