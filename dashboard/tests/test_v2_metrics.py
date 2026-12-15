@@ -153,17 +153,17 @@ class TheDocument(Fixture):
 
     def test_a_meter_reading_past_the_usage_strips_age_is_not_current(self):
         """sd:13866 lane review: an interrupted collector left its last reading as the current budget and lit the badge.
-        A reading over `USAGE_STALE_MINUTES` old, the provider's or the active account's, or one dated nowhere, is
-        left out, as the Usage strip reads it unknown."""
+        A reading over `USAGE_STALE_MINUTES` old, the provider's or the active account's, or one with no time of its
+        own, is left out, as the Usage strip reads it unknown."""
         for name, stamp, body in (
                 ("at the limit", NOW, {"read_at": "2026-09-06T11:30:00Z"}), ("provider", NOW, {"read_at": "2026-09-06T11:29:00Z"}),
                 ("account", NOW, {"read_at": "2026-09-06T11:55:00Z", "fetchedAt": "2026-09-06T11:29:00Z"}),
-                ("row's own time", "2026-09-06T11:29:00Z", {})):
+                ("no read time, fresh row", NOW, {}), ("account, no fetch time", NOW, {"read_at": NOW, "fetchedAt": None})):
             with self.subTest(name):
                 self.connection.execute("DELETE FROM state WHERE kind = 'heartbeat'")
                 window = {"window_minutes": 10080, "used_percent": 85.5}
-                fetched = body.pop("fetchedAt", None)
-                full = {"status": "ok", **body, **({"windows": [window]} if fetched is None else
+                fetched = body.pop("fetchedAt", "none")
+                full = {"status": "ok", **body, **({"windows": [window]} if fetched == "none" else
                                                   {"accounts": [{"number": 1, "active": True, "pct": 85.5, "fetchedAt": fetched}]})}
                 self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', 'usage:codex', ?, ?)",
                                         (stamp, json.dumps(full)))
