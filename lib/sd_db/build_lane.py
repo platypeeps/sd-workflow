@@ -159,7 +159,11 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # Fix needs the lead in_progress (`_sent_back`): a lead the run blocked on an operator question
                 # refuses with that reason, or the press fell through to a fresh Build of an in_progress member
                 # and refused with another (sd:13711). Retry of the lead once it is answered resumes the bundle.
-                if not sent and item != state["item"] and (asking := lead_asks(connection, state["item"])):
+                # Only a member the bundle still holds (in_progress, as `_send_back_candidates` reads it): one
+                # moved back to ready builds fresh on its own (review of build/sd-3798).
+                if (not sent and item != state["item"] and writes.status_under_park(connection.execute(
+                        "SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()) == "in_progress"
+                        and (asking := lead_asks(connection, state["item"]))):
                     raise BuildRefused(asking)
                 ahead = _inside(connection, sent[0]["item"], sent)[0] if sent else []
                 if ahead:

@@ -8446,6 +8446,20 @@ class Tick(Case):
         self.assertNotIn("handed_back", self.stored("e1"))
         self.assertEqual(self.statuses(), ["blocked", "in_progress"])
 
+    def test_a_member_moved_back_to_ready_builds_fresh_past_its_leads_question(self):
+        """Review of build/sd-3798: the question refusal read the lead alone, so a member the operator moved back
+        to ready, which the bundle no longer holds, refused its own fresh Build. Every press of it builds it."""
+        presses = {"build": lambda item: build.queue_again(self.db, [item], who="operator"),
+                   "finding": lambda item: build.queue_again(self.db, [item], who="operator", finding="pin it"),
+                   "tasks": lambda item: build.queue(self.db, [item], who="operator")}
+        for name, press in presses.items():
+            with self.subTest(press=name):
+                self.setUp()
+                self.asked_lead_failed()
+                writes.transition(self.db, self.items[1], "ready", who="operator")
+                press(self.items[1])
+                self.assertEqual((self.queued_builds(self.items[0]), self.queued_builds(self.items[1])), (0, 1))
+
     def test_fix_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
         """Review of build/sd-3003, the sd:11402 class: Fix's check read the pause of the members it sends back
         only, so a member that waits on its lead (`behind`) left the bundle, cancelled, under a park by hand
