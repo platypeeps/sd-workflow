@@ -43,6 +43,18 @@ its snapshot restored and compared, and never before. What the table says:
                      reads the rows between only inside its 7-day window.
                      `KEPT_CHECKPOINTS` names every
                      other checkpoint key a writer uses, and why it stays.
+                     `CLOSED_CHECKPOINTS` (sd:13584): a lane entry, pull
+                     request or no-item review closed and idle
+                     `CLOSED_KEY_AGE` goes whole, with a pull request's
+                     observe heartbeat; the lane queue is these rows, so
+                     this is its compaction. `RETIRED_CHECKPOINTS`: keys no
+                     writer uses go at any age.
+    aged rows        ninety days (sd:13584).  `judgment` but a kept row's
+                     ancestors, `request_outcome`, a closed or merged
+                     `shadow` row the sync no longer sees, and a released
+                     `runner_run` and its lease once its whole build was
+                     released that long ago. Cost, exec notes, builds and
+                     items stay (`age_rows`).
     clean reports    seven days in `planning`, then `done`.  `reporting.ingest`
                      opens every report as `planning`; an attention report
                      carries a followup and waits for a person, a clean one
@@ -210,6 +222,31 @@ KEPT_CHECKPOINTS = {
     "<backup run id>": "one row per run; `backup.passed` finds it by key",
 }
 
+#: Checkpoint key prefixes no writer has used since October 2026: every row goes, at any age (sd:13584).
+RETIRED_CHECKPOINTS = ("review-ack:", "lane-request:", "sd-lane-pack:", "sd-gate-offload:")
+
+#: How long a closed key of `CLOSED_CHECKPOINTS` goes unwritten before it goes whole (sd:13584).
+CLOSED_KEY_AGE = timedelta(days=30)
+
+#: Each prefix whose key goes whole once closed, and the predicate on its newest row's `body` that says closed.
+#: A lane entry merged or cancelled (`LANE_CLOSED`), unless it still owes a delivery or a release chain is
+#: under way; an `owed` mark a month old belongs to a repository that runs no release. A pull request
+#: merged or closed. A no-item review record closed or merged. `newest` is the key's newest row.
+CLOSED_CHECKPOINTS = (
+    ("lane:", "json_extract(newest.body, '$.status') IN ('merged', 'cancelled')"
+              " AND json_extract(newest.body, '$.delivery_pending') IS NOT 1"
+              " AND (json_type(newest.body, '$.release') IS NOT 'object'"
+              "      OR json_extract(newest.body, '$.release.step') IN ('done', 'stopped'))"),
+    ("contribution:", "json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"),
+    ("ship-review-no-item:", "(json_extract(newest.body, '$.lifecycle') = 'closed' OR json_extract(newest.body, '$.phase') = 'merged')"),
+)
+
+#: The heartbeat each contribution key's observation writes, which goes once its key went.
+OBSERVE_HEARTBEAT = "contribution-observe:"
+
+#: How long an aged table row stays (sd:13584): judgment, request outcomes, closed shadow rows, released runs.
+ROW_AGE = timedelta(days=90)
+
 #: How many ids one statement names: far under SQLite's variable limit.
 CHUNK = 500
 
@@ -285,12 +322,13 @@ class Pruned:
     checkpoints: int = 0
     build_logs: int = 0
     journals: int = 0
+    rows: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
-                "build_logs": self.build_logs, "journals": self.journals}
+                "build_logs": self.build_logs, "journals": self.journals, "rows": self.rows}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -299,7 +337,8 @@ class Pruned:
                 f"{self.clean_reports} clean report(s) settled, "
                 f"{self.parked} untouched item(s) parked, "
                 f"{self.build_logs} old build log file(s) removed, "
-                f"{self.journals} old runner journal file(s) rewritten")
+                f"{self.journals} old runner journal file(s) rewritten, "
+                f"{self.rows} aged row(s) removed")
 
 
 def _cutoff(now: datetime, age: timedelta) -> str:
@@ -657,6 +696,85 @@ def compact_checkpoints(connection, *, now: datetime) -> int:
     return deleted
 
 
+def _key_range(prefix: str) -> tuple[str, str]:
+    """The bounds of the keys that start with `prefix`, which ends in `:`: `;` sorts right after `:`, so the
+    range is exact and reads the `state_by_kind_key` index."""
+    return prefix, prefix[:-1] + ";"
+
+
+def drop_closed_keys(connection, *, now: datetime) -> int:
+    """Delete each closed `CLOSED_CHECKPOINTS` key idle `CLOSED_KEY_AGE`, every `RETIRED_CHECKPOINTS` row, and
+    each old `OBSERVE_HEARTBEAT` key whose contribution key is gone; how many rows went.
+
+    One transaction, each rule one statement that reads the newest row and deletes under the write lock, so a
+    key written since is seen and kept. A newest body that is not JSON keeps its key: `CASE` evaluates the
+    predicate only on valid JSON, where `AND` may evaluate both sides.
+    """
+    cutoff = _cutoff(now, CLOSED_KEY_AGE)
+    deleted = 0
+    with transaction(connection):
+        for prefix, closed in CLOSED_CHECKPOINTS:
+            deleted += connection.execute(
+                "DELETE FROM state WHERE kind = 'checkpoint' AND key IN (SELECT newest.key FROM state AS newest"
+                " WHERE newest.id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ?"
+                "  GROUP BY key)"
+                f" AND newest.timestamp < ? AND CASE WHEN json_valid(newest.body) THEN ({closed}) ELSE 0 END)",
+                (*_key_range(prefix), cutoff)).rowcount
+        for prefix in RETIRED_CHECKPOINTS:
+            deleted += connection.execute(
+                "DELETE FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ?", _key_range(prefix)).rowcount
+        # A heartbeat whose key still has a checkpoint stays at any age: with no observation and no heartbeat
+        # `contribution_sync` reads the key as never tried.
+        deleted += connection.execute(
+            "DELETE FROM state WHERE kind = 'heartbeat' AND key IN (SELECT beat.key FROM state AS beat"
+            " WHERE beat.kind = 'heartbeat' AND beat.key >= ? AND beat.key < ? GROUP BY beat.key"
+            " HAVING MAX(beat.timestamp) < ? AND NOT EXISTS (SELECT 1 FROM state AS kept"
+            "  WHERE kept.kind = 'checkpoint' AND kept.key = 'contribution:' || substr(beat.key, ?)))",
+            (*_key_range(OBSERVE_HEARTBEAT), cutoff, len(OBSERVE_HEARTBEAT) + 1)).rowcount
+    return deleted
+
+
+def age_rows(connection, *, now: datetime) -> dict[str, int]:
+    """Delete the table rows past `ROW_AGE`; how many went, by table (sd:13584).
+
+    `judgment`: by `timestamp`, but for the ancestors of a kept row, which its `parent` key names.
+    `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
+    `shadow`: a closed or merged row the sync has not seen since, unless an open item links its url; one the
+    sync still sees would only come back.
+    `runner_run`: released, with its released lease, once every run of its build was released that long ago:
+    a later run reads the earlier ones. An unreleased lease keeps its run. The build, its cost and its item
+    stay, and the run's journal file stays: the backup checks a file for each row, not a row for each file.
+    One transaction: a stop leaves every table as it was, and the next night takes them.
+    """
+    cutoff = _cutoff(now, ROW_AGE)
+    old_run = ("SELECT run.id FROM runner_run AS run WHERE run.released_at IS NOT NULL AND run.released_at < ?"
+               " AND NOT EXISTS (SELECT 1 FROM runner_run AS other WHERE other.build = run.build"
+               "  AND (other.released_at IS NULL OR other.released_at >= ?))")
+    with transaction(connection):
+        return {
+            "judgment": connection.execute(
+                # The CTE sits in the subquery: Python's `rowcount` reads -1 for a statement opening with WITH.
+                "DELETE FROM judgment WHERE timestamp < ? AND id NOT IN (WITH RECURSIVE kept(id) AS ("
+                " SELECT parent FROM judgment WHERE timestamp >= ? AND parent IS NOT NULL"
+                " UNION SELECT judgment.parent FROM judgment JOIN kept ON judgment.id = kept.id"
+                "  WHERE judgment.parent IS NOT NULL) SELECT id FROM kept)",
+                (cutoff, cutoff)).rowcount,
+            "request_outcome": connection.execute(
+                "DELETE FROM request_outcome WHERE committed_at < ?", (cutoff,)).rowcount,
+            "shadow": connection.execute(
+                "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ? AND url NOT IN ("
+                " SELECT external_id FROM item WHERE external_id IS NOT NULL AND status NOT IN ('done', 'cancelled'))",
+                (cutoff,)).rowcount,
+            "runner_lease": connection.execute(
+                f"DELETE FROM runner_lease WHERE released_at IS NOT NULL AND run IN ({old_run})",
+                (cutoff, cutoff)).rowcount,
+            "runner_run": connection.execute(
+                f"DELETE FROM runner_run WHERE id IN ({old_run})"
+                " AND NOT EXISTS (SELECT 1 FROM runner_lease WHERE runner_lease.run = runner_run.id)",
+                (cutoff, cutoff)).rowcount,
+        }
+
+
 @dataclass(frozen=True)
 class Vacuumed:
     """The database's logical size, `page_count * page_size`, before and after, and its WAL file after."""
@@ -854,13 +972,15 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     stamp = now.astimezone(UTC).isoformat(timespec="seconds")
     exec_outputs = expire_exec_outputs(connection, now=now)
     heartbeats = compact_heartbeats(connection, now=now)
-    checkpoints = compact_checkpoints(connection, now=now)
+    checkpoints = compact_checkpoints(connection, now=now) + drop_closed_keys(connection, now=now)
     clean_reports = settle_clean_reports(connection, now=now)
     parked = park_untouched(connection, now=now)
     build_logs, unread = expire_build_logs(connection, build_roots, now=now)
     journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
+    # After the build logs: `build_run._released` reads a log's runs, and a log whose runs are gone stays.
+    rows = sum(age_rows(connection, now=now).values())
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
-                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals)
+                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals, rows=rows)
     text = (f"sd db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -890,4 +1010,4 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
                   report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
-                  journals=journals)
+                  journals=journals, rows=rows)
