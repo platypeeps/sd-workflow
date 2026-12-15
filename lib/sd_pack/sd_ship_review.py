@@ -1002,7 +1002,7 @@ class SharedReview:
         other tier holds; a read that cannot answer voids it. A docs-only skip holds only while the repository
         declares no lens: one declared since asks for the prose to be read (sd:13401, round 4 of build/sd-3728)."""
         if skipped.get("tier") == "docs-only":
-            return declared_lens(self.root)[0] is None
+            return (read := declared_lens(self.root))[0] is None and bool(read[1])  # an unread policy is unknown
         if skipped.get("tier") != "lead-review":
             return True
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,

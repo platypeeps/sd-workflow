@@ -8655,6 +8655,21 @@ roles:
         self.assertTrue(calls.exists(), "no reader reviewed the head once the lens was declared")
         self.assertTrue(seen and all("--lens" in argv for argv in seen), seen)
 
+    def test_a_saved_docs_only_skip_ends_when_the_policy_does_not_read(self):
+        """Lead review of build/sd-3728 at a08774162 (sd:13401): a policy that did not read counted as one that declares
+        no lens, so the saved docs-only skip held. It is unknown: the skip ends, and prepare names the fault."""
+        self.tiered_branch({"docs/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "docs-only")
+        head, operation = _git(self.root, "rev-parse", "HEAD"), self.operation()
+        skipped = operation.state["review_skipped"]
+        self.assertTrue(operation.lead_skip_holds(skipped, head))
+        unread = ship.sd_lib.DatabaseUnreadable("locked")
+        with patch.object(ship.sd_lib, "repo_declaration", side_effect=unread) as read:
+            held = operation.lead_skip_holds(skipped, head)
+        read.assert_called()
+        self.assertFalse(held, "an unread policy kept the docs-only skip")
+
     def test_a_never_skip_path_keeps_the_code_review_under_a_declared_lens(self):
         """Review of build/sd-3728 (sd:13401), class: a path the lane keeps for the code review that the lens
         cleared. The policy's `never_skip` holds under a lens too, in the lane's pass and the lead's record."""
