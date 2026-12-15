@@ -27,8 +27,8 @@
       <line class="lr-axis" x1="${String(L)}" y1="${String(T)}" x2="${String(L)}" y2="${String(H - B)}"/>
       <text class="lr-tick" x="${String(L - 4)}" y="${String(T + 4)}" text-anchor="end">${top.toFixed(0)}m</text>
       <text class="lr-tick" x="${String(L - 4)}" y="${String(H - B)}" text-anchor="end">0</text>
-      <text class="lr-tick" x="${String(L)}" y="${String(H - 4)}">${D.since.slice(0, 10)}</text>
-      <text class="lr-tick" x="${String(W)}" y="${String(H - 4)}" text-anchor="end">${D.until.slice(0, 10)}</text>
+      <text class="lr-tick" x="${String(L)}" y="${String(H - 4)}">${localDay(D.since)}</text>
+      <text class="lr-tick" x="${String(W)}" y="${String(H - 4)}" text-anchor="end">${localDay(D.until)}</text>
       ${medians.length > 1 ? html`<polyline class="lr-median" points="${medians.map(d => `${x(d.at)},${y(d.median)}`).join(' ')}"/>` : ''}
       ${runs.map(r => html`<circle class="lr-run" cx="${x(r.finished)}" cy="${y(r.seconds)}" r="3"><title>${`${r.item ? `sd:${r.item}` : 'no item'} · ${r.repo} · ${mins(r.seconds)}`}</title></circle>`)}
     </svg>`;

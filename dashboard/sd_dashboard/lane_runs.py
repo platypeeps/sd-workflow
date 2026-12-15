@@ -3,7 +3,8 @@
 Read from each lane entry's newest checkpoint row (`lane:v1:<owner>/<repo>:<entry>`). An entry counts in a window
 `[since, until)` when its run started inside it, `started_at`, or, for one never started, when it ended inside it,
 and it had ended by `now`, `finished_at`. Its outcome is its last status: `merged`, `failed`, or `other` for the
-other ended statuses (`ENDED`); an entry still pending, running or prepared has not ended and is not counted.
+other ended statuses (`ENDED`), a tripped one at its `tripped_at`; an entry still pending, running or prepared has
+not ended and is not counted.
 
 A merged entry's lane time runs from `started_at` to `finished_at`, the figure the operator reads from the lane rows
 (note 134772: started in the window, merged); its wait runs from `enqueued_at` to `started_at`. `runs` lists
@@ -66,9 +67,14 @@ def _entries(connection, since: datetime, until: datetime, now: datetime) -> tup
             unreadable += 1
             continue
         status = entry.get("status")
+        if not isinstance(status, str):
+            unreadable += 1
+            continue
         if status not in ENDED:
             continue
-        finished, started = _instant(entry.get("finished_at")), _instant(entry.get("started_at"))
+        # The breaker stamps `tripped_at` and no `finished_at` (sd_lane_base.trip_breaker): its trip is its end.
+        finished = _instant(entry.get("tripped_at" if status == "tripped" else "finished_at"))
+        started = _instant(entry.get("started_at"))
         if finished is None or (entry.get("started_at") is not None and started is None):
             unreadable += 1
             continue

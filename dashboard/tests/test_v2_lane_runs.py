@@ -98,6 +98,24 @@ class TheReader(Rows):
         # A run that ends before it starts ended, with no lane time, never a negative one.
         self.assertEqual((found["summary"]["ended"], found["summary"]["timed"], found["runs"]), (1, 0, []))
 
+    def test_an_entry_the_breaker_tripped_counts_as_other_by_its_trip(self):
+        """Lead review: a tripped entry carries `tripped_at` and no `finished_at`; unread, it overstated the share."""
+        self.entry("a", "merged", "2026-09-06T09:00:00Z", "2026-09-06T09:30:00Z")
+        self.entry("b", "tripped", None, None, written="2026-09-06T10:00:00Z", body=json.dumps(
+            {"id": "b", "item": 2, "status": "tripped", "enqueued_at": "2026-09-06T10:00:00Z",
+             "tripped_at": "2026-09-06T10:00:00Z"}))
+        found = lane_runs.read(self.connection, now=NOW, days=1)
+        summary = found["summary"]
+        self.assertEqual((summary["ended"], summary["merged"], summary["other"], summary["share"], found["unreadable"]),
+                         (2, 1, 1, 0.5, 0))
+
+    def test_a_status_that_is_no_text_is_unreadable_and_fails_no_report(self):
+        self.entry("a", "merged", "2026-09-06T09:00:00Z", "2026-09-06T09:30:00Z")
+        for name, status in (("b", ["merged"]), ("c", {"is": "merged"}), ("d", None)):
+            self.entry(name, status, "2026-09-06T09:00:00Z", "2026-09-06T09:30:00Z")
+        found = lane_runs.read(self.connection, now=NOW, days=1)
+        self.assertEqual((found["summary"]["ended"], found["unreadable"]), (1, 3))
+
     def test_days_are_counted_in_the_zone_asked(self):
         self.entry("a", "merged", "2026-09-06T04:00:00Z", "2026-09-06T05:00:00Z")   # 22:00 local, the 5th
         self.entry("b", "merged", "2026-09-06T08:00:00Z", "2026-09-06T08:20:00Z")   # 01:20 local, the 6th
@@ -175,6 +193,13 @@ class TheScript(ScreenCase):
         self.assertIn("<td class=\"num\">75%</td><td class=\"num\">47.6 min</td>", R["body"])
         self.assertEqual(re.findall(r'data-lrrepo="([^"]+)"', R["repos"]), ["example/alpha", "other/beta"])
         self.assertRegex(R["win"], r'data-lrdays="7" aria-pressed="true"')
+
+    def test_the_plots_edges_name_local_days_as_its_medians_do(self):
+        out = self.run_page("Date.prototype.getDate = () => 28; ELS['lr-window'].listeners.click[0]("
+                            "{ target: { closest: () => ({ dataset: { lrdays: '30' } }) } }); await flush();"
+                            "R.plot = ELS['lr-plot'].html;")
+        self.assertEqual(re.findall(r'<text class="lr-tick"[^>]*>(\d{4}-[^<]+)<', out["R"]["plot"]),
+                         ["2026-08-28", "2026-09-28"])
 
     def test_a_window_and_a_checked_repository_read_again_with_them(self):
         out = self.run_page(
