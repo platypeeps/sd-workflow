@@ -86,9 +86,10 @@ def skill_intake(args: argparse.Namespace) -> int:
 
     import sd_skill_intake  # noqa: PLC0415 - loads sd-skill-adopt as a sibling
 
-    listing = [name for name in ("tracked", "track", "untrack", "refresh") if getattr(args, name)]
+    listing = [name for name in ("tracked", "track", "untrack", "refresh", "review_watched") if getattr(args, name)]
     if len(listing) + bool(args.source) != 1:
-        raise SkillRefusal("give one of a source, --tracked, --track URL, --untrack URL or --refresh URL")
+        raise SkillRefusal("give one of a source, --tracked, --track URL, --untrack URL, --refresh URL "
+                           "or --review-watched")
     if args.rollback and (listing or args.source.startswith("https://")):
         raise SkillRefusal("--rollback takes the name of an installed skill, as the report printed it")
     if listing and args.approve:
@@ -138,6 +139,10 @@ def register_extra(verbs: Any) -> None:
     tracking.add_argument("--refresh", metavar="URL",
                           help="judge every skill of a tracked repository at its default branch; "
                                "installs nothing without --apply")
+    tracking.add_argument("--review-watched", action="store_true",
+                          help="the weekly step (sd:13302): each watched repository that changed since its pin "
+                               "gets one read-only review and one question note, adopt, watch or untrack; "
+                               "its pin moves after the note")
     intake.add_argument("--scope", choices=("pack", "user"),
                         help="pack: contrib/ with the sd- prefix (default for a URL); user: ~/.claude/skills")
     intake.add_argument("--approve", metavar="REVISION",

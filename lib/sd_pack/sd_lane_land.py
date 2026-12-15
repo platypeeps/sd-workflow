@@ -1046,8 +1046,10 @@ def drop_hub_stops(queue: Queue, tokens: set[str]) -> None:
             hub_stop_path(queue, token).unlink()
 
 
-def claim_entry(queue: Queue, token: str) -> dict[str, Any] | None:
+def claim_entry(queue: Queue, token: str, *, only: int | None = None) -> dict[str, Any] | None:
     """Take the first pending entry not held, by position, under a new holder; None when none.
+
+    `only` limits the claim to that item's entry: a freeze window that excepts it (sd:13166).
 
     One transaction reads the lane host and claims, so a move is before the
     claim or after it. It refuses while another entry of the repository
@@ -1073,7 +1075,7 @@ def claim_entry(queue: Queue, token: str) -> dict[str, Any] | None:
                          f"{holder.get('token')}:{row.get('step')}` releases it")
             raise LaneError(f"{busy}; one entry of a repository runs at a time", code="lane_busy")
         for row in entries:
-            if runnable(row):
+            if runnable(row) and (only is None or row.get("item") == only):
                 row.update(status="running", started_at=stamp_now(), step="prepare",
                            holder={"host": host, "pid": os.getpid(), "token": token},
                            lease_until=prepare_lease())

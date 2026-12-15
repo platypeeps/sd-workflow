@@ -2599,6 +2599,52 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"])
 
+    def test_a_freeze_except_one_item_claims_that_item_alone_until_it_merges(self) -> None:
+        """sd:13166: frozen except item 1, the runner claims 1 alone, though 2 was queued first and 3 comes after;
+        with 1 not pending it claims nothing. Once 1 merges the window ends, and 2 then 3 run in order."""
+        import sd_db
+        sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
+                              claim="deliver")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.calls, [row["status"] for row in self.entries()]), ([], ["pending"]))
+        self.assertIn("except sd:1", answer["stopped"])
+        sd_lane.enqueue_entry(self.worktree("topic"), 1, "fix: one", self.body, self.environ, manual=True,
+                              claim="deliver")
+        sd_lane.enqueue_entry(self.worktree("third"), 3, "fix: three", self.body, self.environ, manual=True,
+                              claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([(c[2], c[4]) for c in self.calls],
+                         [("prepare", "1"), ("merge", "1"), ("prepare", "2"), ("merge", "2"),
+                          ("prepare", "3"), ("merge", "3")])
+
+    def test_a_later_row_of_an_entry_merged_before_the_freeze_releases_nothing(self) -> None:
+        """Lane review of sd:13166. Item 1's first slice merged, then a freeze excepts 1 for its next slice. A later
+        row of the merged entry (its release, its post-merge) must not end the window: 2 stays pending."""
+        import sd_db
+        sd_lane.enqueue_entry(self.worktree("topic"), 1, "fix: one", self.body, self.environ, manual=True,
+                              claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["merged"])
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "next slice",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        sd_lane.update(self.store(), lambda rows: rows[0].update(release="done"))
+        sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
+                              claim="deliver")
+        calls = len(self.calls)
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.calls[calls:], [row["status"] for row in self.entries()]), ([], ["merged", "pending"]))
+        self.assertIn("except sd:1", answer["stopped"])
+
     def left_running(self, pid: int | None, step: str = "prepare") -> None:
         """Item 1 claimed by the runner `pid` and never finished, as a killed runner leaves it (sd:2821)."""
         if not self.entries():
@@ -4043,6 +4089,41 @@ class TrainLanding(Trees):
     def test_a_member_cancelled_during_the_train_gate_lands_nothing(self) -> None:
         self.assert_gate_change_lands_nothing(
             lambda: sd_lane.update(self.store(), lambda rows: rows[2].update(status="cancelled")), "sd:3")
+
+    def test_a_freeze_except_one_item_trains_and_prepares_no_frozen_entry(self) -> None:
+        """sd:13166 review class pass: inside a window that excepts sd:1, its claim runs no train, no
+        `--train-onto` join and no catch-up prepare of sd:2 or sd:3; sd:1 merges alone, then the others run."""
+        import sd_db
+        self.queue_three()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        items = [int(argv[argv.index("--item") + 1]) for argv in self.calls]
+        first_merge = next(index for index, argv in enumerate(self.calls)
+                           if argv[2] == "merge" and "--train-onto" not in argv)
+        self.assertEqual(set(items[:first_merge + 1]), {1}, self.calls[:first_merge + 1])
+        self.assertNotIn(1, [item for item, _ in self.joins], "sd:1 joined no train")
+        self.assertNotIn(1, [row for *_, members in self.landed for row in members])
+
+    def test_a_freeze_except_one_item_starts_no_train_gate_and_no_speculation(self) -> None:
+        """sd:13166 review class pass: `start_train` and `speculate` read the window themselves, so no caller
+        gates a frozen entry beside the excepted one; with the window lifted both set up as before."""
+        import sd_db
+        self.queue_three()
+        entry, queue = self.entries()[0], self.store()
+        self.assertTrue(sd_lane.speculate(entry, queue, self.gate))
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, queue.repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        self.assertEqual(sd_lane.speculate(entry, queue, self.gate), [])
+        self.assertIsNone(sd_lane.start_train(entry, queue, self.gate, self.environ, []))
 
     def test_a_freeze_that_starts_during_the_train_gate_lands_nothing(self) -> None:
         def freeze() -> None:
