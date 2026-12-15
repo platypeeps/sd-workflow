@@ -116,6 +116,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
 - The lead's next `sd-review` checks only the fix when the fix changes only the files the blockers name, or tests. Any other change, a merge of main, or a lane review since gets the full review again.
 - A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
+- Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - While an entry waits, up to two deep, the lane gates its predicted landing and then reviews it. The Queue row shows that verdict as `review`. A passing one stands at the entry's turn when the catch-up holds the same trees; a wrong prediction gets the full review.

@@ -1,0 +1,138 @@
+"""One flock pool for the gate's slots and the review's (sd:13645), and its best-effort mirror for Health.
+
+The holder is a real process holding a real kernel lock, killed by its pid: the claim is what the kernel frees.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "bin"))
+sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
+sys.path.insert(2, str(REPO_ROOT / "lib"))
+
+import sd_gate_slots  # noqa: E402
+import sd_review_slots  # noqa: E402
+import sd_slot_pool as pool  # noqa: E402
+from sd_db import connect, initialise  # noqa: E402
+
+from tests.clean_env import clean_environment  # noqa: E402
+
+HOLDER = (
+    "import os, sys, time; sys.path.insert(0, sys.argv[1]); import sd_review_slots as s; "
+    "slot = s.take_review_slot(os.environ, lambda: None, stream=sys.stderr, label='holder'); "
+    "print(slot.report['slot'], flush=True); time.sleep(600)"
+)
+
+
+class Case(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.tmp)], check=False))
+        self.gate, self.review = self.tmp / "gate", self.tmp / "review"
+        self.environ = {"SD_GATE_SLOTS_DIR": str(self.gate), "SD_REVIEW_SLOTS_DIR": str(self.review),
+                        "SD_REVIEW_SLOTS": "1", "HOME": str(self.tmp)}
+
+
+class OnePool(Case):
+    def test_both_pools_take_their_primitives_from_the_one_helper(self):
+        for name in ("try_lock", "write_info", "read_holders"):
+            with self.subTest(name=name):
+                self.assertIs(getattr(sd_gate_slots, name), getattr(pool, name))
+        self.assertIs(sd_review_slots.try_lock, pool.try_lock)
+
+    def test_a_review_holder_reads_as_the_gate_reads_its_holders(self):
+        slot = sd_review_slots.take_review_slot(self.environ, lambda: None, stream=io.StringIO(), label="review t")
+        self.addCleanup(slot.give_back)
+        held = pool.read_holders(self.review)
+        self.assertEqual([(row["slot"], row["pid"], row["label"]) for row in held], [(1, os.getpid(), "review t")])
+
+    def test_a_killed_holder_frees_its_slot(self):
+        child = subprocess.Popen([sys.executable, "-c", HOLDER, str(REPO_ROOT / "lib" / "sd_pack")],
+                                 stdout=subprocess.PIPE, text=True, env=clean_environment(**self.environ))
+        self.addCleanup(child.wait)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertEqual(child.stdout.readline().strip(), "1")
+        self.assertEqual([row["pid"] for row in pool.read_holders(self.review)], [child.pid])
+        child.kill()
+        child.wait()
+        self.assertEqual(pool.read_holders(self.review), [])
+        slot = sd_review_slots.take_review_slot(self.environ, lambda: None, stream=io.StringIO(), label="next",
+                                                deadline=sd_review_slots.clock())
+        self.assertIsNotNone(slot)
+        slot.give_back()
+
+
+class Mirror(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        initialise(self.tmp / "sd.db")
+        self.db = connect(self.tmp / "sd.db")
+        self.addCleanup(self.db.close)
+
+    def rows(self):
+        return [(row["key"], json.loads(row["body"])) for row in self.db.execute(
+            "SELECT key, body FROM state WHERE kind = 'heartbeat' AND key LIKE 'slots:%' ORDER BY id")]
+
+    def test_the_mirror_overwrites_one_bounded_row_per_host(self):
+        slot = sd_review_slots.take_review_slot(self.environ, lambda: None, stream=io.StringIO(),
+                                                label="x" * 500 + "\nmarkup <b>")
+        self.addCleanup(slot.give_back)
+        pool.mirror_slots(self.environ, connection=self.db, host="host-a.example.test")
+        pool.mirror_slots(self.environ, connection=self.db, host="host-a.example.test")
+        rows = self.rows()
+        self.assertEqual([key for key, _ in rows], ["slots:host-a.example.test"])
+        body = rows[0][1]
+        self.assertEqual(body["pools"]["gate"]["held"], [])
+        [held] = body["pools"]["review"]["held"]
+        self.assertEqual(held["pid"], os.getpid())
+        self.assertLessEqual(len(held["label"]), pool.MIRROR_LABEL)
+        self.assertNotIn("\n", held["label"])
+
+    def test_the_mirror_keeps_at_most_its_bound_of_holders(self):
+        self.review.mkdir()
+        handles = []
+        for number in range(1, pool.MIRROR_HOLDERS + 4):
+            handle = open(self.review / f"slot.{number}.lock", "a")
+            self.addCleanup(handle.close)
+            self.assertTrue(pool.try_lock(handle.fileno()))
+            handles.append(handle)
+        pool.mirror_slots(self.environ, connection=self.db, host="host-b.example.test")
+        body = self.rows()[0][1]
+        self.assertEqual(len(body["pools"]["review"]["held"]), pool.MIRROR_HOLDERS)
+        self.assertEqual(body["pools"]["review"]["more"], 3)
+
+    def test_a_mirror_that_fails_or_hangs_never_blocks_a_slot(self):
+        environ = {**self.environ}
+        for problem in (OSError("hub unreachable"), None):
+            def _stub(*_args, problem=problem, **_kwargs):
+                if problem is not None:
+                    raise problem
+                time.sleep(30)
+            with self.subTest(problem=problem), mock.patch.object(pool, "MIRROR_SECONDS", 0.5), \
+                    mock.patch.object(pool, "_write", _stub), mock.patch.object(pool, "_default_mirror", lambda _environ: True):
+                started = time.monotonic()
+                slot = sd_review_slots.take_review_slot(environ, lambda: None, stream=io.StringIO(), label="t")
+                self.assertIsNotNone(slot)
+                slot.give_back()
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_private_pool_directory_mirrors_nothing_by_itself(self):
+        written = []
+        with mock.patch.object(pool, "_write", lambda *args, **kwargs: written.append(args)):
+            pool.mirror_slots(self.environ)
+        self.assertEqual(written, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
