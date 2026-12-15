@@ -1993,8 +1993,16 @@ def alerts(client, owner: str, name: str, repo: dict[str, Any]) -> dict[str, Any
     return {"dependabot": dependabot, "secret_scanning": secret}
 
 
-def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[str, Any]:
-    """Every registered GitHub repository, observed and written in one transaction.
+def sync(connection: sqlite3.Connection, *, client, observed_at: str,
+         paths: list[str] | None = None) -> dict[str, Any]:
+    """The managed GitHub repositories, or exactly `paths`, observed and written in one transaction.
+
+    **Scope (sd:13640).** With `paths` None the sweep reads managed
+    repositories alone: most unmanaged ones answered a permanent 404 every
+    poll. It also deletes each unmanaged repository's `unknown` row, which
+    no later default sweep would refresh; an `unknown` row is no answer, so
+    nothing observed is lost. `paths` observes exactly the registered
+    repositories it names, managed or not, and deletes nothing.
 
     A `repo` row whose remote is not github.com is skipped and nothing is
     written for it. Returns `{attempted, protected, unprotected, unknown,
@@ -2018,7 +2026,10 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
     owners: frozenset[str] | None = None
     owners_read = False
     unjudged = False
+    wanted = None if paths is None else set(paths)
     for registered in _sweep_order(connection):
+        if (not registered["managed"]) if wanted is None else registered["path"] not in wanted:
+            continue
         slug = github_slug(registered["remote"])
         if slug is None:
             continue
@@ -2070,6 +2081,10 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str) -> dict[st
             summary["errors"].append(f"{slug[0]}/{slug[1]}: {row['reason']}")
     summary["requests"] = client.budget.requests - before
     with transaction(connection):
+        if wanted is None:
+            connection.execute(
+                "DELETE FROM repo_protection WHERE status = 'unknown' AND repo NOT IN "
+                "(SELECT path FROM repo WHERE managed = 1)")
         for row in written:
             # An upsert spelled so `tests/test_schema.py`'s grep for the
             # tables the library writes reads this one too.
