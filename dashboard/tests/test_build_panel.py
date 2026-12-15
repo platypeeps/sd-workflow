@@ -1035,6 +1035,16 @@ class LaneFix(Fixture):
         self.assertEqual(status, 409, body)
         self.assertIn(said, body["error"])
         self.assertEqual((self.queued(), self.lane_entry("e-failed")["status"]), (0, "failed"))
+        # The step both name, from the Queue: answered, Retry of the bundle queues the lead and the failed member.
+        add_note(self.connection, items[0], "decision", f"Ruling on note #{asked}: Yes")
+        press = {"build": run["build"], "revision": runner.queue_state(self.connection, run["build"])["revision"]}
+        status, _, body = self.post("/api/queue/builds/retry", press)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(sorted(row["item"] for row in body["queued"]), items)
+        self.assertEqual([item_state(self.connection, item)["item"]["status"] for item in items], ["ready", "ready"])
+        self.assertEqual((self.queued(), self.lane_entry("e-failed")["handed_back"]["run"]), (2, run["id"]))
+        again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual((again["branch"], [member["item"] for member in again["members"]]), (run["branch"], items))
 
     def test_retry_without_a_finding_still_refuses_a_lane_failed_run_and_writes_nothing(self):
         run = self.lane_failed([self.ready()])

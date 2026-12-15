@@ -257,6 +257,8 @@ class TheFleetVerbs(FleetCase):
         connection = connect(path)
         self.addCleanup(connection.close)
         self.assertEqual(read_settings(connection, ["sd.hub_name"]), {"sd.hub_name": "hub.example.test"})
+        # Help's failover line names this read to find the hub (sd:13683).
+        self.assertEqual(self.run_sd("config", "get", "sd.hub_name").stdout, "hub.example.test\n")
         bad = self.run_sd("config", "set", "sd.hub_name", "hub example")
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(read_settings(connection, ["sd.hub_name"]), {"sd.hub_name": "hub.example.test"})

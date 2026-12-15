@@ -8641,7 +8641,7 @@ class Tick(Case):
         return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
                                (item,)).fetchone()[0]
 
-    def asked_lead_failed(self):
+    def asked_lead_failed(self, status="failed"):
         """sd:13711: a bundle of two whose lead waits on an operator question at enqueue, so the run blocks the
         skipped lead (`enqueued`); then its lane entry fails. Answers the question note's id."""
         self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
@@ -8653,7 +8653,7 @@ class Tick(Case):
         build.write(self.db, run["id"], step="enqueuing")
         self.assertTrue(build.enqueued(self.db, run["id"], self.items[1:]))
         self.spawned.clear()
-        self.entries[self.items[1]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.entries[self.items[1]] = {"id": "e1", "item": self.items[1], "status": status, "reason": "gate red"}
         self.tick()
         self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
         self.assertEqual(self.statuses(), ["blocked", "in_progress"])
@@ -8694,6 +8694,166 @@ class Tick(Case):
                 writes.transition(self.db, self.items[1], "ready", who="operator")
                 press(self.items[1])
                 self.assertEqual((self.queued_builds(self.items[0]), self.queued_builds(self.items[1])), (0, 1))
+
+    def answer(self, asked, item=None):
+        add_note(self.db, self.items[0] if item is None else item, "decision", f"Ruling on note #{asked}: Yes")
+
+    def notes(self, item):
+        return [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id", (item,))]
+
+    def refused_hint(self, item):
+        with self.assertRaises(build.BuildRefused) as refused:
+            build.queue_again(self.db, [item], who="operator")
+        return str(refused.exception)
+
+    def test_the_step_the_question_refusal_names_brings_the_failed_member_back(self):
+        """Lane review of build/sd-3798: the refusal says answer, then Retry of the lead, and that Retry queued the
+        blocked lead alone: the member whose lane entry failed stayed done and in_progress, its failure sent to no
+        builder. Retry queues it too, however it is pressed, and the next claim runs both on the bundle's branch."""
+        presses = {
+            "lead": (lambda: build.queue_again(self.db, [self.items[0]], who="operator"), "gate red"),
+            "member": (lambda: build.queue_again(self.db, [self.items[1]], who="operator"), "gate red"),
+            "both": (lambda: build.queue_again(self.db, self.items, who="operator"), "gate red"),
+            "finding": (lambda: build.queue_again(self.db, [self.items[1]], who="operator", finding="pin the clock"),
+                        "pin the clock"),
+            "panel": (lambda: build.retry(self.db, self.latest()["build"], who="operator")["queued"], "gate red")}
+        for name, (press, told) in presses.items():
+            for status in ("failed", "skipped", "cancelled"):
+                with self.subTest(press=name, entry=status):
+                    self.setUp()
+                    asked = self.asked_lead_failed(status)
+                    self.assertIn(f"answer it, then Build sd:{self.items[0]} (Retry)", self.refused_hint(self.items[1]))
+                    self.answer(asked)
+                    before = self.latest()
+                    queued = press()
+                    self.assertEqual(sorted(row["item"] for row in queued), self.items)
+                    self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+                    self.assertEqual(self.statuses(), ["ready", "ready"])
+                    self.assertEqual(self.stored("e1")["handed_back"]["run"], before["id"])
+                    self.assertTrue(any(note.startswith(build.FINDING) and told in note
+                                        for note in self.notes(self.items[1])), self.notes(self.items[1]))
+                    self.tick()
+                    again = self.latest()
+                    self.assertEqual((again["build"], again["branch"]), (before["build"], before["branch"]))
+                    self.assertNotEqual(again["id"], before["id"])
+                    self.assertEqual([member["item"] for member in build.run(self.db, again["id"])["members"]],
+                                     self.items)
+                    self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
+                    self.assertIn(told, self.supervisor(again["id"]).brief()["findings"])
+
+    def test_the_question_refusal_names_retry_only_where_retry_takes_the_bundle(self):
+        """Class pass of build/sd-3798: each other state a press of the member reaches. A lead delivered and blocked
+        by hand has no Retry; an entry the lane holds again, or merged, is the lane's, and its own step is named."""
+        def by_hand():
+            self.items = []
+            self.enqueued(2)
+            self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+            self.tick()
+            writes.transition(self.db, self.items[0], "blocked", who="operator")
+            add_note(self.db, self.items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+
+        def entry(status):
+            self.asked_lead_failed()
+            self.store({"id": "e2", "item": self.items[1], "status": status}, self.latest()["branch"])
+
+        for name, made, said in (("by hand", by_hand, "is in_progress; a build takes a ready item"),
+                                 ("pending", lambda: entry("pending"), "waits until it ends"),
+                                 ("running", lambda: entry("running"), "waits until it ends"),
+                                 ("merged", lambda: entry("merged"), "newest lane entry is merged")):
+            with self.subTest(state=name):
+                self.setUp()
+                made()
+                refused = self.refused_hint(self.items[1])
+                self.assertIn(said, refused)
+                self.assertNotIn("(Retry)", refused)
+                self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+                if name in ("pending", "running"):  # the step named: once that entry ends, the refusal names Retry
+                    self.store({"id": "e2", "item": self.items[1], "status": "failed"}, self.latest()["branch"])
+                    self.assertIn("(Retry)", self.refused_hint(self.items[1]))
+                    self.answer(self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0])
+                    build.queue_again(self.db, [self.items[0]], who="operator")
+                    self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+                    self.assertIn("handed_back", self.stored("e2"))
+
+    def test_a_pause_on_the_failed_member_holds_the_retry_of_its_lead(self):
+        """As Fix: the branch holds the member's work, so a Retry under its park by hand or its open dependency
+        refuses with that pause and writes nothing; once it ends, the same Retry brings both back."""
+        def park(on):
+            workflow.edit_item(self.db, self.items[1], {"parked": on}, who="operator", park_reason="hold" if on else None)
+
+        def depend(on):
+            first = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready") if on else None
+            with self.db:
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                (json.dumps({"blocked_by": [first]} if on else {}), self.items[1]))
+
+        for name, pause, said in (("park", park, "is parked"), ("dependency", depend, "waits on sd:")):
+            with self.subTest(pause=name):
+                self.setUp()
+                self.answer(self.asked_lead_failed())
+                pause(True)
+                with self.assertRaisesRegex(build.BuildRefused, f"Retry refused: item {self.items[1]} .*{said}"):
+                    build.queue_again(self.db, [self.items[0]], who="operator")
+                self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+                self.assertNotIn("handed_back", self.stored("e1"))
+                pause(False)
+                build.queue_again(self.db, [self.items[0]], who="operator")
+                self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+
+    def test_a_member_retry_cannot_take_stays_and_the_lead_goes_on(self):
+        """A member that waits on its lead, or whose lane entry does not read as ended, stays as it is with a note
+        that says why: the lead's Retry queues the lead, as before, and hands nothing back."""
+        def waits():
+            with self.db:
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                (json.dumps({"blocked_by": [self.items[0]]}), self.items[1]))
+
+        def merged():
+            self.store({"id": "e2", "item": self.items[1], "status": "merged"}, self.latest()["branch"])
+
+        def moved():
+            other = support.repository(self.root / "other", bare=self.root / "other.git")
+            upsert_repo(self.db, str(other), remote="https://github.com/fixture/other.git", managed=1)
+            with self.db:
+                self.db.execute("UPDATE item SET repo = (SELECT path FROM repo WHERE remote LIKE '%/other.git') "
+                                "WHERE id = ?", (self.items[1],))
+
+        for name, made, said in (("waits", waits, "waits on its bundle"), ("merged", merged, "lane entry is merged"),
+                                 ("moved", moved, "")):
+            with self.subTest(state=name):
+                self.setUp()
+                self.answer(self.asked_lead_failed())
+                made()
+                build.queue_again(self.db, [self.items[0]], who="operator")
+                self.assertEqual([self.queued_builds(item) for item in self.items], [1, 0])
+                self.assertEqual(self.statuses(), ["ready", "in_progress"])
+                self.assertNotIn("handed_back", self.stored("e1"))
+                self.assertTrue(any(said in note for note in self.notes(self.items[1])), self.notes(self.items[1]))
+
+    def test_a_closed_draft_pull_request_sends_the_member_back_with_no_lane_entry(self):
+        """An unmanaged repository's run has no lane entry to hand back: its draft pull request closed unmerged."""
+        asked = self.asked_lead_failed()
+        with self.db:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+            self.db.execute("UPDATE runner_run SET detail = ? WHERE id = ?", (
+                f"{build.DRAFT_PULL}https://github.com/fixture/repo/pull/1 was closed without a merge",
+                self.latest()["id"]))
+        self.assertIn("(Retry)", self.refused_hint(self.items[1]))
+        self.answer(asked)
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+
+    def test_a_retry_stopped_between_its_writes_leaves_the_bundle_as_it_was(self):
+        """The lead's requeue, the entry's hand-back and the member's send-back are one transaction: a stop before
+        the last leaves none of them, and the next press does all three."""
+        self.answer(self.asked_lead_failed())
+        with patch_family(build, "_send_back", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+        self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+        self.assertNotIn("handed_back", self.stored("e1"))
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
 
     def test_fix_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
         """Review of build/sd-3003, the sd:11402 class: Fix's check read the pause of the members it sends back

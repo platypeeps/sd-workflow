@@ -16,6 +16,7 @@ from .build_base import (
     BRIEFED,
     BUDGET_MINUTES,
     DESIGN_KIND,
+    DRAFT_PULL,
     DROP_HOW,
     DROPPED,
     FINDING,
@@ -70,7 +71,6 @@ from .build_base import (
     held_work,
     lane_hosts,
     lane_of,
-    member_lead_asks,
     open_question,
     park,
     parked_why,
@@ -308,6 +308,85 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
             "bundle": current["status"]}
 
 
+def lane_failed_beside(connection, last: dict | None) -> list[dict]:
+    """The members of a lane-failed bundle `last` ran that were delivered beside a lead the run blocked or skipped:
+    each `done`, its item still `in_progress` in the run's repository, held by no lane entry of its own elsewhere.
+    Their commits are on the lead's branch and Fix needs the lead, so Retry of the lead sends them back (lane review
+    of build/sd-3798). One moved away, or marked design since, the claim would drop: it stays as it is."""
+    if not last or last["outcome"] != "lane_failed" or last["repo"] is None:
+        return []
+    lane = reads.lane_entries_by_item(connection)
+    found = [member for member in _send_back_candidates(connection, last) if member["id"] != last["build"]
+             and not _undesigned(connection, member["item"])
+             and not held_elsewhere(connection, member["item"], last["branch"], lane)]
+    items = reads.items_by_ids(connection, [member["item"] for member in found])
+    return [member for member in found
+            if (repo := items[member["item"]]["repo"]) is not None and paths.same(last["repo"], repo)]
+
+
+def _sent_beside(connection, last: dict | None, lead: int,
+                 members: list[dict]) -> tuple[list[dict], tuple[str, dict] | None]:
+    """What a Retry of `members` under lead item `lead` sends back of `lane_failed_beside`, and the lane entry to
+    hand back, None for a draft pull request's run. A pause on one refuses, as Fix refuses it: the branch would ship
+    its work under that pause. One that waits on the bundle itself, or an entry that does not read as ended, stays
+    out with a note, and the lead goes on: the branch still carries its commits."""
+    back = lane_failed_beside(connection, last)
+    if not last or not back:
+        return [], None
+    behind = _inside(connection, lead, [*members, *back])[1]
+    for member in [member for member in back if member in behind]:
+        add_note(connection, member["item"], "comment", f"Build {member['id']} stays out of the Retry of build run "
+                 f"{last['id']}: it waits on its bundle, whose branch holds its commits")
+    back = [member for member in back if member not in behind]
+    riding = riders(connection, [lead, *(member["item"] for member in members + back)])
+    if waiting := "; ".join(f"item {member['item']} {why}" for member in back
+                            if (why := paused(connection, member["item"], riding=riding))):
+        raise BuildRefused(f"Retry refused: {waiting}; the lead's branch holds its work, so Retry once that ends")
+    if not back or (last["detail"] or "").startswith(DRAFT_PULL):
+        return back, None
+    try:
+        return back, _failed_entry(connection, last, actor="Retry")
+    except BuildRefused as refusal:
+        for member in back:
+            add_note(connection, member["item"], "comment", f"Build {member['id']} stays out of the Retry of build "
+                     f"run {last['id']}, whose branch holds its commits: {refusal}")
+        return [], None
+
+
+def lead_asks(connection, lead: int) -> str:
+    """Why a press of a member of lane-failed bundle `lead` (its lead build) waits, or "": Fix needs the lead
+    in_progress, and the run blocked it on an operator question. Answered, Retry of the lead sends the whole bundle
+    back (`lane_failed_beside`, sd:13711). Named only where Retry takes the bundle: a lead blocked by hand, or built
+    since, has none. A lane entry that has not ended is named with its own step first."""
+    current = queue_state(connection, lead)
+    item, last = current["item"], current["run"]
+    row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()
+    if (row is None or last is None or writes.status_under_park(row) != "blocked"
+            or not retry_state(connection, last)["allowed"] or not _current(connection, {"id": lead, "item": item})
+            or not _in_work_repo(connection, lead, current["status"], retry=item, named=True)):
+        return ""
+    question = open_question(connection, [item], "", pending=True)
+    if question is None:
+        return ""
+    if not (last["detail"] or "").startswith(DRAFT_PULL):
+        try:
+            _failed_entry(connection, last, actor="Retry")
+        except BuildRefused as refusal:
+            return str(refusal)
+    return f"its lead sd:{item} waits on question note #{question['id']}; answer it, then Build sd:{item} (Retry)"
+
+
+def member_lead_asks(connection, item: int) -> str:
+    """`lead_asks` for the lane-failed bundle `item` last rode in as a member, or "": a Build of that in_progress
+    member names its lead's question, not its own status (sd:13711)."""
+    row = connection.execute("SELECT parent FROM build WHERE item = ? AND scope = ? ORDER BY id DESC LIMIT 1",
+                             (item, SCOPE)).fetchone()
+    if row is None or row["parent"] is None:
+        return ""
+    ran = queue_state(connection, row["parent"])["run"]
+    return lead_asks(connection, row["parent"]) if ran and ran["outcome"] == "lane_failed" else ""
+
+
 def retry(connection, build: int, *, who: str, finding: str = "", only: Collection[int] | None = None) -> dict:
     """Retry a blocked or cancelled build bundle under its lead `build`: each such member's item to `ready`, a
     `finding` note on it when one is sent (Send to builder), then its build queued again, in one transaction.
@@ -316,7 +395,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
     Each item must pass the Build's own check once it is ready, so a retried bundle is one the next claim can take.
     The Builds panel and `sd builds build` share it (pack sd:8785).
     `only`, the items a retry names, retries those alone: it must name the lead, whose worktree holds the work,
-    and each member it leaves out leaves the bundle (`ALONE`), its item ready and parked (pack sd:9581)."""
+    and each member it leaves out leaves the bundle (`ALONE`), its item ready and parked (pack sd:9581).
+    A lane-failed run's delivered members come back too, named in `only` or not, with `finding` or the lane's own
+    failure (`_sent_beside`): their commits are on the branch this Retry ships."""
     with transaction(connection):
         current = queue_state(connection, build)
         if current["scope"] != SCOPE:
@@ -452,8 +533,17 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             raise BuildRefused(f"Retry refused: sd:{newer[0]['item']} has a newer build, build {owner}")
         parked = "" if finding or not last else parked_finding(last.get("detail"))
         how = f"{'Send to builder' if finding else 'Retry'} of build run {ran}"
-        return {"run": ran, "queued": _queue_members(connection, members, items, lead=build, who=who,
-                                                             finding=finding, parked=parked, how=how, verb="Retry")}
+        back, entry = _sent_beside(connection, last, current["item"], members)
+        queued = _queue_members(connection, members, items, lead=build, who=who, finding=finding, parked=parked,
+                                how=how, verb="Retry", beside=back)
+        if back and last:
+            # Stamped after the lead's own queueing, so a later leave of one still reads as after it (`_strays`).
+            stamp = clock()
+            if entry:
+                _hand_back(connection, entry[0], entry[1], ran, who=who, by="Retry", stamp=stamp)
+            told = finding or f"the lane entry failed; fix what it names: {last['detail']}"[:2000]
+            _send_back(connection, back, FINDING + told, stamp, who=who, why=how, result=how, said=how)
+        return {"run": ran, "queued": queued + [{**member, "status": "queued"} for member in back]}
 
 
 def _under_parks(connection, items: dict) -> dict:
@@ -466,11 +556,12 @@ def _under_parks(connection, items: dict) -> dict:
 
 
 def _queue_members(connection, members: list[dict], items: dict, *, lead: int, who: str, finding: str, parked: str,
-                   how: str, verb: str) -> list[dict]:
+                   how: str, verb: str, beside: Collection[dict] = ()) -> list[dict]:
     """Queue each ended bundle member again under `lead`, its item ready and unparked, with the finding or the
-    parked run's blockers as a note: Retry's and bundle drop's one path (pack sd:9709)."""
+    parked run's blockers as a note: Retry's and bundle drop's one path (pack sd:9709). `beside`, the members the
+    caller sends back with them (`_sent_beside`), may hold a design one of these rides with."""
     queued = []
-    riding = riders(connection, [member["item"] for member in members])  # queued again together (class pass)
+    riding = riders(connection, [member["item"] for member in [*members, *beside]])  # queued together (class pass)
     for member in members:
         unpark(connection, member["item"])  # first, so the status read is the one its run's park left (sd:11275)
         item = reads.items_by_ids(connection, [member["item"]]).get(member["item"]) if member["item"] in items else None
@@ -622,12 +713,13 @@ def drop_plan(connection, item: int) -> dict:
             "lane_entry": entry}
 
 
-def _failed_entry(connection, last: dict) -> tuple[str, dict]:
+def _failed_entry(connection, last: dict, *, actor: str = "Drop") -> tuple[str, dict]:
     """The lane entry a `lane_failed` run's detail names, and its key, as Fix reads it: failed or skipped, or
     cancelled, as closing a done lead cancels its entry (`writes.cancel_done_lane`), which a lane Retry may still
-    take at its head; one handed back already refuses (class pass of pack sd:12143)."""
+    take at its head; one handed back already refuses (class pass of pack sd:12143). `actor`: Drop, or the Retry
+    that sends a lane-failed member back (`_sent_beside`)."""
     named = LANE_ENTRY.match(last["detail"] or "")
-    return _lane_entry(connection, last["branch"], named.group(1) if named else None, actor="Drop",
+    return _lane_entry(connection, last["branch"], named.group(1) if named else None, actor=actor,
                        takes=("failed", "skipped", "cancelled"))
 
 

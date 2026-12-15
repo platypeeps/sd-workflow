@@ -1318,32 +1318,6 @@ def _contribution_pull(connection, items: list[int]) -> str:
     return ""
 
 
-def lead_asks(connection, lead: int) -> str:
-    """Why Fix refuses a bundle whose lead item `lead` waits on an operator question the run blocked it on, or "":
-    Fix needs the lead in_progress, and Retry of the lead once it is answered resumes the bundle (sd:13711)."""
-    row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (lead,)).fetchone()
-    if row is None or writes.status_under_park(row) != "blocked":
-        return ""
-    question = open_question(connection, [lead], "", pending=True)
-    return (f"its lead sd:{lead} waits on question note #{question['id']}; answer it, then Build sd:{lead} (Retry)"
-            if question else "")
-
-
-def member_lead_asks(connection, item: int) -> str:
-    """`lead_asks` for the lane-failed bundle `item` last rode in as a member, or "": a Build of that in_progress
-    member names its lead's question, not its own status (sd:13711)."""
-    row = connection.execute("SELECT id, parent FROM build WHERE item = ? AND scope = ? ORDER BY id DESC LIMIT 1",
-                             (item, SCOPE)).fetchone()
-    if row is None or row["parent"] is None:
-        return ""
-    ran = connection.execute("SELECT outcome FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
-                             (row["parent"],)).fetchone()
-    lead = connection.execute("SELECT item FROM build WHERE id = ?", (row["parent"],)).fetchone()
-    if ran is None or ran["outcome"] != "lane_failed" or lead is None:
-        return ""
-    return lead_asks(connection, lead["item"])
-
-
 def open_question(connection, items: list[int], since: str, *, pending: bool = False) -> dict | None:
     """The first `question` note on `items` since `since` that no `Ruling on note #<n>:` decision answers.
 

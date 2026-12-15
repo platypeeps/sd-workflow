@@ -62,7 +62,6 @@ from .build_base import (
     held_work,
     kin,
     lane_waits,
-    lead_asks,
     parked_why,
     paused,
     picked,
@@ -92,6 +91,8 @@ from .build_queue import (
     _unbuilt,
     _under_parks,
     held_elsewhere,
+    lane_failed_beside,
+    lead_asks,
     left_bundle,
     left_with_commits,
     queue,
@@ -158,12 +159,13 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 sent = _sent_back(connection, state["run"])
                 # Fix needs the lead in_progress (`_sent_back`): a lead the run blocked on an operator question
                 # refuses with that reason, or the press fell through to a fresh Build of an in_progress member
-                # and refused with another (sd:13711). Retry of the lead once it is answered resumes the bundle.
+                # and refused with another (sd:13711). Once it is answered, Retry of the lead sends the bundle back,
+                # this member with it, and a press of the member is that Retry (`lane_failed_beside`, below).
                 # Only a member the bundle still holds (in_progress, as `_send_back_candidates` reads it): one
                 # moved back to ready builds fresh on its own (review of build/sd-3798).
                 if (not sent and item != state["item"] and writes.status_under_park(connection.execute(
                         "SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()) == "in_progress"
-                        and (asking := lead_asks(connection, state["item"]))):
+                        and (asking := lead_asks(connection, lead))):
                     raise BuildRefused(asking)
                 ahead = _inside(connection, sent[0]["item"], sent)[0] if sent else []
                 if ahead:
@@ -211,7 +213,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 held.add(item)  # `queue` takes it blocked as it stands: no question holds it (lane review)
                 continue
             # A drop's kept lead never ran, and its Retry resumes the split branch (`retry`, review of build/sd-1306).
-            if (state and state["status"] in AGAIN and row["status"] == state["status"] and not alone
+            if (state and state["status"] in AGAIN and not alone
+                    and (row["status"] == state["status"]
+                         or item in {member["item"] for member in lane_failed_beside(connection, state["run"])})
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
@@ -242,12 +246,14 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         for lead in leads:
             state = queue_state(connection, lead)
             parts[lead] = _part(connection, lead, state["status"], items, detached)
-            takes = {member["item"] for member in _open_members(connection, lead, state["status"])}
+            # Retry sends a lane-failed run's delivered members back whatever part it names (`_sent_beside`).
+            beside = {member["item"] for member in lane_failed_beside(connection, state["run"])}
+            takes = {member["item"] for member in _open_members(connection, lead, state["status"])} | beside
             fresh = [item for item in fresh if parts[lead] is not None or item not in takes]
             # The selected items this Retry takes, read before it writes: the part it names, or the whole bundle's
             # open members; a done one it skips (review of build/sd-1654).
             part = parts[lead]
-            named[lead] = set(items) & takes & (takes if part is None else part)
+            named[lead] = set(items) & takes & (takes if part is None else part | beside)
         # A design item with no design runs a design run first (`queue`), which reads no finding, and its code
         # build's window opens after that: the finding would be lost unsaid (lane review of build/sd-1782).
         drafts = [item for item in fresh if work_kind(connection, item) == DESIGN_KIND
@@ -1021,8 +1027,7 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
                            "back only a bundle whose lane entry failed")
     if status is None or status[0] != "done":
         # A lead the run blocked on an operator question names it, and Retry once it is answered (sd:13711).
-        lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()
-        raise BuildRefused((lead is not None and lead_asks(connection, lead["item"]))
+        raise BuildRefused((status is not None and lead_asks(connection, read["build"]))
                            or f"the bundle is {status[0] if status else 'gone'} again")
     members, behind = _sendable(connection, dict(read))
     if not members:
