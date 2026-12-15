@@ -510,6 +510,16 @@ class ItemStatusOnly(BrowserSession):
                 self.assertEqual([entry["attributes"]["value"] for entry in options
                                   if "selected" in entry["attributes"]], ["planning"])
 
+    def test_a_folder_row_offers_no_repository_move_or_repo_less_kind(self):
+        """sd:13589: `edit_item` keeps a converted docs/work row in its checkout, so
+        the panel offers neither a Repository move nor a kind that clears it."""
+        upsert_repo(self.connection, "/repos/work")
+        item = self.item("A converted work row", repo="/repos/work", source="docs/work",
+                         path="docs/work/2026-01-02-slice/prd.md")
+        fields = Fields(self.panel(item))
+        self.assertNotIn("repo", fields.options)
+        self.assertEqual([entry["attributes"]["value"] for entry in fields.options["kind"]], ["task", "followup"])
+
     def test_a_followup_now_gets_a_details_form(self):
         """sd:816 -- the hint that named `sd task edit ID` is gone, because
         the form it stood in for is on the panel."""
