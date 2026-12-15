@@ -464,6 +464,45 @@ class SlotCount(unittest.TestCase):
         rule = sd_gate_slots.LoadRule(limit=10.0, settle=60.0, source="test")
         self.assertIsInstance(sd_gate_slots.load_hold(state, rule, 1.0, 1.0, 1000.0), str)
 
+    def test_a_slot_record_names_the_repo_and_the_placement_and_status_shows_them(self):
+        """sd:13836: a held `sd-local-gate-<pid>-*` folder showed its placement but not its repo. The info record
+        names the repository the gate's worktree belongs to and where its folder sits, a Docker head's reason
+        too, and the status and waiting lines show both."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp).resolve()
+            repo = base / "example-repo"
+            repo.mkdir()
+            def git(*argv: str, cwd: pathlib.Path = repo) -> None:
+                subprocess.run(["git", "-c", "user.email=gate@example.test", "-c", "user.name=operator",
+                                "-c", "commit.gpgsign=false", *argv], cwd=cwd, env=clean_environment(), check=True,
+                               capture_output=True, timeout=60)
+            git("init", "-q", "-b", "main", ".")
+            (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "one")
+            tree = base / "sd-local-gate-4242-abc_1" / "tree"
+            git("worktree", "add", "-q", "--detach", str(tree), "HEAD")
+            lock = base / "slots" / "slot.1.lock"
+            lock.parent.mkdir()
+            lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            sd_gate_slots.write_info(lock, os.getpid(), "sd-check tree", str(tree))
+            record = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
+            self.assertEqual((record["repo"], record["placement"]), (str(repo), "off disk: a Docker head (sd:13435)"))
+            with open(lock, "r+") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                holders = sd_gate_slots.read_holders(lock.parent)
+            self.assertEqual([(h["repo"], h["placement"]) for h in holders],
+                             [(str(repo), "off disk: a Docker head (sd:13435)")])
+            report = {"directory": str(lock.parent), "slots": 1, "holders": holders, "waiters": [], "lane_gates": [],
+                      "load": [], "load_max": 0, "settle_seconds": 0, "last_admitted": None}
+            self.assertIn(f"(repo {repo}, off disk: a Docker head (sd:13435))", sd_gate_slots.render_queue(report))
+            sd_gate_slots.write_info(lock, os.getpid(), "plain", str(base))
+            self.assertEqual({k: v for k, v in json.loads(lock.with_suffix(".info").read_text()).items()
+                              if k in ("repo", "placement")}, {"repo": "", "placement": ""})
+            self.assertEqual(sd_gate_slots.where_text({"repo": "", "placement": ""}), "")
+            self.assertEqual(sd_gate_slots.slot_text("a\nb"), "a b")
+            self.assertEqual(sd_gate_slots.slot_text(["x"]), "")
+
     def test_the_machine_setting_is_a_declared_core_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = pathlib.Path(tmp) / "sd-ai-command-pack" / "config.json"
