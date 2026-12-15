@@ -1941,6 +1941,18 @@ class TheInProcessRead(RealLane):
         self.assertEqual(read, self.listed())
         self.assertEqual([entry["item"] for entry in read["entries"]], [6, 4, 1, 2, 3, 5, 6])
 
+    def test_both_reads_drop_the_failed_rows_of_a_delivered_item(self):
+        """sd:13889: the page and `lane list` leave out the same rows."""
+        def read():
+            return queue_screen.in_process(self.connection, str(self.checkout), "https://github.com/example/system.git")
+
+        self.assertIn("seed-failed", [entry["id"] for entry in read()["entries"]])
+        self.connection.execute("INSERT OR REPLACE INTO item (id, kind, title, status, created_at, updated_at) "
+                                "VALUES (6, 'task', 'Delivered', 'done', 'now', 'now')")
+        self.connection.commit()
+        self.assertNotIn("seed-failed", [entry["id"] for entry in read()["entries"]])
+        self.assertEqual(read(), self.listed())
+
     def test_the_page_runs_no_lane_list(self):
         with mock.patch.object(queue_screen, "lane_list", side_effect=AssertionError("lane list ran")):
             doc = queue_screen.document(self.connection, now=NOW)
