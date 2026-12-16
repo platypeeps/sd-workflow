@@ -176,6 +176,7 @@ from .build_claim import health_failed as health_failed
 from .build_claim import hold_key as hold_key
 from .build_claim import hold_until as hold_until
 from .build_claim import is_paused as is_paused
+from .build_claim import lifted_pauses as lifted_pauses
 from .build_claim import load_cap as load_cap
 from .build_claim import machine_cap as machine_cap
 from .build_claim import mechanism as mechanism

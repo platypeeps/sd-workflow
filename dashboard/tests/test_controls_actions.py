@@ -836,3 +836,17 @@ class TextareaValue(unittest.TestCase):
     def test_a_value_that_opens_with_a_line_feed_keeps_it(self):
         """sd:12298: the parser drops a LF right after <textarea>, so a body that opened with one lost it on save."""
         self.assertEqual(parsed_text(str(controls.textarea("Details", "body", "\nWords")), "textarea"), ["\nWords"])
+
+
+class ClassicResolveCommand(unittest.TestCase):
+    """sd:13740: the classic item page's Resolve answers a contribution followup, so its command must too."""
+
+    NOTE = {"id": 6, "kind": "action", "resolved_at": None}
+
+    def test_a_contribution_followup_names_the_ack_that_answers_it(self):
+        html = str(controls.note_resolution(self.NOTE, "r1", {6}))
+        self.assertIn("sd task contribution ack --note 6", html)
+        self.assertNotIn("sd note resolve 6", html)
+
+    def test_any_other_note_keeps_sd_note_resolve(self):
+        self.assertIn("sd note resolve 6", str(controls.note_resolution(self.NOTE, "r1", set())))

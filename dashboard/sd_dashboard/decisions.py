@@ -75,17 +75,19 @@ def document(connection, *, now: str | None = None) -> dict:
 
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
                   if row["status"] != "done" and not is_scheduled(row)}
-    capped = set()  # an item its build parked lists its round-cap question alone (pack sd:13655)
+    # A parked item lists the questions `open_notes` lists for it: a build's round-cap question (pack sd:13655),
+    # or each question when a blocked build parked it (sd:14276).
+    parked: dict[int, set[int]] = {}
     for note in reads.open_notes(connection, "question", batches=False, limit=None):
         if note["item_status"] in ("done", "parked") and note["item"] not in open_items:
             open_items[note["item"]] = reads.item_by_id(connection, note["item"])
-            if note["item_status"] == "parked":
-                capped.add(note["item"])
+        if note["item_status"] == "parked":
+            parked.setdefault(note["item"], set()).add(note["id"])
     found, batched = [], 0
     batches = reads.review_batches(connection, open_items)  # by its header, not its ref (sd:10981)
     for row in reads.brief_notes(connection, list(open_items)):
         question, options = parse(row["body"])
-        if row["kind"] != "question" or row["item"] in capped and not _cap(row["body"]):
+        if row["kind"] != "question" or row["item"] in parked and row["id"] not in parked[row["item"]]:
             continue
         item = open_items[row["item"]]
         if row["item"] in batches:

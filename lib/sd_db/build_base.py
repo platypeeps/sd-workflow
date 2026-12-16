@@ -845,6 +845,7 @@ LANE_HOLDS = (*reads.LANE_RESERVED, "failed", "skipped")
 
 def held_work(connection, item: int) -> str:
     """Why a Build refuses an in_progress item whose own lane entry or open pull request holds its work (sd:11980),
+    or a blocked lead a hand split left (lead review at 35f1fd0c8), named by its status,
     with a step that takes it from there (sd:12759): Fix and the lane's Retry refuse a live entry, so that one is
     let end; a failed or skipped one is theirs; a note takes the finding whatever holds it."""
     found = [entry.get("status") for _key, _first, entry in reads.item_lane_entries(connection, item)]
@@ -857,7 +858,9 @@ def held_work(connection, item: int) -> str:
         step = "Fix or Retry it from the lane, or note the finding on it"
     else:
         step = "note the finding on it"
-    return f"sd:{item} is in_progress and its lane entry or open pull request holds its work; {step}"
+    status = writes.status_under_park(connection.execute("SELECT status, fields FROM item WHERE id = ?",
+                                                         (item,)).fetchone())
+    return f"sd:{item} is {status} and its lane entry or open pull request holds its work; {step}"
 
 
 def _pull_url(connection, item: int) -> str | None:

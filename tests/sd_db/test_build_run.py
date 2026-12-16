@@ -13,6 +13,7 @@ import dataclasses
 import hashlib
 import importlib
 import io
+import itertools
 import json
 import math
 import os
@@ -8746,6 +8747,488 @@ class Tick(Case):
     def cancelled_builds(self, item):
         return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
                                (item,)).fetchone()[0]
+
+    def asked_lead_failed(self, status="failed", asking=(0,), count=2):
+        """sd:13711: a bundle of `count` whose lead, and each other item `asking` places, waits on an operator
+        question at enqueue, so the run blocks each skipped one (`enqueued`); then its lane entry fails. Answers the
+        lead's question note's id."""
+        self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+                      for _ in range(count)]
+        build.queue(self.db, self.items, who="operator")
+        self.tick()
+        run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")
+        asked = [self.ask(self.items[at]) for at in asking][0]
+        build.write(self.db, run["id"], step="enqueuing")
+        delivered = [item for at, item in enumerate(self.items) if at not in asking]
+        self.assertTrue(build.enqueued(self.db, run["id"], delivered))
+        self.spawned.clear()
+        self.entries[self.items[1]] = {"id": "e1", "item": self.items[1], "status": status, "reason": "gate red"}
+        self.tick()
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        self.assertEqual(self.statuses(), ["blocked" if at in asking else "in_progress" for at in range(count)])
+        return asked
+
+    def ask(self, item):
+        return add_note(self.db, item, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+
+    def test_fix_of_a_member_whose_lead_waits_on_a_question_names_it(self):
+        """sd:13711: Fix needs the lead in_progress, so a press on a member fell through to a fresh Build and
+        refused with the misleading in_progress error. It refuses with the real reason, the lead and its
+        question named, and queues nothing; the entry stays the lane's."""
+        asked = self.asked_lead_failed()
+        with self.assertRaisesRegex(build.BuildRefused,
+                                    rf"its lead sd:{self.items[0]} waits on question note #{asked}; answer it, "
+                                    rf"then Build sd:{self.items[0]} \(Retry\)"):
+            build.queue_again(self.db, [self.items[1]], who="operator")
+        # A finding would set the member ready and build it fresh past the question: refused the same way.
+        with self.assertRaisesRegex(build.BuildRefused, rf"waits on question note #{asked}"):
+            build.queue_again(self.db, [self.items[1]], who="operator", finding="pin the clock")
+        # Tasks' Build (`queue`) names the same reason, and Fix's check, which the Queue's Fix reads.
+        with self.assertRaisesRegex(build.BuildRefused, rf"waits on question note #{asked}"):
+            build.queue(self.db, [self.items[1]], who="operator")
+        run = build.run(self.db, self.latest()["id"])
+        with self.assertRaisesRegex(build.BuildRefused, rf"its lead sd:{self.items[0]} waits on question"):
+            build.lane_fix_check(self.db, run["id"])
+        self.assertEqual((self.queued_builds(self.items[0]), self.queued_builds(self.items[1])), (0, 0))
+        self.assertNotIn("handed_back", self.stored("e1"))
+        self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+
+    def test_a_member_moved_back_to_ready_builds_fresh_past_its_leads_question(self):
+        """Review of build/sd-3798: the question refusal read the lead alone, so a member the operator moved back
+        to ready, which the bundle no longer holds, refused its own fresh Build. Every press of it builds it."""
+        presses = {"build": lambda item: build.queue_again(self.db, [item], who="operator"),
+                   "finding": lambda item: build.queue_again(self.db, [item], who="operator", finding="pin it"),
+                   "tasks": lambda item: build.queue(self.db, [item], who="operator")}
+        for name, press in presses.items():
+            with self.subTest(press=name):
+                self.setUp()
+                self.asked_lead_failed()
+                writes.transition(self.db, self.items[1], "ready", who="operator")
+                press(self.items[1])
+                self.assertEqual((self.queued_builds(self.items[0]), self.queued_builds(self.items[1])), (0, 1))
+
+    def answer(self, asked, item=None):
+        add_note(self.db, self.items[0] if item is None else item, "decision", f"Ruling on note #{asked}: Yes")
+
+    def notes(self, item):
+        return [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id", (item,))]
+
+    def refused_hint(self, item):
+        with self.assertRaises(build.BuildRefused) as refused:
+            build.queue_again(self.db, [item], who="operator")
+        return str(refused.exception)
+
+    def test_the_step_the_question_refusal_names_brings_the_failed_member_back(self):
+        """Lane review of build/sd-3798: the refusal says answer, then Retry of the lead, and that Retry queued the
+        blocked lead alone: the member whose lane entry failed stayed done and in_progress, its failure sent to no
+        builder. Retry queues it too, however it is pressed, and the next claim runs both on the bundle's branch."""
+        presses = {
+            "lead": (lambda: build.queue_again(self.db, [self.items[0]], who="operator"), "gate red"),
+            "member": (lambda: build.queue_again(self.db, [self.items[1]], who="operator"), "gate red"),
+            "both": (lambda: build.queue_again(self.db, self.items, who="operator"), "gate red"),
+            "finding": (lambda: build.queue_again(self.db, [self.items[1]], who="operator", finding="pin the clock"),
+                        "pin the clock"),
+            "panel": (lambda: build.retry(self.db, self.latest()["build"], who="operator")["queued"], "gate red")}
+        for name, (press, told) in presses.items():
+            for status in ("failed", "skipped", "cancelled"):
+                with self.subTest(press=name, entry=status):
+                    self.setUp()
+                    asked = self.asked_lead_failed(status)
+                    self.assertIn(f"answer it, then Build sd:{self.items[0]} (Retry)", self.refused_hint(self.items[1]))
+                    self.answer(asked)
+                    before = self.latest()
+                    queued = press()
+                    self.assertEqual(sorted(row["item"] for row in queued), self.items)
+                    self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+                    self.assertEqual(self.statuses(), ["ready", "ready"])
+                    self.assertEqual(self.stored("e1")["handed_back"]["run"], before["id"])
+                    self.assertTrue(any(note.startswith(build.FINDING) and told in note
+                                        for note in self.notes(self.items[1])), self.notes(self.items[1]))
+                    self.tick()
+                    again = self.latest()
+                    self.assertEqual((again["build"], again["branch"]), (before["build"], before["branch"]))
+                    self.assertNotEqual(again["id"], before["id"])
+                    self.assertEqual([member["item"] for member in build.run(self.db, again["id"])["members"]],
+                                     self.items)
+                    self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
+                    self.assertIn(told, self.supervisor(again["id"]).brief()["findings"])
+
+    def test_the_question_refusal_names_retry_only_where_retry_takes_the_bundle(self):
+        """Class pass of build/sd-3798: each other state a press of the member reaches. A lead delivered and blocked
+        by hand has no Retry; an entry the lane holds again, or merged, is the lane's, and its own step is named."""
+        def by_hand():
+            self.items = []
+            self.enqueued(2)
+            self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+            self.tick()
+            writes.transition(self.db, self.items[0], "blocked", who="operator")
+            add_note(self.db, self.items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+
+        def entry(status):
+            self.asked_lead_failed()
+            self.store({"id": "e2", "item": self.items[1], "status": status}, self.latest()["branch"])
+
+        for name, made, said in (("by hand", by_hand, "is in_progress; a build takes a ready item"),
+                                 ("pending", lambda: entry("pending"), "waits until it ends"),
+                                 ("running", lambda: entry("running"), "waits until it ends"),
+                                 ("merged", lambda: entry("merged"), "newest lane entry is merged")):
+            with self.subTest(state=name):
+                self.setUp()
+                made()
+                refused = self.refused_hint(self.items[1])
+                self.assertIn(said, refused)
+                self.assertNotIn("(Retry)", refused)
+                self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+                if name in ("pending", "running"):  # the step named: once that entry ends, the refusal names Retry
+                    self.store({"id": "e2", "item": self.items[1], "status": "failed"}, self.latest()["branch"])
+                    self.assertIn("(Retry)", self.refused_hint(self.items[1]))
+                    self.answer(self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0])
+                    build.queue_again(self.db, [self.items[0]], who="operator")
+                    self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+                    self.assertIn("handed_back", self.stored("e2"))
+                elif name == "by hand":  # the step named: a ready item builds, fresh and alone
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                    build.queue_again(self.db, [self.items[1]], who="operator")
+                    self.assertEqual([self.queued_builds(item) for item in self.items], [0, 1])
+
+    def test_a_pause_on_the_failed_member_holds_the_retry_of_its_lead(self):
+        """As Fix: the branch holds the member's work, so a Retry under its park by hand or its open dependency
+        refuses with that pause and writes nothing; once it ends, the same Retry brings both back."""
+        def park(on):
+            workflow.edit_item(self.db, self.items[1], {"parked": on}, who="operator", park_reason="hold" if on else None)
+
+        def depend(on):
+            first = create_item(self.db, kind="task", title="First", repo=str(self.repo), status="ready") if on else None
+            with self.db:
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                (json.dumps({"blocked_by": [first]} if on else {}), self.items[1]))
+
+        for name, pause, said in (("park", park, "is parked"), ("dependency", depend, "waits on sd:")):
+            with self.subTest(pause=name):
+                self.setUp()
+                self.answer(self.asked_lead_failed())
+                pause(True)
+                with self.assertRaisesRegex(build.BuildRefused, f"Retry refused: item {self.items[1]} .*{said}"):
+                    build.queue_again(self.db, [self.items[0]], who="operator")
+                self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+                self.assertNotIn("handed_back", self.stored("e1"))
+                pause(False)
+                build.queue_again(self.db, [self.items[0]], who="operator")
+                self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+
+    def wait_on(self, waiter, on):
+        with self.db:
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                            (json.dumps({"blocked_by": [self.items[on]]}), self.items[waiter]))
+
+    def builds(self):
+        return [self.queued_builds(item) for item in self.items]
+
+    def test_a_press_of_the_lead_and_a_failed_member_leaves_the_unnamed_blocked_member_out(self):
+        """Lead review of build/sd-3798: the part a press names counted only the blocked rows, so the lead and its
+        delivered member read as one item, the whole bundle's Retry, and an unnamed blocked member was queued too."""
+        for name, pressed, queued in (("part", [0, 1], [1, 1, 0]), ("reversed", [1, 0], [1, 1, 0]),
+                                      ("lead", [0], [1, 1, 1]), ("all", [0, 1, 2], [1, 1, 1])):
+            with self.subTest(press=name):
+                self.setUp()
+                asked = self.asked_lead_failed(asking=(0, 2), count=3)
+                self.answer(asked)
+                self.answer(asked + 1, self.items[2])
+                before = self.latest()
+                build.queue_again(self.db, [self.items[one] for one in pressed], who="operator")
+                self.assertEqual(self.builds(), queued)
+                self.tick()
+                again = self.latest()
+                self.assertEqual((again["branch"], again["id"] != before["id"]), (before["branch"], True))
+                self.assertEqual([member["item"] for member in build.run(self.db, again["id"])["members"]],
+                                 [item for item, one in zip(self.items, queued, strict=True) if one])
+                if not queued[2]:
+                    self.assertTrue(any("left its bundle" in note for note in self.notes(self.items[2])))
+        # Two delivered members are a part with no lead, as two blocked ones are: refused, its lead named.
+        self.setUp()
+        self.answer(self.asked_lead_failed(count=3))
+        with self.assertRaisesRegex(build.BuildRefused, f"names its lead sd:{self.items[0]}"):
+            build.queue_again(self.db, self.items[1:], who="operator")
+        self.assertEqual(self.builds(), [0, 0, 0])
+
+    def test_a_question_on_the_failed_member_holds_the_retry_of_its_lead(self):
+        """Lead review of build/sd-3798: Retry read the pending questions of the blocked rows only, so it queued a
+        delivered member past its own. The branch holds its work, so Retry refuses, names it and writes nothing."""
+        presses = {"lead": lambda: build.queue_again(self.db, [self.items[0]], who="operator"),
+                   "member": lambda: build.queue_again(self.db, [self.items[1]], who="operator"),
+                   "both": lambda: build.queue_again(self.db, self.items, who="operator"),
+                   "panel": lambda: build.retry(self.db, self.latest()["build"], who="operator")}
+        for name, press in presses.items():
+            with self.subTest(press=name):
+                self.setUp()
+                self.answer(self.asked_lead_failed())
+                asked = self.ask(self.items[1])
+                with self.assertRaisesRegex(build.BuildRefused, f"Retry refused: item {self.items[1]} waits on "
+                                                                f"question note #{asked}"):
+                    press()
+                self.assertEqual((self.builds(), self.statuses()), ([0, 0], ["blocked", "in_progress"]))
+                self.assertNotIn("handed_back", self.stored("e1"))
+                self.answer(asked, self.items[1])
+                press()
+                self.assertEqual(self.builds(), [1, 1])
+
+    def test_a_lead_that_waits_on_its_failed_member_frees_it(self):
+        """Class pass of build/sd-3798: the dependency split read the blocked rows only, so Retry refused a lead that
+        waits on its delivered member, whose own press needs the lead. The member leaves and builds on its own, as
+        Fix's split frees it, past a cancelled press of the lead too; a press that leaves it out still refuses."""
+        def press(*places):
+            return build.queue_again(self.db, [self.items[one] for one in places], who="operator")
+
+        for name, pressed, count in (("lead", (0,), 2), ("member", (1,), 2), ("both", (0, 1), 2), ("other", (2,), 3)):
+            for cancelled in (False, True):
+                with self.subTest(press=name, cancelled_press=cancelled):
+                    self.setUp()
+                    self.answer(self.asked_lead_failed(count=count))
+                    self.wait_on(0, 1)
+                    if cancelled:
+                        with self.db:
+                            self.db.execute(
+                                "INSERT INTO build (item, role, scope, status, run_count) "
+                                "SELECT item, role, scope, 'cancelled', 0 FROM build WHERE id = ?",
+                                (self.latest()["build"],))
+                    press(*pressed)
+                    self.assertEqual(self.builds(), [0, 1, 0][:count])
+                    self.assertEqual(self.statuses(), ["blocked", "ready", "in_progress"][:count])
+                    self.assertNotIn("handed_back", self.stored("e1"))
+                    if name == "other":  # its press goes ahead, and says when its own turn comes
+                        self.assertTrue(any(f"Build sd:{self.items[2]} again" in note
+                                            for note in self.notes(self.items[2])), self.notes(self.items[2]))
+        self.setUp()
+        asked = self.asked_lead_failed(asking=(0, 2), count=3)
+        self.answer(asked)
+        self.answer(asked + 1, self.items[2])
+        self.wait_on(0, 1)
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on sd:{self.items[1]}"):
+            press(0, 2)
+        self.assertEqual(self.builds(), [0, 0, 0])
+
+    def test_a_merged_member_its_lead_waits_on_is_not_built_again(self):
+        """The split frees a delivered member only while its lane entry reads as failed: a merged one is landed work
+        whose item closes on its own, so the lead waits for that."""
+        self.answer(self.asked_lead_failed())
+        self.wait_on(0, 1)
+        self.store({"id": "e2", "item": self.items[1], "status": "merged"}, self.latest()["branch"])
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on sd:{self.items[1]}"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.builds(), self.statuses()), ([0, 0], ["blocked", "in_progress"]))
+
+    def test_a_blocked_member_that_waits_on_a_failed_one_leaves_the_retry(self):
+        """Class pass of build/sd-3798: the same split, the other way: a blocked member that waits on a delivered one
+        refused the whole Retry. It leaves, parked, as one that waits on a blocked member does."""
+        asked = self.asked_lead_failed(asking=(0, 2), count=3)
+        self.answer(asked)
+        self.answer(asked + 1, self.items[2])
+        self.wait_on(2, 1)
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual(self.builds(), [1, 1, 0])
+        self.assertEqual(item_state(self.db, self.items[2])["item"]["status"], "parked")
+
+    #: The two ways member 3 leaves the bundle: its delivered work split by hand onto an entry of its own, or
+    #: rebuilt by a newer build on its own branch (lead review at 43ee9ad55). Either entry merged.
+    LEAVES = ("split", "rebuilt")
+
+    def split_after_failure(self, answered, how="split"):
+        """Lead review at 82a75cedd: the run blocked lead 1 on a question and delivered 2 and 3; the lane entry
+        failed; then 3 left (`how`), merged on its own branch, and closed. The old branch holds 3's commits, so
+        every press builds fresh on a new branch (`split_left`). Answers the old run and the lead's note id."""
+        asked = self.asked_lead_failed(count=3)
+        if answered:
+            self.answer(asked)
+        if how == "rebuilt":  # a newer build of 3 owns it now (`_current` reads the old one as not current)
+            with self.db:
+                self.db.execute("INSERT INTO build (item, role, scope, status, run_count) "
+                                "SELECT item, role, scope, 'done', 1 FROM build WHERE item = ?", (self.items[2],))
+        self.store({"id": "e3", "item": self.items[2], "status": "merged"}, "build/sd-elsewhere")
+        writes.transition(self.db, self.items[2], "done", who="operator")
+        return self.latest(), asked
+
+    def assert_fresh(self, run, items):
+        """`items` queued fresh, none in the old bundle, and the claim takes them on a new branch."""
+        rows = self.db.execute("SELECT id, item, parent FROM build WHERE status = 'queued' ORDER BY id").fetchall()
+        self.assertEqual(sorted(row["item"] for row in rows), sorted(items))
+        self.assertNotIn(run["build"], [row["parent"] for row in rows])
+        self.assertNotIn("handed_back", self.stored("e1"))
+        self.tick()
+        claimed = self.db.execute("SELECT branch FROM runner_run WHERE build = ?", (rows[0]["id"],)).fetchone()
+        self.assertNotEqual(claimed["branch"], run["branch"])
+
+    def test_a_press_after_a_hand_split_builds_fresh_whatever_the_lead_asks(self):
+        """A press of the member resumed the old branch once the question was answered (`lane_failed_beside`
+        took it into the lead's Retry), and refused on the lead's question before it read the split. The split
+        decides first: the member builds fresh, answered or not, as on main; so does the lead once answered, and
+        its own question still holds it, the press writing nothing."""
+        for answered, how in itertools.product((True, False), self.LEAVES):
+            for name, places in (("member", [1]), ("finding", [1]), ("lead", [0]), ("both", [0, 1])):
+                with self.subTest(answered=answered, leaves=how, press=name):
+                    self.setUp()
+                    run, asked = self.split_after_failure(answered, how)
+                    pressed = [self.items[place] for place in places]
+                    finding = "pin it" if name == "finding" else ""
+                    if self.items[0] in pressed and not answered:
+                        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+                            build.queue_again(self.db, pressed, who="operator", finding=finding)
+                        self.assertEqual(self.builds(), [0, 0, 0])
+                        continue
+                    build.queue_again(self.db, pressed, who="operator", finding=finding)
+                    self.assert_fresh(run, pressed)
+
+    def test_tasks_build_after_a_hand_split_builds_fresh_the_blocked_lead_too(self):
+        """Tasks' Build read the split first for an in_progress member (`_item`), but refused the blocked lead as
+        "is blocked; a build takes a ready item", though Retry and Fix name that Build (lead review at 43ee9ad55).
+        Every item builds fresh; the lead's own question still holds the lead, and the press writes nothing."""
+        for answered, how in itertools.product((True, False), self.LEAVES):
+            for name, places in (("member", [1]), ("lead", [0]), ("both", [0, 1])):
+                with self.subTest(answered=answered, leaves=how, press=name):
+                    self.setUp()
+                    run, asked = self.split_after_failure(answered, how)
+                    pressed = [self.items[place] for place in places]
+                    if self.items[0] in pressed and not answered:
+                        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+                            build.queue(self.db, pressed, who="operator")
+                        self.assertEqual(self.builds(), [0, 0, 0])
+                        continue
+                    build.queue(self.db, pressed, who="operator")
+                    self.assert_fresh(run, pressed)
+
+    def test_a_split_lead_whose_own_pull_request_is_open_stays_held(self):
+        """Lead review at 35f1fd0c8: the blocked lead of a split bundle built fresh past its own open pull request,
+        which the in_progress hold (`_split_holds`) refuses for a member: Tasks and Build queued it, and the claim
+        opened a second branch beside that pull request. Every press refuses it with that hold and writes nothing."""
+        presses = {"tasks": lambda items: build.queue(self.db, items, who="operator"),
+                   "build": lambda items: build.queue_again(self.db, items, who="operator")}
+        for how, (name, press), places in itertools.product(self.LEAVES, presses.items(), ([0], [0, 1])):
+            with self.subTest(leaves=how, press=name, places=places):
+                self.setUp()
+                run, _ = self.split_after_failure(True, how)
+                with self.db:
+                    self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.contribution', "
+                                    "json(?)) WHERE id = ?", (json.dumps({"pull_url": "https://github.com/example/repo/pull/9"}), self.items[0]))
+                with self.assertRaisesRegex(build.BuildRefused,
+                                            f"sd:{self.items[0]} is blocked and its lane entry or open pull request "
+                                            "holds its work"):
+                    press([self.items[place] for place in places])
+                self.assertEqual((self.builds(), self.statuses()), ([0, 0, 0], ["blocked", "in_progress", "done"]))
+
+    def test_retry_and_fix_of_a_bundle_after_a_hand_split_name_the_fresh_build(self):
+        """The Queue's Retry of the answered lead resumed the old branch, and Fix's refusal named that Retry while
+        the question waited. Both refuse with the split's own words, which name the fresh Build, and write nothing."""
+        for answered, how in itertools.product((True, False), self.LEAVES):
+            with self.subTest(answered=answered, leaves=how):
+                self.setUp()
+                run, _ = self.split_after_failure(answered, how)
+                said = re.escape(f"sd:{self.items[2]} left the bundle after it queued, and branch {run['branch']} "
+                                 "holds its commits; Build the other items again")
+                with self.assertRaisesRegex(build.BuildRefused, said):
+                    build.retry(self.db, run["build"], who="operator")
+                with self.assertRaisesRegex(build.BuildRefused, said):
+                    build.lane_fix_check(self.db, run["id"])
+                self.assertEqual((self.builds(), self.statuses()), ([0, 0, 0], ["blocked", "in_progress", "done"]))
+                self.assertNotIn("handed_back", self.stored("e1"))
+
+    def test_an_open_run_on_the_failed_member_holds_the_retry_of_its_lead(self):
+        """Lead review at 350a43fae: a teammate run may start on the delivered member once its lane entry failed,
+        and the Retry of the answered lead skipped the press's ownership check for it: it cancelled the lane entry
+        and queued the member under that run, which the claim then refused. Every press refuses, names the run's
+        build, and moves nothing: no build queued or cancelled, no status changed, the entry the lane's."""
+        from sd_db import teammate
+
+        presses = {"lead": lambda: build.queue_again(self.db, [self.items[0]], who="operator"),
+                   "member": lambda: build.queue_again(self.db, [self.items[1]], who="operator"),
+                   "both": lambda: build.queue_again(self.db, self.items, who="operator"),
+                   "panel": lambda: build.retry(self.db, self.latest()["build"], who="operator")}
+        for name, press in presses.items():
+            with self.subTest(press=name):
+                self.setUp()
+                asked = self.asked_lead_failed()
+                run = self.latest()
+                teammate.start(self.db, [self.items[1]], worktree=str(self.root / "teammate"), branch="tm/sd-2",
+                               budget_minutes=30, owner="fixture")
+                owner = self.db.execute("SELECT id FROM build WHERE item = ? AND scope = 'teammate'",
+                                        (self.items[1],)).fetchone()["id"]
+                self.answer(asked)
+                rows = self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall()
+                with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[1]} has \\w+ build {owner}"):
+                    press()
+                self.assertEqual([tuple(row) for row in self.db.execute(
+                    "SELECT id, status, result FROM build ORDER BY id")], [tuple(row) for row in rows])
+                self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+                self.assertEqual(self.stored("e1")["status"], "failed")
+                self.assertNotIn("handed_back", self.stored("e1"))
+                self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+
+    def test_a_member_retry_cannot_take_stays_and_the_lead_goes_on(self):
+        """A member that waits on its lead, or whose lane entry does not read as ended, stays as it is with a note
+        that says why: the lead's Retry queues the lead, as before, and hands nothing back."""
+        def waits():
+            with self.db:
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                (json.dumps({"blocked_by": [self.items[0]]}), self.items[1]))
+
+        def merged():
+            self.store({"id": "e2", "item": self.items[1], "status": "merged"}, self.latest()["branch"])
+
+        def merged_elsewhere():  # lead review at f0f177183: its own entry on another branch landed it
+            self.store({"id": "e3", "item": self.items[1], "status": "merged"}, "build/sd-elsewhere")
+
+        def moved():
+            other = support.repository(self.root / "other", bare=self.root / "other.git")
+            upsert_repo(self.db, str(other), remote="https://github.com/fixture/other.git", managed=1)
+            with self.db:
+                self.db.execute("UPDATE item SET repo = (SELECT path FROM repo WHERE remote LIKE '%/other.git') "
+                                "WHERE id = ?", (self.items[1],))
+
+        def newer():
+            with self.db:
+                self.db.execute("INSERT INTO build (item, role, scope, status, run_count) "
+                                "SELECT item, role, scope, 'done', 1 FROM build WHERE item = ?", (self.items[1],))
+
+        def design():
+            with self.db:
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                (json.dumps({"work_kind": "design"}), self.items[1]))
+
+        for name, made, said in (("waits", waits, "waits on its bundle"), ("merged", merged, "lane entry is merged"),
+                                 ("merged elsewhere", merged_elsewhere, ""),
+                                 ("moved", moved, ""), ("newer build", newer, ""), ("design", design, "")):
+            with self.subTest(state=name):
+                self.setUp()
+                self.answer(self.asked_lead_failed())
+                made()
+                build.queue_again(self.db, [self.items[0]], who="operator")
+                self.assertEqual([self.queued_builds(item) for item in self.items], [1, 0])
+                self.assertEqual(self.statuses(), ["ready", "in_progress"])
+                self.assertNotIn("handed_back", self.stored("e1"))
+                self.assertTrue(any(said in note for note in self.notes(self.items[1])), self.notes(self.items[1]))
+
+    def test_a_closed_draft_pull_request_sends_the_member_back_with_no_lane_entry(self):
+        """An unmanaged repository's run has no lane entry to hand back: its draft pull request closed unmerged."""
+        asked = self.asked_lead_failed()
+        with self.db:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+            self.db.execute("UPDATE runner_run SET detail = ? WHERE id = ?", (
+                f"{build.DRAFT_PULL}https://github.com/fixture/repo/pull/1 was closed without a merge",
+                self.latest()["id"]))
+        self.assertIn("(Retry)", self.refused_hint(self.items[1]))
+        self.answer(asked)
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
+
+    def test_a_retry_stopped_between_its_writes_leaves_the_bundle_as_it_was(self):
+        """The lead's requeue, the entry's hand-back and the member's send-back are one transaction: a stop before
+        the last leaves none of them, and the next press does all three."""
+        self.answer(self.asked_lead_failed())
+        with patch_family(build, "_send_back", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+        self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+        self.assertNotIn("handed_back", self.stored("e1"))
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [1, 1])
 
     def test_fix_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
         """Review of build/sd-3003, the sd:11402 class: Fix's check read the pause of the members it sends back

@@ -1300,6 +1300,18 @@ class Claim(Case):
         self.assertEqual({k: build.pickup_state(self.db)[k] for k in ("who", "reason")},
                          {"who": build.PICKUP_GUARD, "reason": "health failed"})
 
+    def test_a_lifted_pause_names_who_lifted_it_and_when(self):
+        """sd:13732: a resume removes the pause entry; the setting history still says who lifted it, when and why."""
+        build.set_paused(self.db, A, True, by="operator", reason="lane hold")
+        build.set_paused(self.db, B, True, by="operator", reason="paid round")
+        build.set_paused(self.db, A, False, by="another", reason="hold over")
+        lifted = build.lifted_pauses(self.db)
+        self.assertEqual([(x["repo"], x["who"], x["reason"], x["paused_by"]) for x in lifted],
+                         [(A, "another", "hold over", "operator")])
+        self.assertTrue(lifted[0]["at"])
+        build.set_paused(self.db, B, False, by="dashboard", reason="Resume on the Queue panel")
+        self.assertEqual([x["repo"] for x in build.lifted_pauses(self.db)], [B, A], "newest first")
+
     def test_pickup_queues_an_unmanaged_task(self):
         """Pack sd:7868: auto-pickup, once on, picks what a press takes."""
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
