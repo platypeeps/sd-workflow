@@ -124,15 +124,6 @@ sd-ai-command-pack-uv-tools/
 .kilocode/**/logs/
 .kilocode/**/tmp/
 .kilocode/**/*.log
-.opencode/**/*.local.*
-.opencode/**/.cache/
-.opencode/**/cache/
-.opencode/**/logs/
-.opencode/**/tmp/
-.opencode/**/state/
-.opencode/**/sessions/
-.opencode/node_modules/
-.opencode/**/*.log
 .pi/**/*.local.*
 .pi/**/.cache/
 .pi/**/cache/

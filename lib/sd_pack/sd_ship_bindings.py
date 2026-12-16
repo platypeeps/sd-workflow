@@ -33,7 +33,7 @@ BIN = sd_lib.BIN_ROOT
 # `sd_opencode.py` for longer (sd:1834).
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
-    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_jev.py", "sd_opencode.py",
+    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_opencode.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
@@ -69,7 +69,6 @@ IMPORT_EXEMPT = {
     "sd_install.py": "sd-ship imports it only after a verified merge, to re-provision sd_db (sd:2108)",
     "sd_ship_hotfix.py": "sd-ship runs it only for `hotfix pin`, which reads a review and a gate, never makes one",
     "sd_lane.py": "sd-ship's `lane` verbs queue and run prepare and merge; they decide no verdict or gate",
-    "sd_jev_shadow.py": "the Jev shadow stages record an answer and never read it back; they decide no verdict",
 }
 REVIEW_TOOL_FILES = VERDICT_FILES + GATE_FILES + CHECK_FILES
 ADJUDICATOR_POLICY_FILES = (
