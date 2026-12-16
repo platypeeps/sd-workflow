@@ -1895,7 +1895,9 @@ class TheRealRelease(RealLane):
         lane, merging = self.read()
         status, _, answer = self.release(lane, merging)
         self.assertEqual((status, answer.get("ok")), (200, True), answer)
-        self.assertEqual(self.entries()[0]["status"], "failed")
+        # The stored row: item 1 is the fixture's done journal item, so `lane list` now leaves its failure out (sd:13889).
+        stored = queue_screen.pack_module("sd_lane").stored(self.connection, "example/system")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in stored][0], (1, "failed"))
 
     def test_a_prepare_that_reached_merge_since_the_read_is_refused(self):
         # The old Release's race (sd:3284 review): a prepare read, then merge, must not be failed.
@@ -1956,6 +1958,18 @@ class TheInProcessRead(RealLane):
         read = queue_screen.in_process(self.connection, str(self.checkout), "https://github.com/example/system.git")
         self.assertEqual(read, self.listed())
         self.assertEqual([entry["item"] for entry in read["entries"]], [6, 4, 1, 2, 3, 5, 6])
+
+    def test_both_reads_drop_the_failed_rows_of_a_delivered_item(self):
+        """sd:13889: the page and `lane list` leave out the same rows."""
+        def read():
+            return queue_screen.in_process(self.connection, str(self.checkout), "https://github.com/example/system.git")
+
+        self.assertIn("seed-failed", [entry["id"] for entry in read()["entries"]])
+        self.connection.execute("INSERT OR REPLACE INTO item (id, kind, title, status, created_at, updated_at) "
+                                "VALUES (6, 'task', 'Delivered', 'done', 'now', 'now')")
+        self.connection.commit()
+        self.assertNotIn("seed-failed", [entry["id"] for entry in read()["entries"]])
+        self.assertEqual(read(), self.listed())
 
     def test_the_page_runs_no_lane_list(self):
         with mock.patch.object(queue_screen, "lane_list", side_effect=AssertionError("lane list ran")):
