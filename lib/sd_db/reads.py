@@ -1743,6 +1743,21 @@ def area_week_rows(connection: sqlite3.Connection, since: str,
 __all__ += ["area_week_rows"]
 
 
+def bill_area_rows(connection: sqlite3.Connection, month: str) -> list[sqlite3.Row]:
+    """sd:12604: the month's `run` and `bound` cost rows billed to a listed bill, as `cost_by_bill` sums them
+    (`bill`, `usd`, `cost_repo`), each with the `item`, `repo`, `kind` and `fields` of its build's item, NULL without
+    one. A row naming no listed bill is `usage_month`'s `unbilled`, no bill's, so it is not read here."""
+    return connection.execute(
+        "SELECT cost.bill AS bill, cost.usd AS usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost JOIN bill ON bill.name = cost.bill"
+        " LEFT JOIN build ON build.id = cost.build LEFT JOIN item ON item.id = build.item"
+        " WHERE cost.source IN ('run', 'bound') AND substr(cost.timestamp, 1, 7) = ? ORDER BY cost.id",
+        (month,)).fetchall()
+
+
+__all__ += ["bill_area_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
@@ -2353,6 +2368,40 @@ def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | No
             else frozenset(), rows, whole, _blocking(rows))
 
 
+def _review_streams(connection: sqlite3.Connection,
+                    since: str) -> dict[str, tuple[str, tuple[Any, ...], list[_Pass]]]:
+    """Every review stream that ran at or after `since`, read whole: the lead's `review:v1:` checkpoints and each
+    `ship:` receipt's passes, each `(source, its ruling stream, its completed passes oldest first)`."""
+    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
+    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
+    for key, stamp, body in connection.execute(
+            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
+            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
+            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
+    for key, body in connection.execute(
+            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        passes = []
+        for each in _receipt_passes(receipt):
+            report = each.get("report") if isinstance(each, dict) else None
+            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
+                passes.append(one)
+        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    return streams
+
+
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
     """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
 
@@ -2404,33 +2453,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
                     outcome, _parse(stamp if isinstance(stamp, str) else None))
             else:
                 ruled.get((stream, *_place(raw)), {}).pop(raw.get("line"), None)
-    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
-    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
-    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
-    for key, stamp, body in connection.execute(
-            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
-            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
-        try:
-            value = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
-            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
-    for key, body in connection.execute(
-            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
-        try:
-            receipt = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if not isinstance(receipt, dict):
-            continue
-        passes = []
-        for each in _receipt_passes(receipt):
-            report = each.get("report") if isinstance(each, dict) else None
-            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
-                passes.append(one)
-        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    streams = _review_streams(connection, since)
 
     counts: dict[str, dict[str, int]] = {}
     for source, stream, passes in streams.values():
@@ -2487,6 +2510,33 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
 __all__ += ["OUTCOMES", "reviewer_accuracy"]
 
 
+def repeat_blockers(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
+    """sd:12591: the blocking rounds, completed passes with a blocker started at or after `since`, and how many of
+    them raised a blocker an earlier pass of the same stream raised: the same path and folded summary, whichever
+    provider raised it (`_places`). A stream is read whole, so a repeat of a blocker from before `since` counts."""
+    rounds = repeated = 0
+    for _source, _stream, passes in _review_streams(connection, since).values():
+        earlier: set[tuple[str, str]] = set()
+        for stamp, _readers, _raised, _whole, findings in passes:
+            places = {(path, summary) for row in findings for _backend, path, summary in _places(row)}
+            if findings and stamp >= since:
+                rounds += 1
+                repeated += bool(places & earlier)
+            earlier |= places
+    return {"since": since, "rounds": rounds, "repeated": repeated}
+
+
+def merged_pulls(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """sd:12591: the GitHub pull requests the shadow sync saw merged at or after `since` (`repo`, `number`, `branch`,
+    `merged_at`), oldest first."""
+    return connection.execute(
+        "SELECT repo, number, branch, merged_at FROM shadow WHERE kind = 'pull' AND merged_at IS NOT NULL"
+        " AND merged_at >= ? ORDER BY merged_at, id", (since,)).fetchall()
+
+
+__all__ += ["merged_pulls", "repeat_blockers"]
+
+
 def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
     """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
     items = list(items)
@@ -2522,6 +2572,16 @@ def _aware(value: Any) -> datetime | None:
     except ValueError:
         return None
     return found if found is not None and found.tzinfo is not None else None
+
+
+#: The newest `slots:<host>` heartbeat per host, the slot mirror `sd_slot_pool.mirror` overwrites (sd:13645).
+SLOTS_QUERY = ("SELECT key, timestamp, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'heartbeat' "
+               "AND key LIKE 'slots:%' GROUP BY key) ORDER BY key")
+
+
+def slot_heartbeats(connection: sqlite3.Connection) -> list[tuple[str, Any, Any]]:
+    """sd:13645: each host's newest slot mirror, `(key, timestamp, body)`, in key order."""
+    return [tuple(row) for row in connection.execute(SLOTS_QUERY)]
 
 
 def provider_answers(connection: sqlite3.Connection, *, since: str) -> list[tuple[str, bool, datetime]]:

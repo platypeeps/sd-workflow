@@ -328,6 +328,7 @@ EQUALITY_LOOKUPS = {
     "build_run_build.py": (1, "the brief's earlier-run probe binds the run row's own `repo`, as the claim wrote it "
                      "(sd:12643)"),
     "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
+    "protection.py": (2, "`_drop_not_polled` updates or deletes by the `repo_protection.repo` it just read (sd:13640)"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "
                  "`set_declaration` "
                  "write the row path "

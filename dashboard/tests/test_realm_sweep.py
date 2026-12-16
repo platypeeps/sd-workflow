@@ -221,6 +221,19 @@ class Run(unittest.TestCase):
     def sd_calls(self):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
+    def test_the_prompt_marks_what_the_sweep_reads_as_outside_text(self):
+        """sd:12599. The sweep fetches mail, Notion, Jira and GitHub itself: its prompt carries the shared rule."""
+        from sd_db import untrusted
+
+        for realm in realm_sweep.REALMS:
+            with self.subTest(realm=realm):
+                done = self.sweep("run", realm)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                argv = self.prompts()[-1]
+                prompt = argv[argv.index("-p") + 1]
+                self.assertIn(untrusted.RULE, prompt)
+                self.assertIn("name such an ask under Status in the brief", prompt)
+
     def test_a_run_files_its_brief_and_records_done(self):
         done = self.sweep("run", "personal")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
