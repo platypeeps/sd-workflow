@@ -549,8 +549,12 @@ def _print_today(connection: Any, repos: list[str | None] | None, *, show_all: b
     from sd_db import today
 
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    found = today.sections(connection, repos=repos, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), gate=_today_gate())
+    gate = _today_gate()
+    found = today.sections(connection, repos=repos, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), gate=gate)
     if issues and repos is not None:  # `--here` (sd:8844)
+        # sd:14039: a job report belongs to no checkout, so this machine's findings are every repository's
+        found["operations"] = today.operations(connection, gate=gate)
+        found["summary"]["operations"] = len(found["operations"]["findings"])
         found["issues"] = today.issues(connection, repos=repos)
         found["summary"]["issues"] = len(found["issues"])
         # sd:12224: an issue an item is filed under is the item's row, where the view prints that row
