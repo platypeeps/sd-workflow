@@ -4374,7 +4374,7 @@ class Supervise(Case):
         fresh = self.db.execute("SELECT id FROM build WHERE item = ? AND status = 'queued'", (self.items[0],))
         self.assertNotEqual([row["id"] for row in fresh], [lead], "the run Builds the lead fresh (sd:14262)")
 
-    def left_out_of_a_retry(self, prepare=None, *, run=True):
+    def left_out_of_a_retry(self, prepare=None, *, run=True, finding=""):
         """A three-item bundle ends cancelled, `run` once its builder committed for all three, else before any
         build; `prepare(worktree, commit)` then shapes the branch as a builder might; a Retry names the first two,
         so the third leaves the bundle; the next run is claimed. (The next run's supervisor.)"""
@@ -4388,7 +4388,8 @@ class Supervise(Case):
         work = Path(self.bundle["work_path"])
         if prepare:
             prepare(work, support.git(work, "rev-parse", "HEAD").strip())
-        self.assertEqual(sorted(entry["item"] for entry in build.queue_again(self.db, self.items[:2], who="operator")),
+        self.assertEqual(sorted(entry["item"] for entry in build.queue_again(self.db, self.items[:2], who="operator",
+                                                                             finding=finding)),
                          sorted(self.items[:2]))
         again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                             root=self.root / "worktrees")
@@ -4412,6 +4413,22 @@ class Supervise(Case):
         self.assertEqual(sorted(row["item"] for row in fresh), sorted(kept), "each kept item queued fresh")
         self.assertNotIn(held["build"], [row["id"] for row in fresh], "a new build, not the held bundle")
         self.assertEqual(ended["queued"], [row["id"] for row in fresh])
+
+    def test_a_held_split_carries_what_the_retry_sent_to_the_fresh_builder(self):
+        """Sd:14262 review: the Retry's Send to builder finding and its parked blockers (`REVIEWED`) sit before
+        the fresh Build's queue note, where its brief's window does not reach; the run copies both after it."""
+        supervisor = self.left_out_of_a_retry(finding="pin the clock")
+        for item in self.items[:2]:
+            add_note(self.db, item, "comment", build.REVIEWED + "a.py:2 pin check")
+        self.assert_split_first(supervisor)
+        self.release_all()
+        fresh = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert fresh is not None
+        self.bundle = fresh
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("pin the clock", prompt)
+        self.assertIn("a.py:2 pin check", prompt)
 
     def test_a_held_split_builds_the_kept_items_fresh(self):
         """Sd:14262, the operator's ruling on note #134583: the run-start split check found held work and ended

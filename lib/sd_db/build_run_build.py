@@ -273,10 +273,26 @@ class BuildSteps:
                 ended = build.end(self.db, self.ident, "cancelled", f"{held}; its kept items build fresh")
                 if ended is None:  # the run moved or ended since: nothing to queue
                     return {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
-                queued = build.queue_again(self.db, [self.lead, *self.others], who=f"build run {self.ident}")
+                kept = [self.lead, *self.others]
+                sent = {item: self.retry_sent(item) for item in kept}
+                queued = build.queue_again(self.db, kept, who=f"build run {self.ident}")
+                # After each fresh queue note, where the fresh brief's window opens (sd:10320).
+                for entry in queued:
+                    for body in sent.get(entry["item"], []):
+                        add_note(self.db, entry["item"], "comment", body)
         except build.BuildRefused as refused:
             return self.finish("blocked", f"{blocked}; Build refused: {refused}")
         return {**ended, "queued": [entry["id"] for entry in queued]}
+
+    def retry_sent(self, item: int) -> list[str]:
+        """What the Retry that started this run handed `item`'s next builder, oldest first: its Send to builder
+        finding and its parked blockers (`build.FINDING`, `build.REVIEWED`), the notes after its `queued again`
+        note. A fresh Build's brief opens its window after its own queue note, so `fresh_build` copies them."""
+        rows = self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?) AND id > COALESCE((SELECT MAX(id) "
+            "FROM note WHERE item = ? AND body LIKE 'Build % queued again by %'), 0) ORDER BY id",
+            (item, build.FINDING + "%", build.REVIEWED + "%", item)).fetchall()
+        return list(dict.fromkeys(row["body"] for row in rows))
 
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
