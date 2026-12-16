@@ -312,7 +312,7 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
 
 def lane_failed_beside(connection, last: dict | None) -> list[dict]:
     """The members of a lane-failed bundle `last` ran that were delivered beside a lead the run blocked or skipped:
-    each `done`, its item still `in_progress` in the run's repository, held by no lane entry of its own elsewhere.
+    each `done`, its item still `in_progress` in the run's repository, left for no lane entry of its own elsewhere.
     Their commits are on the lead's branch and Fix needs the lead, so Retry of the lead sends them back (lane review
     of build/sd-3798). One moved away, or marked design since, the claim would drop: it stays as it is."""
     if not last or last["outcome"] != "lane_failed" or last["repo"] is None:
@@ -320,7 +320,7 @@ def lane_failed_beside(connection, last: dict | None) -> list[dict]:
     lane = reads.lane_entries_by_item(connection)
     found = [member for member in _send_back_candidates(connection, last) if member["id"] != last["build"]
              and not _undesigned(connection, member["item"])
-             and not held_elsewhere(connection, member["item"], last["branch"], lane)]
+             and not left_bundle(connection, member["item"], last["branch"], lane)]
     items = reads.items_by_ids(connection, [member["item"] for member in found])
     return [member for member in found
             if (repo := items[member["item"]]["repo"]) is not None and paths.same(last["repo"], repo)]

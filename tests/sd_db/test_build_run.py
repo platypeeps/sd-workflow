@@ -8977,6 +8977,9 @@ class Tick(Case):
         def merged():
             self.store({"id": "e2", "item": self.items[1], "status": "merged"}, self.latest()["branch"])
 
+        def merged_elsewhere():  # lead review at f0f177183: its own entry on another branch landed it
+            self.store({"id": "e3", "item": self.items[1], "status": "merged"}, "build/sd-elsewhere")
+
         def moved():
             other = support.repository(self.root / "other", bare=self.root / "other.git")
             upsert_repo(self.db, str(other), remote="https://github.com/fixture/other.git", managed=1)
@@ -8995,6 +8998,7 @@ class Tick(Case):
                                 (json.dumps({"work_kind": "design"}), self.items[1]))
 
         for name, made, said in (("waits", waits, "waits on its bundle"), ("merged", merged, "lane entry is merged"),
+                                 ("merged elsewhere", merged_elsewhere, ""),
                                  ("moved", moved, ""), ("newer build", newer, ""), ("design", design, "")):
             with self.subTest(state=name):
                 self.setUp()
