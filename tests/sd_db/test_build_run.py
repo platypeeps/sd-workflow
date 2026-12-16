@@ -9069,6 +9069,37 @@ class Tick(Case):
                 self.assertEqual((self.builds(), self.statuses()), ([0, 0, 0], ["blocked", "in_progress", "done"]))
                 self.assertNotIn("handed_back", self.stored("e1"))
 
+    def test_an_open_run_on_the_failed_member_holds_the_retry_of_its_lead(self):
+        """Lead review at 350a43fae: a teammate run may start on the delivered member once its lane entry failed,
+        and the Retry of the answered lead skipped the press's ownership check for it: it cancelled the lane entry
+        and queued the member under that run, which the claim then refused. Every press refuses, names the run's
+        build, and moves nothing: no build queued or cancelled, no status changed, the entry the lane's."""
+        from sd_db import teammate
+
+        presses = {"lead": lambda: build.queue_again(self.db, [self.items[0]], who="operator"),
+                   "member": lambda: build.queue_again(self.db, [self.items[1]], who="operator"),
+                   "both": lambda: build.queue_again(self.db, self.items, who="operator"),
+                   "panel": lambda: build.retry(self.db, self.latest()["build"], who="operator")}
+        for name, press in presses.items():
+            with self.subTest(press=name):
+                self.setUp()
+                asked = self.asked_lead_failed()
+                run = self.latest()
+                teammate.start(self.db, [self.items[1]], worktree=str(self.root / "teammate"), branch="tm/sd-2",
+                               budget_minutes=30, owner="fixture")
+                owner = self.db.execute("SELECT id FROM build WHERE item = ? AND scope = 'teammate'",
+                                        (self.items[1],)).fetchone()["id"]
+                self.answer(asked)
+                rows = self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall()
+                with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[1]} has \\w+ build {owner}"):
+                    press()
+                self.assertEqual([tuple(row) for row in self.db.execute(
+                    "SELECT id, status, result FROM build ORDER BY id")], [tuple(row) for row in rows])
+                self.assertEqual(self.statuses(), ["blocked", "in_progress"])
+                self.assertEqual(self.stored("e1")["status"], "failed")
+                self.assertNotIn("handed_back", self.stored("e1"))
+                self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+
     def test_a_member_retry_cannot_take_stays_and_the_lead_goes_on(self):
         """A member that waits on its lead, or whose lane entry does not read as ended, stays as it is with a note
         that says why: the lead's Retry queues the lead, as before, and hands nothing back."""

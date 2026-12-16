@@ -162,10 +162,8 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
         # too far ahead names the skew alone: its dispatcher may well tick (pack sd:7955).
         dead = "" if _ahead(connection, away) is not None else ": no dispatcher there would claim it"
         return f"item {item}'s lane runs on {away}, and {gone}{dead}"
-    active = connection.execute(
-        f"SELECT id, status FROM build WHERE item = ? AND status IN {OWNING} LIMIT 1", (item,)).fetchone()
-    if active:
-        return f"item {item} has {active['status']} build {active['id']}"
+    if owned := _owned(connection, item):
+        return owned
     if work_kind(connection, item) == DESIGN_KIND:
         if draft_design(connection, item) is None:
             # Its design run comes first, and design runs start on the hub only (review of sd:10096).
@@ -177,6 +175,14 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     if waits:
         return f"item {item} {waits}; rule on it, then Build it"
     return _held(connection, item)
+
+
+def _owned(connection, item: int) -> str:
+    """Why an open build of any scope, a teammate run's or a headless build's, owns `item`, or "": the press's
+    ownership check, which Retry runs on the delivered members it sends back too (lead review at 350a43fae)."""
+    active = connection.execute(
+        f"SELECT id, status FROM build WHERE item = ? AND status IN {OWNING} LIMIT 1", (item,)).fetchone()
+    return f"item {item} has {active['status']} build {active['id']}" if active else ""
 
 
 def _pressed_rides(connection, items: Collection[int]) -> set[int]:
@@ -360,12 +366,14 @@ def _sent_beside(connection, last: dict | None) -> tuple[list[dict], tuple[str, 
 
 
 def _refuse_held_back(connection, lead: int, members: list[dict], back: list[dict], since: str | None) -> None:
-    """Refuse a Retry of `members` under lead item `lead` while a pause or a pending question since `since` holds one
-    of `back`, its delivered members: the lead's branch holds their work, so none can leave the bundle, parked, as a
-    blocked one does, and the branch would ship it under that pause or question."""
+    """Refuse a Retry of `members` under lead item `lead` while an open run of any scope (`_owned`), a pause or a
+    pending question since `since` holds one of `back`, its delivered members: the lead's branch holds their work,
+    so none can leave the bundle, parked, as a blocked one does, and the branch would ship it under that run, pause
+    or question. It runs before the Retry's lane hand-back and send-back, and its refusal undoes every write."""
     riding = riders(connection, [lead, *(member["item"] for member in members + back)])
     asked = _asked(connection, back, since)
-    held_by = {member["item"]: paused(connection, member["item"], riding=riding)
+    held_by = {member["item"]: _owned(connection, member["item"]).removeprefix(f"item {member['item']} ")
+               or paused(connection, member["item"], riding=riding)
                or (f"waits on question note #{asked[member['item']]}" if member["item"] in asked else "")
                for member in back}
     if waiting := "; ".join(f"item {item} {why}" for item, why in held_by.items() if why):
