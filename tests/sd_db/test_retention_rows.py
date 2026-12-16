@@ -155,9 +155,10 @@ class TheClosedKeys(RowsCase):
         pending = self.key("lane:example/repo:pending", {"status": "merged", "delivery_pending": True}, days=60)
         chain = self.key("lane:example/repo:chain", {"status": "merged", "release": {"step": "version"}}, days=60)
         done = self.key("lane:example/repo:done", {"status": "merged", "release": {"step": "done"}}, days=60)
-        self.assertEqual(self.close(), len(merged + owed + cancelled + done))
-        for each in ("merged", "owed", "cancelled", "done"):
+        self.assertEqual(self.close(), len(merged + cancelled + done))
+        for each in ("merged", "cancelled", "done"):
             self.assertEqual(self.ids(f"lane:example/repo:{each}"), [])
+        self.assertEqual(self.ids("lane:example/repo:owed"), owed)
         self.assertEqual(self.ids("lane:example/repo:recent"), recent)
         self.assertEqual(self.ids("lane:example/repo:failed"), failed)
         self.assertEqual(self.ids("lane:example/repo:pending"), pending)
@@ -265,7 +266,78 @@ class TheEvidenceKept(RowsCase):
         self.assertEqual(self.ids(f"contribution:issue:{issue}"), also)
         self.assertEqual(self.ids(f"contribution:github:{other}"), [])
 
+    def test_a_closed_contribution_with_open_attention_stays(self):
+        """Age infers no finished work: an attention event is an action the operator still owes (ruling #137011)."""
+        key = "contribution:github:https://example.test/a/pull/5"
+        kept = self.key(key, {"observation": {"state": "merged"}, "attention": [{"id": "event:1"}]}, days=60)
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(self.ids(key), kept)
+
+    def test_a_closed_contribution_with_a_pending_notification_stays(self):
+        """A pending or in-flight notification, pull or issue, is not delivered yet (ruling #137011)."""
+        kept = {}
+        for key, status in (("contribution:github:https://example.test/a/pull/6", "pending"),
+                            ("contribution:issue:https://example.test/a/issues/7", "pending"),
+                            ("contribution:github:https://example.test/a/pull/8", "sending")):
+            kept[key] = self.key(key, {"observation": {"state": "closed"},
+                                       "notifications": {"event:1": {"status": status}}}, days=60)
+        sent = "contribution:github:https://example.test/a/pull/9"
+        self.key(sent, {"observation": {"state": "merged"}, "notifications": {"event:1": {"status": "sent"}}}, days=60)
+        self.assertEqual(self.close(), 1)
+        for key, ids in kept.items():
+            self.assertEqual(self.ids(key), ids)
+        self.assertEqual(self.ids(sent), [])
+
+    def test_a_closed_contribution_a_dependency_names_stays(self):
+        """`contributions._unmet` reads a merge dependency's own checkpoint: gone, the dependency reads unmet."""
+        merge, issue = "https://example.test/a/pull/10", "https://example.test/a/issues/11"
+        release = "https://example.test/a/pull/12"
+        self.new_item(contribution={"pull_url": "https://example.test/b/pull/1", "depends_on": [
+            {"kind": "merge", "url": merge.upper().replace("HTTPS://", "https://") + "/"},
+            {"kind": "issue", "url": issue},
+            {"kind": "release", "repo": "a/a", "contains_pull": release}]})
+        kept = {key: self.key(key, {"observation": {"state": "merged"}}, days=60)
+                for key in (f"contribution:github:{merge}", f"contribution:issue:{issue}",
+                            f"contribution:github:{release}")}
+        self.assertEqual(self.close(), 0)
+        for key, ids in kept.items():
+            self.assertEqual(self.ids(key), ids)
+
+    def test_odd_shapes_keep_their_key_and_raise_nothing(self):
+        """A body or a dependency of another shape is read, never trusted: it keeps its key, or names none."""
+        self.new_item(contribution={"pull_url": "https://example.test/c/pull/1", "depends_on": ["x", 3, None]})
+        self.new_item(contribution={"pull_url": "https://example.test/c/pull/2", "depends_on": {"url": "x"}})
+        odd = {key: self.key(key, body, days=60) for key, body in (
+            ("contribution:github:https://example.test/a/pull/20", {"observation": {"state": "merged"},
+                                                                    "notifications": "x"}),
+            ("contribution:github:https://example.test/a/pull/21", {"observation": {"state": "merged"},
+                                                                    "notifications": {"e": "sent"}}),
+            ("contribution:github:https://example.test/a/pull/22", {"observation": {"state": "merged"},
+                                                                    "attention": {"id": "e"}}))}
+        plain = "contribution:github:https://example.test/a/pull/23"
+        self.key(plain, {"observation": {"state": "merged"}, "attention": [], "notifications": {}}, days=60)
+        self.assertEqual(self.close(), 1)
+        for key, ids in odd.items():
+            self.assertEqual(self.ids(key), ids)
+        self.assertEqual(self.ids(plain), [])
+
     # -- lane keys ----------------------------------------------------------
+
+    def test_a_merged_entry_owing_post_merge_stays(self):
+        """An owed, claimed or unsettled post-merge pass is work the lane still owes (ruling #137011)."""
+        done = self.new_item(status="done")
+        marks = {"owed": "owed", "claimed": {"host": "example.test", "pid": 1, "token": "t", "at": "x"},
+                 "unsettled": {"ran": "ok", "at": "x", "settle": "a" * 40}}
+        kept = {name: self.key(f"lane:example/repo:{name}", {"id": name, "item": done, "status": "merged",
+                                                              "post_merge": mark}, days=60)
+                for name, mark in marks.items()}
+        self.assertEqual(self.close(), 0)
+        for name, ids in kept.items():
+            self.assertEqual(self.ids(f"lane:example/repo:{name}"), ids)
+        settled = self.new_item(status="done")
+        self.key("lane:example/repo:settled", {"id": "s", "item": settled, "status": "merged",
+                                               "post_merge": {"ran": "ok", "at": "x"}}, days=60)
+        self.assertEqual(self.close(), 1)
 
     def test_a_merged_entry_of_an_open_item_stays(self):
         open_item, done = self.new_item(), self.new_item(status="done")

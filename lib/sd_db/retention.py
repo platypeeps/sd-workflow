@@ -47,9 +47,10 @@ its snapshot restored and compared, and never before. What the table says:
                      request closed and idle `CLOSED_KEY_AGE` goes whole,
                      with a pull request's observe heartbeat, once no
                      reader needs it: a lane entry when every item it
-                     delivers is done and no kept entry names one; a pull
-                     request with no acknowledgement and no item naming
-                     it. The lane queue is these rows, so this is its
+                     delivers is done, no kept entry names one, and it
+                     owes no post-merge or release; a pull request with no
+                     acknowledgement, attention or unsent notification and
+                     no item naming or depending on it. The lane queue is these rows, so this is its
                      compaction. A no-item review record stays. `RETIRED_CHECKPOINTS`: keys no
                      writer uses go at any age.
     aged rows        ninety days (sd:13584).  `judgment` but a kept row's
@@ -254,17 +255,33 @@ CLOSED_KEY_AGE = timedelta(days=30)
 
 #: A registered item's contribution url as `contributions._key` spells it: lowered, less a trailing slash.
 _REGISTERED = ("lower(rtrim(json_extract(item.fields, '$.contribution.{name}'), '/'))")
+#: A `depends_on` entry's url, spelled the same way.
+_DEPENDENCY = "lower(rtrim(json_extract(dep.value, '$.{name}'), '/'))"
 
 #: Each prefix whose key goes whole once closed, and the predicate on its newest row (`newest`) that says
 #: closed and that no reader needs it (sd:13584 class pass). A pull request or issue merged or closed, with
 #: no acknowledgement or dismissal a later read would lose, and no item registering its url: its
-#: notifications hold the followups it filed, which a read with no checkpoint files again. A no-item review
+#: notifications hold the followups it filed, which a read with no checkpoint files again. Age proves no
+#: work finished (ruling #137011): open attention, a notification not `sent`, or an item's `depends_on`
+#: naming the url (`contributions._unmet` reads that checkpoint) keeps the key. A no-item review
 #: record is never here: its index rows name it, and a head it owns refuses every allocation once it is gone.
 #: Lane keys have their own rule (`_closed_lanes`).
 CLOSED_CHECKPOINTS = (
     ("contribution:", "json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"
                       " AND coalesce(json_array_length(newest.body, '$.acknowledged'), 0) = 0"
                       " AND coalesce(json_type(newest.body, '$.dismissed'), 'null') = 'null'"
+                      " AND (coalesce(json_type(newest.body, '$.attention'), 'null') = 'null'"
+                      "  OR (json_type(newest.body, '$.attention') = 'array'"
+                      "   AND json_array_length(newest.body, '$.attention') = 0))"
+                      " AND NOT EXISTS (SELECT 1 FROM json_each(newest.body, '$.notifications') AS notice"
+                      "  WHERE CASE WHEN notice.type = 'object'"
+                      "   THEN coalesce(json_extract(notice.value, '$.status'), '') <> 'sent' ELSE 1 END)"
+                      " AND NOT EXISTS (SELECT 1 FROM item AS dependent, json_each(CASE WHEN"
+                      "  json_valid(dependent.fields) THEN dependent.fields END, '$.contribution.depends_on') AS dep"
+                      "  WHERE dependent.kind IN ('task', 'followup') AND CASE WHEN dep.type = 'object' THEN"
+                      "   newest.key IN ('contribution:github:' || " + _DEPENDENCY.format(name="url") + ","
+                      "    'contribution:issue:' || " + _DEPENDENCY.format(name="url") + ","
+                      "    'contribution:github:' || " + _DEPENDENCY.format(name="contains_pull") + ") ELSE 0 END)"
                       " AND NOT EXISTS (SELECT 1 FROM item WHERE item.kind IN ('task', 'followup')"
                       "  AND item.fields IS NOT NULL AND CASE WHEN json_valid(item.fields) THEN newest.key IN ("
                       "   'contribution:github:' || " + _REGISTERED.format(name="pull_url") + ","
@@ -273,6 +290,9 @@ CLOSED_CHECKPOINTS = (
 
 #: The release steps that end a merged lane entry's release chain (`sd_release.FINAL`).
 LANE_DONE_RELEASE = ("done", "stopped")
+
+#: The mark a lane entry's `post_merge` or `release` holds while that step is owed (`sd_lane_base.*_OWED`).
+LANE_OWED = "owed"
 
 #: The heartbeat each contribution key's observation writes, which goes once its key went.
 OBSERVE_HEARTBEAT = "contribution-observe:"
@@ -898,11 +918,17 @@ def _key_range(prefix: str) -> tuple[str, str]:
 
 def _lane_closed(entry: object) -> bool:
     """Whether a lane entry's newest body is closed for good: merged or cancelled (`LANE_CLOSED`), no delivery
-    owed, and no release chain under way. An `owed` mark a month old belongs to a repository with no release."""
+    owed, no release owed or under way, and no post-merge pass owed, claimed or unsettled
+    (`sd_lane_land.owes_post_merge`, `unsettled`). Age proves no work finished (ruling #137011)."""
     if not isinstance(entry, dict) or entry.get("status") not in LANE_CLOSED or entry.get("delivery_pending"):
         return False
+    mark = entry.get("post_merge")
+    if mark == LANE_OWED or (isinstance(mark, dict) and ("token" in mark or "settle" in mark)):
+        return False
     release = entry.get("release")
-    return not isinstance(release, dict) or release.get("step") in LANE_DONE_RELEASE
+    if isinstance(release, dict):
+        return release.get("step") in LANE_DONE_RELEASE
+    return release != LANE_OWED
 
 
 def _closed_lanes(connection, cutoff: str) -> list[str]:
