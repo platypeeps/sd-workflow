@@ -114,14 +114,15 @@ def _git_env() -> dict[str, str]:
 def _git(work: pathlib.Path, *args: str, text: bool = True) -> Any:
     """One git call in the fetch directory. A failure is an error, never an empty answer."""
 
+    verb = next((arg for arg in args if not arg.startswith("-")), "")  # past global options, as a message names it
     try:
         done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(work), *args],
                               capture_output=True, text=text, timeout=GIT_TIMEOUT, env=_git_env(), check=False)
     except (OSError, subprocess.SubprocessError) as error:
-        raise IntakeError(f"git {args[0]} did not finish: {error}") from error
+        raise IntakeError(f"git {verb} did not finish: {error}") from error
     if done.returncode:
         stderr = done.stderr if text else done.stderr.decode("utf-8", "replace")
-        raise IntakeError(f"git {args[0]} failed: {_printable(stderr.strip())[:300]}")
+        raise IntakeError(f"git {verb} failed: {_printable(stderr.strip())[:300]}")
     return done.stdout
 
 
@@ -1345,7 +1346,7 @@ DOC_SUFFIXES = (".md", ".mdx", ".rst", ".txt", ".adoc")
 
 
 #: The review reads the text of at most this many changed docs, each cut at DOC_TEXT_CHARS characters; a blob
-#: over DOC_BLOB_BYTES is not fetched (sd:13964).
+#: over DOC_BLOB_BYTES is not read (sd:13964).
 DOC_TEXT_FILES = 8
 DOC_TEXT_CHARS = 1500
 DOC_BLOB_BYTES = 512 * 1024
@@ -1375,34 +1376,43 @@ def _tags(work: pathlib.Path, remote: str) -> dict[str, str]:
 def _doc_texts(work: pathlib.Path, remote: str, head: str, paths: list[str]) -> list[dict[str, str]]:
     """The first DOC_TEXT_FILES of `paths` still at `head`, each `{"path", "text"}` cut at DOC_TEXT_CHARS.
 
-    The digest's fetch took no blobs, so these few are fetched by id, as a partial clone's lazy fetch does.
-    A doc deleted at `head`, or over DOC_BLOB_BYTES, gives a line saying so in place of its text.
+    Any failure leaves the review to run on the digest, each doc saying why its text is missing.
     """
 
-    listed = _git(work, "--literal-pathspecs", "ls-tree", "-l", "-z", head, "--", *paths[:DOC_TEXT_FILES]).split("\0")
+    shown = paths[:DOC_TEXT_FILES]
+    try:
+        return _read_docs(work, remote, head, shown)
+    except IntakeError as error:
+        return [{"path": path, "text": f"(text not read: {error})"} for path in shown]
+
+
+def _read_docs(work: pathlib.Path, remote: str, head: str, paths: list[str]) -> list[dict[str, str]]:
+    """`_doc_texts`' reads. The digest's fetch took no blobs, so every local read runs with
+    `--no-lazy-fetch`: a size or blob read must not download behind the caps (review of build/sd-3818).
+    The one download is an explicit fetch of at most DOC_TEXT_FILES blobs by id; no server says a
+    blob's size before sending it, so DOC_BLOB_BYTES caps what is read, and GIT_TIMEOUT the fetch.
+    """
+
+    listed = _git(work, "--no-lazy-fetch", "--literal-pathspecs", "ls-tree", "-z", head, "--", *paths).split("\0")
     blobs = {}
     for line in listed:
         meta, _tab, path = line.partition("\t")
         fields = meta.split()
-        if len(fields) == 4 and fields[1] == "blob" and fields[3].isdigit():
-            blobs[path] = (fields[2], int(fields[3]))
-    wanted = [oid for oid, size in blobs.values() if size <= DOC_BLOB_BYTES]
-    unread = None
-    try:
-        if wanted:
-            _git(work, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote, *wanted)
-    except IntakeError as error:  # the digest stands without the texts; the prompt says why each is missing
-        unread = f"(text not fetched: {error})"
+        if len(fields) == 3 and fields[1] == "blob" and SHA_RE.fullmatch(fields[2]):
+            blobs[path] = fields[2]
+    if blobs:
+        _git(work, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote,
+             *blobs.values())
     out = []
-    for path in paths[:DOC_TEXT_FILES]:
+    for path in paths:
         if path not in blobs:
             out.append({"path": path, "text": "(deleted at the new head)"})
             continue
-        oid, size = blobs[path]
-        if size > DOC_BLOB_BYTES or unread:
-            out.append({"path": path, "text": unread or f"({size} bytes, not read)"})
+        size = int(_git(work, "--no-lazy-fetch", "cat-file", "-s", blobs[path]).strip())
+        if size > DOC_BLOB_BYTES:
+            out.append({"path": path, "text": f"({size} bytes, not read)"})
             continue
-        text = _git(work, "cat-file", "blob", oid, text=False).decode("utf-8", "replace")
+        text = _git(work, "--no-lazy-fetch", "cat-file", "blob", blobs[path], text=False).decode("utf-8", "replace")
         out.append({"path": path, "text": text[:DOC_TEXT_CHARS] + (" …(cut)" if len(text) > DOC_TEXT_CHARS else "")})
     return out
 

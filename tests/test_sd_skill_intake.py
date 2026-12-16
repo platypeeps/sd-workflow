@@ -1203,7 +1203,61 @@ class TheWatch(TrackedCase):
             report = intake.review_watched(self.connection, self.root, self.home,
                                            lambda prompt: prompts.append(prompt) or "Recommendation: watch")
         self.assertEqual([each["outcome"] for each in report["reviewed"]], ["reviewed"])
-        self.assertIn("(text not fetched: git fetch failed: not our ref)", prompts[0])
+        self.assertIn("(text not read: git fetch failed: not our ref)", prompts[0])
+
+    def doc_review(self, failing: str | None = None) -> tuple[list[tuple[str, ...]], list[str], dict]:
+        """A changed watch reviewed with every `_git` call recorded; `failing` names a call made to fail."""
+        self.changed()
+        real, calls = intake._git, []
+
+        def spy(work, *args, **kwargs):
+            calls.append(args)
+            if failing in args:
+                raise intake.IntakeError(f"git {failing} failed: refused")
+            return real(work, *args, **kwargs)
+
+        prompts: list[str] = []
+        with mock.patch.object(intake, "_git", spy):
+            report = intake.review_watched(self.connection, self.root, self.home,
+                                           lambda prompt: prompts.append(prompt) or "Recommendation: watch")
+        return calls, prompts, report
+
+    def test_reading_the_doc_texts_never_fetches_lazily(self) -> None:
+        """Review of build/sd-3818: `ls-tree -l` reads each blob's size, which in a blob-less fetch
+        downloads every blob before any limit; each local read now runs with --no-lazy-fetch, and the
+        one fetch is the explicit one."""
+        calls, _prompts, _report = self.doc_review()
+        reads = [args for args in calls if {"ls-tree", "cat-file"} & set(args)]
+        self.assertTrue(reads)
+        for args in reads:
+            self.assertEqual(args[0], "--no-lazy-fetch", args)
+            self.assertNotIn("-l", args, "ls-tree -l reads blob sizes")
+
+    def failed_read(self, failing: str) -> None:
+        _calls, prompts, report = self.doc_review(failing)
+        self.assertEqual([each["outcome"] for each in report["reviewed"]], ["reviewed"])
+        self.assertIn(f"(text not read: git {failing} failed: refused)", prompts[0])
+
+    def test_a_failed_listing_still_reviews_and_says_why(self) -> None:
+        """Review of build/sd-3818: the ls-tree sat outside the fallback, so its failure failed the
+        whole review; now each doc says its text was not read."""
+        self.failed_read("ls-tree")
+
+    def test_a_failed_blob_read_still_reviews_and_says_why(self) -> None:
+        """Review of build/sd-3818: the cat-file sat outside the fallback too."""
+        self.failed_read("cat-file")
+
+    def test_a_git_failure_names_the_command_past_its_global_options(self) -> None:
+        """Review of build/sd-3818: with `--no-lazy-fetch` first, a failure read "git --no-lazy-fetch failed"."""
+        with self.assertRaises(intake.IntakeError) as caught:
+            intake._git(self.upstream, "--no-lazy-fetch", "cat-file", "-s", "0" * 40)
+        self.assertTrue(str(caught.exception).startswith("git cat-file failed: "), caught.exception)
+
+    def test_a_doc_over_the_read_cap_is_named_not_read(self) -> None:
+        with mock.patch.object(intake, "DOC_BLOB_BYTES", 3):
+            _calls, prompts, _report = self.doc_review()
+        self.assertIn("bytes, not read)", prompts[0])
+        self.assertNotIn("An idea.", prompts[0])
 
     def test_a_line_separator_in_the_reply_adds_no_option(self) -> None:
         """sd:13302: U+2028 and U+2029 end a line for str.splitlines, which the note parser reads with; a
