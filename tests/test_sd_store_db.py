@@ -496,6 +496,26 @@ class Routines(DbStoreFixture):
         self.ok("store", "add", "pp.routine", "example", "--body-file", str(self.file("p.md", PROMPT)))
         self.refused("store", "get", "pp.routine", "example", "--field", "colour", says="'colour'")
 
+    def test_set_replaces_the_whole_body_verbatim(self) -> None:
+        # sd:13710: a routine's body edits from the CLI, read back exactly as written.
+        self.ok("store", "add", "pp.routine", "example", "--body-file", str(self.file("p.md", PROMPT)))
+        edited = "---\nname: example\n---\n# Changed\n\nNew steps, caf\u00e9.\n"
+        self.ok("store", "set", "pp.routine", "example", "--body-file", str(self.file("q.md", edited)),
+                "--field", "model=sonnet")
+        self.assertEqual(self.body("example"), edited)
+        self.assertEqual(self.ok("store", "get", "pp.routine", "example", "--field", "model").stdout, "sonnet\n")
+        self.ok("store", "set", "pp.routine", "example", "--body-file", str(self.file("r.md", "Body only.\n")))
+        self.assertEqual(self.body("example"), "Body only.\n")
+
+    def test_set_refuses_an_empty_whole_body_or_one_mixed_with_sections(self) -> None:
+        self.ok("store", "add", "pp.routine", "example", "--body-file", str(self.file("p.md", PROMPT)))
+        self.refused("store", "set", "pp.routine", "example", "--body-file", str(self.file("e.md", " \n")),
+                     says="--body-file")
+        done = self.run_sd("store", "set", "pp.routine", "example", "--body-file", str(self.file("q.md", "X.\n")),
+                           "--section", "Who=x")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(self.body("example"), PROMPT)
+
     def tasks(self, **skills: str) -> pathlib.Path:
         root = self.tmp / "tasks"
         for name, text in skills.items():
