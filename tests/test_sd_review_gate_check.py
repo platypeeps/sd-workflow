@@ -333,6 +333,41 @@ class BranchReviewCheck(ReviewFixture):
         self.assertFalse(self.trace.exists(), "the repository's check ran")
         self.assertEqual(report["check"]["status"], "pass", json.dumps(report.get("check"))[:2000])
 
+    def test_a_failed_precheck_names_its_audit_and_docs_lint_lines(self) -> None:
+        """sd:13853: a builder's gate_failed blocker keeps the audit finding (stdout) and docs-lint's FAIL line."""
+        root = self.make_repo("prechecked")
+        (root / "Makefile").write_text(
+            "test:\n\ttrue\n"
+            "precheck:\n"
+            "\t@echo '>> Issue: [B602:subprocess_popen_with_shell_equals_true] shell=True seen'\n"
+            "\t@printf '%s\\n' '   Location: bin/example.py:3:4' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'"
+            " 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler' 'filler'\n"
+            "\t@echo 'FAIL docs/example.md: a dead link' >&2\n"
+            "\t@exit 1\n", encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "gate")
+        git(root, "checkout", "-q", "-b", "topic")
+        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+        git(root, "add", "src.py")
+        git(root, "commit", "-q", "-m", "change\n\nAuthored-with: human")
+        report = sd_review.review(root, namespace(scope="branch", precheck_only=True), self.runner(),
+                                  self.environment(), self.chatgpt_home())
+        check = report["check"]
+        self.assertEqual(check["status"], "fail", json.dumps(check)[:2000])
+        [row] = [row for row in check["checks"] if row.get("status") == "fail"]
+        self.assertEqual(row["name"], "precheck")
+        self.assertIsInstance(row["exit_code"], int)
+        self.assertIn(">> Issue: [B602", row["failure"])
+        self.assertIn("FAIL docs/example.md: a dead link", row["failure"])
+        [line] = sd_review.gate_failed_checks(check)
+        self.assertIn("failed check: precheck", line)
+
     def test_a_plain_branch_review_runs_no_check(self) -> None:
         """sd:11422: a lead's `sd-review --scope branch` runs no sd-check; the lane's gate is the one full run."""
         root = self.repo()
