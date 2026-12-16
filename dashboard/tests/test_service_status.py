@@ -190,6 +190,25 @@ class TheReviewProviders(ScreenCase):
         self.assertEqual(rows["stat:provider:agy"]["facts"]["Window"], "14 days of ship receipts")
 
 
+class TheSlotMirror(ScreenCase):
+    """sd:13645: each host's mirrored gate and review slots, one row per host from its `slots:<host>` heartbeat."""
+
+    area = TheRows.area
+
+    def test_each_host_is_a_row_naming_who_holds_its_slots(self):
+        held = {"slot": 1, "pid": 42, "label": "sd-check lane", "since": "2026-09-06T11:40:00Z"}
+        record_state(self.connection, "heartbeat", key="slots:host-a.example.test", timestamp="2026-09-06T11:50:00Z",
+                     body={"host": "host-a.example.test", "at": "2026-09-06T11:50:00Z",
+                           "pools": {"gate": {"held": [held], "more": 0}, "review": {"held": [], "more": 0}}})
+        record_state(self.connection, "heartbeat", key="slots:host-b.example.test", body="not a summary")
+        rows = {row["id"]: row for row in self.area()["rows"] if row["id"].startswith("stat:slots:")}
+        self.assertEqual({key: (row["state"], row["what"]) for key, row in rows.items()},
+                         {"stat:slots:host-a.example.test": ("ok", "host-a.example.test: 1 gate slot held, 0 review"),
+                          "stat:slots:host-b.example.test": ("unknown", "host-b.example.test: slot summary not read")})
+        self.assertIn("gate slot 1: sd-check lane (pid 42) since 2026-09-06T11:40:00Z",
+                      rows["stat:slots:host-a.example.test"]["detail"])
+
+
 class TheView(health_tests.Collectors, ScreenCase):
     run_doc, run_page = health_tests.TheScript.run_doc, health_tests.TheScript.run_page
 

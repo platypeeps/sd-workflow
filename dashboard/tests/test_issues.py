@@ -52,6 +52,15 @@ class NoJobs:
         raise workflow.WorkflowError("job is not supported: trusted regular files are required")
 
 
+class SomeJobs(JobsBackend):
+    """`JobsBackend` that refuses a job it does not hold as `LaunchdBackend` does: not installed."""
+
+    def inspect(self, name):
+        if name not in self.jobs:
+            raise workflow.WorkflowError("job is not supported: trusted regular files are required")
+        return super().inspect(name)
+
+
 def github_issues(connection, jobs=None):
     """What the GitHub page's Your issues and Intake tabs read: /api/github/issues."""
     _, route = v2.api("/api/github/issues")
@@ -645,16 +654,29 @@ class TheSyncJob(ScreenCase):
     the retry route checks and the retry capability that turns Sync from GitHub off."""
 
     def test_the_read_carries_the_jobs_state_revision_and_retry_capability(self):
-        backend = JobsBackend(self.tmp.name, jobs=[("shadow-sync-nightly", "idle", 0, None)])
+        backend = SomeJobs(self.tmp.name, jobs=[("shadow-sync-nightly", "idle", 0, None)])
         with stub(return_value={}), stub_intake(return_value={}):
             sync = github_issues(self.connection, jobs=backend)["sync"]
         self.assertEqual((sync["name"], sync["service"], sync["state"]), ("shadow-sync-nightly", "fixture/shadow-sync-nightly", "idle"))
         self.assertRegex(sync["revision"], r"^[0-9a-f]{64}$")
         self.assertEqual(sync["capabilities"]["retry"]["allowed"], True)
-        running = JobsBackend(self.tmp.name, jobs=[("shadow-sync-nightly", "running", None, None)])
+        running = SomeJobs(self.tmp.name, jobs=[("shadow-sync-nightly", "running", None, None)])
         with stub(return_value={}), stub_intake(return_value={}):
             sync = github_issues(self.connection, jobs=running)["sync"]
         self.assertEqual((sync["state"], sync["capabilities"]["retry"]["reason"]), ("running", "the job is already running"))
+
+    def test_shadow_sync_hourly_is_the_sync_job_where_the_nightly_one_is_not_installed(self):
+        """sd:13814: a machine that runs the hourly sync, and no nightly one, has a sync job; where both are
+        installed the hourly one is it."""
+        hourly = SomeJobs(self.tmp.name, jobs=[("shadow-sync-hourly", "idle", 0, None)])
+        with stub(return_value={}), stub_intake(return_value={}):
+            sync = github_issues(self.connection, jobs=hourly)["sync"]
+        self.assertEqual((sync["name"], sync["state"]), ("shadow-sync-hourly", "idle"))
+        self.assertEqual(sync["capabilities"]["retry"]["allowed"], True)
+        both = SomeJobs(self.tmp.name, jobs=[("shadow-sync-nightly", "idle", 0, None),
+                                             ("shadow-sync-hourly", "idle", 0, None)])
+        with stub(return_value={}), stub_intake(return_value={}):
+            self.assertEqual(github_issues(self.connection, jobs=both)["sync"]["name"], "shadow-sync-hourly")
 
     def test_a_job_that_is_not_installed_is_said_with_the_line_that_installs_it(self):
         with stub(return_value={}), stub_intake(return_value={}):
@@ -669,7 +691,8 @@ class TheSyncJob(ScreenCase):
                 raise OSError("launchctl: no answer")
         with stub(return_value={}), stub_intake(return_value={}):
             sync = github_issues(self.connection, jobs=Broken())["sync"]
-        self.assertEqual(sync, {"name": "shadow-sync-nightly", "error": "shadow-sync-nightly was not read: launchctl: no answer"})
+        # The first name read fails: it is said, never passed over for the next (sd:13814).
+        self.assertEqual(sync, {"name": "shadow-sync-hourly", "error": "shadow-sync-hourly was not read: launchctl: no answer"})
 
 
 GITHUB_JS = (V2 / "static" / "github.js").read_text(encoding="utf-8")
