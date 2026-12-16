@@ -422,7 +422,7 @@ class TheDashboardSettings(BrowserSession):
         writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + ["dashboard.hoa_thresholds", "dashboard.home_map", "dashboard.koi_water", issues.CATEGORIES_SETTING, "display.timezone", "dashboard.queue_advisories", "dashboard.home_map_extent", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "database"))

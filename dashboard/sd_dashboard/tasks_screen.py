@@ -283,8 +283,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db.today import landing_ids
 
     from .email_draft import _swept_by
-    from .hoa_screen import checkout
-    from .places import area_of, realm_of, report_realm
+    from .places import area_of, checkout, realm_of, report_realm
     from .screens import _repo_labels
 
     label = _repo_labels(row["repo"] for row in rows)
