@@ -32,7 +32,6 @@ if _PACK not in sys.path:
     sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
-import sd_jev  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_opencode  # noqa: E402
 import sd_registry  # noqa: E402
@@ -837,7 +836,7 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
         if not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or f"git cannot read the commit time of {subject.base}")
         window = [time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - back)) for back in (0, BLOCKER_DAYS * 86400)]
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if origin is None or not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return ""
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -856,6 +855,13 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
             if ranked else "")
 
 
+def review_database(module: Any, database: Any, env: Mapping[str, str]) -> pathlib.Path:
+    """`database`, or the default when it is none or names the default (sd:14057): the lane passes the default as
+    text, a plain path with no local file on a satellite, where only `default_path`'s `HubPath` asks the hub."""
+    default = module.default_path(env.get("HOME"))
+    return default if database is None or pathlib.Path(database) == default else pathlib.Path(database)
+
+
 def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
     """sd:13613: the readers sitting out a cooldown, name -> until (UTC ISO), after `PROVIDER_STREAK` unusable answers
     in a row in the ship receipts (`sd_db.reads.provider_health`). Read-only, as the blocker checklist reads: a machine
@@ -864,7 +870,7 @@ def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
         imported = sd_lib.import_sd_db()
         if imported.module is None:
             return {}
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return {}
         from sd_db import reads  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
@@ -983,7 +989,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
         if span is None or not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or "git cannot read the reviewed head, its base or their commits")
         since = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - BLOCKER_DAYS * 86400))
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if not target.exists():
             return []
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -2965,9 +2971,6 @@ def review(
             result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
         slot.give_back()  # sd:2523: on every exit; the gate below queues in its own pool
-    # Shadow only (sd:2092): Jev's kind for each finding goes to its ledger and
-    # is never read back, for a public repository only. `lib/sd_pack/sd_jev_shadow.py` says what is sent.
-    sd_jev.jev_triage(result["findings"], env, root)
     if reused is not None or result["status"] not in GATED_STATUSES or unmanaged:
         result["check"] = reused or {"status": NOT_RUN_CHECK, "exit_code": None, "reason": f"{unmanaged}; review only" if unmanaged
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}

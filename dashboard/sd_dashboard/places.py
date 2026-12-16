@@ -8,7 +8,7 @@ are the same `tasks_screen._rows` (sd:5671).
 
 **Which rows are an area's.**
 
-- An item is HOA when its repo is the hoa checkout (`hoa_screen.checkout`), and Home when it has no repo: the
+- An item is HOA when its repo is the hoa checkout (`checkout`), and Home when it has no repo: the
   operator files personal and home items without one. An item's own area, `fields.area` (`sd task edit N --area
   home|hoa|personal|<realm>`, pack sd:8010, sd:8062), wins: it puts the item in that area or realm alone. A report is in neither: its family's Reports view holds it.
   `area_of` is that rule, and Tasks' rows carry its answer as `area`, so Tasks' HOA and Home realms hold the place
@@ -45,12 +45,13 @@ import json
 import os
 import re
 import sqlite3
+from pathlib import Path
 
-from sd_db import reads, workflow
+from sd_db import reads, repos, workflow
 
 from .documents import pipe_lines
 
-__all__ = ["AREAS", "PLUGIN_KINDS", "area_of", "briefs", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
+__all__ = ["AREAS", "PLUGIN_KINDS", "area_of", "briefs", "checkout", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
            "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
 
 #: The places, by family key, and their labels.
@@ -198,10 +199,24 @@ def series_job(series: str) -> str:
     return re.sub(r"\s+", "-", series.strip().lower())
 
 
+#: The folder name that picks the hoa checkout out of the repo table.
+FOLDER = "hoa"
+
+
+def checkout(connection) -> tuple[str | None, Path | None, list[str]]:
+    """The registered repo whose folder is named `hoa`: its recorded path, its place on disk, and what stops the read.
+
+    The core's own lookup (sd:13737): Tasks, Queue, Metrics, Chat and the place views need it with no HOA page here."""
+    found = [row["path"] for row in repos.registered(connection) if Path(row["path"]).name == FOLDER]
+    if len(found) > 1:
+        return None, None, [f"two repos are named {FOLDER}: {', '.join(found)}"]
+    if not found:
+        return None, None, []
+    return found[0], Path(os.path.expanduser(found[0])), []
+
+
 def _hoa(connection) -> tuple[str | None, str]:
     """The hoa checkout's recorded path, and why there is none."""
-    from .hoa_screen import checkout
-
     recorded, _, problems = checkout(connection)
     if problems:
         return None, problems[0]

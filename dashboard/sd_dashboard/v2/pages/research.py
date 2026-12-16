@@ -9,7 +9,8 @@ match it."""
 
 from __future__ import annotations
 
-from . import Api, Page
+from ...source_intake import STAGE_BYTES, SUFFIXES
+from . import Api, Page, Upload
 
 
 def _board(read):
@@ -96,4 +97,5 @@ PAGE = Page(
          Api(pattern=r"/api/research/deck/(deck|render|review)-[0-9TZ]+", example="/api/research/deck/deck-20261020T120000Z", read=_deck_run),
          Api(pattern=r"/api/research/.*", example="/api/research/example", read=_sources, query=True)),
     count="/api/research",
+    uploads=(Upload("/api/research/intake/file", SUFFIXES, STAGE_BYTES),),
 )
