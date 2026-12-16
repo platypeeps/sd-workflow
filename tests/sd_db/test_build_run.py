@@ -6833,6 +6833,42 @@ class ItemCap(Case):
         self.assertIn("2: file - it predates", prompt)
         self.assertIn(f"in note #{whole}, the answer", prompt)
 
+    def fresh_build_after_answer(self, ruling):
+        """Build A stops past the cap and the lead answers its question with `ruling`; then a fresh Build B of
+        the item, not A's Retry, is claimed. Returns the question and B's brief."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {ruling}")
+        first = self.bundle["build"]
+        # The operator cancels blocked A and moves the item back to ready, then presses Build: a fresh build.
+        state = operations.build_state(self.db, first)
+        operations.cancel_build(self.db, first, expected_revision=state["revision"], who="operator")
+        writes.transition(self.db, self.items[0], "ready", who="operator")
+        build.queue(self.db, [self.items[0]], who="operator")
+        self.claim_again()
+        self.assertNotEqual(self.bundle["build"], first, "a fresh build, not A's Retry")
+        return question, build_run.BRIEF.format(**self.supervisor().brief())
+
+    def test_a_fresh_build_carries_the_older_builds_cap_rulings(self):
+        """Sd:14275: a fresh Build after an answered round cap read neither the answer as its ruling round (it
+        is another build's question) nor as a standing ruling (the window opens at its queue note, and every
+        cap answer was left out), so B's builder never saw A's rulings, strict ones too."""
+        for ruling in (self.MIXED, "Fix each blocker in the next build"):
+            with self.subTest(ruling=ruling):
+                self.setUp()
+                question, prompt = self.fresh_build_after_answer(ruling)
+                self.assertIn(f"Ruling on note #{question['id']}: {ruling.splitlines()[0]}", prompt)
+                self.assertIn("1. work.txt:1 a blocker", prompt)
+
+    def test_a_fresh_build_leaves_out_cap_rulings_a_run_applied(self):
+        """Sd:14275, the other side: once a ruling round recorded its rulings, a later fresh Build carries
+        them no more, as `test_an_applied_cap_ruling_is_no_standing_ruling_after` holds for the same build."""
+        question, _prompt = self.fresh_build_after_answer(self.MIXED)
+        add_note(self.db, self.items[0], "comment", f"Build run {'0' * 32} ruling 1 at {'a' * 40}: FIX, x")
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
+
     def test_a_cap_ruling_round_takes_no_ask(self):
         """Round 2 review: a cap answer is whole, so its ruling round offers no `ask`, and an `ask` row in its
         file does not read: the run ends blocked with no per-member question (sd:13852)."""

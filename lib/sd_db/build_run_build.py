@@ -8,6 +8,7 @@ its methods read the supervisor's state and its other steps through `self`. It i
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sqlite3
 import time
@@ -414,6 +415,7 @@ class BuildSteps:
         capped = {row["id"] for row in self.db.execute(
             f"SELECT id FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND kind = 'question' "
             f"AND body LIKE 'Build run %: {CAP_ASKED}%'", items)}
+        carried = self.older_cap_answers(items)
         # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
         # the newest round's blockers replaces them (round 1 review of pack sd:13825).
         reviewed = "" if cap else reviewed
@@ -421,7 +423,7 @@ class BuildSteps:
                           for note in standing_rulings(self.db.execute(
                               f"SELECT id, item, body, timestamp FROM note WHERE item IN "
                               f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
-                              items).fetchall()) if inside(note) and not (
+                              items).fetchall()) if note["id"] in carried or inside(note) and not (
                               (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped))
         if not sent and not reviewed and not ruled and not cap:
             return ""
@@ -455,6 +457,27 @@ class BuildSteps:
                                      + ", ".join(f"{number} {ruling}" for number, ruling in sorted(read.items())),
                                      blockers=self.numbered(self.round_blockers()))
         return out
+
+    def older_cap_answers(self, items: list[int]) -> set[int]:
+        """The ids of the lead's standing answers to another build's newest round-cap question on each of `items`
+        that no run applied yet (sd:14275): a fresh Build is no Retry, so `cap_answer` reads none of them, and its
+        window opens after them; its builder carries them out as standing rulings. Applied, a ruling round noted
+        each blocker's ruling after the answer (`ruled`); a strict answer and a button's read the same."""
+        from .needs_sweep import standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
+        carried = set()
+        for item in items:
+            row = self.db.execute("SELECT id, item, body FROM note WHERE item = ? AND kind = 'question' AND body "
+                                  "LIKE ? ORDER BY id DESC LIMIT 1", (item, f"Build run %: {CAP_ASKED}%")).fetchone()
+            asker = re.match(r"Build run ([0-9a-f]{32}): ", row["body"] or "") if row else None
+            if asker is None or self.db.execute("SELECT 1 FROM runner_run WHERE id = ? AND build = ?",
+                                                (asker[1], self.row["build"])).fetchone():
+                continue  # none, or this build's own: `cap_answer` makes it the ruling round
+            answer = standing_ruling(self.db, row)
+            if answer is not None and not self.db.execute(
+                    "SELECT 1 FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
+                    "LIMIT 1", (item, answer)).fetchone():
+                carried.add(answer)
+        return carried
 
     def cap_ruling(self) -> dict | None:
         """The lead's answer to the round cap's question that this run carries out as its ruling round, before
