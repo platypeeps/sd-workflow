@@ -1327,6 +1327,75 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
                          ("dashboard", "lib", "dashboard/tests"))
 
 
+class ReviewKindSwitch(unittest.TestCase):
+    """Review of build/sd-3728 at dc9ec1cb2: a lane pass that switched review kind, plain to a lens or back, ran
+    full with `--resume-report` but carried no full-branch marker, so the history read it as a fix verification
+    and refused its clean report: the branch could never land. The pass is marked, and the history accepts it."""
+
+    context = provider_tests.ProviderSelection.context
+
+    def switched(self, before, after, history=None):
+        first, _process = self.context(report_changes={"lens": before})
+        first.history = history or first.history
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=before):
+            first.review(HEAD)
+        fixed = "c" * 40
+        second, process = self.context(state=first.state, head=fixed, report_changes={"lens": after})
+        second.history = history or second.history
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=after), \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True):
+            second.review(fixed)
+        argv = process.call_args_list[-1].args[1]
+        return second, argv
+
+    def test_a_pass_that_switches_to_the_lens_is_a_full_branch_review_the_history_accepts(self):
+        review, argv = self.switched(None, "research-brief")
+        self.assertIn("--resume-report", argv)
+        self.assertNotIn("--base", argv)
+        self.assertEqual(review.state["passes"][-1]["review_kind_switch"]["to"], "research-brief")
+        self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
+
+    def test_a_pass_that_switches_back_to_the_plain_review_is_accepted_too(self):
+        review, argv = self.switched("research-brief", None)
+        self.assertIn("--resume-report", argv)
+        self.assertEqual(review.state["passes"][-1]["review_kind_switch"]["from"], "research-brief")
+        self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
+
+    def test_a_no_item_review_that_switches_kind_is_accepted_both_ways(self):
+        no_item = importlib.import_module("sd_ship_no_item").NoItemHistory
+        for before, after in ((None, "research-brief"), ("research-brief", None)):
+            with self.subTest(before=before, after=after):
+                review, argv = self.switched(before, after, no_item())
+                self.assertIn("--resume-report", argv)
+                self.assertIn("review_kind_switch", review.state["passes"][-1])
+                self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
+
+    def test_no_carry_or_reuse_stands_for_a_head_that_asks_for_another_review_kind(self):
+        """Review of build/sd-3728 at 25710d813: a lens pass of a prose branch, its blocker ruled, carried to a
+        head that added src.py without touching the cited file: `reusable_review` reached `carried_review`
+        before any kind check, and `review_inputs` took the carried lens report, so src.py cleared with no
+        plain review. The kind check runs first, in reuse, carry and the merge's read alike."""
+        reviewed, _process = self.context(report_changes={"lens": "research-brief"})
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value="research-brief"):
+            reviewed.review(HEAD)
+        fixed = "c" * 40
+        later, _process = self.context(state=reviewed.state, head=fixed)
+        carry = unittest.mock.Mock(return_value=True)
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=None), \
+                unittest.mock.patch.object(later, "carried_review", carry):
+            self.assertFalse(later.reusable_review(fixed, later.history.prior(later.state), False, False))
+            self.assertFalse(later.reusable_review(HEAD, later.history.prior(later.state), False, False))
+        carry.assert_not_called()
+        later.state["review_carry_forward"] = {"from": HEAD, "to": fixed}
+        later.state["reviewed_head"] = fixed
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=None), \
+                self.assertRaisesRegex(sd_ship_review.Refusal, "review kind"):
+            later.review_inputs(fixed)
+
+    def test_one_kind_still_verifies_the_fix(self):
+        review, argv = self.switched("research-brief", "research-brief")
+        self.assertIn("--verify-report", argv)
+        self.assertNotIn("review_kind_switch", review.state["passes"][-1])
 
 from tests import test_sd_local_gate as local_gate_tests  # noqa: E402 -- after the fixtures put lib on the path
 
@@ -1603,6 +1672,7 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
                 self.edit_record(lambda row, scope=scope: row["binding"].update(scope=scope))
                 self.full = 0
                 self.assert_full(self.write({"tests/test_example.py": f"A = {field!r}\n"}))
+
 
 if __name__ == "__main__":
     unittest.main()
