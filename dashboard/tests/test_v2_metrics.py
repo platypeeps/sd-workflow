@@ -276,9 +276,13 @@ class TheDocument(Fixture):
                   model="claude-fixture")  # last month: not counted
         models = self.doc()["models"]
         self.assertEqual(models, {"error": "", "month": "2026-09", "rows": [
-            {"model": None, "runs": 2, "usd": 80.0, "unpriced": 0},
-            {"model": "claude-fixture", "runs": 2, "usd": 2.5, "unpriced": 1}]})
+            {"model": None, "runs": 2, "usd": 80.0, "unpriced": 0, "mixed": False},
+            {"model": "claude-fixture", "runs": 2, "usd": 2.5, "unpriced": 1, "mixed": False}]})
         self.assertNotIn("unread", self.doc())
+        # Review of sd:12593: the picked month is the panel's month, as Usage reads it.
+        past = metrics_screen.document(self.connection, now=NOW, month="2026-08")["models"]
+        self.assertEqual(past, {"error": "", "month": "2026-08", "rows": [
+            {"model": "claude-fixture", "runs": 1, "usd": 9.0, "unpriced": 0, "mixed": False}]})
 
     def test_no_registry_is_the_controls_error_and_the_rest_still_answer(self):
         doc = self.doc()
@@ -2402,6 +2406,11 @@ class TheScript(Controlled):
         self.assertIn("claude-fixture", said)
         self.assertIn("not recorded", said)
         self.assertIn("1 run with no cost", said)
+        doc["models"]["rows"].append({"model": "claude-a + claude-b", "runs": 1, "usd": 3.0, "unpriced": 0,
+                                      "mixed": True})
+        said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
+        self.assertIn("claude-a + claude-b", said)
+        self.assertIn("mixed run, not split", said)
         doc["models"] = {"error": "OperationalError: no such column: model"}
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
         self.assertIn("no such column: model", said)
@@ -2854,6 +2863,21 @@ await flush();"""
         self.assertIn("scorecard: OperationalError: database is locked", out["states"][-1]["text"])
         self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", out["R"]["sc"])
         self.assertIn('data-ev="bill:capped"', out["R"]["bills"])
+
+    def test_every_guarded_part_of_the_document_counts_toward_a_partial_read(self):
+        """Review of sd:12593: `models` failed and the page claimed every reading current. Each part the document
+        guards on its own is in metrics.js's partial-read list."""
+        js = (V2 / "static" / "metrics.js").read_text(encoding="utf-8")
+        found = re.search(r"const parts = \[\.\.\.\[([^\]]+)\]", js)
+        assert found is not None, "metrics.js names its parts list"
+        listed = set(re.findall(r"'(\w+)'", found.group(1)))
+        guarded = set(self.doc()) - {"read", "range", "attention", "ranged"}
+        self.assertEqual(guarded - listed, set())
+        doc = self.doc()
+        doc["models"] = {"error": "OperationalError: no such column: model"}
+        out = self.run_page("", doc)
+        self.assertEqual(out["states"][-1]["kind"], "partial")
+        self.assertIn("models: OperationalError: no such column: model", out["states"][-1]["text"])
 
     def test_a_stale_month_lights_no_lamp_and_the_clock_shows_the_oldest_reading(self):
         doc = self.doc()

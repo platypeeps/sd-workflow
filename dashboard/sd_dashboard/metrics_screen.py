@@ -71,6 +71,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from sd_db import build, provider_controls, reads, registry, reporting, usage
+from sd_db.build_run import MIXED
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
@@ -189,18 +190,20 @@ def _trend(connection, today):
     return {"error": "", "window": WINDOW, "days": days, "series": list(series.values())}
 
 
-def by_model(connection, *, now: str) -> dict:
-    """This month's run cost rows per model the run reported (sd:12593), most spent first.
+def by_model(connection, *, now: str, month: str | None = None) -> dict:
+    """`month`'s run cost rows (this month's when None) per model the run reported (sd:12593), most spent first.
 
     A row with no model, from before the column or a run that reported none, is the `None` row the page names
-    not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0.
+    not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0. A run
+    that used several models is one row naming them all (`build_run.MIXED`), `mixed`: its cost is not split.
     """
-    month = _stamp(now).strftime("%Y-%m")
+    month = month or _stamp(now).strftime("%Y-%m")
     rows = connection.execute(
         "SELECT model, COUNT(*) AS runs, COALESCE(SUM(usd), 0) AS usd, SUM(usd IS NULL) AS unpriced FROM cost "
         "WHERE source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY model ORDER BY usd DESC, model", (month,))
     return {"error": "", "month": month, "rows": [{"model": row["model"], "runs": row["runs"],
-                                                   "usd": float(row["usd"]), "unpriced": row["unpriced"]}
+                                                   "usd": float(row["usd"]), "unpriced": row["unpriced"],
+                                                   "mixed": MIXED in (row["model"] or "")}
                                                   for row in rows]}
 
 
@@ -1348,7 +1351,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
     `kept(name)` answers a `SLOW` part from the server's snapshot, with `observed` and `stale`; without it they are
     read now. `span` is one of `RANGES`; `6mo` adds `ranged`, read now. `month`, `YYYY-MM`, makes `usage` that
     month's read, now, the picker Operations Usage had (pack sd:7524), but its `meter` stays this month's (`_past`);
-    `attention` stays on this month's too, so the rail badge does not move with the month the page shows.
+    `attention` stays on this month's too, so the rail badge does not move with the month the page shows. `models`
+    reads the month `usage` reads.
     """
     if span not in RANGES:
         raise ValueError(f"{span!r} is not a Metrics range: {', '.join(RANGES)}")
@@ -1379,6 +1383,6 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
-        "models": _guard(lambda: by_model(connection, now=now)),
+        "models": _guard(lambda: by_model(connection, now=now, month=month)),
         **ranged,
     }

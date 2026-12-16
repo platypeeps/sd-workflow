@@ -218,7 +218,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     if (!M.rows.length) { put($('model'), html`<p class="why">No run cost recorded in ${M.month} yet.</p>`); return; }
     put($('model'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Run spend by model, ${M.month}</caption>
       <thead><tr><th scope="col">Model</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Spent</th></tr></thead>
-      <tbody>${M.rows.map(r => html`<tr><td class="what">${r.model || 'not recorded'}</td><td class="num">${r.runs}</td>
+      <tbody>${M.rows.map(r => html`<tr><td class="what">${r.model || 'not recorded'}${r.mixed ? html`<small>mixed run, not split</small>` : ''}</td><td class="num">${r.runs}</td>
         <td class="num">${money(r.usd)}${r.unpriced ? html`<small>${plural(r.unpriced, 'run')} with no cost</small>` : ''}</td></tr>`)}</tbody></table></div>`);
   }
   const row = (id, cells) => html`<tr data-ev="${id}" data-id="${id}" aria-selected="${id === selected ? 'true' : 'false'}">${cells}</tr>`;
@@ -574,7 +574,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'phases'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'phases', 'models'].map(k => [k, doc[k]]),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;
