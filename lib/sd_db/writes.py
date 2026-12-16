@@ -43,7 +43,8 @@ UNDER_PARK = ("CASE WHEN item.status != 'parked' THEN item.status ELSE COALESCE(
               "THEN CASE WHEN json_type(item.fields, '$.park.from') = 'text' "
               "THEN json_extract(item.fields, '$.park.from') END END, 'parked') END")
 STATUS_CHANGE = "status_change"
-#: The `item.fields` key on a done item that lists the items whose waits its close cleared (sd:13586).
+#: The `item.fields` key on an open item that lists the done items a close cleared from its `blocked_by`;
+#: a reopen puts each back, an edit of the set drops the key (sd:13586).
 CLEARED_WAITS = "cleared_waits"
 
 #: The `state` kinds, and the one list: the schema has no CHECK on
@@ -504,36 +505,43 @@ def _transition(
                     (item, stamp, f"Parked by {who}: {reason}", session or who))
         elif reason:
             note += f": {reason}"
+        # The wait lines go in a comment after the status note: readers match status notes whole (the Reports
+        # Undo's `resolved action N`), so a tail on one breaks them (review of sd:13586).
+        said = None
         if target == "done":
-            note += done_hygiene(connection, item, stamp)
+            said = done_hygiene(connection, item, stamp)
         if current == "done":
             # Read when the rule runs: `workflow` imports this module.
             from .workflow import reopen_waits
 
             # Before `reopen_waits`: a wait an open item held on this one wins over this item's stale set.
-            note += restore_waits(connection, item, stamp)
+            said = restore_waits(connection, item, stamp)
             if waits := reopen_waits(connection, item, stamp):
                 note += f"; {waits}"
         connection.execute(
             "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
             (item, stamp, STATUS_CHANGE, note, session or who),
         )
+        if said:
+            connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, 'comment', ?, ?)",
+                               (item, stamp, said, session or who))
     return current
 
 
 def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
-    """What a move of `item` to done leaves behind, settled; the status note's tail, "" for nothing (sd:13586).
+    """What a move of `item` to done leaves behind, settled; a comment line, "" for nothing (sd:13586).
 
     Each open action note no close kept (`fields.kept_followups`, sd:9869) is
     resolved: a done item's unkept followup is listed nowhere, so it was owed
     to nobody. The lane's `Post-merge: ` followup stays (`lane_post_merge`,
-    sd:10407), as does every question (pack sd:6329). The item's id leaves
-    every open item's `blocked_by`: a done item holds no build (pack sd:9570),
-    so the entry only read as a wait; the ids it left go to the item's own
-    `fields.cleared_waits`, so a reopen (an Undo of Done) puts each back
-    (`restore_waits`). Unreadable fields are left for their repair, and an
-    item whose own fields do not read clears no wait, which it could not
-    restore. Migration 062 did the same once for the rows stranded before.
+    sd:10407), as does every question (pack sd:6329); an item whose fields do
+    not read resolves none. The item's id leaves every open item's
+    `blocked_by`: a done item holds no build (pack sd:9570), so the entry
+    only read as a wait. The waiting item keeps the id in its own
+    `fields.cleared_waits`, so a reopen of either puts the wait back
+    (`restore_waits`) and an edit of its set, which replaces the whole set,
+    drops it (`workflow._blocked_by`). Unreadable waits are left for their
+    repair. Migration 062 did the same once for the rows stranded before.
     """
     # Read when the rule runs: `workflow` imports this module.
     from .workflow import KEPT_FOLLOWUPS, lane_post_merge
@@ -543,8 +551,8 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
         held = json.loads(row["fields"] or "{}")
     except (TypeError, ValueError, RecursionError):
         held = None
-    kept = held.get(KEPT_FOLLOWUPS) if isinstance(held, dict) else None
     if isinstance(held, dict):
+        kept = held.get(KEPT_FOLLOWUPS)
         kept = kept if isinstance(kept, list) else []
         for note in connection.execute(
                 "SELECT id, kind, body, session FROM note WHERE item = ? AND kind = 'action' "
@@ -552,8 +560,6 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
             if note["id"] not in kept and not lane_post_merge(note):
                 connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (stamp, note["id"]))
     cleared: list[int] = []
-    if not isinstance(held, dict):
-        return ""
     for other in connection.execute(
             "SELECT id, fields FROM item WHERE status != 'done' AND id != ? AND json_valid(fields) "
             "AND json_type(fields, '$.blocked_by') = 'array' "
@@ -563,54 +569,73 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
         fields["blocked_by"] = [named for named in fields["blocked_by"] if named != item]
         if not fields["blocked_by"]:
             del fields["blocked_by"]
+        fields[CLEARED_WAITS] = sorted({*_ids(fields.get(CLEARED_WAITS)), item})
         connection.execute("UPDATE item SET fields = ?, updated_at = ? WHERE id = ?",
-                           (json.dumps(fields, sort_keys=True) if fields else None, stamp, other["id"]))
+                           (json.dumps(fields, sort_keys=True), stamp, other["id"]))
         cleared.append(other["id"])
-    if cleared:
-        before = held.get(CLEARED_WAITS)
-        held[CLEARED_WAITS] = sorted(set(cleared) | {named for named in before if isinstance(named, int)}
-                                     if isinstance(before, list) else set(cleared))
-        connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(held, sort_keys=True), item))
-    return f"; cleared from the waits of {', '.join(f'sd:{other}' for other in cleared)}" if cleared else ""
+    return f"Cleared from the waits of {', '.join(f'sd:{other}' for other in cleared)}" if cleared else ""
+
+
+def _ids(value: Any) -> set[int]:
+    """The item ids a stored list holds, each a plain integer; none for a value that is not a list."""
+    return {named for named in value if type(named) is int} if isinstance(value, list) else set()
 
 
 def restore_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str:
-    """Put a reopened `item` back in the waits its done move cleared (`fields.cleared_waits`); the status note's
-    tail, "" for none (review of sd:13586).
+    """Put back each wait a done move cleared that holds again now `item` is reopened; a comment line, "" for
+    none (review of sd:13586).
 
-    Each named item still open, with readable waits, waits on `item` again;
-    a done one, a deleted one or one with unreadable fields is skipped. The
-    key is dropped, so a second reopen restores nothing twice.
+    Each open item whose `fields.cleared_waits` names `item` waits on it again;
+    a done one keeps the entry, and its own reopen restores it. `item`'s own
+    cleared waits on items no longer done go back to its `blocked_by`; those
+    on items still done stay until they reopen. Unreadable fields are skipped.
     """
-    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    restored: list[int] = []
+    for other in connection.execute(
+            "SELECT id FROM item WHERE status != 'done' AND id != ? AND json_valid(fields) "
+            "AND json_type(fields, '$.cleared_waits') = 'array' "
+            "AND EXISTS (SELECT 1 FROM json_each(fields, '$.cleared_waits') WHERE value = ? AND type = 'integer') "
+            "ORDER BY id", (item, item)).fetchall():
+        if _wait_again(connection, other["id"], {item}, stamp):
+            restored.append(other["id"])
+    own = connection.execute(
+        "SELECT cleared.value FROM item AS me, json_each(CASE WHEN json_valid(me.fields) "
+        "AND json_type(me.fields, '$.cleared_waits') = 'array' THEN me.fields END, '$.cleared_waits') AS cleared "
+        "JOIN item AS named ON named.id = cleared.value AND cleared.type = 'integer' "
+        "WHERE me.id = ? AND named.status != 'done'", (item,)).fetchall()
+    back = sorted({row[0] for row in own})
+    if back:
+        _wait_again(connection, item, set(back), stamp)
+    said = []
+    if restored:
+        said.append(f"{', '.join(f'sd:{other}' for other in restored)} waits on it again")
+    if back:
+        said.append(f"Waits on {', '.join(f'sd:{other}' for other in back)} again")
+    return "; ".join(said)
+
+
+def _wait_again(connection: sqlite3.Connection, waiting: int, named: set[int], stamp: str) -> bool:
+    """Move `named` from `waiting`'s `fields.cleared_waits` back to its `blocked_by`; False when its fields or
+    waits do not read, which leaves them as they are."""
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (waiting,)).fetchone()
     try:
-        held = json.loads(row["fields"] or "{}")
+        fields = json.loads(row["fields"] or "{}")
     except (TypeError, ValueError, RecursionError):
-        return ""
-    if not isinstance(held, dict) or CLEARED_WAITS not in held:
-        return ""
-    named = held.pop(CLEARED_WAITS)
-    connection.execute("UPDATE item SET fields = ? WHERE id = ?",
-                       (json.dumps(held, sort_keys=True) if held else None, item))
-    restored = []
-    for other in sorted({value for value in named if isinstance(value, int) and not isinstance(value, bool)}
-                        if isinstance(named, list) else ()):
-        found = connection.execute("SELECT status, fields FROM item WHERE id = ?", (other,)).fetchone()
-        if found is None or found["status"] == "done":
-            continue
-        try:
-            fields = json.loads(found["fields"] or "{}")
-        except (TypeError, ValueError, RecursionError):
-            continue
-        waits = fields.get("blocked_by", []) if isinstance(fields, dict) else None
-        if not isinstance(waits, list):
-            continue
-        if item not in waits:
-            fields["blocked_by"] = [*waits, item]
-            connection.execute("UPDATE item SET fields = ?, updated_at = ? WHERE id = ?",
-                               (json.dumps(fields, sort_keys=True), stamp, other))
-        restored.append(other)
-    return f"; {', '.join(f'sd:{other}' for other in restored)} waits on it again" if restored else ""
+        return False
+    if not isinstance(fields, dict):
+        return False
+    waits = fields.get("blocked_by", [])
+    if not isinstance(waits, list):
+        return False
+    fields["blocked_by"] = sorted({*waits, *named})
+    left = sorted(_ids(fields.get(CLEARED_WAITS)) - named)
+    if left:
+        fields[CLEARED_WAITS] = left
+    else:
+        fields.pop(CLEARED_WAITS, None)
+    connection.execute("UPDATE item SET fields = ?, updated_at = ? WHERE id = ?",
+                       (json.dumps(fields, sort_keys=True), stamp, waiting))
+    return True
 
 
 def _move_under_park(connection: sqlite3.Connection, item: int, row: Any, target: str, stamp: str, *,

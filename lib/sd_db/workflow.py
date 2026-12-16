@@ -31,6 +31,7 @@ from .recurrence import (
 )
 from .recurrence import parse as parse_rule
 from .writes import (
+    CLEARED_WAITS,
     PARKED,
     STATUSES,
     TransitionRefused,
@@ -1187,7 +1188,7 @@ def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dic
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; what it waits on cannot be set here")
-    if named == fields.get("blocked_by", []):
+    if named == fields.get("blocked_by", []) and CLEARED_WAITS not in fields:
         return values, None  # no change: no write, no note, the revision holds
     if named and row["status"] == "done":
         raise WorkflowError(f"item {item} is done; a done item waits on nothing")
@@ -1197,6 +1198,8 @@ def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dic
         if connection.execute("SELECT 1 FROM item WHERE id = ?", (other,)).fetchone() is None:
             raise WorkflowError(f"no item {other}; name an item that exists")
     _refuse_cycle(connection, item, named)
+    # The set replaces every wait, so the ones a done move cleared do not come back at a reopen (review of sd:13586).
+    fields.pop(CLEARED_WAITS, None)
     if named:
         fields["blocked_by"] = named
         line = f"Waits on {', '.join(f'sd:{other}' for other in named)}; set by {who}"

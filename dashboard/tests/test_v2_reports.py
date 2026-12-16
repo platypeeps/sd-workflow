@@ -415,6 +415,23 @@ class ThePage(BrowserSession):
         self.assertEqual(self.post(f"/api/reports/{item}/reopen", {"revision": workflow.item_state(self.connection, item)["revision"]})[0], 200)
         self.assertEqual(followups(other), {theirs: False})
 
+    def test_undo_reopens_the_followups_when_an_item_waits_on_the_report(self):
+        """Review of sd:13586: the done move cleared a task's wait on the report and wrote it into the status
+        note, so the Undo's full match failed and the followup stayed resolved. The wait goes back too."""
+        state = reporting.ingest(self.connection, job="fixture", run_id="one", started="2026-09-08T00:00:00Z",
+                                 ended="2026-09-08T00:01:00Z", exit_code=1, text="Failed",
+                                 source_path="/fixture/one", attention=True)
+        item = state["item"]["id"]
+        waiting = workflow.capture_task(self.connection, title="Waits on the report", who="operator")["item"]["id"]
+        workflow.edit_item(self.connection, waiting, {"blocked_by": [item]}, who="operator")
+        status, _, body = self.post(f"/api/reports/{item}/acknowledge",
+                                    {"revision": workflow.item_state(self.connection, item)["revision"]})
+        self.assertEqual(status, 200)
+        status, _, reopened = self.post(f"/api/reports/{item}/reopen", {"revision": body["revision"]})
+        self.assertEqual((status, reopened["item"]["status"]), (200, "planning"))
+        self.assertEqual([note["resolved_at"] for note in reopened["notes"] if note["kind"] == "action"], [None])
+        self.assertEqual(workflow.item_blocked_by(workflow.item_state(self.connection, waiting)["item"]), [item])
+
     def test_an_undo_that_fails_between_its_steps_moves_nothing(self):
         """Steps: the status moves first and the followups after, in one transaction, so a failed reopen of a
         followup leaves the report done with its followup resolved, and the same Undo then finishes."""

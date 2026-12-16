@@ -28,52 +28,41 @@ WHERE kind = 'action' AND resolved_at IS NULL
             WHERE kept.value = note.id));
 
 -- 2. A done item's id in an open item's `blocked_by` (pack sd:9570): a
---  done item holds no build, so the entry only read as a wait. First
---  each done item whose own fields read lists the open items that wait
---  on it in `fields.cleared_waits`, so its reopen (an Undo of Done) puts
---  each wait back (`writes.restore_waits`); a done item whose fields do
---  not read keeps every wait on it. Then the clear. The list
---  keeps its other ids in order; an emptied one drops the key, and empty
---  fields become NULL, as `workflow._blocked_by` writes them.
+--  done item holds no build, so the entry only read as a wait. First the
+--  open item lists each such id in its own `fields.cleared_waits`, so a
+--  reopen of either puts the wait back (`writes.restore_waits`) and an
+--  edit of its set drops it (`workflow._blocked_by`). Then the clear.
+--  The list keeps its other ids in order; an emptied one drops the key.
 UPDATE item
-SET fields = json_set(COALESCE(fields, '{}'), '$.cleared_waits', json((
+SET fields = json_set(fields, '$.cleared_waits', json((
     SELECT json_group_array(id) FROM (
         SELECT value AS id FROM json_each(CASE WHEN json_type(item.fields, '$.cleared_waits') = 'array'
             THEN item.fields END, '$.cleared_waits') WHERE type = 'integer'
         UNION
-        SELECT waiting.id FROM item AS waiting, json_each(CASE WHEN json_valid(waiting.fields)
-            AND json_type(waiting.fields, '$.blocked_by') = 'array' THEN waiting.fields END,
-            '$.blocked_by') AS named
-        WHERE waiting.status != 'done' AND named.value = item.id AND named.type = 'integer'
+        SELECT named.value FROM json_each(item.fields, '$.blocked_by') AS named
+            JOIN item AS done ON done.id = named.value AND done.status = 'done'
+        WHERE named.type = 'integer'
         ORDER BY 1))))
-WHERE status = 'done' AND (fields IS NULL OR (json_valid(fields) AND json_type(fields) = 'object'))
-    AND EXISTS (SELECT waiting.id FROM item AS waiting, json_each(CASE WHEN json_valid(waiting.fields)
-            AND json_type(waiting.fields, '$.blocked_by') = 'array' THEN waiting.fields END,
-            '$.blocked_by') AS named
-        WHERE waiting.status != 'done' AND named.value = item.id AND named.type = 'integer');
+WHERE status != 'done' AND json_valid(fields) AND json_type(fields, '$.blocked_by') = 'array'
+    AND EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS named
+                JOIN item AS done ON done.id = named.value WHERE done.status = 'done'
+                AND named.type = 'integer');
 
 UPDATE item
-SET fields = (
-        WITH kept(fields) AS (SELECT CASE
-            WHEN (SELECT COUNT(*) FROM json_each(item.fields, '$.blocked_by') AS named
-                  WHERE NOT EXISTS (SELECT 1 FROM item AS done WHERE done.id = named.value
-                                    AND done.status = 'done' 
-                                    AND json_type(CASE WHEN json_valid(done.fields) THEN done.fields END,
-                                                  '$.cleared_waits') = 'array')) = 0
-                THEN json_remove(item.fields, '$.blocked_by')
-            ELSE json_set(item.fields, '$.blocked_by', json((
-                SELECT json_group_array(value) FROM (
-                    SELECT named.value FROM json_each(item.fields, '$.blocked_by') AS named
-                    WHERE NOT EXISTS (SELECT 1 FROM item AS done WHERE done.id = named.value
-                                      AND done.status = 'done' 
-                                    AND json_type(CASE WHEN json_valid(done.fields) THEN done.fields END,
-                                                  '$.cleared_waits') = 'array')
-                    ORDER BY named.key))))
-            END)
-        SELECT CASE WHEN fields = '{}' THEN NULL ELSE fields END FROM kept),
+SET fields = CASE
+        WHEN (SELECT COUNT(*) FROM json_each(item.fields, '$.blocked_by') AS named
+              WHERE NOT (named.type = 'integer' AND EXISTS (SELECT 1 FROM item AS done
+                         WHERE done.id = named.value AND done.status = 'done'))) = 0
+            THEN json_remove(item.fields, '$.blocked_by')
+        ELSE json_set(item.fields, '$.blocked_by', json((
+            SELECT json_group_array(value) FROM (
+                SELECT named.value FROM json_each(item.fields, '$.blocked_by') AS named
+                WHERE NOT (named.type = 'integer' AND EXISTS (SELECT 1 FROM item AS done
+                           WHERE done.id = named.value AND done.status = 'done'))
+                ORDER BY named.key))))
+        END,
     updated_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
 WHERE status != 'done' AND json_valid(fields) AND json_type(fields, '$.blocked_by') = 'array'
     AND EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS named
-                JOIN item AS done ON done.id = named.value WHERE done.status = 'done' 
-                                    AND json_type(CASE WHEN json_valid(done.fields) THEN done.fields END,
-                                                  '$.cleared_waits') = 'array');
+                JOIN item AS done ON done.id = named.value WHERE done.status = 'done'
+                AND named.type = 'integer');

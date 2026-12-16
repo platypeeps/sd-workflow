@@ -78,9 +78,9 @@ class ADoneMove(Case):
         transition(self.db, closed, "done", who="operator")
         change_status(self.db, first, "done", who="operator")
         self.assertEqual((self.waits(waiting), self.waits(both), self.waits(closed)), (None, [other], [first]))
-        status = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
-                                 "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
-        self.assertIn(f"cleared from the waits of sd:{waiting}, sd:{both}", status)
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' "
+                               "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
+        self.assertEqual(said, f"Cleared from the waits of sd:{waiting}, sd:{both}")
 
     def test_a_reopen_of_the_done_item_restores_the_waits_it_cleared(self):
         # Review blocker 2: an Undo of Done (`task-details.js` moves the item back) found B no longer waiting on
@@ -93,18 +93,60 @@ class ADoneMove(Case):
         self.assertEqual(self.waits(waiting), [other])
         transition(self.db, first, "in_progress", who="operator")
         self.assertEqual((sorted(self.waits(waiting)), self.waits(gone)), (sorted([first, other]), None))
-        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (first,)).fetchone()[0]
+        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (waiting,)).fetchone()[0]
         self.assertNotIn("cleared_waits", json.loads(fields or "{}"))
-        status = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
-                                 "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
-        self.assertIn(f"sd:{waiting} waits on it again", status)
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' "
+                               "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
+        self.assertEqual(said, f"sd:{waiting} waits on it again")
 
-    def test_a_done_item_whose_own_fields_do_not_read_clears_no_wait(self):
+    def test_a_reopen_restores_no_wait_the_operator_replaced_or_cleared(self):
+        # Review of sd:13586, blocker 1: B's set was replaced with C after A's done move cleared A; A's reopen
+        # put A back, against the edit's replace contract.
+        first, replaced, cleared, other = (self.task(f"t{n}") for n in range(4))
+        edit_item(self.db, replaced, {"blocked_by": [first]}, who="operator")
+        edit_item(self.db, cleared, {"blocked_by": [first]}, who="operator")
+        transition(self.db, first, "done", who="operator")
+        edit_item(self.db, replaced, {"blocked_by": [other]}, who="operator")
+        edit_item(self.db, cleared, {"blocked_by": None}, who="operator")
+        transition(self.db, first, "in_progress", who="operator")
+        self.assertEqual((self.waits(replaced), self.waits(cleared)), ([other], None))
+
+    def test_a_wait_cleared_from_an_item_closed_since_returns_at_its_own_reopen(self):
+        # Review of sd:13586, blocker 2: A reopened while B was done dropped the record of B's wait, so B's
+        # reopen left B free to build before A.
+        first, waiting = self.task(), self.task()
+        edit_item(self.db, waiting, {"blocked_by": [first]}, who="operator")
+        transition(self.db, first, "done", who="operator")
+        transition(self.db, waiting, "done", who="operator")
+        transition(self.db, first, "in_progress", who="operator")
+        transition(self.db, waiting, "ready", who="operator")
+        self.assertEqual(self.waits(waiting), [first])
+
+    def test_the_status_notes_carry_no_wait_tail(self):
+        # Review of sd:13586, blocker 3: readers match status notes whole (the Reports Undo); the clear and the
+        # restore are said in a comment instead.
+        first, waiting = self.task(), self.task()
+        edit_item(self.db, waiting, {"blocked_by": [first]}, who="operator")
+        transition(self.db, first, "done", who="operator", reason="resolved action 1")
+        transition(self.db, first, "planning", who="operator")
+        notes = [(row[0], row[1]) for row in self.db.execute(
+            "SELECT kind, body FROM note WHERE item = ? AND kind IN ('status_change', 'comment') ORDER BY id",
+            (first,))]
+        self.assertEqual(notes[-4:], [
+            ("status_change", "planning -> done by operator: resolved action 1"),
+            ("comment", f"Cleared from the waits of sd:{waiting}"),
+            ("status_change", "done -> planning by operator"),
+            ("comment", f"sd:{waiting} waits on it again")])
+
+    def test_a_done_item_whose_own_fields_do_not_read_still_clears_and_restores_its_waits(self):
+        # The waiting item keeps the record, so the done item's own fields take no part.
         first, waiting = self.task(), self.task()
         edit_item(self.db, waiting, {"blocked_by": [first]}, who="operator")
         self.db.execute("UPDATE item SET fields = 'not json' WHERE id = ?", (first,))
         self.db.commit()
         transition(self.db, first, "done", who="operator")
+        self.assertIsNone(self.waits(waiting))
+        transition(self.db, first, "planning", who="operator")
         self.assertEqual(self.waits(waiting), [first])
 
     def test_unreadable_waits_on_another_item_are_left_alone(self):
@@ -217,12 +259,11 @@ class Migration062(Case):
         self.assertEqual(still, {"post", "question", "kept", "open", "late", "undated"})
         self.assertEqual((self.waits(self.items["waiting"]), self.waits(self.items["both"]),
                           self.waits(self.items["odd"])), (None, [self.items["open"]], "x"))
-        self.assertIsNone(self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items["waiting"],)).fetchone()[0])
-        # Review blocker 2: each done item keeps the waits 62 cleared, so its reopen restores them.
+        # Each waiting item keeps the waits 62 cleared, so a reopen restores them.
         cleared = {name: json.loads(self.db.execute("SELECT fields FROM item WHERE id = ?",
                                                     (self.items[name],)).fetchone()[0]).get("cleared_waits")
-                   for name in ("done", "kept_on")}
-        self.assertEqual(cleared, {"done": [self.items["waiting"]], "kept_on": [self.items["both"]]})
+                   for name in ("waiting", "both")}
+        self.assertEqual(cleared, {"waiting": [self.items["done"]], "both": [self.items["kept_on"]]})
         once = list(self.db.iterdump())
         script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
         self.db.executescript(script)
