@@ -1977,7 +1977,7 @@ class ResolvedFollowupAnswers(ContributionCase):
     def before_upgrade(self, state, *, resolved=None):
         """Store `state` as the version before this branch left it: no notice says its note was seen open, and
         the checkpoint and the note's resolve at their own past times."""
-        body = {k: v for k, v in state.items() if k not in {"key", "revision"}}
+        body = {k: v for k, v in state.items() if k not in {"key", "revision", "observer_closed"}}
         body["notifications"] = {event: {k: v for k, v in notice.items() if k != "seen_open"}
                                  for event, notice in body["notifications"].items()}
         record_state(self.db, "checkpoint", key="contribution:" + state["key"], body=body, timestamp=T2)
@@ -1995,12 +1995,13 @@ class ResolvedFollowupAnswers(ContributionCase):
         return self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0] is None
 
     def test_a_request_closed_before_the_upgrade_returns_on_reopen(self):
-        """Lane review of build/sd-3802: the older version closed the pull's note and did not say who did."""
+        """Lane review of build/sd-3802: the older version closed the pull's note and did not say who did. The
+        returned request is on you; its note stays closed, as no record says the observer closed it."""
         item, reviews, _, note = self.changes_requested()
         self.before_upgrade(self.observe(observed_at=T1, reviews=reviews, state="closed"), resolved=note)
         reopened = self.observe(observed_at=T2, reviews=reviews)
         self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
-        self.assertTrue(self.open_note(note))
+        self.assertFalse(self.open_note(note))
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
 
     def test_a_note_resolved_before_the_upgrade_stays_resolved_and_the_merge_closes(self):
@@ -2046,6 +2047,21 @@ class ResolvedFollowupAnswers(ContributionCase):
         self.before_upgrade(first, resolved=note)
         observe(T2)
         self.assertFalse(self.open_note(note))
+
+    def test_a_note_resolved_by_hand_after_the_upgrade_stays_resolved_through_close_and_reopen(self):
+        """Lane review of build/sd-3802 at ab9a37a3d: resolved by hand after a legacy checkpoint, then a refresh,
+        a close and a reopen. The close resolved nothing, so the reopen read the note as the observer's."""
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first)
+        resolve_note(self.db, note)
+        self.observe(observed_at=T1, reviews=reviews)
+        self.observe(observed_at=T2, reviews=reviews, state="closed")
+        reopened = self.observe(observed_at=T3, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertFalse(self.open_note(note))
+        self.observe(observed_at="2026-09-10T00:04:00+00:00", reviews=reviews, state="merged",
+                     merge_commit="c" * 40, closes=[item], opened_at=T0)
+        self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
 
     def test_an_open_note_the_first_refresh_finds_is_answered_when_resolved(self):
         """A listed event whose note was open at the first read after the upgrade: resolving it answers it."""

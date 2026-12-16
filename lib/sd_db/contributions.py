@@ -595,24 +595,30 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
 def _publish_attention(connection, state, attention, item=None) -> None:
     """Publish `attention`: one note per event. The observer closes the note of an event that went away and reopens
     it when the event returns (a reopened pull); a note whose event stayed listed it leaves as it is. Each listed
-    notice then says whether its note is open (`seen_open`), which `_take_answers` reads."""
-    listed = {event["id"] for event in state["attention"]}
+    notice then says whether its note is open (`seen_open`), which `_take_answers` reads.
+
+    `observer_closed` names the dropped events whose note this observer closed: `resolve_note` closed a row. A
+    note already closed, by a person or by a version that kept no such list, is not the observer's, so its event's
+    return leaves it closed and the event on you. The key is written only while it names an event.
+    """
     unique = {event["id"]: event for event in attention}
     active = [event for identifier, event in unique.items() if identifier not in state["acknowledged"]]
+    closed = set(state.get("observer_closed") or [])
     for old in state["attention"]:
         if old["id"] not in unique:
             notice = state["notifications"].get(old["id"], {})
-            if notice.get("note_id"):
-                resolve_note(connection, notice["note_id"])
+            if notice.get("note_id") and resolve_note(connection, notice["note_id"]):
+                closed.add(old["id"])
     state["attention"] = active
     for event in active:
         if event["id"] in state["notifications"]:
             note = state["notifications"][event["id"]].get("note_id")
-            # Only a return reopens, and a note on an item that tracks another pull now stays closed: it would
-            # hold that pull's close.
-            if note and event["id"] not in listed and item is not None and connection.execute(
+            # Only the observer's own close reopens, and a note on an item that tracks another pull now stays
+            # closed: it would hold that pull's close.
+            if note and event["id"] in closed and item is not None and connection.execute(
                     "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
                 reopen_note(connection, note)
+            closed.discard(event["id"])
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
@@ -625,6 +631,10 @@ def _publish_attention(connection, state, attention, item=None) -> None:
         f"SELECT id FROM note WHERE resolved_at IS NULL AND id IN ({marks})", tuple(notes))} if notes else set()
     for note, identifier in notes.items():
         state["notifications"][identifier]["seen_open"] = note in open_notes
+    if closed:
+        state["observer_closed"] = sorted(closed)
+    else:
+        state.pop("observer_closed", None)
 
 
 def _undismiss(state, value) -> None:
