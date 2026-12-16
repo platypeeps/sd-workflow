@@ -1895,7 +1895,9 @@ class TheRealRelease(RealLane):
         lane, merging = self.read()
         status, _, answer = self.release(lane, merging)
         self.assertEqual((status, answer.get("ok")), (200, True), answer)
-        self.assertEqual(self.entries()[0]["status"], "failed")
+        # The stored row: item 1 is the fixture's done journal item, so `lane list` now leaves its failure out (sd:13889).
+        stored = queue_screen.pack_module("sd_lane").stored(self.connection, "example/system")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in stored][0], (1, "failed"))
 
     def test_a_prepare_that_reached_merge_since_the_read_is_refused(self):
         # The old Release's race (sd:3284 review): a prepare read, then merge, must not be failed.
