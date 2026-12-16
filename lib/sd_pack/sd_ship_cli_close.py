@@ -378,6 +378,7 @@ class CloseSteps(ShipState):
         last = self.connection.execute(
             "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC LIMIT 1",
             (number,)).fetchone()
+        sd_lib.import_sd_db()  # this adapter holds an sd_db connection, so this is the copy it has
         from sd_db.reads import done_delivered_at
         return row["status"] == "done" and last is not None and done_delivered_at(last["body"]) == commit
 

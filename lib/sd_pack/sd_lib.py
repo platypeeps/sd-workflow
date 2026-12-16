@@ -3310,6 +3310,7 @@ def delivery_receipt(notes: Iterable[Any]) -> str:
     for note in reversed(list(notes)):
         body = str(note["body"] or "")
         if note["kind"] == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
+            import_sd_db()  # the caller read these notes through sd_db, so this is the copy it has
             from sd_db.reads import done_delivered_at  # noqa: PLC0415 -- the one receipt rule (sd:13776)
             return done_delivered_at(body)
     return ""
