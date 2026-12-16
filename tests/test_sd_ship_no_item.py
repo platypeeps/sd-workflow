@@ -297,6 +297,18 @@ class NoItemContracts(unittest.TestCase):
         self.assertEqual(result["phase"], "disposition_recorded")
         return result
 
+    def test_adjudicating_an_unreviewed_record_names_the_review_not_prepare(self):
+        """Review of sd:13137: the refusal named `sd-ship prepare`, which publishes the branch; a standalone
+        record is reviewed by `sd-ship review`, which publishes nothing."""
+        review_id = self.create()
+        value = self.refused("adjudicate", "--review-id", review_id, "--expected-head", self.head,
+                             pattern="no completed local review receipt")
+        command = f"sd-ship review --no-item --review-id {review_id}"
+        self.assertIn(f"run `{command}`", value["error"])
+        self.assertNotIn("prepare", value["error"])
+        self.assertNotIn("prepare", json.dumps(value.get("workflow") or {}))
+        self.assertNotIn("merge", json.dumps(value.get("workflow") or {}))
+
     def test_fixture_starts_without_items_and_uses_only_local_git_transport(self):
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM item").fetchone()[0], 0)
         with patch.dict(os.environ, self.environment):
