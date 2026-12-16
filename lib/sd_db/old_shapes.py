@@ -41,11 +41,14 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
      " AND NOT (note.session IS 'sd-lane' AND substr(note.body, 1, 12) = 'Post-merge: ')"
      " AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(item.fields)"
      " AND json_type(item.fields, '$.kept_followups') = 'array' THEN item.fields END, '$.kept_followups')"
-     " AS kept WHERE kept.value = note.id)"),
+     " AS kept WHERE kept.value = note.id)"
+     " AND note.id < (SELECT MAX(moved.id) FROM note AS moved WHERE moved.item = note.item"
+     " AND moved.kind = 'status_change')"),
     ("open item waiting on a done item (sd:13586, 062)", "rewritten",
      "SELECT COUNT(*) FROM item WHERE status != 'done' AND json_valid(fields)"
      " AND json_type(fields, '$.blocked_by') = 'array' AND EXISTS (SELECT 1 FROM json_each(item.fields,"
-     " '$.blocked_by') AS named JOIN item AS done ON done.id = named.value WHERE done.status = 'done')"),
+     " '$.blocked_by') AS named JOIN item AS done ON done.id = named.value WHERE done.status = 'done'"
+     " AND (done.fields IS NULL OR (json_valid(done.fields) AND json_type(done.fields) = 'object')))"),
     ("cost run row with no provider or bill (sd:12595, 063)", "rewritten",
      "SELECT COUNT(*) FROM cost WHERE provider IS NULL AND bill IS NULL AND source = 'run'"),
     ("unmerged ship receipt bound before manifest schema 2", "counted",

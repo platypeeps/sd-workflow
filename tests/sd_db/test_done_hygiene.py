@@ -82,6 +82,31 @@ class ADoneMove(Case):
                                  "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
         self.assertIn(f"cleared from the waits of sd:{waiting}, sd:{both}", status)
 
+    def test_a_reopen_of_the_done_item_restores_the_waits_it_cleared(self):
+        # Review blocker 2: an Undo of Done (`task-details.js` moves the item back) found B no longer waiting on
+        # A, so B could build while A was open again.
+        first, waiting, other, gone = (self.task(f"t{n}") for n in range(4))
+        edit_item(self.db, waiting, {"blocked_by": [first, other]}, who="operator")
+        edit_item(self.db, gone, {"blocked_by": [first]}, who="operator")
+        transition(self.db, first, "done", who="operator")
+        transition(self.db, gone, "done", who="operator")
+        self.assertEqual(self.waits(waiting), [other])
+        transition(self.db, first, "in_progress", who="operator")
+        self.assertEqual((sorted(self.waits(waiting)), self.waits(gone)), (sorted([first, other]), None))
+        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (first,)).fetchone()[0]
+        self.assertNotIn("cleared_waits", json.loads(fields or "{}"))
+        status = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
+                                 "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
+        self.assertIn(f"sd:{waiting} waits on it again", status)
+
+    def test_a_done_item_whose_own_fields_do_not_read_clears_no_wait(self):
+        first, waiting = self.task(), self.task()
+        edit_item(self.db, waiting, {"blocked_by": [first]}, who="operator")
+        self.db.execute("UPDATE item SET fields = 'not json' WHERE id = ?", (first,))
+        self.db.commit()
+        transition(self.db, first, "done", who="operator")
+        self.assertEqual(self.waits(waiting), [first])
+
     def test_unreadable_waits_on_another_item_are_left_alone(self):
         first, odd = self.task(), self.task()
         self.db.execute("UPDATE item SET fields = ? WHERE id = ?", ('{"blocked_by": "x"}', odd))
@@ -139,7 +164,8 @@ class Migration062(Case):
         raw = sqlite3.connect(self.path)
         items = {}
         for name, status in (("done", "done"), ("kept_on", "done"), ("open", "planning"), ("waiting", "planning"),
-                             ("both", "planning"), ("odd", "planning")):
+                             ("both", "planning"), ("odd", "planning"),
+                             ("undated", "done")):
             items[name] = raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
                                       "VALUES ('task', ?, ?, ?, ?)", (name, status, STAMP, STAMP)).lastrowid
         notes = {}
@@ -152,6 +178,14 @@ class Migration062(Case):
                 ("open", "open", "action", "Still owed", "operator")):
             notes[name] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
                                       (items[item], STAMP, kind, body, session)).lastrowid
+        for item in ("done", "kept_on"):
+            raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, 'status_change', ?, ?)",
+                        (items[item], STAMP, "planning -> done by operator", "operator"))
+        # Review blocker 1: followups written after the close, and one on a done item whose close no status
+        # note dates, are owed: 62 leaves them open.
+        for name, item in (("late", "done"), ("undated", "undated")):
+            notes[name] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+                                      (items[item], STAMP, "action", "Send the summary", "operator")).lastrowid
         for item, fields in (("kept_on", {"kept_followups": [notes["kept"]]}),
                              ("waiting", {"blocked_by": [items["done"]]}),
                              ("both", {"area": "home", "blocked_by": [items["kept_on"], items["open"]]})):
@@ -180,14 +214,30 @@ class Migration062(Case):
         self.assertEqual(self.rows(), rows)
         still = {name for name, note in self.notes.items() if self.db.execute(
             "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
-        self.assertEqual(still, {"post", "question", "kept", "open"})
+        self.assertEqual(still, {"post", "question", "kept", "open", "late", "undated"})
         self.assertEqual((self.waits(self.items["waiting"]), self.waits(self.items["both"]),
                           self.waits(self.items["odd"])), (None, [self.items["open"]], "x"))
         self.assertIsNone(self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items["waiting"],)).fetchone()[0])
+        # Review blocker 2: each done item keeps the waits 62 cleared, so its reopen restores them.
+        cleared = {name: json.loads(self.db.execute("SELECT fields FROM item WHERE id = ?",
+                                                    (self.items[name],)).fetchone()[0]).get("cleared_waits")
+                   for name in ("done", "kept_on")}
+        self.assertEqual(cleared, {"done": [self.items["waiting"]], "kept_on": [self.items["both"]]})
         once = list(self.db.iterdump())
         script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
         self.db.executescript(script)
         self.assertEqual(list(self.db.iterdump()), once)
+
+    def test_a_reopen_after_62_restores_the_wait_it_cleared(self):
+        self.stranded()
+        self.db.close()
+        migrate(self.path)
+        self.db = connect(self.path)
+        self.addCleanup(self.db.close)
+        done = self.items["done"]
+        assert done is not None
+        transition(self.db, done, "in_progress", who="operator")
+        self.assertEqual(self.waits(self.items["waiting"]), [done])
 
 
 if __name__ == "__main__":
