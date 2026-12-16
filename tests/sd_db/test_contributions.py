@@ -2008,6 +2008,61 @@ class ResolvedFollowupAnswers(ContributionCase):
         self.assertFalse(self.open_note(note))
         self.assertEqual(self.merge_replacement(item), "done")
 
+    def relinked(self):
+        """A change request on pull A, the item moved to pull B, then linked back to A."""
+        item, reviews, first, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        c.configure(self.db, item, {"pull_url": URL}, who="operator")
+        return item, reviews, note
+
+    def merge_linked(self, item, reviews):
+        self.observe(observed_at="2026-09-10T00:05:00+00:00", reviews=reviews, state="merged",
+                     merge_commit="c" * 40, closes=[item], opened_at=T0)
+        return item_state(self.db, item)["item"]["status"]
+
+    def test_a_relinked_pull_reopens_the_followup_the_url_change_closed(self):
+        """Lead review of build/sd-13732-split at aab964661: the url change closed the followup and kept no
+        record of it, so linking the pull again left the unanswered request closed and its merge closed the item."""
+        item, reviews, note = self.relinked()
+        self.assertEqual([a["reason"] for a in self.observe(observed_at=T1, reviews=reviews)["attention"]],
+                         ["Changes requested"])
+        self.assertTrue(self.open_note(note))
+        self.assertEqual(self.merge_linked(item, reviews), "planning")
+
+    def test_a_relinked_pull_merged_at_its_first_read_keeps_the_item_open(self):
+        item, reviews, note = self.relinked()
+        self.assertTrue(self.open_note(note), "the link back reopens it")
+        self.assertEqual(self.merge_linked(item, reviews), "planning")
+
+    def test_a_relinked_pull_read_while_unlinked_keeps_the_record(self):
+        item, reviews, first, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.observe(observed_at=T1, reviews=reviews)
+        c.configure(self.db, item, {"pull_url": URL}, who="operator")
+        self.observe(observed_at=T2, reviews=reviews)
+        self.assertTrue(self.open_note(note))
+
+    def test_a_hand_resolve_stays_closed_through_a_relink(self):
+        item, reviews, first, note = self.changes_requested()
+        resolve_note(self.db, note)
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        c.configure(self.db, item, {"pull_url": URL}, who="operator")
+        self.assertEqual(self.observe(observed_at=T1, reviews=reviews)["attention"], [])
+        self.assertFalse(self.open_note(note))
+
+    def test_a_relinked_issue_reopens_the_followup_the_url_change_closed(self):
+        item = c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")["item"]["id"]
+        event = self.event(id="comment:1")
+
+        def observe(at):
+            return c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=at, events=[event]),
+                                   expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        note = next(iter(observe(T0)["notifications"].values()))["note_id"]
+        c.configure(self.db, item, {"issue_url": ISSUE.replace("56", "57")}, who="operator")
+        c.configure(self.db, item, {"issue_url": ISSUE}, who="operator")
+        observe(T1)
+        self.assertTrue(self.open_note(note))
+
     def test_an_issue_the_item_stops_tracking_leaves_no_followup_open(self):
         item = c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")["item"]["id"]
         first = c.observe_issue(self.db, ISSUE, self.issue_observation(events=[self.event(id="comment:1")]),
