@@ -409,6 +409,47 @@
     // sd:5295: the Details' Status, Priority and Due fields do what Status →, Done → next occurrence, Edit → P1-4, Edit and Move
     // to do, so those stay off its Act bar (`bar: false`); 1-5, e, m, the ⋯ menu, the palette and the bulk bar still run them.
     // sd:6687: Status → and Edit → P leave the row ⋯ menu too (`menu: false`); keys 1-5, the palette and bulk keep them.
+    // Apply proposals' list, from the Details read; `picked` is the notes a choice names ('all', or one note id).
+    const PROPOSALS = t => (t && detOf(t)?.proposals) || [];
+    const picked = (t, v = {}) => { const P = PROPOSALS(t).map(p => p.note); return !v.notes || v.notes === 'all' ? P : P.filter(n => String(n) === v.notes); };
+    // The palette's flow (sd:13654 review): read the inventory for the item, pick a command, fill its other placeholders, then
+    // prepare under the read's revisions and run it. A mutating worktree command queues a build; the rest run now, and
+    // Activity holds the output. A failed run says to inspect it there first: an unfinished execution is reconciled, not retried.
+    async function runRegistered(t) {
+      const S = window.shell;
+      let inv;
+      try { inv = await S.getJSON(`/api/palette?screen=item&item=${t.id}`); } catch (err) { toast(`Registered commands not read: ${err.message}`); return; }
+      if (!inv.configured) { toast(inv.message); return; }
+      if (!inv.entries.length) { toast('No command is registered for an item.'); return; }
+      const pick = await S.ask({ title: `Run a registered command on ${label(t)}?`, ok: 'Next', keep: 'Cancel', danger: false,
+        fields: [{ name: 'command', label: 'Command', options: inv.entries.map(e => ({ value: e.name, label: `${e.label} · ${e.argv.join(' ')}` })) }] });
+      const e = pick.yes && inv.entries.find(x => x.name === pick.values.command);
+      if (!e) return;
+      const holes = Object.entries(e.placeholders || {}).filter(([, kind]) => kind !== 'item');
+      const fields = holes.map(([name, kind]) => kind === 'destination' ? { name, label: 'New absolute path', required: true, placeholder: '/absolute/new-directory' }
+        : kind === 'build' ? { name, label: 'Attempt', options: inv.builds.map(b => ({ value: String(b.id), label: `#${b.id} · ${b.status}${b.run ? ` · attempt ${b.run.run}` : ' · queued'}` })) }
+        : { name, label: 'Provider', options: inv.providers.map(p => ({ value: p, label: p })) });
+      const body = e.scope !== 'worktree' ? 'Controls the chosen attempt.' : e.mutates ? 'Queues an isolated checkout; the runner keeps its output.'
+        : "Runs now in the item's checkout; Activity keeps its output.";
+      const go = await S.ask({ title: `Run ${e.label} on ${label(t)}?`, body, ok: 'Run', keep: 'Cancel', danger: !!e.mutates, fields });
+      if (!go.yes) return;
+      const values = {}; let target = null;
+      for (const [name, kind] of Object.entries(e.placeholders || {})) {
+        values[name] = kind === 'item' ? inv.item : kind === 'build' ? Number(go.values[name]) : go.values[name];
+        if (kind === 'build' && e.scope !== 'worktree') {
+          const b = inv.builds.find(x => x.id === values[name]);
+          if (!b) { toast('Choose a current attempt.'); return; }
+          target = { build: b.id, revision: b.revision, run: b.run ? b.run.id : null };
+        }
+      }
+      try {
+        const p = await S.post('/api/palette/prepare', { item: inv.item, command: e.name, values, revision: inv.revision, catalog: inv.sha256, screen: 'item', target });
+        const n = p.execution.note;
+        if (p.builds.length) toast(`${e.label}: queued build #${p.builds[0].id}`);
+        else { const out = await S.post(`/api/palette/${n}/execute`, {}); toast(`${e.label} ended with exit ${out.exit_code} · output in Activity`); }
+      } catch (err) { toast(`${e.label} not run: ${err.message}. Inspect it in Activity before running it again.`); }
+      redrawDet(t.id);
+    }
     C.register(
       ...Object.values(STATUS_CMD), COMPLETE, DONE_RESOLVE,
       // Edit sets priority and due date in one dialog. Its save carries the Undo, so the shell's own feedback stays safe.
@@ -472,6 +513,25 @@
         when: o => !!T(o) || 'the task is no longer listed',
         cli: o => rowOr(o, t => `sd task note ${t.id} "…" --kind comment`),
         run: o => { window.shell.capture(o); const r = document.querySelector('dialog.capture input[value="note"]'); if (r && !r.disabled) { r.checked = true; r.form.dispatchEvent(new Event('input')); } return 'Write the note'; } },
+      // Apply proposals (sd:13654 review): the skill review's open proposals, read as Details' `proposals`, posted to the
+      // route the item page's form posted. One build applies the pick: all of them, or one. No Undo: the build is queued.
+      { id: 'item.apply', on: 'item', label: 'Apply proposals', risk: 'confirm', executes: true, icon: 'check-check',
+        does: 'Queues one build that applies the review proposals you pick.',
+        when: o => { const t = T(o); return !t ? 'the task is no longer listed' : PROPOSALS(t).length ? true : 'it has no open review proposals'; },
+        fields: o => { const P = PROPOSALS(T(o)); return [{ name: 'notes', label: 'Apply', options: [
+          { value: 'all', label: `All ${P.length} proposal${P.length === 1 ? '' : 's'}` }, ...P.map(p => ({ value: String(p.note), label: `${p.path}:${p.lines} · ${p.body}` }))] }]; },
+        cli: (o, v = {}) => rowOr(o, t => `sd skill apply ${t.id} ${picked(t, v).join(' ')}`),
+        sends: o => `POST /api/skill-reviews/${T(o).id}/apply {revision, notes}`,
+        consequence: (o, v = {}) => `Queues one build that applies ${picked(T(o), v).length} proposal(s); their notes are resolved when it lands.`,
+        run: (o, v) => { const t = must(o), notes = picked(t, v);
+          return landing(write(t.key, x => `/api/skill-reviews/${x.id}/apply`, { notes }).then(out => { redrawDet(t.id); return out; }),
+            () => `${label(t)}: ${notes.length} proposal(s) queued to apply · sd skill apply ${t.id} ${notes.join(' ')}`); } },
+      // Run registered command (sd:13654 review): the item page's palette, the commands commands.yaml registers for an item.
+      { id: 'item.registered', on: 'item', label: 'Run registered command', risk: 'safe', icon: 'terminal',
+        does: 'Lists the commands commands.yaml registers for an item, and runs the one you pick.',
+        when: o => { const t = T(o); return !t ? 'the task is no longer listed' : t.repo_path ? true : 'it has no repository to run in'; },
+        cli: () => 'no sd verb: the dashboard runs a command registered in commands.yaml',
+        run: o => { runRegistered(must(o)); return null; } },
       // Fix (sd:3456): the shared declaration (commands.js). The post carries the row's revision, so a click from a page read
       // before an earlier Fix's note is stale; the Details read again after it. pack sd:7756: a failed launch (5xx) notes its
       // cause on the item, so the page reads again too: Details keep the cause after the toast fades. pack sd:7783: so

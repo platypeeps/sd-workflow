@@ -1004,6 +1004,8 @@ class TheScript(ScreenCase):
             ["item.park", "item", "undo", None, True, True, True],
             ["item.unpark", "item", "safe", None, True, True, False],
             ["item.note", "item", "safe", "n", None, True, False],
+            ["item.apply", "item", "confirm", None, True, True, False],  # Apply proposals (sd:13654 review)
+            ["item.registered", "item", "safe", None, None, True, False],  # Run registered command (sd:13654 review)
             ["item.fix", "item", "safe", "f", True, True, False],
             ["item.adversarial-review", "item", "safe", None, True, True, False],
             ["item.email", "item", "safe", "d", True, True, False],

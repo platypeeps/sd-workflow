@@ -635,6 +635,30 @@ def _brief(item) -> dict | None:
             "sha256": sha if isinstance(sha, str) else None}
 
 
+PROPOSAL_KEYS = frozenset({"path", "line_start", "line_end", "body"})
+
+
+def _proposals(state) -> list[dict]:
+    """A skill review's open proposal notes, which Details' Apply proposals sends (sd:13654: the item page's form went);
+    [] for any other item. A note whose body is not a proposal's object is left out, as the form left it out."""
+    from sd_db import skills_catalog
+
+    if not skills_catalog.is_review(state["item"]):
+        return []
+    out = []
+    for note in state["notes"]:
+        if note["kind"] != "proposal" or note["resolved_at"]:
+            continue
+        try:
+            detail = json.loads(note["body"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(detail, dict) and PROPOSAL_KEYS <= set(detail):
+            out.append({"note": note["id"], "path": str(detail["path"]),
+                        "lines": f"{detail['line_start']}–{detail['line_end']}", "body": str(detail["body"])})
+    return out
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, operations
 
@@ -676,6 +700,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "blocked_by": _blocked_by(connection, state),
         "base": _base(state),
         "brief": _brief(state["item"]),
+        "proposals": _proposals(state),
         "experiment": _experiment(connection, state),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),

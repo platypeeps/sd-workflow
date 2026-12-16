@@ -17,6 +17,7 @@
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read; the newest Slack digest links at its top.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
   Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
+  Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.

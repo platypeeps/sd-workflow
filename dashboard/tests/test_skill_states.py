@@ -98,6 +98,38 @@ class SkillStates(BrowserSession):
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item WHERE kind='task' "
                                                  "AND json_extract(fields, '$.skill_review.action')='review'").fetchone()[0], 3)
 
+    def test_details_list_the_open_proposals_and_their_apply_queues_one_build(self):
+        """sd:13654 review: the item page's Apply form went with the page, so Details' Apply proposals is the control. It
+        reads the proposals from the Details read and posts the same route; a second apply finds none open."""
+        item, build, proposals, _ = self.reviewed("sd-trial")
+        self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
+        self.connection.commit()
+        details = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])
+        self.assertEqual([(one["path"], one["lines"], one["body"]) for one in details["proposals"]],
+                         [(one["path"], f"{one['line_start']}–{one['line_end']}", one["body"]) for one in proposals])
+        notes = [one["note"] for one in details["proposals"]]
+        status, _, result = self.post(f"/api/skill-reviews/{item}/apply", {"revision": details["revision"], "notes": notes})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM build WHERE scope='skill-apply'").fetchone()[0], 1)
+
+    def test_details_list_no_proposals_for_another_task_or_a_bad_note(self):
+        plain = self.item("Not a review", kind="task")
+        self.assertEqual(json.loads(self.request(f"/api/tasks/{plain}", headers={"Cookie": self.cookie})[2])["proposals"], [])
+        item, _, _, state = self.reviewed("sd-contrib")
+        markup = json.dumps({"path": "<b>x</b>", "line_start": 1, "line_end": 2, "body": "line\nmore ü"})
+        for body in ("{not json", "[]", '{"path": "x"}', markup):
+            self.note(item, body, kind="proposal")
+        self.connection.commit()
+        listed = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])["proposals"]
+        self.assertEqual(len(listed), 3, listed)
+        self.assertEqual((listed[-1]["path"], listed[-1]["body"]), ("<b>x</b>", "line\nmore ü"))
+
+    def test_details_offers_apply_proposals_through_the_same_route(self):
+        js = (Path(server.__file__).parent / "v2" / "static" / "task-details.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'item.apply'", js)
+        self.assertIn("`/api/skill-reviews/${x.id}/apply`", js)
+        self.assertIn("sd skill apply", js)
+
     def test_applying_both_proposals_queues_one_apply_build_carrying_exactly_them(self):
         item, build, proposals, state = self.reviewed("sd-contrib")
         self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))

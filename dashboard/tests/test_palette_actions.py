@@ -92,3 +92,21 @@ class PaletteActions(BrowserSession):
         self.assertEqual(self.connection.execute("SELECT body FROM note WHERE id=?", (note,)).fetchone()[0], recorded)
         history = [event for event in json.loads(self.get("/api/activity")[2])["events"] if event["k"] == "command"]
         self.assertEqual([event["note"] for event in history], [note])
+
+    def test_details_runs_a_registered_command_as_the_old_palette_did(self):
+        """sd:13654 review: the palette dialog went with the item page. Details' Run registered command reads the same
+        inventory, prepares under its revisions and executes; this is that sequence over HTTP."""
+        status, _, body = self.get(f"/api/palette?screen=item&item={self.identity}")
+        self.assertEqual(status, 200)
+        inventory = json.loads(body)
+        entry = inventory["entries"][0]
+        status, _, prepared = self.post("/api/palette/prepare", {
+            "item": inventory["item"], "command": entry["name"], "values": {}, "revision": inventory["revision"],
+            "catalog": inventory["sha256"], "screen": "item", "target": None})
+        self.assertEqual(status, 200, prepared)
+        status, _, ran = self.post(f"/api/palette/{prepared['execution']['note']}/execute", {})
+        self.assertEqual((status, ran["exit_code"]), (200, 0))
+        js = (Path(__file__).resolve().parents[1] / "sd_dashboard/v2/static/task-details.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'item.registered'", js)
+        for needle in ("/api/palette?screen=item&item=", "'/api/palette/prepare'", "`/api/palette/${n}/execute`"):
+            self.assertIn(needle, js)
