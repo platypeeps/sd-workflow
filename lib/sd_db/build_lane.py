@@ -17,6 +17,7 @@ from .build_base import (
     _REPO,
     _SAME,
     AGAIN,
+    BOUND,
     CONFLICT,
     CONFLICT_REBUILDS,
     DESIGN_KIND,
@@ -357,6 +358,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         queued += built
         if expected_branch is not None:
             _bound(connection, items, queued, expected_branch)
+            # The bound outlives the press: the run's own Build at a held split reads it (sd:14262).
+            for item in items:
+                add_note(connection, item, "comment", f"{BOUND}{expected_branch} by {who}")
         return queued
 
 

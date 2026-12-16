@@ -4374,7 +4374,7 @@ class Supervise(Case):
         fresh = self.db.execute("SELECT id FROM build WHERE item = ? AND status = 'queued'", (self.items[0],))
         self.assertNotEqual([row["id"] for row in fresh], [lead], "the run Builds the lead fresh (sd:14262)")
 
-    def left_out_of_a_retry(self, prepare=None, *, run=True, finding=""):
+    def left_out_of_a_retry(self, prepare=None, *, run=True, finding="", bound=False):
         """A three-item bundle ends cancelled, `run` once its builder committed for all three, else before any
         build; `prepare(worktree, commit)` then shapes the branch as a builder might; a Retry names the first two,
         so the third leaves the bundle; the next run is claimed. (The next run's supervisor.)"""
@@ -4389,7 +4389,9 @@ class Supervise(Case):
         if prepare:
             prepare(work, support.git(work, "rev-parse", "HEAD").strip())
         self.assertEqual(sorted(entry["item"] for entry in build.queue_again(self.db, self.items[:2], who="operator",
-                                                                             finding=finding)),
+                                                                             finding=finding, expected_branch=(
+                                                                                 self.bundle["branch"] if bound
+                                                                                 else None))),
                          sorted(self.items[:2]))
         again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                             root=self.root / "worktrees")
@@ -4429,6 +4431,46 @@ class Supervise(Case):
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertIn("pin the clock", prompt)
         self.assertIn("a.py:2 pin check", prompt)
+
+    def assert_held_with_no_fresh_build(self, supervisor, outcome, said):
+        builders = len(self.calls("claude"))
+        ended = supervisor.run()
+        self.assertEqual((ended["outcome"], len(self.calls("claude"))), (outcome, builders), ended)
+        self.assertIn(said, build.run(self.db, self.bundle["id"])["detail"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE status = 'queued'").fetchone()[0], 0)
+
+    def test_a_retry_bound_to_its_branch_builds_nothing_on_another(self):
+        """Sd:14262 review, rounds 1 and 2: `--expected-branch` binds the press to the branch the operator read
+        (sd:10897); the held split's own Build queued the kept items on a new branch past it. A bound Retry
+        ends blocked as before the ruling, naming the bound, and a later unbound Retry of another bundle is free."""
+        supervisor = self.left_out_of_a_retry(bound=True)
+        self.assert_held_with_no_fresh_build(supervisor, "blocked", f"bound to branch {self.bundle['branch']}")
+
+    def test_a_bound_of_an_earlier_retry_does_not_hold_a_later_unbound_one(self):
+        """The bound is the press's own: one an earlier Retry of the item wrote, before this Retry's
+        `queued again` note, or one naming another branch, binds nothing."""
+        def earlier(_work, _commit):
+            for item in self.items:
+                add_note(self.db, item, "comment", f"{build.BOUND}{self.bundle['branch']} by operator")
+
+        supervisor = self.left_out_of_a_retry(earlier)
+        for item in self.items:  # after the Retry, but another branch's
+            add_note(self.db, item, "comment", f"{build.BOUND}{self.bundle['branch']}0 by operator")
+        self.assert_split_first(supervisor)
+
+    def test_a_cancel_asked_before_the_held_split_ends_queues_nothing(self):
+        """Sd:14262 class pass: the operator's Cancel, asked while the run started, ended the run cancelled and
+        the run's own Build then lifted the cancel's park and queued the kept items. The cancel wins."""
+        supervisor = self.left_out_of_a_retry()
+        read = build.split
+
+        def asked_meanwhile(connection, lead):  # after the step's own cancel check, before the run's end
+            self.db.execute("UPDATE runner_run SET cancel_requested = 'cancelled by operator' WHERE id = ?",
+                            (self.bundle["id"],))
+            return read(connection, lead)
+
+        with mock.patch.object(build, "split", asked_meanwhile):
+            self.assert_held_with_no_fresh_build(supervisor, "cancelled", "cancelled by operator")
 
     def test_a_held_split_builds_the_kept_items_fresh(self):
         """Sd:14262, the operator's ruling on note #134583: the run-start split check found held work and ended

@@ -38,6 +38,7 @@ from .build_base import _REPO as _REPO
 from .build_base import ACTIVE as ACTIVE
 from .build_base import ASKED as ASKED
 from .build_base import AUTO_PICKUP as AUTO_PICKUP
+from .build_base import BOUND as BOUND
 from .build_base import BUDGET_MINUTES as BUDGET_MINUTES
 from .build_base import BUNDLE_MAX as BUNDLE_MAX
 from .build_base import BUNDLE_MAX_LOW as BUNDLE_MAX_LOW

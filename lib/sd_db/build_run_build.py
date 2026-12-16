@@ -265,16 +265,26 @@ class BuildSteps:
         sd:14262). The run ends cancelled, `SPLIT` in its detail, so the bundle reads held for good and Build
         takes its items fresh (`split_held`), in one transaction with that Build. A refused Build writes
         neither, and the run ends blocked as before, naming why; so does a fault inside the transaction, whose
-        replay (`walked`) writes the blocked end the state already holds."""
+        replay (`walked`) writes the blocked end the state already holds.
+        The run Builds for the operator, so what the operator said wins, each read in that transaction: a Retry
+        bound to this branch (`build.BOUND`) builds nothing on another and ends blocked; a Cancel asked since
+        the step began ends the run cancelled with nothing queued, where the Build would lift the cancel's park;
+        what the Retry sent its builder goes to the fresh one (`retry_sent`)."""
         blocked = f"{held}: Build the kept items to build them fresh on a new branch (WORKFLOW.md, Parallel work)"
         self.ending = ("blocked", blocked, None)  # what a replay writes: the transaction below rolls back whole
+        kept = [self.lead, *self.others]
         try:
             with transaction(self.db):
+                if asked := self.fresh()["cancel_requested"]:
+                    return self.finish("cancelled", asked)
+                bound = f"{build.BOUND}{self.row['branch']} by "
+                if any(body.startswith(bound) for item in kept for body in self.retry_sent(item, build.BOUND)):
+                    return self.finish("blocked", f"{blocked}; none was queued: the Retry's press was bound to "
+                                                  f"branch {self.row['branch']} (--expected-branch)")
                 ended = build.end(self.db, self.ident, "cancelled", f"{held}; its kept items build fresh")
                 if ended is None:  # the run moved or ended since: nothing to queue
                     return {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
-                kept = [self.lead, *self.others]
-                sent = {item: self.retry_sent(item) for item in kept}
+                sent = {item: self.retry_sent(item, build.FINDING, build.REVIEWED) for item in kept}
                 queued = build.queue_again(self.db, kept, who=f"build run {self.ident}")
                 # After each fresh queue note, where the fresh brief's window opens (sd:10320).
                 for entry in queued:
@@ -284,15 +294,15 @@ class BuildSteps:
             return self.finish("blocked", f"{blocked}; Build refused: {refused}")
         return {**ended, "queued": [entry["id"] for entry in queued]}
 
-    def retry_sent(self, item: int) -> list[str]:
-        """What the Retry that started this run handed `item`'s next builder, oldest first: its Send to builder
-        finding and its parked blockers (`build.FINDING`, `build.REVIEWED`), the notes after its `queued again`
-        note. A fresh Build's brief opens its window after its own queue note, so `fresh_build` copies them."""
+    def retry_sent(self, item: int, *prefixes: str) -> list[str]:
+        """The notes that start with one of `prefixes` among those the Retry that started this run left on
+        `item`, oldest first: the ones after its `queued again` note. Its Send to builder finding and parked
+        blockers (`build.FINDING`, `build.REVIEWED`), which `fresh_build` copies, since a fresh Build's brief
+        opens its window after its own queue note; and its branch bound (`build.BOUND`)."""
         rows = self.db.execute(
-            "SELECT body FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?) AND id > COALESCE((SELECT MAX(id) "
-            "FROM note WHERE item = ? AND body LIKE 'Build % queued again by %'), 0) ORDER BY id",
-            (item, build.FINDING + "%", build.REVIEWED + "%", item)).fetchall()
-        return list(dict.fromkeys(row["body"] for row in rows))
+            "SELECT body FROM note WHERE item = ? AND id > COALESCE((SELECT MAX(id) FROM note WHERE item = ? "
+            "AND body LIKE 'Build % queued again by %'), 0) ORDER BY id", (item, item)).fetchall()
+        return list(dict.fromkeys(row["body"] for row in rows if (row["body"] or "").startswith(prefixes)))
 
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
