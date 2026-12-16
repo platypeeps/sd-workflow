@@ -721,11 +721,56 @@ class TestRunSlotRule(unittest.TestCase):
             {"config": {"sd": {"gate_slots": 1, "gate_load_max": 99, "gate_settle_seconds": 0}}}))
         taken: list[Any] = []
         environ = {"XDG_CONFIG_HOME": str(home)}
-        with mock.patch.object(sd_gate_slots, "acquire", lambda *args, **kwargs: taken.append(kwargs.get("rule"))), \
+        with mock.patch.object(sd_gate_slots, "acquire", lambda *args, **kwargs: taken.append(kwargs.get("rule"))
+                               or sd_gate_slots.Slot(None, None, 0.0)), \
                 mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):  # whatever runner runs this suite
             sd_gate_slots.hold_for_tests(environ, io.StringIO(), "tests")
         self.assertEqual([(rule.limit, rule.settle) if rule else None for rule in taken], [(99.0, 0.0)])
         self.assertEqual(environ["SD_GATE_SLOTS"], "0")
+
+
+class HandRunsWaitBounded(unittest.TestCase):
+    """sd:13887: a builder's foreground suite run (10 minutes at most) waited 4 x 240 s for a slot two lane
+    gates held. A hand run, `make test` or a bare test run, now waits `HAND_RUN_WAIT_SECONDS` at most, then
+    refuses with a line that says nothing ran."""
+
+    def test_the_bound_leaves_a_foreground_run_room_to_run(self) -> None:
+        self.assertLessEqual(sd_gate_slots.HAND_RUN_WAIT_SECONDS, 300)
+        self.assertGreater(sd_gate_slots.HAND_RUN_WAIT_SECONDS, 0)
+
+    def test_a_bare_test_run_waits_bounded_and_refuses_after(self) -> None:
+        asked: list[Any] = []
+        stream = io.StringIO()
+
+        def no_slot(*args: Any, **kwargs: Any) -> None:
+            asked.append(kwargs.get("timeout"))
+
+        environ: dict[str, str] = {"XDG_CONFIG_HOME": "/nonexistent"}
+        with mock.patch.object(sd_gate_slots, "acquire", no_slot), \
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):
+            with self.assertRaises(SystemExit) as stopped:
+                sd_gate_slots.hold_for_tests(environ, stream, "tests")
+        self.assertEqual(asked, [sd_gate_slots.HAND_RUN_WAIT_SECONDS])
+        self.assertEqual(stopped.exception.code, sd_gate_slots.RUN_NO_SLOT)
+        self.assertIn("no test ran", stream.getvalue())
+        self.assertNotIn("SD_GATE_SLOTS", environ, "a refused run became a holder")
+
+    def test_run_tests_waits_bounded_and_says_nothing_ran(self) -> None:
+        deadlines: list[Any] = []
+
+        def gave_up(*args: Any, **kwargs: Any) -> None:
+            deadlines.append(kwargs.get("deadline"))
+
+        with mock.patch.object(sd_gate_slots, "wait_for_slot", gave_up), \
+                mock.patch.object(sd_gate_slots, "launcher_watch", lambda *args: lambda: False):
+            code = sd_gate_slots.slot_command(["wait", "--pid", "1", "--ppid", "1", "--dir", "/nonexistent", "9"])
+        self.assertEqual(code, sd_gate_slots.TIMED_OUT)
+        [deadline] = deadlines
+        self.assertIsNotNone(deadline)
+        self.assertLessEqual(deadline - time.monotonic(), sd_gate_slots.HAND_RUN_WAIT_SECONDS)
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
+        self.assertIn('if [ "$waited" -eq 4 ]', script)
+        self.assertIn("no test ran", script)
 
 
 class StaticPassesTakeNoSlot(unittest.TestCase):
