@@ -37,7 +37,7 @@ from html import unescape
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import hoa_screen, now_screen, pack_bin, queue_screen, v2
+from sd_dashboard import now_screen, pack_bin, places, queue_screen, v2
 from sd_db import ship, upsert_repo
 from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, set_setting
@@ -305,7 +305,7 @@ class TheRows(Lane, ScreenCase):
 
     def test_the_hoa_checkouts_lane_is_realm_hoa_before_a_glob_that_claims_it(self):
         """pack sd:7687: the hoa checkout's lane is HOA's, as its items are on Tasks, with or without a realm list."""
-        hoa = mock.patch.object(hoa_screen, "checkout", return_value=(str(self.checkout), self.checkout, []))
+        hoa = mock.patch.object(places, "checkout", return_value=(str(self.checkout), self.checkout, []))
         for text in (f"realm|work|Work|{self.checkout.parent}/*\n", None):
             set_setting(self.connection, "dashboard.realms", text)
             with self.subTest(text=text), hoa:
@@ -1895,7 +1895,9 @@ class TheRealRelease(RealLane):
         lane, merging = self.read()
         status, _, answer = self.release(lane, merging)
         self.assertEqual((status, answer.get("ok")), (200, True), answer)
-        self.assertEqual(self.entries()[0]["status"], "failed")
+        # The stored row: item 1 is the fixture's done journal item, so `lane list` now leaves its failure out (sd:13889).
+        stored = queue_screen.pack_module("sd_lane").stored(self.connection, "example/system")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in stored][0], (1, "failed"))
 
     def test_a_prepare_that_reached_merge_since_the_read_is_refused(self):
         # The old Release's race (sd:3284 review): a prepare read, then merge, must not be failed.
@@ -1956,6 +1958,18 @@ class TheInProcessRead(RealLane):
         read = queue_screen.in_process(self.connection, str(self.checkout), "https://github.com/example/system.git")
         self.assertEqual(read, self.listed())
         self.assertEqual([entry["item"] for entry in read["entries"]], [6, 4, 1, 2, 3, 5, 6])
+
+    def test_both_reads_drop_the_failed_rows_of_a_delivered_item(self):
+        """sd:13889: the page and `lane list` leave out the same rows."""
+        def read():
+            return queue_screen.in_process(self.connection, str(self.checkout), "https://github.com/example/system.git")
+
+        self.assertIn("seed-failed", [entry["id"] for entry in read()["entries"]])
+        self.connection.execute("INSERT OR REPLACE INTO item (id, kind, title, status, created_at, updated_at) "
+                                "VALUES (6, 'task', 'Delivered', 'done', 'now', 'now')")
+        self.connection.commit()
+        self.assertNotIn("seed-failed", [entry["id"] for entry in read()["entries"]])
+        self.assertEqual(read(), self.listed())
 
     def test_the_page_runs_no_lane_list(self):
         with mock.patch.object(queue_screen, "lane_list", side_effect=AssertionError("lane list ran")):
@@ -3508,6 +3522,28 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("Parked one", out["R"]["tiled"])
         self.assertNotIn("Parked idea", out["R"]["tiled"])
         self.assertRegex(out["R"]["tiled"], rf'data-tile-clear="{re.escape(str(self.checkout))}">2 parked \(\d+ rows\) · Show all</button>')
+
+    def test_a_parked_row_names_the_status_its_park_left_never_parked_twice(self):
+        """sd:12744: since parked became a status, a Parked row read 'parked · parked'. It names the status the
+        park left (`fields.park.from`); a park whose record does not read says 'parked' once."""
+        from sd_dashboard import tasks_screen
+        made = {}  # items 1 and 2: the fixture's lane entries take 3 on
+        for title, held in (("No record", None), ("From ready", "ready")):
+            made[title] = self.item(title, kind="task", priority=4, repo=str(self.checkout))
+            if held:
+                self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', ?, 'at', ?)) WHERE id = ?", (held, NOW, made[title]))
+            else:
+                self.connection.execute("UPDATE item SET status = 'parked', updated_at = ?, fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', 'parked')) WHERE id = ?", (NOW, made[title]))
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_view(self.TILE + " open('system'); tile('system', 'parked'); R.tiled = ELS.queue.html;",
+                            answers=answers, search="?show=parked")
+        def detail(item):
+            row = out["R"]["tiled"].split(f'data-type="parked" data-item="{item}"')[1].split("</tr>")[0]
+            return row.split('<td class="detail">')[1].split("</td>")[0]
+        self.assertTrue(detail(made["From ready"]).startswith("parked · ready · P4"), detail(made["From ready"]))
+        self.assertTrue(detail(made["No record"]).startswith("parked · P4"), detail(made["No record"]))
+        for item in made.values():
+            self.assertNotIn("parked · parked", detail(item))
 
     def test_each_box_has_a_visible_label_and_an_accessible_name_in_box_order(self):
         """sd:9315: seven boxes sat under one 'Detail' head; the head now names each, in the order they draw."""

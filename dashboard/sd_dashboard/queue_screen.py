@@ -223,7 +223,8 @@ def in_process(connection, path: str, remote: str | None) -> dict | None:
         entries = lane.stored(connection, repository)
         order = lane.enqueue_order(connection, repository)
         rounds = lane.item_rounds(entries, order)
-        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]} for row in entries]
+        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
+                  for row in reads.undelivered_lane(connection, entries)]
     except READ_FAILURES as error:
         return {"ok": False, "error": f"the lane was not read: {type(error).__name__}: {error}"}
     return {"ok": True, "queue": str(queue), "revision": lane.queue_revision(entries), "entries": listed}
@@ -838,8 +839,7 @@ def document(connection, *, now: str = "") -> dict:
     from sd_db import repos
 
     from .builds import lane_fix_state
-    from .hoa_screen import checkout
-    from .places import realm_of, realms
+    from .places import checkout, realm_of, realms
 
     found = realms(connection)
     rules = found["list"] if found["state"] in ("read", "partial") else None

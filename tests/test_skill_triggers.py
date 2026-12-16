@@ -77,7 +77,6 @@ ROUTES = (
     ("run the tests and lint entrypoints here", "sd-check", "sd-next"),
     ("fact-check the claims in my draft", "sd-fact-check", "sd-research"),
     ("audit each claim in this post against evidence", "sd-fact-check", "sd-humanizer"),
-    ("write a handoff packet so a killed session can restart", "sd-handoff", None),
     ("remove the AI-written signs from this prose", "sd-humanizer", "sd-fact-check"),
     ("what next", "sd-next", "sd-status"),
     ("status across all repos", "sd-next", "sd-status"),

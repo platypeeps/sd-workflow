@@ -27,7 +27,7 @@
 - Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
-- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check.
+- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
 - [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
@@ -40,7 +40,7 @@
 ## Item kinds
 
 - `task`: a scoped piece of work in a repository; a change planned under `docs/work/` names its task in `design.md`. Open now: {count:task}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. Open now: {count:idea}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. News leads, under it, lists the newsroom's inbox leads; its Decline asks for a score and an age and names the leads it moves. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others` and its `<realm>-sweep:` ref, whose mail account a Draft nudge saves in; once it reads a reply in that thread it asks you once to close the wait, and closes none itself); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
@@ -77,6 +77,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
 - `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
 - `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
+- A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. With the plugin gone, its rows leave Settings but keep their values.
 - Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
 
 # Configuration
@@ -84,11 +85,11 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## Hub and satellites
 
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
-- Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
+- The hub and each satellite run repo-sync-follow every 5 minutes and move to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
-- Hub failover: `sd-db fence` names the machine that holds the hub role. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
+- Hub failover: `sd config get sd.hub_name` names the machine that holds the hub role; `sd-db fence` answers only whether this machine holds it, from its own database. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Load and capacity
@@ -97,7 +98,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
-- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two of its own builds in a row end blocked; hand-queued builds do not count. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 - Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
 # Architecture
@@ -120,6 +121,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
   To set it, print the current declaration with `sd db repo declare PATH review`, add `"lens": "research-brief"` to that object, and declare the whole object back: the command replaces the declaration, so a key you leave out, such as `never_skip`, is dropped.
 - The lead's next `sd-review` checks only the fix when the fix changes only the files the blockers name, or tests. Any other change, a merge of main, or a lane review since gets the full review again.
 - A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
+- Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
 - A reviewer can be a model server on this machine that speaks the OpenAI API: llama.cpp, oMLX or Ollama. Add it to the registry as a `url` entry on a loopback address, with its `model`. Before each review, `sd-review` asks the server for its models: a server that does not answer is unavailable, and a model it does not list is refused by name. Neither blocks another ready reviewer.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).

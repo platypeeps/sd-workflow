@@ -264,6 +264,42 @@ class ContributionStoreCLI(unittest.TestCase):
         self.call(*arguments, code=1)
         self.assertEqual(json.loads(self.call("show", key, "--json").stdout), acknowledged)
 
+    def test_ack_of_a_followup_note_answers_its_event_even_once_closed(self):
+        """Lead review of build/sd-13732-only at 15c58d143: the dashboard named `sd note resolve` as Resolve's CLI,
+        which records no answer; `ack --note` runs the same answer, on an open or a closed followup."""
+        from sd_db import contributions
+        from sd_db.writes import resolve_note
+
+        pull = "https://github.com/example/project/pull/7"
+        key = f"github:{pull}"
+        self.file.write_text(json.dumps({"pull_url": pull}))
+        self.call("add", "Filed contribution", "--file", self.file, "--json")
+        observation = {
+            "complete": True, "observed_at": "2026-09-09T01:00:00+00:00",
+            "operator": {"id": "1", "login": "operator"},
+            "author": {"id": "1", "login": "operator"}, "repo": "example/project",
+            "title": "Filed contribution", "state": "open", "head": "a" * 40, "base": "b" * 40,
+            "draft": False, "mergeable": "mergeable", "ci": "success", "ci_head": "a" * 40,
+            "ci_ids": ["check-run:10"], "why": ["author"], "blocking_labels": [],
+            "reviews": [{"id": "review:77", "actor_id": "2", "state": "CHANGES_REQUESTED",
+                         "at": "2026-09-09T00:30:00+00:00"}], "events": [],
+        }
+        with sd_db.connect(sd_db.default_path(self.home)) as connection:
+            state = contributions.observe_pull(connection, pull, observation,
+                                               expected_revision=contributions.snapshot(connection, key)["revision"])
+            note = state["notifications"]["review:review:77"]["note_id"]
+            resolve_note(connection, note)  # `sd note resolve`: closed, and still on the operator
+        shown = json.loads(self.call("show", key, "--json").stdout)
+        self.assertTrue(shown["contribution"]["needs_you"])
+        answered = json.loads(self.call("ack", "--note", note, "--json").stdout)
+        self.assertEqual(answered["answered"], ["review:review:77"])
+        self.assertFalse(json.loads(self.call("show", key, "--json").stdout)["contribution"]["needs_you"])
+        self.call("ack", "--note", note, code=1)
+        for value in ("9223372036854775808", "0", "-3"):
+            with self.subTest(value=value):
+                refused = self.call("ack", "--note", value, code=2)
+                self.assertIn("--note", refused.stderr)
+
     def test_dismiss_closes_an_observed_row_with_no_item_and_refuses_a_stale_checkpoint(self):
         from sd_db import contributions
 

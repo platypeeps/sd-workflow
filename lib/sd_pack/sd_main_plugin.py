@@ -286,6 +286,8 @@ def describe(root: str) -> dict[str, object]:
     if actions:
         entry["actions"] = actions
     try:
+        # A prefix edited since `add` to a reserved one would hold the backbone's settings (review of build/sd-3953).
+        validate_prefix(manifest, known={})
         kinds = validate_kinds(manifest, pathlib.Path(root))
         settings = validate_config(manifest)
         issues = validate_issues(manifest)

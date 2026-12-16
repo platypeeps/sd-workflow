@@ -1484,7 +1484,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1426,  # measured; lower it with the count
+    ("dashboard",): 1423,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
@@ -1632,7 +1632,6 @@ UNSHIELDED = {
     "test_sd_handoff_rows.py": 9,
     "test_sd_install.py": 22,
     "test_sd_issue_guard.py": 2,
-    "test_sd_jev_shadow.py": 4,
     "test_sd_lane.py": 6,
     "test_sd_lib.py": 8,
     "test_sd_local_gate.py": 3,

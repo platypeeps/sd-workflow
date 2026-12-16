@@ -29,22 +29,20 @@ import csv
 import hashlib
 import json
 import math
-import os
 import subprocess
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from sd_db import SdDbError, operations, repos, workflow, writes
+from sd_db import SdDbError, operations, workflow, writes
 
 from . import hoa_download, sweep
 from .documents import pipe_lines
+from .issues import JOB_KEYS
+from .places import checkout
 
 __all__ = ["ALARM_DAYS", "ALARM_ROOT", "REFRESH_JOBS", "SOURCE_AGES", "SOURCE_SECONDS", "SOON_DAYS", "STALE_DAYS", "acknowledge", "acknowledge_many", "alarm_key", "document",
            "thresholds"]
-
-#: The folder name that picks the checkout out of the repo table.
-FOLDER = "hoa"
 
 #: Days of alarm events the page carries; the trends carry every row, for the All range (sd:6689).
 ALARM_DAYS = 30
@@ -90,16 +88,6 @@ SOURCE_KEYS = ("source", "label", "latest", "age_days", "allowed_days", "state",
 
 ASSET_KEYS = ("id", "type", "name", "status", "accuracy", "source", "notes", "updated")
 BASE_KEYS = ("kind", "ain", "label", "luc", "acres")
-
-
-def checkout(connection) -> tuple[str | None, Path | None, list[str]]:
-    """The registered repo whose folder is named `hoa`: its recorded path, its place on disk, and what stops the read."""
-    found = [row["path"] for row in repos.registered(connection) if Path(row["path"]).name == FOLDER]
-    if len(found) > 1:
-        return None, None, [f"two repos are named {FOLDER}: {', '.join(found)}"]
-    if not found:
-        return None, None, []
-    return found[0], Path(os.path.expanduser(found[0])), []
 
 
 def _paths(repo: Path | None) -> dict:
@@ -261,9 +249,6 @@ def _job_name(row: dict) -> dict:
 #: not name it yet (sd:5280); Refresh now starts it through the route Management's Retry posts,
 #: `/api/jobs/<name>/retry` (sd:4965). The job files are private config, installed with `cron-jobs.sh install <name>`.
 REFRESH_JOBS = {"mission": "hoa-mission-export"}
-
-#: The fields of `operations.job_state` the page reads.
-JOB_KEYS = ("name", "service", "state", "last_exit", "revision", "capabilities", "last_request")
 
 
 def _said(log: dict, name: str) -> str:
