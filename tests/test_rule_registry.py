@@ -238,7 +238,9 @@ DANGLING_RULE_IDS: frozenset[str] = frozenset()
 #: R11-D31, D32, D34 and D38 are the 2026-09-06 `BIN_CAP` re-derivations; their
 #: prd moved to the archive with its finished work (sd:11731), and a test fixture,
 #: a test comment and `docs/workflow-control-capacity.md` still cite them.
-STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38"})
+#: R11-D41 joined when sd:13587 deleted `tests/test_loc_caps.py`, which
+#: defined it; `docs/workflow-control-capacity.md` still cites it.
+STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38", "R11-D41"})
 
 # --------------------------------------------------------------------------
 # Enumeration
