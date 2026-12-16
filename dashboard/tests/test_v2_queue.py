@@ -37,7 +37,7 @@ from html import unescape
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import hoa_screen, now_screen, pack_bin, queue_screen, v2
+from sd_dashboard import now_screen, pack_bin, places, queue_screen, v2
 from sd_db import ship, upsert_repo
 from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, set_setting
@@ -305,7 +305,7 @@ class TheRows(Lane, ScreenCase):
 
     def test_the_hoa_checkouts_lane_is_realm_hoa_before_a_glob_that_claims_it(self):
         """pack sd:7687: the hoa checkout's lane is HOA's, as its items are on Tasks, with or without a realm list."""
-        hoa = mock.patch.object(hoa_screen, "checkout", return_value=(str(self.checkout), self.checkout, []))
+        hoa = mock.patch.object(places, "checkout", return_value=(str(self.checkout), self.checkout, []))
         for text in (f"realm|work|Work|{self.checkout.parent}/*\n", None):
             set_setting(self.connection, "dashboard.realms", text)
             with self.subTest(text=text), hoa:

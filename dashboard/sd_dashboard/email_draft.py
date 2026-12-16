@@ -233,8 +233,7 @@ def _realm_account(connection, row) -> tuple[str | None, str, str]:
     from sd_db import writes
 
     from . import realm_sweep
-    from .hoa_screen import checkout
-    from .places import realm_of, realms
+    from .places import checkout, realm_of, realms
 
     swept = _swept_by(row)
     if swept:

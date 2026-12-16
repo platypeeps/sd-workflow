@@ -1335,12 +1335,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not session or not re.fullmatch(r"[a-f0-9]{64}", csrf)
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
-        if urlsplit(self.path).path in ("/api/research/intake/file", "/api/hoa/attach/file", "/api/home/attach/file") and not urlsplit(self.path).query:
-            from . import hoa_attach, source_intake
+        from . import v2
 
-            # sd:6690, sd:8112: HOA's and Home's Upload stage the same way, with their own suffixes and cap.
-            bounds = ({"suffixes": hoa_attach.SUFFIXES, "limit": hoa_attach.UPLOAD_BYTES}
-                      if urlsplit(self.path).path != "/api/research/intake/file" else {})
+        split = urlsplit(self.path)
+        upload = v2.upload(split.path) if not split.query else None
+        if upload is not None:
+            from . import source_intake
 
             # sd:5112: a dropped file's raw bytes, past the JSON bound; the intake request names it by its hash.
             if self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
@@ -1348,7 +1348,8 @@ class Dashboard(BaseHTTPRequestHandler):
             try:
                 self.connection.settimeout(source_intake.STAGE_READ_SECONDS)  # one wait; stage bounds the whole upload
                 return self._json(*source_intake.stage(self.headers.get("X-SD-File-Name", ""),
-                                                        self.headers.get("Content-Length", ""), self.rfile, **bounds))
+                                                        self.headers.get("Content-Length", ""), self.rfile,
+                                                        suffixes=upload.suffixes, limit=upload.limit))
             except OSError as problem:
                 return self._json(503, {"error": f"The file was not staged: {problem}"})
         if self.headers.get_content_type() != "application/json":

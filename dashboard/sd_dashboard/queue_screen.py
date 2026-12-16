@@ -815,8 +815,7 @@ def document(connection, *, now: str = "") -> dict:
     from sd_db import repos
 
     from .builds import lane_fix_state
-    from .hoa_screen import checkout
-    from .places import realm_of, realms
+    from .places import checkout, realm_of, realms
 
     found = realms(connection)
     rules = found["list"] if found["state"] in ("read", "partial") else None
