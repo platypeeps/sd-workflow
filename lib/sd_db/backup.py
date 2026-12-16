@@ -975,6 +975,23 @@ def _file_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _stopped_extra(directory: Path, value: dict) -> Path | None:
+    """The file a stopped `_compress` left beside the one the manifest names; None when only one is there."""
+    raw, packed = directory / value["database"], directory / (value["database"] + PACKED_SUFFIX)
+    if not (raw.is_file() and packed.is_file()):
+        return None
+    return raw if value.get("compressed") == "zstd" else packed
+
+
+def _check_copies(directory: Path, database: str) -> None:
+    """Raise `BackupError` unless the directory's `.zst` unpacks byte-identical to its raw file."""
+    raw, packed = directory / database, directory / (database + PACKED_SUFFIX)
+    with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
+        _unpack(packed, Path(stage) / database)
+        if _file_hash(Path(stage) / database) != _file_hash(raw):
+            raise BackupError(f"it holds {raw.name} and {packed.name}, and one is no copy of the other")
+
+
 def _settle_compression(directory: Path, value: dict) -> None:
     """Finish or undo what a `_compress` stopped between its rename and its unlink left.
 
@@ -987,19 +1004,14 @@ def _settle_compression(directory: Path, value: dict) -> None:
     goes only when the `.zst` unpacks byte-identical to the raw file.
     A directory that fails keeps both files and is reported.
     """
-    database = value["database"]
-    raw, packed = directory / database, directory / (database + PACKED_SUFFIX)
-    if not (raw.is_file() and packed.is_file()):
+    extra = _stopped_extra(directory, value)
+    if extra is None:
         return
-    extra = raw if value.get("compressed") == "zstd" else packed
     identity = _check_backup(directory, ignore=extra.name)
     # The check proves the file the manifest names. The other one goes only
     # as its byte-identical twin: a `.zst` that unpacks to something else, or
     # a raw file written since, is not this backup's to delete (round 3).
-    with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
-        _unpack(packed, Path(stage) / database)
-        if _file_hash(Path(stage) / database) != _file_hash(raw):
-            raise BackupError(f"it holds {raw.name} and {packed.name}, and one is no copy of the other")
+    _check_copies(directory, value["database"])
     if _manifest_identity(directory) != identity:
         raise BackupError("it changed while its stopped compression was checked")
     extra.unlink()
@@ -1012,7 +1024,8 @@ def _compress(directory: Path) -> bool:
     The order keeps a valid backup at every stop: the `.zst` is written and
     read back byte-identical outside the directory, renamed in, the manifest
     replaced to name it, and only then the raw file removed
-    (`_settle_compression` finishes a stop between the last two).
+    (`_settle_compression` finishes a stop between the last two, and
+    `_walk_newest` reads a snapshot stopped there without waiting for it).
     """
     from compression import zstd  # type: ignore[import-untyped,unused-ignore]
 
@@ -2405,16 +2418,28 @@ def _walk_newest(roots: Sequence[Path | str], *, report=None,
             try:
                 shutil.copytree(path, local, symlinks=True)
                 # The hashes first: every later decision, the schema stop included, reads these bytes.
-                if _manifest_entries(json.loads((local / BACKUP_MANIFEST).read_bytes()).get("entries"),
-                                     moved=True) != _retention_inventory(local, moved=True):
+                value = json.loads((local / BACKUP_MANIFEST).read_bytes())
+                inventory = _retention_inventory(local, moved=True)
+                # A compression stopped between two writes leaves both files, and
+                # the next backup that would settle it may never run: drop the
+                # second one from this private copy once it is proven a copy.
+                # Not `_settle_compression`: its full check cannot count a newer
+                # schema, which must stop the walk below.
+                extra = _stopped_extra(local, value)
+                if extra is not None:
+                    inventory.pop(extra.name, None)
+                if _manifest_entries(value.get("entries"), moved=True) != inventory:
                     raise BackupError("its files differ from its manifest")
+                if extra is not None:
+                    _check_copies(local, value["database"])
+                    extra.unlink()
                 # A compressed snapshot is unpacked beside the copy, not into it,
                 # so the copy still lists what its manifest names (sd:13607).
                 database = local / "sd.db"
                 if not database.exists() and (local / ("sd.db" + PACKED_SUFFIX)).exists():
                     database = Path(stage) / "sd.db"
                     _unpack(local / ("sd.db" + PACKED_SUFFIX), database)
-            except (BackupError, OSError, ValueError, AttributeError) as error:
+            except (BackupError, OSError, ValueError, AttributeError, KeyError, TypeError) as error:
                 refuse(path, str(error))
                 continue
             check = check_restorable(database)

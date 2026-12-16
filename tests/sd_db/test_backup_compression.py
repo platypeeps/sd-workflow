@@ -256,3 +256,69 @@ class Compression(BackupCase):
         (second.directory / "sd.db").write_bytes(b"damaged")
         found = backup.newest_restorable([backup.backup_root(self.home)])
         self.assertEqual(found.snapshot, first.directory)
+
+    # Class: a compression stopped between two writes leaves both files, and a
+    # recovery that runs before the next backup must still take the snapshot
+    # (lane review, ruling #135833).
+
+    def interrupted(self, stop):
+        """An older snapshot whose compression `stop` ended, under a newest one that is damaged."""
+        first = self.snapshot()
+        stop(first.directory)
+        self.assertTrue((first.directory / "sd.db").is_file())
+        self.assertTrue((first.directory / "sd.db.zst").is_file())
+        with patch.object(backup, "compress_older", return_value=([], [])):
+            second = self.snapshot(1)
+        (second.directory / "sd.db").write_bytes(b"damaged")
+        return first.directory
+
+    def listing(self, directory):
+        return {path.name: digest(path) for path in directory.iterdir() if path.is_file()}
+
+    def test_restore_newest_takes_a_snapshot_stopped_at_either_point(self):
+        for number, stop in enumerate((self.stopped_after_rename, self.stopped_before_unlink)):
+            with self.subTest(stop=stop.__name__):
+                if number:
+                    shutil.rmtree(backup.backup_root(self.home))
+                directory = self.interrupted(stop)
+                before = self.listing(directory)
+                found = backup.newest_restorable([backup.backup_root(self.home)])
+                self.assertEqual(found.snapshot, directory, found.refused)
+                restored = backup.restore_newest([backup.backup_root(self.home)], home=self.home)
+                self.assertEqual(restored.snapshot, directory)
+                # Recovery judges its private copy: the backup itself keeps both files.
+                self.assertEqual(self.listing(directory), before)
+
+    def test_restore_newest_takes_a_mirror_copy_stopped_at_either_point(self):
+        for number, stop in enumerate((self.stopped_after_rename, self.stopped_before_unlink)):
+            with self.subTest(stop=stop.__name__):
+                if number:
+                    shutil.rmtree(backup.backup_root(self.home))
+                directory = self.interrupted(stop)
+                mirror = self.home / f"mirror-{number}"
+                shutil.copytree(backup.backup_root(self.home), mirror)
+                found = backup.newest_restorable([mirror])
+                self.assertEqual(found.snapshot, mirror / directory.name, found.refused)
+
+    def test_the_walk_refuses_a_second_file_that_is_no_copy_of_the_first(self):
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+        for number, name in enumerate(("sd.db.zst", "sd.db")):
+            with self.subTest(changed=name):
+                if number:
+                    shutil.rmtree(backup.backup_root(self.home))
+                directory = self.interrupted((self.stopped_after_rename, self.stopped_before_unlink)[number])
+                foreign = b"someone else's"
+                (directory / name).write_bytes(zstd.compress(foreign) if name.endswith(".zst") else foreign)
+                found = backup.newest_restorable([backup.backup_root(self.home)])
+                self.assertIsNone(found.snapshot)
+                self.assertIn("no copy of the other", dict(found.refused)[directory])
+
+    def test_a_stopped_snapshot_of_a_newer_schema_still_stops_the_walk(self):
+        older = self.snapshot()
+        newer = self.snapshot(1)
+        self.stopped_before_unlink(newer.directory)
+        with patch.object(backup, "SCHEMA_VERSION", backup.SCHEMA_VERSION - 1):
+            found = backup.newest_restorable([backup.backup_root(self.home)])
+        self.assertIsNone(found.snapshot)
+        self.assertEqual(found.newer[0], newer.directory, found.refused)
+        self.assertTrue(older.directory.is_dir())
