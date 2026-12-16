@@ -360,7 +360,7 @@ HOA = Site(roots=ROOTS, account=ACCOUNT_KEY, place=_hoa_place, asset=_asset, ide
 
 HOME_FOLDER_KEY = "home.drive_folder"
 HOME_ACCOUNT_KEY = "home.google_account"
-#: Both keys are Settings rows (settings_screen._scalars): no sd config prefix declares home.*.
+#: Both keys are Settings rows (`Page.settings` in v2/pages/home.py): no sd config prefix declares home.*.
 HOME_SETTINGS = {
     HOME_FOLDER_KEY: ("The Drive folder id that holds Home Map asset folders (pack sd:8112). Unset, the Map and Koi "
                       "list no folder and Upload refuses.", r"[\w-]{10,200}"),
