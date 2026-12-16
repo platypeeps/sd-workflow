@@ -1,5 +1,6 @@
 """The fixture remote: a real repository, and the answers about it."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +73,33 @@ class TheMergeRefusal(RemoteCase):
         with self.assertRaises(RemoteRefusal) as raised:
             self.remote.pull(99)
         self.assertEqual(raised.exception.status, 404)
+
+
+class TheRebaseMerge(RemoteCase):
+    """GitHub's rebase-and-merge drops a commit that lands empty (sd:14075)."""
+
+    def subjects(self, since: str) -> list[str]:
+        log = subprocess.run(["git", "-C", str(self.remote.path), "log", "--format=%s", f"{since}..main"],
+                             capture_output=True, text=True, check=True).stdout
+        return log.split()
+
+    def test_a_commit_main_already_holds_is_dropped(self):
+        self.remote.commit_on("feature", "redundant", files={"shared.txt": "same"})
+        self.remote.commit_on("feature", "kept", files={"own.txt": "own"})
+        before = self.remote.commit_on("main", "upstream", files={"shared.txt": "same"})
+        pull = self.remote.open_pull_request("feature", title="Work")
+        self.remote.merge(pull.number, method="rebase")
+        self.assertEqual(self.subjects(before), ["kept"])
+
+    def test_a_commit_that_starts_empty_is_dropped(self):
+        self.remote.commit_on("feature", "work", files={"own.txt": "own"})
+        seed = str(self.remote.seed)
+        subprocess.run(["git", "-C", seed, "commit", "-q", "--allow-empty", "-m", "empty"], check=True)
+        subprocess.run(["git", "-C", seed, "push", "-q", "origin", "feature"], check=True)
+        before = self.remote.rev_parse("main")
+        pull = self.remote.open_pull_request("feature", title="Work")
+        self.remote.merge(pull.number, method="rebase")
+        self.assertEqual(self.subjects(before), ["work"])
 
 
 class TheCollaborators(RemoteCase):
