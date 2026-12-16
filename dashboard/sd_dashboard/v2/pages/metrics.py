@@ -2,7 +2,8 @@
 the reads the retired Usage and Progress areas made. Its Cap and Configure post /api/bills/<bill>/cap and
 /api/providers/configure (sd:3387). It reads the current month, `?month=YYYY-MM` any other, the picker Operations
 Usage had (pack sd:7524), and with `?range=6mo` the last six months by bill (pack sd:7208). `?window=` is the phases
-view's window, today (the default), 7d or 30d (sd:11155)."""
+view's window, today (the default), 7d or 30d (sd:11155). `/api/metrics/lane-runs` is the lane queue report (sd:14215):
+`?days=` 1, 7 (the default) or 30, and one `?repo=owner/name` per lane, none for every lane."""
 
 from __future__ import annotations
 
@@ -26,11 +27,23 @@ def _read(read):
                                    window=window[0])
 
 
+def _lane_runs(read):
+    from ... import lane_runs
+
+    asked = read.parameters
+    days, repos = asked.get("days", ["7"]), asked.get("repo", [])
+    if set(asked) - {"days", "repo"} or len(days) != 1 or days[0] not in {str(n) for n in lane_runs.DAYS} \
+            or len(repos) > 100 or not all(lane_runs.REPOSITORY.fullmatch(repo) for repo in repos):
+        return 400, {"error": f"The lane report takes days, {' or '.join(map(str, lane_runs.DAYS))}, and repo, "
+                              "owner/name in lowercase, once per lane."}
+    return lane_runs.read(read.connection, now=read.now, days=int(days[0]), repositories=repos)
+
+
 PAGE = Page(
     section="Metrics",
     routes=("/metrics",),
     html="metrics.html",
     item="sd:2119",
-    api=(Api("/api/metrics", _read, query=True),),
+    api=(Api("/api/metrics", _read, query=True), Api("/api/metrics/lane-runs", _lane_runs, query=True)),
     count="/api/metrics",
 )

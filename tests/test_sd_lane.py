@@ -17,6 +17,7 @@ import json
 import math
 import os
 import pathlib
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -2871,16 +2872,32 @@ class Trees(Lane):
         # under this `HOME`, so the row holds the `~/` key the lane reads: none reads the absolute form (sd:12178).
         seed_declaration(self.tmp, self.repo, "gate_reuse",
                          {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
-        self.commit_files(self.repo, {"declared.txt": "d\n"}, "declare")
-        git(self.repo, "push", "-q", "origin", "main")
-        git(self.repo, "remote", "set-head", "origin", "main")
-        self.first = self.branch("first", {"one.txt": "1\n"})
-        self.second = self.branch("second", {"two.txt": "2\n"})
-        self.commit_files(self.repo, {"base.txt": "b\n"}, "main moved")
-        git(self.repo, "push", "-q", "origin", "main")
+        # The commits, pushes and two worktrees below come from one template per process, copied over the
+        # `Lane` copy (pack sd:14252): `build_trees` makes them as this setUp did, sixteen git children.
+        template = git_template.template(f"trees-{self.repo_name}", self.build_trees)
+        for entry in template.iterdir():
+            shutil.rmtree(self.tmp / entry.name, ignore_errors=True)
+        git_template.copy_template(template, self.tmp)
+        self.first, self.second = self.tmp / "first", self.tmp / "second"
+        for tree in (self.repo, self.first, self.second):  # a copy's new inodes and times; see `copy_template`
+            git(tree, "update-index", "-q", "--refresh")
         self.gates: list[tuple[pathlib.Path, str, str]] = []
         self.events = {name: threading.Event() for name in ("landed", "gated")}
         self.seen: dict[str, bool] = {}
+
+    def build_trees(self, directory: pathlib.Path) -> None:
+        """`build_lane_repositories`, then main declared and pushed, `first` and `second` forked from it, and
+        main moved past them."""
+        build_lane_repositories(directory, self.repo_name)
+        repo = directory / self.repo_name
+        self.commit_files(repo, {"declared.txt": "d\n"}, "declare")
+        git(repo, "push", "-q", "origin", "main")
+        git(repo, "remote", "set-head", "origin", "main")
+        for name, files in (("first", {"one.txt": "1\n"}), ("second", {"two.txt": "2\n"})):
+            git(repo, "worktree", "add", "-q", "-b", name, str(directory / name), "origin/main")
+            self.commit_files(directory / name, files, name)
+        self.commit_files(repo, {"base.txt": "b\n"}, "main moved")
+        git(repo, "push", "-q", "origin", "main")
 
     def commit_files(self, tree: pathlib.Path, files: dict[str, str], message: str) -> None:
         for name, text in files.items():
@@ -2948,6 +2965,24 @@ class Trees(Lane):
                 time.sleep(0.05)
             else:
                 self.fail(f"the speculative gate's child for {tree} outlived the runner")
+
+
+class TreesCopy(Trees):
+    """pack sd:14252: the `Trees` copy's worktrees and pushes reach the copy, never the template, and stand clean."""
+
+    def test_the_copy_reaches_its_own_repositories_and_stands_clean(self) -> None:
+        template = git_template.template(f"trees-{self.repo_name}", self.build_trees)
+        for tree in (self.first, self.second):
+            self.assertEqual(git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                             str(self.repo / ".git"))
+            self.assertEqual(git(tree, "status", "--porcelain"), "")
+            git(tree, "diff-index", "--quiet", "HEAD")  # raises on a tree the copy left stat-dirty
+        self.assertEqual(git(self.repo, "rev-parse", "origin/main"), git(self.origin, "rev-parse", "main"))
+        self.assertEqual(git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/main")
+        git(self.first, "push", "-q", "origin", "first")
+        self.assertEqual(git(self.origin, "rev-parse", "first"), git(self.first, "rev-parse", "HEAD"))
+        self.assertEqual(git(template / "origin.git", "branch", "--list", "first"), "")
+        self.assertEqual(git(template / self.repo_name, "worktree", "list", "--porcelain").count("worktree "), 4)
 
 
 class Speculation(Trees):
@@ -9233,6 +9268,48 @@ class CitedCloses(SharedQueue):
         git(tree, "push", "-q", "origin", "HEAD:main")
         git(tree, "fetch", "-q", "origin")
 
+    def test_the_revert_walk_reads_each_object_once(self) -> None:
+        """pack sd:14252: the walk read one commit's tree for the same file, one rename diff and one blob again
+        for every revert, read and parent, about 28 `ls-tree` children a test of this class. Each names a
+        commit or a blob, which never changes, so one read each answers the walk, and the answer is unchanged."""
+        import sd_operations
+        a, *_ = self.open
+        tree, _ = self.committed("topic-reads-once")
+        git(tree, "fetch", "-q", "origin")
+        git(tree, "reset", "-q", "--hard", "origin/main")
+        self.on_main(tree, {"one.txt": "one\n", "two.txt": "two\n"})
+        (tree / "one.txt").write_text("one fixed\n", encoding="utf-8")
+        (tree / "two.txt").write_text("two fixed\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", f"fix: both\n\nCloses: sd:{a}")
+        for step in range(3):
+            (tree / f"side-{step}.txt").write_text("side\n", encoding="utf-8")
+            git(tree, "add", f"side-{step}.txt")
+            git(tree, "commit", "-q", "-m", f"docs: side {step}")
+        (tree / "one.txt").write_text("one\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: one")
+        (tree / "two.txt").write_text("two\n", encoding="utf-8")
+        git(tree, "commit", "-q", "-am", "revert: two")
+        head = git(tree, "rev-parse", "HEAD")
+        reads: list[tuple[str, ...]] = []
+        real = subprocess.run
+
+        def recorded(argv: Any, *args: Any, **kwargs: Any) -> Any:
+            words = [str(word) for word in argv] if isinstance(argv, (list, tuple)) else []
+            if words[:1] == ["git"]:
+                words = [word for word in words[1:] if word != "--literal-pathspecs"]
+                if words[:2] == ["ls-tree", "-z"]:
+                    reads.extend(("ls-tree", words[2], path) for path in words[4:])
+                elif words[:3] == ["diff", "-M", "--raw"]:
+                    reads.append(("renames", *words[4:6]))
+                elif words[:2] == ["cat-file", "blob"]:
+                    reads.append(("blob", words[2]))
+            return real(argv, *args, **kwargs)
+        with mock.patch.object(subprocess, "run", recorded):
+            cited = sd_operations.cited(tree, "origin/main", head, "Words.\n")
+        self.assertEqual(cited, set(), "both files reverted: the close drops")
+        self.assertTrue(reads, "the walk read the commits")
+        self.assertEqual(sorted({read for read in reads if reads.count(read) > 1}), [])
+
     def reverted_reader(self, name: str, before: bytes, fixed: bytes, caller: bytes) -> set[int]:
         """What stays cited when a cited fix turns a base reader from `before` into `fixed`, and a revert puts
         the reader back and leaves the base caller as `caller`: `{0}` for the cited item, else nothing."""
@@ -13094,6 +13171,110 @@ class HostedOrder(Lane):
         self.assertIn({"path": str(later), "runner": ended.pid, "ran": []},
                       [{key: value for key, value in row.items() if key != sd_lane.TAKEN} for row in answer["lanes"]])
 
+    def second_lane(self, *stamps: str) -> pathlib.Path:
+        """A managed lane `zeta` beside the pack's, each of `stamps` a pending entry enqueued then (sd:14064)."""
+        later = self.tmp / "zeta"
+        later.mkdir()
+        git(later, "init", "-q", "-b", "main")
+        git(later, "remote", "add", "origin", "https://github.com/example/zeta.git")
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for path, remote in ((self.repo, "pack"), (later, "zeta")):
+                sd_db.upsert_repo(connection, str(path), remote=f"https://github.com/example/{remote}.git", managed=1)
+        finally:
+            connection.close()
+        for number, stamp in enumerate(stamps, 90):
+            sd_lane.add_entry(sd_lane.queue_for(later, self.environ),
+                              {"id": f"e{number}", "item": number, "status": "pending", "enqueued_at": stamp})
+        return later
+
+    def three_entries(self) -> None:
+        """Three pack entries, enqueued at 20:00, 20:10 and 20:20."""
+        for item, stamp in ((1, "2026-12-13T20:00:00Z"), (2, "2026-12-13T20:10:00Z"), (3, "2026-12-13T20:20:00Z")):
+            with patch_family(sd_lane, "stamp_now", return_value=stamp):
+                sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ,
+                                      manual=True, claim="deliver")
+
+    def merged_items(self) -> list[int]:
+        return [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "merge"]
+
+    def test_a_runner_yields_to_a_lane_that_waits_with_an_older_entry(self) -> None:
+        """sd:14064. Two runners that kept refilling held both gate slots tick after tick, so lane_room
+        deferred sd-writing's one entry from 17:09 to after 20:25. After an entry, a runner now ends when
+        another hosted lane waits with an entry older than its next; the next tick runs that lane."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        ran: list[object] = []
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            if checkout != later:  # run here to its end, as the hosted run's default start does
+                before = len(self.merged_items())
+                answer = sd_lane.run_lane(checkout, self.environ, self.ship, deadline=sd_lane.clock() + budget)
+                ran.extend(self.merged_items()[before:])
+                return sd_lane.StartedLane(lambda: answer)
+
+            def merge(entries: list[dict]) -> None:  # one gate slot: this lane runs only while the pack's does not
+                for entry in entries:
+                    if sd_lane.runnable(entry):
+                        ran.append("zeta")
+                        entry["status"] = "merged"
+            sd_lane.update(sd_lane.queue_for(later, self.environ), merge)
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        first = sd_lane.run_hosted(self.environ, self.ship, start=start)
+        sd_lane.run_hosted(self.environ, self.ship, start=start)
+        self.assertEqual(ran, [1, "zeta", 2, 3])
+        [pack] = [row for row in first["lanes"] if row["path"] == str(self.repo)]
+        self.assertTrue(pack["stopped"].startswith(f"yielded: {later} waits with an entry enqueued "
+                                                   "2026-12-13T20:05:00Z"), pack["stopped"])
+
+    def test_a_runner_drains_its_queue_while_no_other_lane_waits(self) -> None:
+        """sd:14064 control: with no other lane waiting, one runner drains all three entries."""
+        self.second_lane()
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_lane_whose_entry_is_newer_than_the_next_does_not_make_a_runner_yield(self) -> None:
+        """sd:14064: only an entry enqueued before this lane's next one waits longer. Zeta's 20:15 entry is
+        newer than the pack's 20:10 second entry, so the runner claims it; it is older than the 20:20 third."""
+        self.second_lane("2026-12-13T20:15:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.merged_items(), [1, 2])
+        self.assertIn("waits with an entry enqueued 2026-12-13T20:15:00Z, before this lane's next "
+                      "(2026-12-13T20:20:00Z)", answer["stopped"])
+
+    def test_a_lane_whose_runner_runs_does_not_make_a_runner_yield(self) -> None:
+        """sd:14064: a lane with a runner drains itself; two busy lanes would yield to each other."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        with sd_lane.runner_lock(sd_lane.queue_for(later, self.environ)) as held:
+            self.assertTrue(held)
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_frozen_lane_does_not_make_a_runner_yield(self) -> None:
+        """sd:14064: a frozen lane claims nothing, so a runner that yielded to it would run one entry a tick."""
+        self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, "example/zeta", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400)), "release")
+        finally:
+            connection.close()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_runner_claims_on_when_it_cannot_read_the_other_lanes(self) -> None:
+        """sd:14064: a failed read is unknown, not a waiting lane: the runner claims on as before."""
+        self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        with mock.patch("sd_db.repos.registered", side_effect=OSError("the hub is gone")):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
     def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
         """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
         and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
@@ -14625,14 +14806,14 @@ class EnqueueFromBuild(SharedQueue):
         finally:
             connection.close()
 
-    def lead_pass(self, head: str, status: str = "clean") -> None:
+    def lead_pass(self, head: str, status: str = "clean", **more: str) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
             sd_db.record_state(connection, "checkpoint", key=sd_lane.sd_lib.lead_review_key("example/pack",
                                                                                             self.branch),
                                body={"repository": "example/pack", "branch": self.branch, "head": head,
-                                     "status": status})
+                                     "status": status, **more})
         finally:
             connection.close()
 
@@ -14656,6 +14837,16 @@ class EnqueueFromBuild(SharedQueue):
                          (self.lead, [self.member], self.head, "fix(lane): a build", self.body_text, "deliver",
                           self.branch, str(self.tree)))
         self.assertEqual(self.remote_tip(self.branch), self.head)
+
+    def test_build_takes_only_the_head_from_a_lens_pass(self) -> None:
+        """Lead review of build/sd-3728 (sd:13401): `--build` reads the lead record for the head alone, so a lens
+        pass queues with no review claim, and prepare judges its kind (`sd_ship_review.lead_review`)."""
+        self.lead_pass(self.head, lens="research-brief")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual(entry["expected_head"], self.head)
+        self.assertNotIn("research-brief", json.dumps(entry))
 
     def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:
         """sd:12643: the lane skipped the run's entry (head moved), and `--build` refused the run still open at

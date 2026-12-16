@@ -320,6 +320,22 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual((rows[4]["shots_warning"], "shots" in rows[4], "shots" in rows[7]),
                          ("shots: no Chrome found", False, False))
 
+    def test_a_current_lane_row_carries_its_branchs_pull_request(self):
+        """sd:13216: a merging, next or blocked row names the pull request its branch's ship receipt holds, as a
+        build run's row does; an entry with no branch, or no receipt, names none."""
+        upsert_repo(self.connection, str(self.checkout), remote="https://github.com/example/system.git", managed=1)
+        url = "https://github.com/example/system/pull/60"
+        ship.save(self.connection, ship.receipt_key("example/system", "build/sd-12", 12), 0, {
+            "repository": "example/system", "branch": "build/sd-12", "item": 12,
+            "pull_request": {"number": 60, "repository": "example/system", "base": "main", "url": url}})
+        self.list([{**e, "branch": "build/sd-12"} if e["item"] == 12 else e for e in self.entries()])
+        # A GitHub remote reads the store's lane in process; this lane is the fixture's.
+        with mock.patch.object(queue_screen, "in_process", return_value=None):
+            rows = self.doc()["lanes"][0]["rows"]
+        pulls = {(r["state"], r.get("item")): r["pull"] for r in rows if "pull" in r}
+        self.assertEqual(pulls, {("merging", 3): "", ("next", 9): "", ("next", 12): url,
+                                 ("blocked", 5): "", ("blocked", 4): ""})
+
     def test_each_of_the_six_states_has_its_row(self):
         rows = self.doc()["lanes"][0]["rows"]
         self.assertEqual([(row["state"], row.get("item") or row.get("builder")) for row in rows], [
@@ -3181,10 +3197,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
              "url": "https://github.com/example/system/pull/40", "lane": "awaiting_you", "on": "you",
              "since": "2026-09-06T11:00:00+00:00", "waited": 3600}]}
         answers = {"/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
-        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         words = [text.split()[1] for text in re.findall(r">(\d+ [^<]+)</(?:span|a)>", out["R"]["tally"])]
         # sd:12570: in the flow's order, the PR waits (the review box) right after merging.
-        self.assertEqual(words, ["merging", "PR", "next", "working", "blocked", "parked"], out["R"]["tally"])
+        # sd:14284: building apart from working, as the boxes split them.
+        self.assertEqual(words, ["merging", "PR", "next", "building", "working", "blocked", "parked"], out["R"]["tally"])
 
     def test_the_tally_counts_parked_tasks_and_opens_the_tasks_parked_chip(self):
         """sd:8953: parked was a flag, a status since sd:11275; the Queue tally counts the parked tasks Tasks reads
@@ -3195,10 +3212,70 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             if title.startswith("Parked"):
                 self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
-        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         self.assertIn('<a href="/tasks?parked=1&amp;realm=all">2 parked</a>', out["R"]["tally"])
+        # sd:14284 review: with Parked off its boxes say '–', so the tally, which adds them up, says nothing.
+        off = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        self.assertNotIn("parked", off["R"]["tally"])
         none = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertNotIn("parked", none["R"]["tally"], "no parked task, no tile")
+
+    def test_the_header_counts_add_up_to_the_shown_repos_boxes(self):
+        """sd:14284: the tally said 4 working where the boxes said 3 working and 1 building, counted parked
+        tasks no box holds (no repo), and Advisories counted /api/now's ids, not the Adv boxes. Each header
+        count is the sum of its box over the repos shown, under no filter text and under one."""
+        from sd_dashboard import tasks_screen
+        made = {}
+        for title, repo in (("Parked here", str(self.checkout)), ("Parked nowhere", None),
+                            ("Advisory here", str(self.checkout)), ("Advisory nowhere", None)):
+            made[title] = self.item(title, kind="task", priority=4, repo=repo)
+            if title.startswith("Parked"):
+                self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'),"
+                                        " '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made[title]))
+            else:
+                self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                        (f"advisory:sd:{made[title]}", made[title]))
+        ids = [made["Advisory here"], made["Advisory nowhere"]]
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": ids, "row": "on", "show": True, "error": ""}
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        read = "R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html; R.filters = ELS['queue-filters'].html;"
+        # A filter that is off: its count is what its press lists, so press it, read the boxes, press it back.
+        pressed = "for (const v of ['suggested', 'parked', 'ended']) { press(v); await flush(); R[v] = ELS.queue.html; press(v); await flush(); }"
+        typed = "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'ready 60', view: 'queue' } })); await flush();"
+
+        def sums(html):
+            boxes: dict[str, int] = {}
+            for label in re.findall(r'<tr class="repo".*?<td class="detail[^"]*" aria-label="([^"]*)"', html, re.S):
+                for n, word in re.findall(r"(\d+) (\w+)", label):
+                    boxes[word] = boxes.get(word, 0) + int(n)
+            return boxes
+        # sd:14284 review, class: a header count over repos the view does not list. "ready 60" matches only
+        # system's suggested row, so with Suggested off no repo is listed and the tally counts nothing.
+        for name, body, search in (("no filter text", read, "?show=suggested,parked"),
+                                   ("filter text", typed + read, "?show=suggested,parked"),
+                                   ("filter text, its only match hidden", typed + read, "?show=parked"),
+                                   ("no filter text, Suggested and Parked off", read, "?show=")):
+            with self.subTest(name):
+                out = self.run_view(body + pressed, answers=answers, search=search)
+                boxes = sums(out["R"]["html"])
+                tally = {word: int(n) for n, word in re.findall(r">(\d+) (\w+)[^<]*</(?:span|a)>", out["R"]["tally"])}
+                tally["review"] = tally.pop("PR", 0)
+                self.assertEqual({k: v for k, v in tally.items() if v},
+                                 {k: v for k, v in boxes.items() if v and k not in ("advisory", "suggested")},
+                                 out["R"]["tally"])
+                for v in ("suggested", "advisory", "parked"):
+                    seg = re.search(rf'data-v="{v}"[^>]*>[^<]*<span class="n">(\d+)</span>', out["R"]["filters"])
+                    assert seg is not None, (v, out["R"]["filters"])
+                    on = v == "advisory" or v in search
+                    self.assertEqual(int(seg.group(1)), (boxes if on else sums(out["R"][v])).get(v, 0),
+                                     (v, out["R"]["filters"]))
+                # Ended builds is no box: its count is the ended rows its press shows, which filter text lists.
+                ended = re.search(r'data-v="ended"[^>]*>[^<]*<span class="n">(\d+)</span>', out["R"]["filters"])
+                assert ended is not None, out["R"]["filters"]
+                if "ready 60" in body:
+                    self.assertEqual(int(ended.group(1)), out["R"]["ended"].count('data-type="ended"'), out["R"]["filters"])
+                else:
+                    self.assertGreater(int(ended.group(1)), 0, "the fixture has ended rows to count")
 
     def external_answers(self):
         """sd:13784: a jira: and a github: issue item, each with a shadow row, one jira: item no shadow row names,
@@ -3406,7 +3483,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                         (f"advisory:sd:{made}", made))
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [], "row": None, "show": False, "error": ""}
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
-        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
+        out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         self.assertIn(">1 parked</a>", out["R"]["tally"])
 
     def test_each_repo_row_has_a_parked_box_last_that_shows_its_parked_tasks(self):
@@ -3815,13 +3892,14 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(f"{self.HOMES[1]}:false", out["R"]["repos"])
         self.assertIn("system:false", out["R"]["repos"])
 
-    def test_a_parked_task_with_no_repo_is_counted_and_never_adopted(self):
+    def test_a_parked_task_with_no_repo_is_neither_counted_nor_adopted(self):
+        """sd:14284: no box holds it, so the tally, which adds up the boxes, counts it no more."""
         from sd_dashboard import tasks_screen
         made = self.item("Loose", kind="task", priority=4)
         self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view(f"R.tally = ELS['queue-tally'].html; R.adopted = OBJ.has('{made}');", answers=answers)
-        self.assertIn('<a href="/tasks?parked=1&amp;realm=all">1 parked</a>', out["R"]["tally"])
+        self.assertNotIn("parked", out["R"]["tally"])
         self.assertFalse(out["R"]["adopted"], "a parked task with no repo has no row, so no row object")
 
     def test_a_failed_tasks_read_leaves_the_parked_box_unknown_not_zero(self):
@@ -4033,6 +4111,79 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         for rider in riders:
             self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
         self.assertNotIn("riders on #60", out["R"]["html"])
+
+    def test_riders_fold_under_a_lead_whose_one_row_is_its_lane_entry(self):
+        """sd:13216: a lead in the lane has no PR wait (the lane row stands for it) and, once its run ends, no
+        run: its riders kept their rows. Its entry's `pull`, the branch's receipt, names the draft they ride."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        nxt = next(r for r in doc["lanes"][0]["rows"] if r["state"] == "next")
+        for pull, folds in (("https://github.com/example/system/pull/60", True),
+                            ("https://github.com/example/system/pull/61", False), ("", False)):
+            with self.subTest(pull=pull):
+                doc["lanes"][0]["rows"] = [{**nxt, "item": lead, "title": "Lead of the PR", "pull": pull}]
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                rows = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (pull, rider))
+                self.assertEqual("2 riders on #60" in out["R"]["html"], folds, pull)
+
+    # sd:13216 review, class: a superseded source of the lead's pull request joined the current one in leadPulls.
+    # Instances: an open run beside an old blocked entry, a live entry beside an old blocked one, and two blocked
+    # entries (the lead's own and an old bundle's that closes it) that name different pull requests.
+    def test_an_old_blocked_entry_never_joins_the_leads_newer_pull_request(self):
+        """sd:13216 review: an old blocked bundle entry that closes the lead still names replaced draft #60. The
+        newer source answers alone: an open run, else a live entry, else blocked entries that agree."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        rows = doc["lanes"][0]["rows"]
+        nxt = next(r for r in rows if r["state"] == "next")
+        stop = next(r for r in rows if r["state"] == "blocked" and r["status"] != "prepared")
+        old = {**stop, "item": 50, "closes": [lead], "pull": "https://github.com/example/system/pull/60"}
+        mine = lambda state, n: {**(nxt if state == "next" else stop), "item": lead, "title": "Lead of the PR",  # noqa: E731
+                                 "closes": [], "pull": f"https://github.com/example/system/pull/{n}"}
+        run = {**self.BUILDS["runs"][0], "repo": str(self.checkout), "pull": "https://github.com/example/system/pull/61",
+               "items": [{"item": lead, "build": 7, "status": "running", "title": "Lead of the PR"}]}
+        cases: tuple[tuple[str, list, list, bool], ...] = (  # (name, lane rows, runs, folds)
+            ("run on #61", [old], [run], False),
+            ("run with no pull yet", [old], [{**run, "pull": ""}], False),
+            ("live entry on #61", [mine("next", 61), old], [], False),
+            ("blocked entries disagree", [mine("blocked", 61), old], [], False),
+            ("live entry on #60 outranks a blocked #61", [mine("next", 60), {**old, "pull": mine("next", 61)["pull"]}], [], True),
+            ("blocked entries agree", [mine("blocked", 60), old], [], True),
+        )
+        for name, lane, runs, folds in cases:
+            with self.subTest(name):
+                doc["lanes"][0]["rows"] = lane
+                answers["/api/queue/builds?show=all"] = [200, {**self.BUILDS, "runs": runs}]
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                drawn = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in drawn if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (name, rider))
+                self.assertEqual("2 riders on #60" in out["R"]["html"], folds, name)
+
+    def test_a_failed_read_folds_no_rider_by_an_older_source(self):
+        """sd:13216 lane review: with the builds or PR waits unread, a replaced draft's old lane entry answered for the
+        lead and hid its riders. A source that outranks the entry and was not read leaves every rider its own row."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        stop = next(r for r in doc["lanes"][0]["rows"] if r["state"] == "blocked" and r["status"] != "prepared")
+        doc["lanes"][0]["rows"] = [{**stop, "item": lead, "title": "Lead of the PR", "closes": [],
+                                    "pull": "https://github.com/example/system/pull/60"}]
+        read, waits = [200, {**self.BUILDS, "runs": []}], doc["prs"]
+        for name, builds, prs, folds in (("both read", read, waits, True),
+                                         ("builds failed", [500, {"error": "busy"}], waits, False),
+                                         ("builds answered an error", [200, {"error": "busy"}], waits, False),
+                                         ("PR waits failed", read, {"rows": [], "error": "busy"}, False)):
+            with self.subTest(name):
+                answers["/api/queue/builds?show=all"], doc["prs"] = builds, prs
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                drawn = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in drawn if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (name, rider))
 
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
