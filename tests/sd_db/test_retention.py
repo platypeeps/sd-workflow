@@ -1344,7 +1344,6 @@ class TheLaneLogs(PruneCase):
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertTrue(real.exists())
 
-    @hub_only
     def test_a_png_an_open_note_cites_by_its_name_keeps_its_shots_folder(self):
         """Lane review of build/sd-3758 at a222698ed2c4: `_cited` held the PNG name, the prune checked only the
         folder's, and `_remove_shots` deleted the cited PNG (repro: `(1, []) ['root-dark-1440.png']`)."""
@@ -1359,7 +1358,6 @@ class TheLaneLogs(PruneCase):
         self.assertEqual((removed, sorted(path.name for path in folder.glob("*"))),
                          ((0, []), ["root-dark-1440.png", "root-light-1440.png"]))
 
-    @hub_only
     def test_every_way_a_note_names_a_lane_file_keeps_it(self):
         """Each citation form for each file the lane prune deletes: the folder, a PNG in it and a step log, by
         whole name, stem, nested path, odd punctuation or case; a lane entry cites the same way."""
@@ -1398,7 +1396,6 @@ class TheLaneLogs(PruneCase):
                         self.assertTrue(kept[target], f"a {label} citation of {name} kept nothing")
                         self.assertEqual(removed, (not kept["folder"]) + (not kept["log"]))
 
-    @hub_only
     def test_a_note_written_between_the_citation_read_and_the_unlink_keeps_its_file(self):
         """Lead review of build/sd-3758 at 5bc999525: `_cited` read the notes once, an `add_note` committed
         after that read, and the prune then removed the log the new open note cites. Whatever a writer
@@ -1430,7 +1427,6 @@ class TheLaneLogs(PruneCase):
             self.assertEqual([path.exists() for path in logs], [True, True],
                              "a lane file went after an open note citing it committed")
 
-    @hub_only
     def test_each_lock_reads_the_citations_again(self):
         """The prune lets writers in every `LANE_LOCK_SECONDS`; a note committed between two locks keeps
         what it cites. With no time per lock, each file takes its own lock and its own read."""
@@ -1452,7 +1448,6 @@ class TheLaneLogs(PruneCase):
         self.assertEqual((removed, problems, len(reads)), (1, [], 2))
         self.assertEqual((first.exists(), second.exists()), (False, True))
 
-    @hub_only
     def test_a_file_that_does_not_go_is_named_and_the_rest_still_go(self):
         """Lead review advisory at 5bc999525: a failed unlink read as `lane logs ... not read` and stopped the
         sweep. Each failure names its file, counts nothing, and the next file still goes."""
@@ -1622,7 +1617,6 @@ class TheLaneLogs(PruneCase):
                     self.assertIn(sorted(logs)[0].name, basis)
                     self.assertEqual(f"and {count - 3} more" in basis, count > 3)
 
-    @hub_only
     def test_empty_or_odd_citations_keep_nothing_the_lane_prune_would_remove(self):
         """Extreme notes name no lane file: an empty body, bare punctuation, a prefix or suffix of a name, a
         name inside a longer word. Each removes the folder and the log as if no note were there."""
