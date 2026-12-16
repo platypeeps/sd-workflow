@@ -500,11 +500,30 @@ def record_unless_moved(database: pathlib.Path, key: str, identity: Mapping[str,
         reading["receipt_error"] = str(error)
 
 
-def _connect(database: pathlib.Path | None, *, write: bool) -> Any:
+def _connect(database: pathlib.Path | None, *, write: bool, check_build: bool = False) -> Any:
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         raise LookupError(imported.problem or "no sd_db library")
+    if check_build:
+        return imported.module.connect(database, write=write, check_build=True)
     return imported.module.connect(database, write=write)
+
+
+def check_build(database: pathlib.Path) -> None:
+    """Meet the hub's build refusal before a recording gate does any work (lane review of build/sd-3780).
+
+    A satellite a build behind reads on the relaxed handshake (sd:13608), so its gate ran every check and
+    met the refusal at its receipt write, where `bin/sd`'s follow ran the whole gate again from the start
+    and the gate's worktree was never removed. A strict read here meets it first: the follow, or the
+    refusal, comes before any check. Only a build fault is raised: any other fault the gate's own reads
+    and writes meet as they did, so a hub that is down still leaves a gate that ran.
+    """
+    import sd_ship_workflow  # noqa: PLC0415 -- the fault names; read without importing sd_db
+    try:
+        _connect(database, write=False, check_build=True).close()
+    except Exception as error:  # noqa: BLE001 -- only a build fault stops the gate here
+        if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
+            raise
 
 
 def lookup(database: pathlib.Path, key: str, identity: Mapping[str, Any], now: float | None = None) -> dict[str, Any] | None:

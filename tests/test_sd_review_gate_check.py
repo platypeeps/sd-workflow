@@ -247,6 +247,52 @@ class GateCheck(GateRepo):
         self.assertEqual((gate["status"], gate["detail"]), ("fail", "worktree refused"))
         self.assertFalse((self.tmp / "runs").exists())
 
+    def test_a_stale_build_satellite_is_refused_before_any_check_runs(self) -> None:
+        """Lane review at 767e5afaa (ruling #138208): a satellite one build behind reads on the relaxed
+        handshake (sd:13608), so a recording gate ran its checks and met the refusal only at its receipt
+        write, where the follow replayed the whole gate and the worktree was never removed. The strict
+        build check now runs first: the refusal comes before any check or worktree."""
+        import sd_gate_run
+        from sd_db import remote
+
+        root, database = self.repo()
+        library = sd_gate_run.sd_lib.import_sd_db().module
+        real, asked = library.connect, []
+
+        def stale(path=None, *, write=True, check_build=False, **rest):
+            asked.append((write, check_build))
+            if write is not False or check_build:
+                raise remote.BuildMismatch("build", "a" * 16, "b" * 16, hub_build="b" * 16)
+            return real(path, write=False, **rest)
+
+        with mock.patch.dict("os.environ", dict(self.environment()), clear=True), \
+                mock.patch.object(library, "connect", stale):
+            with self.assertRaises(remote.BuildMismatch):
+                sd_gate_run.check_in_worktree(root, git(root, "rev-parse", "HEAD"),
+                                              base=sd_gate_run.base_ref("main"), database=database)
+        self.assertFalse((self.tmp / "runs").exists(), "no check ran on a build the hub refuses")
+        self.assertEqual(asked[:1], [(False, True)], "the first open is the strict read")
+        self.assertEqual(len(git(root, "worktree", "list").splitlines()), 1, "no gate worktree is left")
+
+    def test_a_gate_that_records_nothing_asks_no_build_check(self) -> None:
+        """The merge gate (`record=False`) writes no row, so a relaxed read serves it (sd:13608)."""
+        import sd_gate_run
+
+        root, database = self.repo()
+        self.gate(root, database)
+        library = sd_gate_run.sd_lib.import_sd_db().module
+        real, asked = library.connect, []
+
+        def spy(path=None, **options):
+            asked.append(options.get("check_build", False))
+            return real(path, **options)
+
+        with mock.patch.dict("os.environ", dict(self.environment()), clear=True), \
+                mock.patch.object(library, "connect", spy):
+            sd_gate_run.check_in_worktree(root, git(root, "rev-parse", "HEAD"), base=sd_gate_run.base_ref("main"),
+                                          database=database, record=False)
+        self.assertNotIn(True, asked)
+
     def test_gate_check_needs_branch_scope(self) -> None:
         root, _ = self.repo()
         completed = subprocess.run([sys.executable, str(pathlib.Path(sd_review._BIN) / "sd-review"), "--gate-check", "main"],
