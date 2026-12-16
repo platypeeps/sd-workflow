@@ -330,14 +330,15 @@ def lane_failed_beside(connection, last: dict | None) -> list[dict]:
             if (repo := items[member["item"]]["repo"]) is not None and paths.same(last["repo"], repo)]
 
 
-def _split_away(connection, read: dict) -> list[dict]:
-    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`left_bundle`): their
-    commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
-    sd:12374). One whose own entry merged counts, its item done or not, as `split_left` counts it: else Fix
-    resent the lead on the branch that still holds its commits (lane review at d19efe89)."""
-    lane = reads.lane_entries_by_item(connection)
+def _split_away(connection, read: dict, lane: dict | None = None) -> list[dict]:
+    """The members of `read`'s bundle that left it for a lane entry of their own (`left_bundle`): their commits
+    stay on the bundle's branch, so every press builds fresh and Fix, Retry and a conflict rebuild refuse the
+    bundle (lead review round 3 of sd:12374). One whose own entry merged counts, its item done or not (lane review
+    at d19efe89), and one a newer build rebuilt on its own branch counts too: its old commits stay on this branch
+    (lead review at 43ee9ad55). The one split check: `split_left` reads it for an item."""
+    lane = reads.lane_entries_by_item(connection) if lane is None else lane
     return [member for member in _members(connection, read["build"], "done")
-            if _current(connection, member) and left_bundle(connection, member["item"], read["branch"], lane)]
+            if left_bundle(connection, member["item"], read["branch"], lane)]
 
 
 def _sent_beside(connection, last: dict | None) -> tuple[list[dict], tuple[str, dict] | None]:
@@ -1044,8 +1045,10 @@ def _rebuild_since(connection, item: int) -> str | None:
     row = connection.execute("SELECT id, parent FROM build WHERE item = ? AND scope = ? "
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     state = queue_state(connection, row["parent"] or row["id"])
+    # After a hand split Retry refuses and every item builds fresh, the blocked lead included (`split_left`, lead
+    # review at 43ee9ad55).
     if (state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"])
-            and not _detached(state["run"])):
+            and not _detached(state["run"]) and split_left(connection, item) is None):
         return None  # Retry of the bundle resumes its branch
     return since
 
@@ -1302,8 +1305,7 @@ def split_left(connection, item: int, selected: Collection[int] = (), lane: dict
     lane = reads.lane_entries_by_item(connection) if lane is None else lane
     if rides_elsewhere(connection, item, run["branch"], lane):
         return None
-    left = any(left_bundle(connection, member["item"], run["branch"], lane)
-               for member in _members(connection, lead, "done") if member["item"] != item)
+    left = any(member["item"] != item for member in _split_away(connection, run, lane))
     return run["branch"] if left else None
 
 

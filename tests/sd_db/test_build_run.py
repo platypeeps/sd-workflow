@@ -13,6 +13,7 @@ import dataclasses
 import hashlib
 import importlib
 import io
+import itertools
 import json
 import math
 import os
@@ -8966,13 +8967,21 @@ class Tick(Case):
         self.assertEqual(self.builds(), [1, 1, 0])
         self.assertEqual(item_state(self.db, self.items[2])["item"]["status"], "parked")
 
-    def split_after_failure(self, answered):
+    #: The two ways member 3 leaves the bundle: its delivered work split by hand onto an entry of its own, or
+    #: rebuilt by a newer build on its own branch (lead review at 43ee9ad55). Either entry merged.
+    LEAVES = ("split", "rebuilt")
+
+    def split_after_failure(self, answered, how="split"):
         """Lead review at 82a75cedd: the run blocked lead 1 on a question and delivered 2 and 3; the lane entry
-        failed; then 3 merged on its own branch, a hand split, and closed. The old branch holds 3's commits, so
+        failed; then 3 left (`how`), merged on its own branch, and closed. The old branch holds 3's commits, so
         every press builds fresh on a new branch (`split_left`). Answers the old run and the lead's note id."""
         asked = self.asked_lead_failed(count=3)
         if answered:
             self.answer(asked)
+        if how == "rebuilt":  # a newer build of 3 owns it now (`_current` reads the old one as not current)
+            with self.db:
+                self.db.execute("INSERT INTO build (item, role, scope, status, run_count) "
+                                "SELECT item, role, scope, 'done', 1 FROM build WHERE item = ?", (self.items[2],))
         self.store({"id": "e3", "item": self.items[2], "status": "merged"}, "build/sd-elsewhere")
         writes.transition(self.db, self.items[2], "done", who="operator")
         return self.latest(), asked
@@ -8992,11 +9001,11 @@ class Tick(Case):
         took it into the lead's Retry), and refused on the lead's question before it read the split. The split
         decides first: the member builds fresh, answered or not, as on main; so does the lead once answered, and
         its own question still holds it, the press writing nothing."""
-        for answered in (True, False):
+        for answered, how in itertools.product((True, False), self.LEAVES):
             for name, places in (("member", [1]), ("finding", [1]), ("lead", [0]), ("both", [0, 1])):
-                with self.subTest(answered=answered, press=name):
+                with self.subTest(answered=answered, leaves=how, press=name):
                     self.setUp()
-                    run, asked = self.split_after_failure(answered)
+                    run, asked = self.split_after_failure(answered, how)
                     pressed = [self.items[place] for place in places]
                     finding = "pin it" if name == "finding" else ""
                     if self.items[0] in pressed and not answered:
@@ -9007,22 +9016,31 @@ class Tick(Case):
                     build.queue_again(self.db, pressed, who="operator", finding=finding)
                     self.assert_fresh(run, pressed)
 
-    def test_tasks_build_of_a_member_after_a_hand_split_builds_it_fresh(self):
-        """Tasks' Build read the split first already (`_item`): it stays fresh, answered or not."""
-        for answered in (True, False):
-            with self.subTest(answered=answered):
-                self.setUp()
-                run, _ = self.split_after_failure(answered)
-                build.queue(self.db, [self.items[1]], who="operator")
-                self.assert_fresh(run, [self.items[1]])
+    def test_tasks_build_after_a_hand_split_builds_fresh_the_blocked_lead_too(self):
+        """Tasks' Build read the split first for an in_progress member (`_item`), but refused the blocked lead as
+        "is blocked; a build takes a ready item", though Retry and Fix name that Build (lead review at 43ee9ad55).
+        Every item builds fresh; the lead's own question still holds the lead, and the press writes nothing."""
+        for answered, how in itertools.product((True, False), self.LEAVES):
+            for name, places in (("member", [1]), ("lead", [0]), ("both", [0, 1])):
+                with self.subTest(answered=answered, leaves=how, press=name):
+                    self.setUp()
+                    run, asked = self.split_after_failure(answered, how)
+                    pressed = [self.items[place] for place in places]
+                    if self.items[0] in pressed and not answered:
+                        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
+                            build.queue(self.db, pressed, who="operator")
+                        self.assertEqual(self.builds(), [0, 0, 0])
+                        continue
+                    build.queue(self.db, pressed, who="operator")
+                    self.assert_fresh(run, pressed)
 
     def test_retry_and_fix_of_a_bundle_after_a_hand_split_name_the_fresh_build(self):
         """The Queue's Retry of the answered lead resumed the old branch, and Fix's refusal named that Retry while
         the question waited. Both refuse with the split's own words, which name the fresh Build, and write nothing."""
-        for answered in (True, False):
-            with self.subTest(answered=answered):
+        for answered, how in itertools.product((True, False), self.LEAVES):
+            with self.subTest(answered=answered, leaves=how):
                 self.setUp()
-                run, _ = self.split_after_failure(answered)
+                run, _ = self.split_after_failure(answered, how)
                 said = re.escape(f"sd:{self.items[2]} left the bundle after it queued, and branch {run['branch']} "
                                  "holds its commits; Build the other items again")
                 with self.assertRaisesRegex(build.BuildRefused, said):

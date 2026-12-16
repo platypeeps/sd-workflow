@@ -1271,6 +1271,33 @@ class LaneFix(Fixture):
         self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
         self.assertEqual(self.builds_of(rider), 1)
 
+    def test_tasks_builds_a_blocked_lead_fresh_after_a_hand_split(self):
+        """Lead review at 43ee9ad55 (sd:13711): the run blocked the lead on a question and delivered the rest; a
+        member then left for its own entry, which merged. Retry and Fix name "Build the other items again", but
+        Tasks kept Build off for the blocked lead and its POST refused it as blocked. Once the question is
+        answered, Tasks offers Build for it and queues it fresh."""
+        from sd_dashboard import tasks_screen
+
+        lead, left, rider = items = [self.ready(), self.ready(), self.ready()]
+        run = self.claimed(items)
+        asked = add_note(self.connection, lead, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"], items[1:]))
+        self.entry(run, "failed", left, "e-failed")
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), "gate red"))
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "merged")
+        transition(self.connection, rider, "done", who="operator", reason=f"merged on lead/sd-{rider}")
+        add_note(self.connection, lead, "decision", f"Ruling on note #{asked}: Yes")
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[item]["split_held"] for item in (lead, left)], [True, True])
+        status, _, body = self.post("/api/tasks/build", {"items": [lead, left], "revisions": {
+            str(lead): self.revision(lead), str(left): self.revision(left)}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(sorted(row["item"] for row in body["queued"]), [lead, left])
+        self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
+        again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertNotEqual(again["branch"], run["branch"], "a new branch, not the one that holds its commits")
+
     def test_tasks_keeps_build_off_for_a_split_member_whose_own_work_is_held(self):
         """Advisory of sd:12374 round 6 (sd:12761): Tasks offered Build for a member a hand split left behind
         by `split_left` alone, but the press refuses one whose own open pull request holds its work

@@ -164,7 +164,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # this member with it, and a press of the member is that Retry (`lane_failed_beside`, below).
                 # Only a member the bundle still holds (in_progress, as `_send_back_candidates` reads it): one
                 # moved back to ready builds fresh on its own (review of build/sd-3798).
-                if (not sent and item != state["item"] and writes.status_under_park(connection.execute(
+                # The split check decides first: after a hand split every item builds fresh (`split_left`, lead
+                # review at 43ee9ad55), so the lead's question holds only the lead's own Build.
+                if (not sent and item != state["item"] and split_left(connection, item, items) is None
+                        and writes.status_under_park(connection.execute(
                         "SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()) == "in_progress"
                         and (asking := lead_asks(connection, lead))):
                     raise BuildRefused(asking)
