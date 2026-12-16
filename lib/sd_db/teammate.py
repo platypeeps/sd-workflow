@@ -26,6 +26,7 @@ one.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from typing import Literal
@@ -143,14 +144,34 @@ def lane_holding(connection, item: int) -> str | None:
                 return (f"item {item}: the ship receipt of failed {where} cannot be read, so whether it "
                         "published is unknown; settle it with `sd-ship reconcile` first")
             commit = receipt.get("merge_commit")
-        paid = isinstance(commit, str) and commit and connection.execute(
-            "SELECT 1 FROM note WHERE item = ? AND ((kind = 'status_change' AND instr(body, ?) > 0) "
-            "OR (kind = 'comment' AND instr(body, ?) = 1)) LIMIT 1",
-            (item, f"delivered at {commit}", f"Delivered again at {commit} on ")).fetchone()
+        paid = isinstance(commit, str) and bool(commit) and _paid(connection, item, commit)
         if not paid:
             return (f"item {item} has its close owed by {status} {where} at {commit or 'an unrecorded commit'}; "
                     "settle it with `sd-ship reconcile` first")
     return None
+
+
+#: A move to `done` whose reason leads with the delivery sentence; `sd_lib.DONE_DELIVERED_AT` is the same rule.
+DONE_DELIVERED_AT = re.compile(r"[a-z_]+ -> done by [^:\n]*: delivered at ([0-9a-f]{40,64})\b")
+
+
+def _paid(connection, item: int, commit: str) -> bool:
+    """Whether a note settles the close `commit` owes `item`: a move to done whose reason leads with `delivered at
+    <commit>`, or the receipt `sd-ship` writes for a second delivery of a done item, that exact line from its own
+    session (`sd_ship_cli_close.close_task`, sd:13776). A comment or reason that only names the commit is text, not
+    a receipt (lane review of build/sd-13732-split)."""
+    again = re.compile(rf"Delivered again at {re.escape(commit)} on \S+: sd:{item} was already done")
+    for note in connection.execute(
+            "SELECT kind, body FROM note WHERE item = ? AND instr(body, ?) > 0 AND (kind = 'status_change' "
+            "OR (kind = 'comment' AND session = 'sd-ship'))", (item, commit)):
+        body = note["body"] or ""
+        if note["kind"] == "status_change":
+            found = DONE_DELIVERED_AT.match(body)
+            if found and found.group(1) == commit:
+                return True
+        elif again.fullmatch(body):
+            return True
+    return False
 
 
 def _dispatched(connection, entry: dict) -> dict | Literal[False] | None:

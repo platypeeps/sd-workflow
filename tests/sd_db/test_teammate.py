@@ -202,12 +202,38 @@ class Start(Case):
             self.lane(f"t{item}", {"id": f"t{item}", "item": item, "status": "merged", "claim": "deliver", "closes": [],
                                    "merge_commit": second})
             transition(self.db, item, "done", who="sd-ship", reason=f"delivered at {first} on origin/main")
-        add_note(self.db, paid, "comment", f"Delivered again at {second} on origin/main: sd:{paid} was already done")
-        add_note(self.db, owed, "comment", f"Delivered again at {other} on origin/main: sd:{owed} was already done")
+        add_note(self.db, paid, "comment", f"Delivered again at {second} on origin/main: sd:{paid} was already done",
+                 session="sd-ship")
+        add_note(self.db, owed, "comment", f"Delivered again at {other} on origin/main: sd:{owed} was already done",
+                 session="sd-ship")
         add_note(self.db, quoted, "comment", f"Is it true: Delivered again at {second} on origin/main?")
         self.assertIsNone(teammate.lane_holding(self.db, paid))
         for item in (owed, quoted):
             self.assertIn(f"close owed by merged lane entry t{item}", teammate.lane_holding(self.db, item) or "")
+
+    def test_only_sd_ships_exact_receipt_pays_a_lane_entry(self):
+        """Lane review of build/sd-13732-split at e4ea441f2: a comment that starts like the receipt, or the exact
+        line from another session, or a status note that names the commit inside its reason, paid the close."""
+        from sd_db.writes import add_note
+        first, second = "a" * 40, "b" * 40
+        items = [self.item(status="ready") for _ in range(4)]
+        for item in items:
+            self.lane(f"t{item}", {"id": f"t{item}", "item": item, "status": "merged", "claim": "deliver",
+                                   "closes": [], "merge_commit": second})
+            transition(self.db, item, "done", who="sd-ship", reason=f"delivered at {first} on origin/main")
+        prefixed, by_hand, in_reason, receipt = items
+        add_note(self.db, prefixed, "comment",
+                 f"Delivered again at {second} on origin/main? Reconcile still pending.", session="sd-ship")
+        add_note(self.db, by_hand, "comment",
+                 f"Delivered again at {second} on origin/main: sd:{by_hand} was already done", session="operator")
+        transition(self.db, in_reason, "ready", who="operator", reason="reopen")
+        transition(self.db, in_reason, "done", who="operator", reason=f"duplicate, never delivered at {second}")
+        add_note(self.db, receipt, "comment",
+                 f"Delivered again at {second} on origin/main: sd:{receipt} was already done", session="sd-ship")
+        for item in (prefixed, by_hand, in_reason):
+            with self.subTest(item=item):
+                self.assertIn(f"close owed by merged lane entry t{item}", teammate.lane_holding(self.db, item) or "")
+        self.assertIsNone(teammate.lane_holding(self.db, receipt))
 
     def test_a_start_refuses_an_item_a_prepared_lane_entry_delivers(self):
         """A prepared entry waits for a hand merge: still a delivery in flight, item and closes (pack sd:7288)."""

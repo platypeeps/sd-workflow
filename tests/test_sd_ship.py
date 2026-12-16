@@ -5890,6 +5890,19 @@ roles:
         self.assertTrue(result["delivery_pending"])
         self.assertIn("without delivery evidence", result["delivery_error"])
 
+    def test_a_close_that_names_a_commit_inside_its_reason_is_no_delivery(self):
+        """Lane review of build/sd-13732-split at e4ea441f2 (sd:14472): `duplicate, never delivered at <sha>`
+        read as a delivery receipt, so a later merge recorded a second delivery of an item never delivered."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"duplicate, never delivered at {'a' * 40}")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertTrue(result["delivery_pending"], result)
+        self.assertIn("without delivery evidence", result["delivery_error"])
+
     def test_a_second_delivery_of_a_delivered_done_task_records_the_merge(self):
         """sd:13776: an item done at its first delivery takes a second PR's merge as more evidence, not
         delivery_pending; the item stays done and a replayed reconcile writes the record once."""

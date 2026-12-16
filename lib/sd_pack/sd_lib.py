@@ -3297,6 +3297,10 @@ OWNED_TRAILERS = (ITEM_TRAILER, WORK_TRAILER, DELIVERS_TRAILER, CLOSES_TRAILER)
 #: The sentence every delivering status move writes: `sd work deliver` and
 #: `sd task status done --delivered-by` (`sd_work.DELIVERY_REASON`).
 DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
+#: A move to `done` whose reason is the delivery sentence: `transition` writes `<from> -> done by <who>: <reason>`,
+#: and each writer leads the reason with it. Text that names a commit later in the reason, such as `duplicate,
+#: never delivered at <sha>`, is no receipt (sd:14472). `teammate.DONE_DELIVERED_AT` is the same rule.
+DONE_DELIVERED_AT = re.compile(r"[a-z_]+ -> done by [^:\n]*: delivered at ([0-9a-f]{40,64})\b")
 
 
 def delivery_receipt(notes: Iterable[Any]) -> str:
@@ -3310,7 +3314,7 @@ def delivery_receipt(notes: Iterable[Any]) -> str:
     for note in reversed(list(notes)):
         body = str(note["body"] or "")
         if note["kind"] == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
-            found = DELIVERED_AT.search(body)
+            found = DONE_DELIVERED_AT.match(body)
             return found.group(1) if found else ""
     return ""
 
