@@ -422,7 +422,7 @@ def snapshot(connection, key, latest=None) -> dict:
     if latest is not None:
         row = latest.get("contribution:" + key)
     else:
-        row = connection.execute("SELECT id,body,timestamp FROM state WHERE kind='checkpoint' AND key=? ORDER BY id DESC LIMIT 1",
+        row = connection.execute("SELECT id,body FROM state WHERE kind='checkpoint' AND key=? ORDER BY id DESC LIMIT 1",
                                  ("contribution:" + key,)).fetchone()
     body = {"observation": None, "attention": [], "notifications": {}, "acknowledged": [], "ci_baseline": None}
     if row:
@@ -434,27 +434,34 @@ def snapshot(connection, key, latest=None) -> dict:
         except (TypeError, ValueError, RecursionError):
             raise WorkflowError("contribution checkpoint is malformed") from None
     state = {**body, "key": key, "revision": _digest({"key": key, "id": row["id"] if row else None, "body": body})}
-    if row:
-        _take_answers(connection, state, row["timestamp"])
+    _take_answers(connection, state)
     return state
 
 
-def _take_answers(connection, state, written) -> None:
-    """Acknowledge each listed event whose followup note was resolved since its checkpoint was `written`: resolving
-    the note answers the event (sd:13740). The next write of the checkpoint stores it.
-
-    The observer resolves a note only in the write that drops its event, so a listed event's note resolved later
-    than `written` is a person's answer. One resolved earlier proves nothing: the version before sd:13740 listed a
-    returned event again and left the note it had closed resolved, so that event stays on you until it is answered.
-    """
+def _listed_notes(state) -> dict[int, str]:
+    """Each listed event's followup note id, to its event id."""
     notices = {event["id"]: state["notifications"].get(event["id"]) for event in state["attention"] or []}
-    notes = {notice["note_id"]: identifier for identifier, notice in notices.items()
-             if isinstance(notice, dict) and isinstance(notice.get("note_id"), int)}
+    return {notice["note_id"]: identifier for identifier, notice in notices.items()
+            if isinstance(notice, dict) and isinstance(notice.get("note_id"), int)}
+
+
+def _take_answers(connection, state) -> None:
+    """Acknowledge each listed event whose followup note a person resolved: resolving the note answers the event
+    (sd:13740). The next write of the checkpoint stores it.
+
+    A notice says `seen_open` when the observer's last write found its note open. The observer resolves a note
+    only in the write that drops its event, so a listed event's note resolved since is a person's answer. A note
+    resolved with no `seen_open` proves nothing: the version before sd:13740 kept no such word, and it left both a
+    person's resolve and its own close of a returned event on listed events. That event stays on you, its note as
+    it is, until it is acknowledged; nothing reads who resolved a note from the age of a checkpoint.
+    """
+    notes = {note: event for note, event in _listed_notes(state).items()
+             if state["notifications"][event].get("seen_open") is True}
     if not notes:
         return
     marks = ",".join("?" * len(notes))
     answered = {notes[row["id"]] for row in connection.execute(
-        f"SELECT id FROM note WHERE resolved_at >= ? AND id IN ({marks})", (written, *notes))}
+        f"SELECT id FROM note WHERE resolved_at IS NOT NULL AND id IN ({marks})", tuple(notes))}
     if answered:
         state["acknowledged"] = sorted({*state["acknowledged"], *answered})
         state["attention"] = [event for event in state["attention"] if event["id"] not in answered]
@@ -587,7 +594,9 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
 
 def _publish_attention(connection, state, attention, item=None) -> None:
     """Publish `attention`: one note per event. The observer closes the note of an event that went away and reopens
-    it when the event returns (a reopened pull), so only an answer leaves a listed event's note closed."""
+    it when the event returns (a reopened pull); a note whose event stayed listed it leaves as it is. Each listed
+    notice then says whether its note is open (`seen_open`), which `_take_answers` reads."""
+    listed = {event["id"] for event in state["attention"]}
     unique = {event["id"]: event for event in attention}
     active = [event for identifier, event in unique.items() if identifier not in state["acknowledged"]]
     for old in state["attention"]:
@@ -599,8 +608,9 @@ def _publish_attention(connection, state, attention, item=None) -> None:
     for event in active:
         if event["id"] in state["notifications"]:
             note = state["notifications"][event["id"]].get("note_id")
-            # A note on an item that tracks another pull now stays closed: it would hold that pull's close.
-            if note and item is not None and connection.execute(
+            # Only a return reopens, and a note on an item that tracks another pull now stays closed: it would
+            # hold that pull's close.
+            if note and event["id"] not in listed and item is not None and connection.execute(
                     "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
                 reopen_note(connection, note)
             continue
@@ -609,6 +619,12 @@ def _publish_attention(connection, state, attention, item=None) -> None:
             notice["note_id"] = add_note(connection, item, "action", event["reason"] +
                                         ("\n" + event["url"] if event.get("url") else ""), session=OBSERVER)
         state["notifications"][event["id"]] = notice
+    notes = _listed_notes(state)
+    marks = ",".join("?" * len(notes))
+    open_notes = {row["id"] for row in connection.execute(
+        f"SELECT id FROM note WHERE resolved_at IS NULL AND id IN ({marks})", tuple(notes))} if notes else set()
+    for note, identifier in notes.items():
+        state["notifications"][identifier]["seen_open"] = note in open_notes
 
 
 def _undismiss(state, value) -> None:
@@ -1360,7 +1376,7 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
     # Queue page decoded ~10,100 closed ones a load (sd:10997). The range is the exact prefix, as `_latest` reads.
     prefix = "contribution:github:"
     checkpoints = {row["key"]: row for row in connection.execute(
-        "SELECT key,id,body,timestamp FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind='checkpoint'"
+        "SELECT key,id,body FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind='checkpoint'"
         " AND key>=? AND key<? GROUP BY key) AND (NOT json_valid(body) OR json_type(body) != 'object'"
         " OR json_extract(body, '$.observation.state') = 'open')", (prefix, prefix[:-1] + ";"))}
     found = []
