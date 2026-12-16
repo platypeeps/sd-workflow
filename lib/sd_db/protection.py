@@ -166,6 +166,8 @@ LOCAL_GATE_CHECK = "sd/local-gate"
 STATUSES = ("protected", "unprotected", "unknown")
 
 NOT_OBSERVED = "not yet observed"
+#: The reason of a row the default sweep no longer refreshes but keeps for its baseline flags (sd:13640).
+NOT_POLLED = "not polled: unmanaged, or no github.com remote"
 BUDGET_EXHAUSTED = "budget exhausted"
 #: The two ways the shared budget runs out, each a reason that names the
 #: limit which stopped the observation. Both start with `BUDGET_EXHAUSTED`,
@@ -1999,10 +2001,10 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
 
     **Scope (sd:13640).** With `paths` None the sweep reads managed
     repositories alone: most unmanaged ones answered a permanent 404 every
-    poll. It also deletes each unmanaged repository's `unknown` row, which
-    no later default sweep would refresh, unless its baseline flags mark
-    the repository as owned: that mark is evidence a later sweep reads. `paths` observes exactly the registered
-    repositories it names, managed or not, and deletes nothing.
+    poll. It also drops every stored row it does not refresh, whatever its
+    status, so no old verdict reads as a current one (`_drop_not_polled`).
+    `paths` observes exactly the registered repositories it names, managed
+    or not, and drops nothing; the next default sweep drops an unmanaged one.
 
     A `repo` row whose remote is not github.com is skipped and nothing is
     written for it. Returns `{attempted, protected, unprotected, unknown,
@@ -2081,14 +2083,6 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
             summary["errors"].append(f"{slug[0]}/{slug[1]}: {row['reason']}")
     summary["requests"] = client.budget.requests - before
     with transaction(connection):
-        if wanted is None:
-            # A row whose baseline flags mark the repository as owned stays: a sweep that cannot name the
-            # owners judges the repository by that mark (sd:11405), and nothing else carries it.
-            for repo, body in list(connection.execute(
-                    "SELECT repo, body FROM repo_protection WHERE status = 'unknown' AND repo NOT IN "
-                    "(SELECT path FROM repo WHERE managed = 1)")):
-                if not _stored_baseline_flags(body):
-                    connection.execute("DELETE FROM repo_protection WHERE repo = ?", (repo,))
         for row in written:
             # An upsert spelled so `tests/test_schema.py`'s grep for the
             # tables the library writes reads this one too.
@@ -2102,7 +2096,30 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
                 (row["repo"], row["observed_at"], row["status"], row["default_branch"],
                  row["reason"], json.dumps(row["body"], sort_keys=True)),
             )
+        if wanted is None:
+            # After the writes: a repository unmanaged while the sweep read GitHub keeps no verdict either.
+            _drop_not_polled(connection)
     return summary
+
+
+def _drop_not_polled(connection: sqlite3.Connection) -> None:
+    """Drop the stored row of every repository the default sweep does not read: unmanaged, or no github.com remote.
+
+    A row whose baseline flags mark the repository as owned stays as `unknown` with those flags alone: a sweep
+    that cannot name the owners judges the repository by that mark (sd:11405), and nothing else carries it.
+    """
+    for row in list(connection.execute(
+            "SELECT p.repo, p.reason, p.body, repo.managed, repo.remote "
+            "FROM repo_protection p LEFT JOIN repo ON repo.path = p.repo")):
+        if (row["managed"] and github_slug(row["remote"]) is not None) or row["reason"] == NOT_POLLED:
+            continue
+        flags = _stored_baseline_flags(row["body"])
+        if flags:
+            connection.execute(
+                "UPDATE repo_protection SET status = 'unknown', default_branch = NULL, reason = ?, body = ? WHERE repo = ?",
+                (NOT_POLLED, json.dumps({"merge_settings": flags}, sort_keys=True), row["repo"]))
+        else:
+            connection.execute("DELETE FROM repo_protection WHERE repo = ?", (row["repo"],))
 
 
 def _stored_baseline_flags(body: str | None) -> list[dict[str, Any]]:
@@ -2111,13 +2128,13 @@ def _stored_baseline_flags(body: str | None) -> list[dict[str, Any]]:
         settings = json.loads(body or "{}").get("merge_settings")
     except (ValueError, AttributeError):
         settings = None
-    return [flag for flag in settings or [] if isinstance(flag, dict) and flag.get("id") in BASELINE_FLAG_IDS]
+    return [flag for flag in (settings if isinstance(settings, list) else []) if isinstance(flag, dict) and flag.get("id") in BASELINE_FLAG_IDS]
 
 
 def _not_reached(row) -> bool:
-    """Whether `row` records a sweep that ran out before it had an answer."""
+    """Whether `row` holds no answer: a sweep ran out before it had one, or dropped the one it had."""
     reason = row["reason"]
-    return isinstance(reason, str) and reason.startswith(BUDGET_EXHAUSTED)
+    return isinstance(reason, str) and (reason.startswith(BUDGET_EXHAUSTED) or reason == NOT_POLLED)
 
 
 def _sweep_order(connection: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -2130,9 +2147,9 @@ def _sweep_order(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         "p.body AS kept_body "
         "FROM repo LEFT JOIN repo_protection p ON p.repo = repo.path "
         "ORDER BY repo.managed DESC, "
-        "(p.repo IS NULL OR COALESCE(p.reason, '') LIKE ? || '%') DESC, "
+        "(p.repo IS NULL OR COALESCE(p.reason, '') LIKE ? || '%' OR p.reason = ?) DESC, "
         "p.observed_at ASC, repo.path",
-        (BUDGET_EXHAUSTED,),
+        (BUDGET_EXHAUSTED, NOT_POLLED),
     ))
 
 
@@ -2150,7 +2167,9 @@ def rows(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     GitHub repository, the latest observed, and names it in `borrowed_from`
     (sd:1607): the table is keyed by path, and protection belongs to the
     remote. The borrowed row brings the sibling's `ci` with it, since its
-    flags were judged against that. A checkout with a row of its own keeps it.
+    flags were judged against that. A checkout with a row of its own keeps it,
+    unless that row is `NOT_POLLED`: such a row holds no answer, so it
+    borrows when it can and never lends (sd:13640).
     """
     found = list(connection.execute(
         "SELECT repo.path, repo.remote, repo.declarations, repo.managed, p.repo AS observed, p.observed_at, p.status, "
@@ -2160,7 +2179,7 @@ def rows(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     lenders: dict[tuple[str, str], sqlite3.Row] = {}
     for row in found:
         slug = github_slug(row["remote"])
-        if slug is None or row["observed"] is None:
+        if slug is None or row["observed"] is None or row["reason"] == NOT_POLLED:
             continue
         key = (slug[0].lower(), slug[1].lower())
         if key not in lenders or row["observed_at"] > lenders[key]["observed_at"]:
@@ -2168,7 +2187,7 @@ def rows(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     out = []
     for own in found:
         slug = github_slug(own["remote"])
-        lender = lenders.get((slug[0].lower(), slug[1].lower())) if slug and own["observed"] is None else None
+        lender = lenders.get((slug[0].lower(), slug[1].lower())) if slug and (own["observed"] is None or own["reason"] == NOT_POLLED) else None
         row = lender or own
         try:
             body = json.loads(row["body"]) if row["body"] else {}

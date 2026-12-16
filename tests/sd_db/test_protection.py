@@ -842,29 +842,89 @@ class Sync(SyncCase):
         self.assertEqual(summary["attempted"], 1)
         self.assertEqual(sorted(self.stored()), [paths["m"]])
 
-    def test_the_default_sweep_clears_unmanaged_unknown_rows_only(self):
-        rows, paths = self.fleet(["u", "p", "m"], managed=("m",))
-        with self.db:
-            for name, status in (("u", "unknown"), ("p", "protected")):
-                self.db.execute(
-                    "INSERT INTO repo_protection (repo, observed_at, status, default_branch, reason, body) "
-                    "VALUES (?, ?, ?, NULL, NULL, '{}')", (paths[name], AT, status))
-        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
-        stored = self.stored()
-        self.assertNotIn(paths["u"], stored)
-        self.assertEqual(stored[paths["p"]]["status"], "protected")
-        self.assertEqual(stored[paths["m"]]["status"], "protected")
-
-    def test_an_unmanaged_unknown_row_that_marks_the_repository_owned_is_kept(self):
-        """Review of build/sd-3793: a row's baseline flags are the ownership evidence a later sweep judges by."""
-        rows, paths = self.fleet(["owned", "m"], managed=("m",))
-        flags = {"merge_settings": [{"id": "required_check", "flagged": True, "gap": "x", "value": "CI"}]}
+    def keep_row(self, path, status, body, observed_at=AT):
         with self.db:
             self.db.execute(
                 "INSERT INTO repo_protection (repo, observed_at, status, default_branch, reason, body) "
-                "VALUES (?, ?, 'unknown', NULL, 'API HTTP 404', ?)", (paths["owned"], AT, json.dumps(flags)))
+                "VALUES (?, ?, ?, 'main', NULL, ?)", (path, observed_at, status, json.dumps(body)))
+
+    OWNED = [{"id": "required_check", "flagged": True, "gap": "x", "value": "CI"}]
+
+    def test_the_default_sweep_clears_every_row_it_no_longer_reads(self):
+        """Lane review of sd:13640: an unmanaged repository's last `protected` row read as healthy for good."""
+        rows, paths = self.fleet(["u", "p", "n", "odd", "m"], managed=("m",))
+        paths["local"] = self.register("local", "/srv/git/local.git")
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["local"],))
+        for name, status in (("u", "unknown"), ("p", "protected"), ("n", "unprotected"), ("local", "protected")):
+            self.keep_row(paths[name], status, {})
+        self.keep_row(paths["odd"], "protected", {"merge_settings": 5})
         protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
-        self.assertIn(paths["owned"], self.stored())
+        stored = self.stored()
+        self.assertEqual(sorted(stored), [paths["m"]])
+        self.assertEqual(stored[paths["m"]]["status"], "protected")
+
+    def test_a_row_that_marks_the_repository_owned_turns_unknown_and_keeps_only_the_mark(self):
+        """A row's baseline flags are the ownership evidence a later sweep judges by; its verdict is not kept."""
+        for status in ("protected", "unprotected", "unknown"):
+            with self.subTest(status=status):
+                name = f"owned-{status}"
+                rows, paths = self.fleet([name, f"m-{status}"], managed=(f"m-{status}",))
+                self.keep_row(paths[name], status, {"merge_settings": self.OWNED, "gaps": [{"id": "x"}], "alerts": {}})
+                for _ in range(2):  # a second sweep changes nothing
+                    protection.sync(self.db, client=self.client(rows)[0], observed_at="2026-09-12T02:45:00Z")
+                    row = self.stored()[paths[name]]
+                    self.assertEqual((row["status"], row["reason"], row["observed_at"], row["default_branch"]),
+                                     ("unknown", protection.NOT_POLLED, AT, None))
+                    self.assertEqual(json.loads(row["body"]), {"merge_settings": self.OWNED})
+
+    def test_a_repository_unmanaged_while_the_sweep_runs_keeps_no_verdict(self):
+        rows, paths = self.fleet(["a", "m"], managed=("a", "m"))
+        client, _ = self.client(rows)
+        real = protection.enrich
+
+        def unmanage(*args):
+            with self.db:
+                self.db.execute("UPDATE repo SET managed = 0 WHERE path = ?", (paths["a"],))
+            return real(*args)
+
+        with patch.object(protection, "enrich", unmanage):
+            protection.sync(self.db, client=client, observed_at=AT)
+        row = self.stored().get(paths["a"])
+        self.assertTrue(row is None or row["status"] == "unknown", row and row["status"])
+        self.assertEqual(self.stored()[paths["m"]]["status"], "protected")
+
+    def test_a_repository_managed_again_goes_first_and_drops_the_not_polled_reason(self):
+        rows, paths = self.fleet(["a", "z"], managed=("a", "z"))
+        self.keep_row(paths["a"], "protected", {}, "2026-09-01T00:00:00Z")
+        self.keep_row(paths["z"], "protected", {"merge_settings": self.OWNED}, "2026-09-02T00:00:00Z")
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 0 WHERE path = ?", (paths["z"],))
+        protection.sync(self.db, client=self.client(rows, requests=0)[0], observed_at=AT)
+        self.assertEqual(self.stored()[paths["z"]]["reason"], protection.NOT_POLLED)
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["z"],))
+        protection.sync(self.db, client=self.client(rows, requests=0)[0], observed_at=AT)
+        self.assertEqual(self.stored()[paths["z"]]["reason"], protection.REQUESTS_EXHAUSTED)
+        self.assertEqual(json.loads(self.stored()[paths["z"]]["body"])["merge_settings"], self.OWNED)
+        with self.db:
+            self.db.execute("UPDATE repo_protection SET reason = ? WHERE repo = ?", (protection.NOT_POLLED, paths["z"]))
+        client, transport = self.client(rows, requests=3)
+        protection.sync(self.db, client=client, observed_at=AT)
+        self.assertEqual(transport.calls[0], "repos/example-org/z")
+
+    def test_a_row_no_longer_read_shows_a_polled_sibling_and_never_lends(self):
+        rows, paths = self.fleet(["m"], managed=("m",))
+        for name in ("owned", "bare"):
+            paths[name] = self.register(name, "git@github.com:example-org/m.git", PR_WORKFLOW)
+        later = "2027-01-01T00:00:00Z"  # observed by name after the sweep's own time
+        self.keep_row(paths["owned"], "unprotected", {"merge_settings": self.OWNED}, later)
+        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        shown = {row["repo"]: row for row in protection.rows(self.db)}
+        for name in ("owned", "bare"):
+            with self.subTest(name=name):
+                self.assertEqual((shown[paths[name]]["status"], shown[paths[name]]["borrowed_from"]),
+                                 ("protected", paths["m"]))
 
     def test_an_explicit_path_observes_an_unmanaged_repository(self):
         rows, paths = self.fleet(["a", "b"])
