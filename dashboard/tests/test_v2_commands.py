@@ -56,7 +56,7 @@ class OneDeclaration(unittest.TestCase):
 
     def test_a_page_that_registers_a_shared_command_loads_the_module_before_its_script(self):
         users = sorted(name for name, body in SCRIPTS.items() if re.search(r"window\.commands\b", body) and name != SHARED)
-        self.assertEqual(users, ["activity.js", "brief-details.js", "briefs.js", "contributions.js", "dependabot.js", "documents.js", "github.js", "health.js", "hoa.js", "home.js", "intake.js", "issues.js", "learning.js", "management.js", "notes.js", "report-details.js", "research.js",
+        self.assertEqual(users, ["activity.js", "brief-details.js", "briefs.js", "contributions.js", "decide-queue.js", "dependabot.js", "documents.js", "github.js", "health.js", "hoa.js", "home.js", "intake.js", "issues.js", "learning.js", "management.js", "notes.js", "report-details.js", "research.js",
                                  "task-details.js", "tasks.js", "today-github.js", "today.js"])
         # brief-details.js (sd:5620), report-details.js (sd:5636) and task-details.js (sd:5635, on HOA sd:5671) are modules, not pages: every
         # page that loads one loads the shared module first. today-github.js is GitHub's Pull requests view (sd:5633,
@@ -67,7 +67,9 @@ class OneDeclaration(unittest.TestCase):
                    "task-details.js": ["hoa.html", "home.html", "item.html", "place.html", "tasks.html", "today.html"],
                    "today-github.js": ["github.html"], "learning.js": ["documents.html"], "dependabot.js": ["github.html"],
                    # pack sd:7682: the Issues page loads github.js for its read and Sync from GitHub.
-                   "github.js": ["github.html", "issues.html"]}
+                   "github.js": ["github.html", "issues.html"],
+                   # sd:14362: Decide's Ideas takes the shared bulk Decline for the news leads.
+                   "decide-queue.js": ["decide.html"]}
         def scripts(page):
             return re.findall(r'<script src="/ui/([^"]+)"', page.read_text(encoding="utf-8"))
         for name in users:

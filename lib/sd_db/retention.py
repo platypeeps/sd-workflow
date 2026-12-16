@@ -61,9 +61,10 @@ its snapshot restored and compared, and never before. What the table says:
                      successful report is clean.  This rule is unchanged
                      and still needed -- direct callers keep arriving, and
                      rows predating those changes are still here.
-    backups          thirty files -- `backup --keep N`, not here. The
-                     scheduled job runs `--keep all` by the September 9
-                     amendment, and this module does not touch it. The
+    backups          `backup --keep N` or `--keep-days N`, not here. The
+                     nightly job keeps 90 days by the 2026-12-11 ruling,
+                     every snapshot but the newest zstd-compressed
+                     (sd:13607), and this module does not touch it. The
                      hourly job keeps a rolling week with `--keep-days 7`
                      and skips this prune with `--no-row-prune`, so it
                      files no report item.

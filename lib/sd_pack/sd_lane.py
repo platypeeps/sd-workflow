@@ -14,7 +14,8 @@ database and runs it under one runner lock per repository:
            then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
-  list     print the queue, each body as its size;
+  list     print the queue, each body as its size, without the failed and
+           skipped entries whose items are all done (sd:13889);
   cancel   mark a pending entry cancelled, or release a stuck running one,
            or clear a prepared entry merged by hand (sd:5743) or whose
            pull request closed unmerged (sd:12634), or the failed and skipped entries since the item's last merge
@@ -295,6 +296,7 @@ from sd_lane_base import (
     on_hub,
     queue_for,
     queue_path,
+    require_sd_db,
     shown,
     stored,
 )
@@ -628,13 +630,16 @@ def lane_main(args: Any) -> int:
                                         acceptance_file=args.acceptance_file, closes=tuple(args.items[1:]))
         elif args.lane_command == "list":  # `enqueue_seq` orders an item's entries, as `newest_entry` does (sd:3419)
             queue = queue_for(root, environ)
-            entries, order = on_hub(queue, lambda connection: (stored(connection, queue.repository),
-                                                               enqueue_order(connection, queue.repository)),
-                                    write=False)
+            require_sd_db()
+            from sd_db.reads import undelivered_lane  # noqa: PLC0415 - the line above found it
+
+            entries, order, listed = on_hub(queue, lambda connection: (
+                found := stored(connection, queue.repository), enqueue_order(connection, queue.repository),
+                undelivered_lane(connection, found)), write=False)
             rounds = item_rounds(entries, order)
             result = {"queue": str(queue_path(root, environ)), "revision": queue_revision(entries),
                       "entries": [{**shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
-                                  for row in entries]}
+                                  for row in listed]}
         elif args.lane_command == "retry":
             result = retry(root, args.item, environ, manual=args.manual, expected_head=args.expected_head,
                            expected_branch=args.expected_branch)
