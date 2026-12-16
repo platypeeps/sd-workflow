@@ -2055,18 +2055,17 @@ class ResolvedFollowupAnswers(ContributionCase):
         reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
         note = self.observe(reviews=reviews)["notifications"]["review:review:1"]["note_id"]
         self.observe(observed_at=T1, reviews=reviews, state="closed")
-        # The close was an earlier read, not this same second: that would read as a person's answer.
-        self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, note))
-        self.db.commit()
         c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
         reopened = self.observe(observed_at=T2, reviews=reviews)
         self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
         self.assertFalse(self.open_note(note))
 
     def before_upgrade(self, state, *, resolved=None):
-        """Store `state` as the version before this branch left it: no word on who resolved a note, and the
-        checkpoint and the note's resolve at their own past times."""
+        """Store `state` as the version before this branch left it: no notice says its note was seen open, and
+        the checkpoint and the note's resolve at their own past times."""
         body = {k: v for k, v in state.items() if k not in {"key", "revision"}}
+        body["notifications"] = {event: {k: v for k, v in notice.items() if k != "seen_open"}
+                                 for event, notice in body["notifications"].items()}
         record_state(self.db, "checkpoint", key="contribution:" + state["key"], body=body, timestamp=T2)
         if resolved:
             self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, resolved))
@@ -2090,22 +2089,69 @@ class ResolvedFollowupAnswers(ContributionCase):
         self.assertTrue(self.open_note(note))
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
 
-    def test_a_request_reopened_before_the_upgrade_is_on_you(self):
-        """The older version listed the returned event again and left its note resolved."""
-        _, reviews, first, note = self.changes_requested()
+    def test_a_note_resolved_before_the_upgrade_stays_resolved_and_the_merge_closes(self):
+        """Lane review of build/sd-3802 at 6d058566a: the operator resolved the note, the older version read the
+        pull again and wrote a newer checkpoint, and the first refresh reopened the note; that open followup
+        refused the merge close. The older version also left an observer-closed note resolved on a returned
+        event, the same rows: who resolved it is unknown, so the event stays on you and the note as it is."""
+        item, reviews, first, note = self.changes_requested()
         self.before_upgrade(first, resolved=note)
         self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_you", "before the first read")
         again = self.observe(observed_at=T2, reviews=reviews)
         self.assertEqual([a["reason"] for a in again["attention"]], ["Changes requested"])
-        self.assertTrue(self.open_note(note))
+        self.assertFalse(self.open_note(note))
+        self.observe(observed_at=T3, reviews=reviews, state="merged", merge_commit="c" * 40, closes=[item],
+                     opened_at=T0)
+        self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
 
-    def test_an_answer_after_the_upgrade_holds_through_a_close_and_reopen(self):
+    def test_an_issue_note_resolved_before_the_upgrade_stays_resolved(self):
+        c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")
+        event = self.event(id="comment:1", url=ISSUE + "#issuecomment-1")
+
+        def observe(at):
+            return c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=at, events=[event]),
+                                   expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        first = observe(T0)
+        note = next(iter(first["notifications"].values()))["note_id"]
+        self.before_upgrade(first, resolved=note)
+        observe(T2)
+        self.assertFalse(self.open_note(note))
+
+    def test_a_dependency_note_resolved_before_the_upgrade_stays_resolved(self):
+        merge = {"kind": "merge", "url": DEPENDENCY}
+        item = c.capture(self.db, title="Blocked", changes={"pull_url": URL, "depends_on": [merge]},
+                         who="operator")["item"]["id"]
+        merged = {"dependency": merge, "state": "satisfied",
+                  "proof": {"url": DEPENDENCY, "merged": True, "merge_commit_sha": "d" * 40}}
+
+        def observe(at):
+            return c.observe_dependencies(self.db, item, [merged], observed_at=at,
+                                          expected_revision=c.snapshot(self.db, f"item:{item}")["revision"])
+        first = observe(T0)
+        note = next(iter(first["notifications"].values()))["note_id"]
+        self.before_upgrade(first, resolved=note)
+        observe(T2)
+        self.assertFalse(self.open_note(note))
+
+    def test_an_open_note_the_first_refresh_finds_is_answered_when_resolved(self):
+        """A listed event whose note was open at the first read after the upgrade: resolving it answers it."""
         item, reviews, first, note = self.changes_requested()
         self.before_upgrade(first)
+        self.observe(observed_at=T2, reviews=reviews)
         resolve_note(self.db, note)
         self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
-        self.observe(observed_at=T1, reviews=reviews, state="closed")
-        self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
+        self.assertEqual(self.observe(observed_at=T3, reviews=reviews)["attention"], [])
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_an_answer_after_the_upgrade_holds_through_a_close_and_reopen(self):
+        """The first read after the upgrade finds the note open; a resolve after it is an answer that holds."""
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first)
+        self.observe(observed_at=T1, reviews=reviews)
+        resolve_note(self.db, note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
+        self.observe(observed_at=T2, reviews=reviews, state="closed")
+        self.assertEqual(self.observe(observed_at=T3, reviews=reviews)["attention"], [])
         self.assertFalse(self.open_note(note))
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
 
