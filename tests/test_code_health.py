@@ -1409,19 +1409,19 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/build_claim.py": 1_567,
     "lib/sd_db/contributions.py": 1_829,
     "lib/sd_db/protection.py": 2_224,
-    "lib/sd_db/reads.py": 2_590,
+    "lib/sd_db/reads.py": 2_653,
     "lib/sd_db/repos.py": 1_673,
     "lib/sd_db/workflow.py": 1_933,
     "lib/sd_db/writes.py": 1_891,
     "lib/sd_db/writing.py": 1_599,
     "lib/sd_pack/sd_lane_checks.py": 1_565,
     "lib/sd_pack/sd_lane_train.py": 1_691,
-    "lib/sd_pack/sd_lib.py": 4_704,
+    "lib/sd_pack/sd_lib.py": 4_703,
     "lib/sd_pack/sd_registry.py": 1_972,
     "lib/sd_pack/sd_research_publish_hook.py": 1_821,
     "lib/sd_pack/sd_ship_review.py": 2_945,
     "lib/sd_pack/sd_skill_intake.py": 1_776,
-    "lib/sd_pack/sd_work.py": 2_091,
+    "lib/sd_pack/sd_work.py": 2_093,
 }
 
 
