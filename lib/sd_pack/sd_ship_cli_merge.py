@@ -389,7 +389,8 @@ class MergeSteps(ShipState):
         into theirs: on origin/<base> under --catch-up, else on the base it already holds. Every commit but
         the tip must name an item and pass the commit convention, and each closing trailer a commit wrote
         becomes `Refs:`; the tip's message then gets `Item:`, `Delivers:`, `Reviewed-base: <base> ~N` and
-        the owed `Closes:`. A merge commit whose own edit the replay would drop refuses. The tree never
+        the owed `Closes:`. An empty commit, and a merge commit whose own edit the replay would drop, refuse:
+        GitHub's rebase merge, or the replay, would lose them. The tree never
         changes, and the review and the gate run at the head this returns, which `lease` force-pushes.
         """
         if git(self.root, "status", "--porcelain", "--untracked-files=no"):
@@ -408,6 +409,7 @@ class MergeSteps(ShipState):
                           code="rebase_changes_tree", boundary="input", state="operator_decision",
                           next_action="Move the merge commit's own edit into an ordinary commit, then run "
                                       "prepare again.")
+        self.refuse_empty_commit(onto, head)
         if getattr(self.args, "catch_up", False) and onto != git(self.root, "rev-parse", remote):
             onto = git(self.root, "rev-parse", remote)
             self.rebase_onto(head, onto)
@@ -424,11 +426,39 @@ class MergeSteps(ShipState):
         message, _ = self.compose_tip(original, onto, len(commits), tip)
         if message.strip() != git(self.root, "show", "-s", "--format=%B", tip).strip():
             run(self.root, [*dated(self.root, queued, onto), "git", "commit", "--amend", "--no-verify",
-                            "--allow-empty", "--file=-"], input=message)
+                            "--file=-"], input=message)
         head = current_head(self.root)
         # `from` is the head this prepare rewrote: the lane follows the rewrite by it, not by guessing (sd:10223).
         self.save(rebase_tip={"commit": head, "message": original, "from": queued}, landed_commits=len(commits))
         return head
+
+    def refuse_empty_commit(self, onto: str, head: str) -> None:
+        """Refuse a commit after `onto` that changes no file; the branch goes back to `head` (sd:14074).
+
+        GitHub's rebase merge drops a commit that was empty to begin with: an empty tip took the
+        `Delivers:` prepare wrote on it along, and any other makes `Reviewed-base: <base> ~N` count one
+        too many. Read once the branch is linear and its `amend!` commits, empty by design, are folded.
+        """
+        before = git(self.root, "rev-parse", f"{onto}^{{tree}}")
+        for line in git(self.root, "log", "--reverse", "--format=%T %s", f"{onto}..HEAD").split("\n"):
+            tree, _, subject = line.partition(" ")
+            if tree == before:
+                git(self.root, "reset", "-q", "--keep", head)
+                # The lease refuses a remote head this checkout never held; else the push names the
+                # head it replaces, never a bare lease that takes whatever was fetched (sd:14074 review).
+                lease = self.lease(head, head)[0]
+                pushed = lease.rpartition(":")[2]
+                push = (f" Then push it with `git push {lease} {self.head_target()} "
+                        f"HEAD:refs/heads/{self.branch}`." if pushed else "")
+                # `--no-keep-empty` alone drops the empty `amend!` rewords too: fold them first.
+                raise Refusal(f"the commit {subject!r} changes no file, and GitHub's rebase merge drops an empty "
+                              "commit with its trailers; the branch is unchanged", code="empty_commit",
+                              boundary="input", state="operator_decision",
+                              next_action=f"Fold the fixups with `GIT_SEQUENCE_EDITOR=true git rebase -i "
+                                          f"--autosquash {onto[:12]}`, then drop what is still empty with "
+                                          f"`GIT_SEQUENCE_EDITOR=true git rebase -i --no-keep-empty "
+                                          f"{onto[:12]}`.{push} Then run prepare again.")
+            before = tree
 
     def rebase_onto(self, head: str, onto: str, *flags: str) -> None:
         """`git rebase` onto `onto`; a conflict aborts, puts the branch back at `head` and refuses."""
