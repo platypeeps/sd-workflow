@@ -988,6 +988,114 @@ class TheReviewerAccuracy(Fixture):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
 
 
+class TheShares(Fixture):
+    """sd:12591: repeat blockers, the person-merged share and the shareable snapshot, each from fixture rows with a
+    known answer. NOW is 2026-09-06, so the 30 days start 2026-08-07."""
+
+    def blocker(self, summary, backend="codex", path="src.py"):
+        return {"path": path, "line": 3, "severity": "high", "summary": summary, "backend": backend,
+                "disposition": "blocking"}
+
+    def receipt(self, key, passes, *, day="2026-09-05T10:00:00+00:00", repository="example/alpha", item=7):
+        from sd_db.writes import record_state
+
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "item": item, "repository": repository, "branch": f"build/sd-{item}", "passes": [
+                {"started_at": at, "report": report} for at, report in passes]})
+
+    def pull(self, repo, number, branch, merged_at, title="A pull"):
+        self.connection.execute(
+            "INSERT INTO shadow(tracker, repo, url, number, kind, title, state, author, first_seen, last_seen, merged_at,"
+            " branch) VALUES ('github', ?, ?, ?, 'pull', ?, 'merged', 'operator', ?, ?, ?, ?)",
+            (repo, f"https://example.test/{repo}/pull/{number}", number, title, merged_at, merged_at, merged_at, branch))
+        self.connection.commit()
+
+    def entry(self, key, **body):
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:{body['repository']}:{key}", NOW, json.dumps(body)))
+        self.connection.commit()
+
+    def test_one_of_three_blocking_rounds_repeats_an_earlier_blocker(self):
+        self.receipt("ship:one", [
+            ("2026-09-05T09:00:00+00:00", {"status": "blocking", "findings": [self.blocker("Empty input crashes")]}),
+            # the same blocker, raised by another provider, beside a new one: a repeat
+            ("2026-09-05T09:10:00+00:00", {"status": "blocking", "reviewed_by": ["codex", "claude"], "findings": [
+                self.blocker("Empty input crashes", backend="claude"), self.blocker("Stale head")]}),
+            ("2026-09-05T09:20:00+00:00", {"status": "blocking", "findings": [self.blocker("Timeout", path="b.py")]}),
+            ("2026-09-05T09:30:00+00:00", {"status": "clean", "reviewed_by": ["codex"], "findings": []})])
+        found = self.doc()["repeats"]
+        self.assertEqual((found["error"], found["rounds"], found["repeated"], found["share"]), ("", 3, 1, 0.3333))
+
+    def test_a_repeat_of_a_blocker_before_the_window_counts_but_the_old_round_does_not(self):
+        self.receipt("ship:two", [
+            ("2026-07-01T09:00:00+00:00", {"status": "blocking", "findings": [self.blocker("Old crash")]}),
+            ("2026-09-01T09:00:00+00:00", {"status": "blocking", "findings": [self.blocker("Old crash")]})])
+        found = self.doc()["repeats"]
+        self.assertEqual((found["rounds"], found["repeated"], found["share"]), (1, 1, 1.0))
+
+    def test_no_blocking_round_has_no_share(self):
+        self.assertEqual(self.doc()["repeats"], {"error": "", "days": 30, "rounds": 0, "repeated": 0, "share": None})
+
+    def test_one_of_three_lane_repository_pulls_was_merged_by_a_person(self):
+        self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
+        self.entry("b", repository="example/alpha", status="merged", branch="build/sd-2",
+                   train_landing={"status": "merged", "pull": 12})
+        self.entry("c", repository="example/alpha", status="failed", branch="fix/hand")
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                ("lane:v1:example/alpha:bad", NOW, "not json"))
+        self.pull("Example/Alpha", 10, "build/sd-1", "2026-09-01T10:00:00Z")
+        self.pull("example/alpha", 12, "train/2026-09-02", "2026-09-02T10:00:00Z")
+        self.pull("example/alpha", 13, "fix/hand", "2026-09-03T10:00:00Z")      # a person merged it
+        self.pull("example/alpha", 14, "fix/old", "2026-07-03T10:00:00Z")       # before the window
+        self.pull("other/repo", 5, "fix/elsewhere", "2026-09-03T10:00:00Z")     # no lane serves it
+        found = self.doc()["merges"]
+        self.assertEqual((found["error"], found["merged"], found["by_person"], found["share"], found["unread"]),
+                         ("", 3, 1, 0.3333, 1))
+
+    def test_a_branch_named_by_substring_is_no_lane_merge(self):
+        self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
+        self.pull("example/alpha", 10, "build/sd-10", "2026-09-01T10:00:00Z")
+        self.assertEqual(self.doc()["merges"]["by_person"], 1)
+
+    def test_the_snapshot_names_nothing_of_a_personal_repository(self):
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        work = self.item("Work item title", repo=self.repo("/srv/client/example"))
+        own = self.item("Secret plan title", repo=self.repo("/home/operator/secret-plans"))
+        for item, repository, number, title in ((work, "client/example", 31, "Work pull"),
+                                                (own, "operator/secret-plans", 4242, "Secret pull title")):
+            self.entry(f"e{item}", repository=repository, status="merged", branch=f"build/sd-{item}", item=item,
+                       title=f"Item {item}")
+            self.pull(repository, number, f"build/sd-{item}", "2026-09-02T10:00:00Z", title=title)
+            self.receipt(f"ship:{repository}", [
+                ("2026-09-05T09:00:00+00:00", {"status": "blocking", "findings": [
+                    self.blocker(f"Crash in {repository}", path=f"{repository}/x.py")]})],
+                repository=repository, item=item)
+        from types import SimpleNamespace
+
+        from sd_dashboard.v2.pages import metrics
+
+        read = next(each for each in metrics.PAGE.api if each.path == "/api/metrics/snapshot").read
+        assert read is not None
+        snap = read(SimpleNamespace(parameters={}, connection=self.connection, now=NOW))
+        text = json.dumps(snap)
+        for leak in ("secret-plans", "Secret plan title", "Secret pull title", "4242", f"sd:{own}", "operator/",
+                     "/home/"):
+            self.assertNotIn(leak, text)
+        self.assertEqual((snap["repeat_blockers"]["rounds"], snap["person_merged"]["merged"]), (2, 2))
+        self.assertEqual(snap["kind"], "sd metrics snapshot")
+        self.assertEqual(read(SimpleNamespace(parameters={"x": ["1"]}, connection=self.connection, now=NOW))[0], 400)
+
+    def test_the_page_draws_both_lines_and_saves_the_snapshot_locally(self):
+        html = (V2 / "metrics.html").read_text(encoding="utf-8")
+        for name in ("share-line", "snapshot-save"):
+            self.assertIn(f'id="{name}"', html)
+        self.assertIn("getJSON('/api/metrics/snapshot')", METRICS_JS)
+        self.assertIn("a.download = name", METRICS_JS)
+        self.assertNotIn("post('/api/metrics/snapshot'", METRICS_JS)
+
+
 class TheBillSplit(Fixture):
     """sd:12604: with dashboard.metrics_bill_split on, each bill's month as work, personal and unassigned dollars."""
 
@@ -3243,7 +3351,7 @@ class TheLaneTimes(RealLane):
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics", "/api/metrics/lane-runs")
+    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics", "/api/metrics/lane-runs", "/api/metrics/snapshot")
 
 
 if __name__ == "__main__":

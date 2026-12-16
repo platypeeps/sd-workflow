@@ -330,6 +330,25 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const row = (name, r) => html`<tr><td class="what">${name}</td><td class="num">${String(r.landed)}</td><td class="num">${String(r.fixed)}</td><td class="num">${pct(r.share)}</td></tr>`;
     put($('fix-body'), html`${F.repos.map(r => row(r.repo, r))}${F.weeks.map(r => row(`week of ${r.week}`, r))}`);
   }
+  // sd:12591: the repeat-blocker and person-merged shares, one line under Review rounds' headline.
+  function shares() {
+    const P = DOC?.repeats, M = DOC?.merges;
+    $('share-line').textContent = [!P || P.error ? `Repeat blockers not read: ${P ? P.error : 'the Metrics document did not arrive'}.`
+      : P.rounds ? `${pct(P.share)} of ${plural(P.rounds, 'blocking round')} in ${P.days} days repeated an earlier blocker.` : `No blocking round in ${P.days} days.`,
+    !M || M.error ? `Merged by a person not read: ${M ? M.error : 'the Metrics document did not arrive'}.`
+      : M.merged ? `${pct(M.share)} of ${plural(M.merged, 'merged pull request')} in lane repositories were merged by a person, not the lane.` : `No pull request merged in a lane repository in ${M.days} days.`].join(' ');
+  }
+  // sd:12591: the shareable snapshot, saved by the browser as a local file; the server's copy names no repository.
+  async function saveSnapshot() {
+    try {
+      const out = await window.shell.getJSON('/api/metrics/snapshot');
+      const a = document.createElement('a'), name = `sd-metrics-snapshot-${String(out.read).slice(0, 10)}.json`;
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2) + '\n'], { type: 'application/json' }));
+      a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      window.shell.toast(`Saved ${name}`);
+    } catch (e) { window.shell.toast(`Not saved: ${e.message}`); }
+  }
   // Cost per delivered pull request (sd:11192): one headline line; per repo, by phase, closed under it.
   function costs() {
     const C = DOC?.costs;
@@ -477,6 +496,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     laneTimes();
     prWaits();
     reviews();
+    shares();
     fixes();
     costs();
     asks();
@@ -634,6 +654,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
       const el = e.target.closest?.('svg [data-ev]'); if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); show(el.dataset.ev, true); }
     });
     // Phases (sd:11155): a window reads the page again; a segment or bar under the pointer or focus says itself.
+    $('snapshot-save').addEventListener('click', saveSnapshot);
     $('ph-window').addEventListener('click', e => {
       const c = e.target.closest('button[data-phwin]'); if (!c || c.dataset.phwin === phWindow) return;
       phWindow = c.dataset.phwin; S.url(query()); load();

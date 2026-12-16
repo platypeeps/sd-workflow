@@ -38,6 +38,9 @@ Progress areas made:
   (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
 - `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
+- `repeats` and `merges`: over the last `SHARE_DAYS`, the share of blocking review rounds that repeated a prior
+  blocker (`repeat_blockers`) and of the lane repositories' merged pull requests a person merged, not the lane
+  (`person_merged`, sd:12591). `/api/metrics/snapshot` answers `snapshot`, the shareable file the page saves.
 - `split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
   unassigned, by `_area`'s rule (`bill_split`, sd:12604); None while it is off.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
@@ -81,7 +84,7 @@ from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "SPLIT_KEY", "area_weeks", "bill_split", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
+           "AREAS", "AREA_WEEKS", "SHARE_DAYS", "SPLIT_KEY", "area_weeks", "bill_split", "person_merged", "repeat_blockers", "snapshot", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -679,6 +682,72 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
             cell["unknown"] += 1
     return {"error": "", "areas": list(AREAS), "weeks": list(weeks.values()), "rule": AREA_RULE,
             "realms": found["state"], "realms_problems": found["problems"]}
+
+
+#: sd:12591: the days the repeat-blocker share, the person-merged share and the snapshot read, ending now.
+SHARE_DAYS = 30
+
+
+def _share(part: int, whole: int) -> float | None:
+    return round(part / whole, 4) if whole else None
+
+
+def repeat_blockers(connection, *, now: str) -> dict:
+    """sd:12591: of the blocking review rounds in the last `SHARE_DAYS`, the share that raised a blocker an earlier
+    round of the same review stream raised (`reads.repeat_blockers`)."""
+    found = reads.repeat_blockers(connection, (_stamp(now) - timedelta(days=SHARE_DAYS)).isoformat(timespec="seconds"))
+    return {"error": "", "days": SHARE_DAYS, "rounds": found["rounds"], "repeated": found["repeated"],
+            "share": _share(found["repeated"], found["rounds"])}
+
+
+def person_merged(connection, *, now: str) -> dict:
+    """sd:12591: of the pull requests the shadow sync saw merged in the last `SHARE_DAYS` in a repository the lane
+    serves, the share no merged lane entry names: a person merged it. A lane entry names one by its repository and
+    branch, its train's pull request number, or the train branch it landed on, each matched exactly (repository
+    without case). `unread` counts the lane bodies that are not lane entries."""
+    since = (_stamp(now) - timedelta(days=SHARE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lanes, laned, unread = set(), set(), 0
+    for row in reads.lane_entries(connection):
+        try:
+            entry = json.loads(row["body"]) if isinstance(row["body"], str) else None
+        except (ValueError, RecursionError):
+            entry = None
+        if not isinstance(entry, dict) or not isinstance(entry.get("repository"), str):
+            unread += 1
+            continue
+        repo = entry["repository"].lower()
+        lanes.add(repo)
+        if entry.get("status") != "merged":
+            continue
+        for branch in (entry.get("branch"), entry.get("train_landed")):
+            if isinstance(branch, str) and branch:
+                laned.add((repo, "branch", branch))
+        if (named := _pull(entry)) and named[1] == "pull":
+            laned.add((repo, "pull", named[2]))
+    merged = by_person = 0
+    for row in reads.merged_pulls(connection, since):
+        repo = (row["repo"] or "").lower()
+        if repo not in lanes:
+            continue
+        merged += 1
+        by_person += not ((repo, "branch", row["branch"]) in laned or (repo, "pull", row["number"]) in laned)
+    return {"error": "", "days": SHARE_DAYS, "merged": merged, "by_person": by_person,
+            "share": _share(by_person, merged), "unread": unread}
+
+
+def snapshot(connection, *, now: str) -> dict:
+    """sd:12591: the shareable snapshot the page saves as a local file: the workflow's shares and counts and nothing
+    that names a repository, item, pull request, person or path, so a personal repository cannot leak through it.
+    Each part is guarded on its own. Nothing is posted or sent: the browser saves what this answers."""
+    reviews = _guard(lambda: _reviews(connection))
+    fixes = _guard(lambda: fix_rate(connection, now=now))
+    return {
+        "kind": "sd metrics snapshot", "read": now, "days": SHARE_DAYS,
+        "repeat_blockers": _guard(lambda: repeat_blockers(connection, now=now)),
+        "person_merged": _guard(lambda: person_merged(connection, now=now)),
+        "review_rounds": {key: reviews.get(key) for key in ("error", "total", "rounds", "usd")},
+        "fixed_after_merge": {key: fixes.get(key) for key in ("error", "landed", "fixed")},
+    }
 
 
 #: sd:12604: the setting row that splits each bill's month into work, personal and unassigned dollars, `on` or `off`;
@@ -1409,6 +1478,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
+        "repeats": _guard(lambda: repeat_blockers(connection, now=now)),
+        "merges": _guard(lambda: person_merged(connection, now=now)),
         "split": _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now))),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
