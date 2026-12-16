@@ -5973,6 +5973,25 @@ roles:
         self.assertFalse(again["delivery_pending"], again)
         self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
 
+    def test_a_second_delivery_then_an_item_edit_asks_for_no_hand_delivery(self):
+        """Lead ruling #137880 on sd:13776: `delivered_at` read only the first delivery, so after a second one an
+        edit of the item made a replayed reconcile ask for that merge to be delivered by hand."""
+        from sd_db.workflow import change_status
+        from sd_db.writes import set_item_fields
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        self.assertTrue(self.operation().delivered_at(result["merge_commit"]))
+        set_item_fields(self.connection, self.item, title="retitled after the merge")
+        self.connection.commit()
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        self.assertEqual(self.status_of(self.item), "done")
+
     # -- sd:1913: an associate-only merge is repaired by `sd work deliver` ---
 
     def associated_merge(self) -> str:

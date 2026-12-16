@@ -621,5 +621,37 @@ class Release(Case):
         return build_run.dispatch(self.db, owner="fixture", load=None, load_cap=None, interactive=None,
                                   spawn=lambda ident: None, lane=lambda row, items: None, why="fixture")
 
+
+class LatestDelivery(unittest.TestCase):
+    """Lead ruling #137880 on sd:13776: a receipt reader took one delivery, the first, not the latest."""
+
+    FIRST, SECOND = "a" * 40, "b" * 40
+
+    def notes(self, *extra):
+        done = {"kind": "status_change", "body": f"in_progress -> done by sd-ship: delivered at {self.FIRST} on origin/main",
+                "session": "sd-ship"}
+        again = {"kind": "comment", "body": f"Delivered again at {self.SECOND} on origin/main: sd:7 was already done",
+                 "session": "sd-ship"}
+        return [done, again, *extra]
+
+    def test_a_second_delivery_is_the_latest_and_the_first_still_counts(self):
+        reads = import_module("sd_db.reads")
+        self.assertEqual(reads.deliveries(self.notes()), [self.SECOND, self.FIRST])
+
+    def test_the_status_reader_names_the_second_delivery(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
+        sd_lib = import_module("sd_lib")
+        self.assertEqual(sd_lib.delivery_receipt(self.notes()), self.SECOND)
+
+    def test_a_copy_from_another_session_or_a_later_hand_close_is_no_delivery(self):
+        reads = import_module("sd_db.reads")
+        copy = {"kind": "comment", "session": "operator",
+                "body": f"Delivered again at {'c' * 40} on origin/main: sd:7 was already done"}
+        self.assertEqual(reads.deliveries(self.notes(copy)), [self.SECOND, self.FIRST])
+        reopen = {"kind": "status_change", "body": "done -> ready by operator", "session": "operator"}
+        close = {"kind": "status_change", "body": "ready -> done by operator: closed by hand", "session": "operator"}
+        self.assertEqual(reads.deliveries(self.notes(reopen, close)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -131,6 +131,37 @@ def again_receipt(commit: str, ref: str, item: int) -> str:
     return f"Delivered again at {commit} on {ref}: sd:{item} was already done"
 
 
+#: `again_receipt`'s line, its commit and item read back.
+_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:[1-9][0-9]* was already done")
+
+
+def _field(note: Any, name: str) -> Any:
+    """A note row's or mapping's `name`, None where it has none (a query that read no session)."""
+    try:
+        return note[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def deliveries(notes: Iterable[Any]) -> list[str]:
+    """The commits an item's deliveries name, newest first; `notes` are one item's, oldest first (sd:13776).
+
+    Its latest move to `done` delivers when its reason leads with the sentence (`done_delivered_at`); each
+    `again_receipt` sd-ship wrote since then delivers too, a second merge of a done item. Older ones, before that
+    move, are history a later close replaced. `[]` when the latest move to done names no commit, or none was made.
+    Every reader on the close and lane path asks this one list, so none reads one delivery for the latest.
+    """
+    later: list[str] = []
+    for note in reversed(list(notes)):
+        kind, body = _field(note, "kind"), str(_field(note, "body") or "")
+        if kind == "comment" and _field(note, "session") == RECEIPT_SESSION and (found := _AGAIN.fullmatch(body)):
+            later.append(found.group(1))
+        elif kind == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
+            commit = done_delivered_at(body)
+            return [*later, commit] if commit else []
+    return []
+
+
 def is_again_receipt(kind: str, body: str, session: str | None, commit: str, item: int) -> bool:
     """Whether a note is `sd-ship`'s own `again_receipt` for `commit` and `item`, on any ref: the exact line from
     `RECEIPT_SESSION`. A copy from another session, or text that only starts like it, is not."""

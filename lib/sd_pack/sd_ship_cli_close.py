@@ -375,12 +375,12 @@ class CloseSteps(ShipState):
         row = self.connection.execute("SELECT status FROM item WHERE id = ?", (number,)).fetchone()
         if row is None:
             return False
-        last = self.connection.execute(
-            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC LIMIT 1",
-            (number,)).fetchone()
+        notes = self.connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY id",
+                                        (number,)).fetchall()
         sd_lib.import_sd_db()  # this adapter holds an sd_db connection, so this is the copy it has
-        from sd_db.reads import done_delivered_at
-        return row["status"] == "done" and last is not None and done_delivered_at(last["body"]) == commit
+        from sd_db.reads import deliveries
+        # Every delivery since the latest move to done, a second merge's receipt too (sd:13776).
+        return row["status"] == "done" and commit in deliveries(notes)
 
     def record_delivery(self, commit: str, ref: str) -> None:
         self.close_task(commit, ref, waived=self.waived())

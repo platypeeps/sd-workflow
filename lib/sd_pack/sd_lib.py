@@ -3317,20 +3317,18 @@ DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
 def delivery_receipt(notes: Iterable[Any]) -> str:
-    """The commit the latest move to `done` among `notes` names, `""` for none.
+    """The commit the latest delivery among `notes` names, `""` for none: a second merge's receipt since the latest
+    move to `done`, else that move's (`sd_db.reads.deliveries`, sd:13776).
 
     A task or followup closed by `sd work deliver --associated` keeps no work
     receipt (sd:1913): the sentence on its move to `done` is the record. Only
     the latest such move speaks, so a row reopened and closed by hand is not
     delivered by an earlier close.
     """
-    for note in reversed(list(notes)):
-        body = str(note["body"] or "")
-        if note["kind"] == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
-            import_sd_db()  # the caller read these notes through sd_db, so this is the copy it has
-            from sd_db.reads import done_delivered_at  # noqa: PLC0415 -- the one receipt rule (sd:13776)
-            return done_delivered_at(body)
-    return ""
+    import_sd_db()  # the caller read these notes through sd_db, so this is the copy it has
+    from sd_db.reads import deliveries  # noqa: PLC0415 -- the one receipt rule (sd:13776)
+    found = deliveries(notes)
+    return found[0] if found else ""
 
 
 #: `no` is a positive finding from history the checkout actually has;
