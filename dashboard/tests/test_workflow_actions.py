@@ -8,7 +8,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import server
@@ -138,10 +137,11 @@ class BrowserActions(BrowserSession):
             self.assertEqual(status, 200)
             self.assertEqual(reads.item_by_id(self.connection, item)["status"], "done")
             self.assertNotIn(item, [row["id"] for row in reads.today_items(self.connection, now=self.now)])
-            status, _, body = self.request(f"/item/{item}")
+            status, _, body = self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})
             self.assertEqual(status, 200)
-            self.assertIn("Discuss the <strong>results</strong>", body)
-            self.assertIn("Resolved", body)
+            details = json.loads(body)
+            self.assertEqual(details["item"]["status"], "done")
+            self.assertEqual([bool(one["resolved"]) for one in details["notes"] if one["id"] == note], [True])
 
     def test_the_undo_of_a_reopen_returns_a_converted_rows_delivery(self):
         # sd:13589 review: Undo of done -> planning posts the reopen's mark back,
@@ -301,19 +301,17 @@ class BrowserActions(BrowserSession):
         with self.assertRaises(ValueError):
             server.build(self.path, port=0, host="0.0.0.0")
 
-    def test_control_forms_have_revisions_and_user_text_is_escaped(self):
+    def test_the_item_page_holds_no_stored_text_and_sets_a_private_session(self):
+        # The v2 item page is a static file its script fills from /api/tasks/<id> (sd:13654): no stored text reaches it.
         state = workflow.capture_task(self.connection, title="<script>bad</script>", body="<img onerror=bad>", who="operator")
         item = state["item"]["id"]
-        status, headers, body = self.request(f"/item/{item}")
+        status, headers, body = self.request(f"/items/{item}")
         self.assertEqual(status, 200)
-        self.assertIn(f'name="revision" value="{state["revision"]}"', body)
         self.assertNotIn("<script>bad", body)
         self.assertNotIn("<img onerror", body)
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertIn("SameSite=Strict", headers["Set-Cookie"])
         self.assertEqual(headers["Cache-Control"], "no-store")
-        self.assertIn('<label for="field-priority">Priority</label>', body)
-        self.assertIn('<select name="priority" id="field-priority">', body)
         identifiers = re.findall(r'\bid="([^"]+)"', body)
         self.assertEqual(len(identifiers), len(set(identifiers)))
 
@@ -356,10 +354,9 @@ class BrowserActions(BrowserSession):
         item = state["item"]["id"]
         set_item_fields(self.connection, item, source="github", external_id="javascript:bad()")
         upsert_shadow(self.connection, tracker="github", url="javascript:bad()", state="open")
-        body = self.request(f"/item/{item}")[2]
-        self.assertIn("External context", body)
-        self.assertIn("Last successful sync", body)
-        self.assertNotIn('href="javascript:', body)
+        external = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])["external"]
+        self.assertEqual((external["tracker"], external["state"]), ("github", "open"))
+        self.assertIn("last_success_at", external["freshness"])
         state = workflow.item_state(self.connection, item)
         status, _, state = self.post(f"/api/items/{item}/status", {
             "revision": state["revision"], "status": "done"})
@@ -371,9 +368,6 @@ class BrowserActions(BrowserSession):
         upsert_repo(self.connection, "/repos/system")
         item = self.item("Original", repo="/repos/system", priority=0)
         state = workflow.item_state(self.connection, item)
-        body = self.request(f"/item/{item}")[2]
-        self.assertIn('value="0" selected>0 · Existing priority', body)
-        self.assertIn("data-changed-fields", body)
         status, _, state = self.post(f"/api/items/{item}", {
             "revision": state["revision"], "title": "Changed title"})
         self.assertEqual(status, 200)
@@ -381,7 +375,7 @@ class BrowserActions(BrowserSession):
 
 
 class Unparking(BrowserSession):
-    """sd:3007: the item page unparks an item the nightly prune parked, under its revision."""
+    """sd:3007: an item the nightly prune parked unparks under its revision."""
 
     def parked(self, **columns):
         item = self.item("Old idea", priority=4, **columns)
@@ -389,31 +383,27 @@ class Unparking(BrowserSession):
         self.connection.commit()
         return workflow.item_state(self.connection, item)
 
-    def unpark_form(self, item):
-        _, _, page = self.request(f"/item/{item}")
-        return re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*data-cli="sd task edit {item} --unpark"[^>]*>(.*?)</form>',
-                         page, re.S)
+    def details(self, item):
+        status, _, body = self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
 
-    def test_a_parked_item_offers_unpark_with_its_revision(self):
+    def test_a_parked_item_reads_parked_with_its_revision(self):
+        # The v2 Details offers Unpark on a row that reads parked (task-details.js, item.unpark).
         for kind in ("task", "idea"):
             with self.subTest(kind=kind):
                 state = self.parked(kind=kind)
-                form = self.unpark_form(state["item"]["id"])
-                self.assertIsNotNone(form, "no Unpark form on the parked item's page")
-                self.assertIn('<input type="hidden" name="parked" value="false">', form.group(1))
-                self.assertIn(f'name="revision" value="{state["revision"]}"', form.group(1))
-        self.assertIsNone(self.unpark_form(self.item("Open", kind="task")))
+                details = self.details(state["item"]["id"])
+                self.assertEqual(details["item"]["status"], "parked")
+                self.assertEqual(details["revision"], state["revision"])
 
     def test_an_empty_piece_is_still_a_writing_piece(self):
         """pack sd:9324: `writing.list_pieces` reads `piece IS NOT NULL`; an idea whose piece is '' is a writing
-        piece, so its page shows the writing controls and no plain Unpark, and the edit that Unpark posts refuses:
-        it would revive the piece without moving its file."""
+        piece, so the edit that Unpark posts refuses: it would revive the piece without moving its file."""
         upsert_repo(self.connection, "/repos/system")
         item = self.parked(kind="idea", repo="/repos/system")["item"]["id"]
         self.connection.execute("UPDATE item SET piece = '', stage = 'drafting' WHERE id = ?", (item,))
         self.connection.commit()
-        self.assertIsNone(self.unpark_form(item))
-        self.assertIn("Writing progress", self.request(f"/item/{item}")[2])
         status, _, _ = self.post(f"/api/items/{item}", {
             "revision": workflow.item_state(self.connection, item)["revision"], "parked": False})
         self.assertNotEqual(status, 200)
@@ -421,17 +411,13 @@ class Unparking(BrowserSession):
 
     def test_a_repo_less_empty_piece_still_opens_its_page(self):
         """Bundle review round 2: since sd:9324 an idea whose piece is '' reaches `writing.piece_state`, whose repo
-        lookup raised before its own error handler, so the page answered 500."""
+        lookup raised before its own error handler, so the page answered 500. The v2 Details read must answer too."""
         for piece in ("", "2026/loose"):
             with self.subTest(piece=piece):
                 item = self.item("Loose idea", kind="idea")
                 self.connection.execute("UPDATE item SET piece = ?, stage = 'drafting' WHERE id = ?", (piece, item))
                 self.connection.commit()
-                status, _, page = self.request(f"/item/{item}")
-                self.assertEqual(status, 200)
-                self.assertIn("Writing progress", page)
-                self.assertIn("this piece names no repository", page)
-                self.assertIn("has no registered repository, so it cannot move", page)
+                self.assertEqual(self.details(item)["item"]["id"], item)
 
     def test_the_post_unparks_and_a_stale_revision_writes_nothing(self):
         state = self.parked(kind="task")
@@ -446,11 +432,6 @@ class Unparking(BrowserSession):
         self.assertEqual(status, 200)
         self.assertNotEqual(workflow.item_state(self.connection, item)["item"]["status"], "parked")
         self.assertIn(item, [row["id"] for row in reads.backlog_items(self.connection, now="2026-10-09T12:00:00Z")])
-
-    def test_the_form_script_sends_parked_as_a_boolean(self):
-        """sd:11275: the Unpark form's hidden `parked` is the text "false"; the edit route takes a boolean."""
-        script = (Path(server.__file__).parent / "static" / "dashboard.js").read_text(encoding="utf-8")
-        self.assertIn('if (values.parked !== undefined) { values.parked = values.parked === "true"; }', script)
 
 
 class TheWaitBudget(BrowserSession):

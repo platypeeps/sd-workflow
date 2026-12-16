@@ -76,10 +76,7 @@ class PaletteActions(BrowserSession):
         self.assertEqual(self.post("/api/palette/prepare", {**payload, "revision": "0" * 64})[0], 409)
         self.assertEqual(before, self.snapshot())
 
-    def test_dialog_and_log_routes_render_and_unused_request_can_close(self):
-        body = self.request(f"/item/{self.identity}")[2]
-        self.assertIn('id="command-palette"', body)
-        self.assertIn('data-palette-open', body)
+    def test_an_unused_request_can_close(self):
         result = self.post("/api/palette/prepare", self.payload())[2]
         note = result["execution"]["note"]
         status, _, result = self.post(f"/api/palette/{note}/reconcile", {})
@@ -87,19 +84,11 @@ class PaletteActions(BrowserSession):
         self.assertEqual(result["exit_code"], 125)
         self.assertEqual(self.post(f"/api/palette/{note}/execute", {})[0], 400)
 
-    def test_item_notes_show_command_outcome_without_raw_descriptor(self):
+    def test_an_execution_keeps_its_note_and_activity_lists_it(self):
         prepared = self.post("/api/palette/prepare", self.payload())[2]
         note = prepared["execution"]["note"]
         recorded = self.connection.execute("SELECT body FROM note WHERE id=?", (note,)).fetchone()[0]
-        pending = self.request(f"/item/{self.identity}")[2]
-        self.assertIn("inspect · Unfinished · outcome pending", pending)
-        self.assertNotIn("registry_sha256", pending)
-        self.assertNotIn("entry_sha256", pending)
-        self.assertIn(f"/activity?kind=command&amp;range=all&amp;row=cmd:{note}", pending)
         self.assertEqual(self.post(f"/api/palette/{note}/execute", {})[0], 200)
-        finished = self.request(f"/item/{self.identity}")[2]
-        self.assertIn("inspect · Finished · exit 0", finished)
-        self.assertNotIn("registry_path", finished)
         self.assertEqual(self.connection.execute("SELECT body FROM note WHERE id=?", (note,)).fetchone()[0], recorded)
         history = [event for event in json.loads(self.get("/api/activity")[2])["events"] if event["k"] == "command"]
         self.assertEqual([event["note"] for event in history], [note])

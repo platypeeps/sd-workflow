@@ -130,7 +130,7 @@ def _details(connection: sqlite3.Connection, pairs: list[tuple[dict, dict]]) -> 
 
 def document(connection: sqlite3.Connection) -> dict:
     """`issues`, one object per listed issue, and `issues_error`, the reason none could be read or ""."""
-    from .screens import _repo_labels
+    from .tasks_screen import repo_labels
 
     read = getattr(repos, "mine_issues", None)
     if read is None:
@@ -144,7 +144,7 @@ def document(connection: sqlite3.Connection) -> dict:
         return {"issues": [], "issues_error": reason}
     except (SdDbError, sqlite3.Error) as failure:
         return {"issues": [], "issues_error": str(failure) or "the issues could not be read"}
-    label = _repo_labels(found)
+    label = repo_labels(found)
     issues, pairs = [], []
     for path, rows in found.items():
         for row in rows:
@@ -243,7 +243,7 @@ def _address(url: str) -> str:
 
 def intake(connection: sqlite3.Connection) -> dict:
     """`intake`, one object per open third-party issue no item carries, and `intake_error`, why none could be read or ""."""
-    from .screens import _repo_labels
+    from .tasks_screen import repo_labels
 
     read = getattr(repos, "intake_issues", None)
     if read is None:
@@ -255,7 +255,7 @@ def intake(connection: sqlite3.Connection) -> dict:
         return {"intake": [], "intake_error": reason}
     except (SdDbError, sqlite3.Error) as failure:
         return {"intake": [], "intake_error": str(failure) or "the issue intake could not be read"}
-    label = _repo_labels(found)
+    label = repo_labels(found)
     rows, pairs = [], []
     for path, found_rows in found.items():
         for row in found_rows:

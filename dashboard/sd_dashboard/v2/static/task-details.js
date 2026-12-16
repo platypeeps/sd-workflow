@@ -852,7 +852,7 @@
         ${p.needs_you ? html`<p class="why" data-needs-you=""><b>Needs you:</b> ${p.reasons.join('; ') || 'it waits on you'}</p>` : ''}
         ${p.error ? html`<p class="why">${p.error}</p>` : ''}`;
     }
-    // build: v1's External context (screens.external_context), the shadow row and its collector's freshness, when the item
+    // build: the External context (tasks_screen._external), the shadow row and its collector's freshness, when the item
     // has a tracker reference. Local status is the item's own; the tracker's state is dated context beside it.
     function external(d) {
       const x = d.external; if (!x) return '';

@@ -3845,7 +3845,7 @@ class TheFilterAddress(ScreenCase):
     def test_the_text_filter_reads_q_and_the_box_writes_it(self):
         self.assertEqual(self.listed("?view=list&q=BUDGET")[0], {902})
         self.assertEqual(self.listed("?view=list&q=%23904")[0], {904})
-        # The v1 capture check opens /tasks?q=<title> in the default view (static/dashboard.js).
+        # A link may open /tasks?q=<title> in the default view.
         self.assertEqual(self.listed("?q=" + quote("Send the reply"))[0], {901})
         shown, out = self.listed("?view=list", "const box = document.getElementById('shift-in'); box.value = ' Trip ';\n"
                                  "box.listeners.input[0]({ target: box }); await flush();")

@@ -11,11 +11,12 @@ that escapes (the server escapes it twice), and a NUL in the text.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import unittest
 from pathlib import Path
 
-from sd_dashboard import markup, screens, v2
+from sd_dashboard import markup, v2
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 
 STATIC = Path(v2.__file__).resolve().parent / "static"
@@ -61,7 +62,7 @@ class OneRule(unittest.TestCase):
         self.assertEqual(len(drawn), len(CORPUS))
         for text, mine in zip(CORPUS, drawn, strict=True):
             with self.subTest(text=text[:60]):
-                theirs = str(markup.markdown(screens._without_frontmatter(text))).replace("&#x27;", "&#39;")
+                theirs = str(markup.markdown(re.sub(r"\A---\r?\n.*?\r?\n---(?:\r?\n|$)", "", text, count=1, flags=re.S))).replace("&#x27;", "&#39;")
                 self.assertEqual(mine, theirs)
 
     def test_a_link_opens_only_what_the_server_opens(self):

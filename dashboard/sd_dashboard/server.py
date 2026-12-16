@@ -51,8 +51,8 @@ from sd_db.database import schema_version
 from sd_db.errors import SdDbError
 from sd_db.schema import SCHEMA_VERSION
 
-from . import auth, caching, runtime, screens
-from .pages import error_page
+from . import auth, caching, runtime
+from .markup import escape
 
 __all__ = ["CSP", "Dashboard", "SECURITY_HEADERS", "build", "capture_followup", "main", "route"]
 
@@ -73,7 +73,7 @@ SECURITY_HEADERS = (
 
 STATIC = caching.STATIC
 
-#: The one CSS file and the one JavaScript file, and no third. Criterion 12
+#: The dashboard's icons, and nothing else: v1's script went with its last page (sd:13654). Criterion 12
 #: reads this tuple and the directory listing and asserts they agree.
 STATIC_FILES = caching.STATIC_FILES
 
@@ -92,6 +92,20 @@ READ_WAIT = 20.0
 
 class NotFound(Exception):
     """A path with no screen behind it."""
+
+
+class Moved(Exception):
+    """An old address whose page lives at `location` now: the server answers 308 (sd:13654)."""
+
+    def __init__(self, location: str):
+        super().__init__(location)
+        self.location = location
+
+
+def error_page(status: int, message: str) -> str:
+    """A plain page for a browser's failed read, linking back to Today; `message` is escaped (sd:13654)."""
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{status} · system</title></head>'
+            f'<body><h1>{status}</h1><p>{escape(message)}</p><p><a href="/">Back to Today</a></p></body></html>')
 
 
 BUSY = f"The dashboard is busy: {READ_SLOTS} reads held the store for {READ_WAIT:g} seconds. Try again shortly."
@@ -190,19 +204,17 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     """
     from . import v2
 
-    # The new design is the default (sd:2163): each registered page serves its routes. The old screens that are left
-    # keep their paths; a retired address answers 404 (sd:11236).
+    # The new design is the default (sd:2163): each registered page serves its routes; a retired address answers 404
+    # (sd:11236). v1's /item/<id> moved to the v2 item page, /items/<id>, the address old links and notes still name
+    # (sd:13654).
     found = v2.page(path)
     if found is not None:
         return found
     if path.startswith("/item/"):
-        tail = path[len("/item/") :].strip("/")
-        if not tail.isdigit():
-            raise NotFound(f"no item {tail!r}")
-        rendered = screens.item(connection, int(tail), now=now, parameters=parameters)
-        if rendered is None:
-            raise NotFound(f"no item {tail}")
-        return rendered
+        tail = re.fullmatch(r"/item/([1-9][0-9]{0,18})/?", path)
+        if tail is None:
+            raise NotFound(f"no item {path[len('/item/'):]!r}")
+        raise Moved(f"/items/{tail[1]}")
     raise NotFound(path)
 
 
@@ -1136,6 +1148,8 @@ class Dashboard(BaseHTTPRequestHandler):
             body = route(connection, path, parameters, now=self.clock())
         except workflow.MissingItem:
             return self._error(404, "The related item no longer exists. Choose another item.", path)
+        except Moved as moved:
+            return self._send(308, b"", "text/plain; charset=utf-8", overrides={"Location": moved.location})
         except NotFound as missing:
             return self._send(
                 404, error_page(404, f"Nothing at {missing}.").encode("utf-8"),

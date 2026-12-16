@@ -16,6 +16,7 @@
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read; the newest Slack digest links at its top.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
+  Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.

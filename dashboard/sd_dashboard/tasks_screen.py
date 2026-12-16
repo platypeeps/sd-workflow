@@ -65,6 +65,21 @@ __all__ = ["details", "document"]
 STATUSES = workflow.TASK_STATUSES
 
 
+def repo_labels(paths):
+    """Each path's shortest distinct suffix, as a function of the path; full paths remain in filters and Details."""
+    parts = {path: Path(path).parts for path in set(paths) if path}
+    labels = {}
+    for path, components in parts.items():
+        for depth in range(1, len(components) + 1):
+            suffix = components[-depth:]
+            if sum(other[-depth:] == suffix for other in parts.values()) == 1:
+                labels[path] = path if suffix[0] == "/" else "/".join(suffix)
+                break
+        else:
+            labels[path] = path
+    return lambda path: labels.get(path, "—")
+
+
 def _build_states(connection, *, now: str) -> dict[int, str]:
     """Item id -> `running` or `queued`, for an item with a live build; running wins.
 
@@ -284,9 +299,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
 
     from .email_draft import _swept_by
     from .places import area_of, checkout, realm_of, report_realm
-    from .screens import _repo_labels
 
-    label = _repo_labels(row["repo"] for row in rows)
+    label = repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
     # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
     landing = landing_ids(connection, rows)
@@ -492,7 +506,7 @@ def _note(note) -> dict:
 
 
 def _external(connection, row, *, now: str) -> dict | None:
-    """v1's External context (`screens.external_context`) as data: None when the item has no tracker reference."""
+    """The item's External context as data: None when the item has no tracker reference."""
     from sd_db import progress
 
     shadow = reads.item_shadow(connection, row["id"])

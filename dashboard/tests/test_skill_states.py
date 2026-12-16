@@ -98,17 +98,6 @@ class SkillStates(BrowserSession):
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item WHERE kind='task' "
                                                  "AND json_extract(fields, '$.skill_review.action')='review'").fetchone()[0], 3)
 
-    def test_the_item_page_offers_each_recorded_proposal_under_one_apply_form(self):
-        item, _, proposals, _ = self.reviewed("sd-trial")
-        page = self.request(f"/item/{item}")[2]
-        forms = re.findall(rf'<form[^>]*action="/api/skill-reviews/{item}/apply"[^>]*>.*?</form>', page, re.S)
-        self.assertEqual(len(forms), 1, page)
-        boxes = re.findall(r'<input[^>]*type="checkbox"[^>]*name="notes"[^>]*>', forms[0])
-        self.assertEqual(len(boxes), 2)
-        self.assertIn("Accept and apply selected", forms[0])
-        for proposal in proposals:
-            self.assertIn(f"{proposal['path']}:{proposal['line_start']}–{proposal['line_end']} · {proposal['body']}", forms[0])
-
     def test_applying_both_proposals_queues_one_apply_build_carrying_exactly_them(self):
         item, build, proposals, state = self.reviewed("sd-contrib")
         self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
