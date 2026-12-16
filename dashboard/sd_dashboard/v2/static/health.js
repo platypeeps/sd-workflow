@@ -91,7 +91,7 @@ function human(schedule) {
   // The views, for the shell's view switch: each panel is #view-<id> in health.html. `areas` is the page's own: the view
   // an area's lamp or an ?area= value opens. health_screen.VIEWS is the same list.
   window.PAGE_VIEWS = [
-    { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br'] },
+    { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
     { id: 'machine', label: 'Machine', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
     { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred'] },
     { id: 'status', label: 'Service status', api: '/api/health/status', areas: ['stat'] },

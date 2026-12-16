@@ -648,6 +648,44 @@ def registered(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     return list(connection.execute("SELECT * FROM repo ORDER BY path"))
 
 
+#: A machine's health reading, one heartbeat per host (sd:9757); it lists the checkouts it holds (sd:13614).
+MACHINE_PREFIX = "machine-health:"
+
+
+def present_here(connection: sqlite3.Connection) -> list[str]:
+    """The registered repositories with a checkout on this machine, by row key.
+
+    A key that is no path (`owner/name`) names no checkout and is left out.
+    """
+    return [row["path"] for row in registered(connection)
+            if str(row["path"]).startswith(("~", "/")) and Path(os.path.expanduser(row["path"])).is_dir()]
+
+
+def checkout_hosts(connection: sqlite3.Connection, here: str) -> tuple[dict[str, list[str]], list[str]]:
+    """`({repo key: [host, ...]}, [host, ...])`: the hosts holding each registered
+    checkout, this one (`here`) read live and every other from its newest
+    machine reading; then the hosts whose reading lists no checkouts, so
+    they cannot answer (a reading from before sd:13614, or one not parsed).
+    """
+    from .usage import newest_heartbeats
+
+    held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
+    for key in present_here(connection):
+        held[key].append(here)
+    unread = []
+    for host, (_, body) in sorted(newest_heartbeats(connection, MACHINE_PREFIX).items()):
+        if host == here:
+            continue
+        listed = body.get("checkouts") if isinstance(body, dict) else None
+        if not isinstance(listed, list) or not all(isinstance(key, str) for key in listed):
+            unread.append(host)
+            continue
+        for key in listed:
+            if key in held:
+                held[key].append(host)
+    return held, unread
+
+
 #: The repository word of an item that belongs to none, such as a fleet-wide report (sd:5124).
 NO_REPO = "fleet"
 

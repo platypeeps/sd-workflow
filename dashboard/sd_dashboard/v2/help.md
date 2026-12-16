@@ -29,7 +29,7 @@
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check.
 - [Management](/management): the repository table and each repository's settings.
-- [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
+- [Health](/health): the fleet's lamps, by area; Checkouts' Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.

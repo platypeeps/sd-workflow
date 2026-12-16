@@ -695,6 +695,21 @@ class RepoRefusals(Store):
         self.assertEqual(self.refused(plan, "P3"), [])
         self.assertIn(("item", item), self.keys(plan))
 
+    def test_p3_an_open_item_refuses_even_with_items(self):
+        """sd:13614: a prune never takes open work with it."""
+        item = self.item(repo=self.source, status="ready")
+        refusal, = self.refused(self.plan_repo(self.source, with_items=True), "P3")
+        self.assertEqual(refusal["key"], item)
+        self.assertIn("is ready", refusal["message"])
+
+    def test_p8_a_checkout_a_machine_reading_lists_is_kept(self):
+        """sd:13614: a satellite-only checkout is no missing one."""
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"checkouts": [self.source]})
+        refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("sat-a's machine reading lists a checkout", refusal["message"])
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"checkouts": []})
+        self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
+
     def test_a_repo_with_no_items_lists_itself_and_its_protection(self):
         self.db.execute("INSERT INTO repo_protection (repo, observed_at, status) VALUES (?, ?, 'unknown')",
                         (self.source, STAMP))

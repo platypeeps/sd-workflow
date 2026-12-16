@@ -105,13 +105,15 @@ AREAS = (
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
     ("stat", "Service status", "agent-meter.py services (every 5 min) → state heartbeat service-status:<name> per "
      "dashboard.status_services line · ship receipts → each review provider's answers (sd:13613)", ()),
+    ("gone", "Missing checkouts", "the registry · this machine's disk · each other host's newest machine-health "
+     "reading (sd services list --record), its checkouts list", ()),
 )
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
 #: sync stored; Jobs the heartbeats unattended jobs leave; Service status the services the operator depends on (pack
 #: sd:9260). Each is one request, `/api/health/<view>`.
 VIEWS = (
-    ("checkouts", "Checkouts", ("wt", "br")),
+    ("checkouts", "Checkouts", ("wt", "br", "gone")),
     ("machine", "Machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
     ("jobs", "Jobs", ("cred",)),
     ("status", "Service status", ("stat",)),
@@ -436,6 +438,48 @@ def _merged_worktree_rows(found: dict | None) -> list[dict]:
         "kept": [{"name": tree["path"], "why": tree["kept"]} for tree in trees if tree["kept"]],
         "revision": found.get("revision"),
     }]
+
+
+#: An item in one of these states no longer holds its repository (`teammate.CLOSED`).
+CLOSED_ITEM = ("done", "cancelled")
+
+
+def _missing_rows(connection: sqlite3.Connection) -> list[dict]:
+    """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
+    runs, or why none is offered. Only a repository missing on every host that answered is listed; a host whose
+    reading lists no checkouts makes the area unknown rather than guessed. The remove refuses an item that names the
+    repo (P3) and a checkout a machine reading lists (P8); this row offers it only where neither holds.
+    """
+    held, unread = repos.checkout_hosts(connection, this_host())
+    gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
+    hosts = [this_host(), *sorted(set(usage.newest_heartbeats(connection, MACHINE_PREFIX)) - {this_host()})]
+    if unread:
+        return [{"id": "gone:unread", "state": "unknown", "type": "check",
+                 "what": f"{len(unread)} {_plural(len(unread), 'host has', 'hosts have')} not listed its checkouts",
+                 "detail": "a machine reading from before sd:13614 lists none, so no checkout counts as missing",
+                 "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(unread)}, "list": unread,
+                 "cli": "sd services list --record  # on each host named"}]
+    rows = []
+    for key in gone:
+        items = connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
+        open_ = [row["id"] for row in items if row["status"] not in CLOSED_ITEM]
+        prune = ["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
+        row = {"id": f"gone:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",
+               "repo_path": key, "what": f"{repos.short(key)}: no checkout on any host",
+               "detail": f"read on {', '.join(hosts)}",
+               "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
+                                                      "Items": str(len(items)), "Open": str(len(open_))},
+               "cli": " ".join(shlex.quote(word) for word in prune) + "  # previews; --apply prunes"}
+        if open_:
+            row["disabled"] = (f"open {_plural(len(open_), 'item', 'items')} "
+                               f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "
+                               f"{_plural(len(open_), 'it', 'them')} first")
+        rows.append(row)
+    if not rows:
+        rows.append({"id": "gone:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
+                     "detail": f"read on {', '.join(hosts)}", "kind": "Missing checkouts",
+                     "facts": {"Repos": str(len(held)), "Hosts": ", ".join(hosts)}, "cli": "sd db repo list"})
+    return rows
 
 
 #: The design's volume thresholds, in percent used.
@@ -1240,6 +1284,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "disk": lambda: _disk_rows(scan_disk(connection)),
         "wt": lambda: _fleet_rows(read_fleet("sessions")),
         "br": lambda: _branch_rows(scan_branches(connection)),
+        "gone": lambda: _missing_rows(connection),
         "ports": lambda: _port_rows(collect_ports()),
         "ctr": lambda: _container_rows(collect_ports()),
         "prot": lambda: _protection_rows(read_protection(connection)),

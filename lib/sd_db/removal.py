@@ -104,7 +104,7 @@ INSERT_ORDER = ("repo", "repo_protection", "item", "note", "build", "cost", "run
 #: is named here and in the plans, and a store whose schema already carries
 #: such a child of any of the four is refused at plan time (G7, `_guards`).
 REFERENCES = {
-    ("item", "repo"): "P3: refused, or removed with --with-items",
+    ("item", "repo"): "P3: refused, or removed with --with-items when done or cancelled (sd:13614)",
     ("repo_protection", "repo"): "removed with the repo",
     ("runner_run", "repo"): "P4 and P6: released runs removed with their items, or detached when the item moved (sd:2581)",
     ("runner_lease", "repo"): "P4: released leases removed with the repo",
@@ -788,6 +788,15 @@ def _plan_item(connection, item, *, home):
     return _finish(connection, "item", item, tables, refusals)
 
 
+def _held_elsewhere(connection, path) -> list[str]:
+    """The hosts whose newest machine reading lists a checkout of `path` (sd:13614): a satellite-only checkout is
+    no missing one, so `repo remove` keeps its row. A reading that does not parse lists nothing."""
+    from .usage import newest_heartbeats
+
+    return [host for host, (_, body) in sorted(newest_heartbeats(connection, repos.MACHINE_PREFIX).items())
+            if isinstance(body, dict) and isinstance(body.get("checkouts"), list) and path in body["checkouts"]]
+
+
 def _plan_repo(connection, path, *, with_items, home):
     # `repo remove` passes the path as typed; the plan names the form the row
     # holds, so a disk path and its key plan the same removal (sd:1439).
@@ -803,8 +812,13 @@ def _plan_repo(connection, path, *, with_items, home):
               "item": [], "note": [], "build": [], "cost": []}
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")
                  for (key,) in _votes(connection, "SELECT key FROM vote WHERE repo=? ORDER BY key", (path,))]
-    items = [ident for (ident,) in connection.execute("SELECT id FROM item WHERE repo=? ORDER BY id", (path,))]
+    found = connection.execute("SELECT id, status FROM item WHERE repo=? ORDER BY id", (path,)).fetchall()
+    items = [ident for ident, _ in found]
     malformed = []
+    # sd:13614: an open item still needs its repo, so even --with-items keeps it.
+    refusals += [_refusal("P3", "item", ident, f"item {ident} is {status} and names repo {_quoted(path)}; "
+                                               f"close it or move it to another repo first")
+                 for ident, status in found if with_items and status not in ("done", "cancelled")]
     if items and not with_items:
         refusals += [_refusal("P3", "item", ident, f"item {ident} names repo {_quoted(path)}; pass --with-items")
                      for ident in items]
@@ -858,6 +872,9 @@ def _plan_repo(connection, path, *, with_items, home):
         if checkout.present and sdpaths.same(checkout.path, path):
             refusals.append(_refusal("P5", "repo", path, f"the repo-sync conf names {checkout.slug}, checked out at "
                                                          f"{checkout.path}; the next seed adds the repo back"))
+    refusals += [_refusal("P8", "repo", path, f"{host}'s machine reading lists a checkout of it; remove that "
+                                              f"checkout first, or keep the repo")
+                 for host in _held_elsewhere(connection, path)]
     tables = {**tables, "runner_run": runs, "runner_lease": leases}
     refusals += _reuse(connection, tables["build"]) + malformed
     return _finish(connection, "repo", path, tables, refusals, with_items=with_items, repo=path, detach=detach)

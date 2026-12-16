@@ -315,9 +315,9 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual([(a["id"], a["read"]) for a in areas],
                          [("disk", True), ("cred", True), ("wt", True),
                           ("br", True), ("sec", True), ("ports", True), ("prot", True), ("svc", True),
-                          ("ctr", True), ("doc", True), ("aws", True), ("stat", True)])
+                          ("ctr", True), ("doc", True), ("aws", True), ("stat", True), ("gone", True)])
         for area in areas:
-            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "doc", "aws", "stat"):
+            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "doc", "aws", "stat", "gone"):
                 self.assertTrue(area["missing"], f"{area['id']} names nothing it does not read")
             if not area["read"]:
                 self.assertEqual((area["rows"], area["error"], area["source"]), ([], "", None))
@@ -1207,7 +1207,7 @@ class TheDocument(Collectors, ScreenCase):
         doc = self.doc(fleet=slow(fleet_of(TREES)), ports=slow(ports_snapshot),
                        disk=slow(scan_of(DISK)), branches=slow(scan_of(BRANCHES)))
         self.assertEqual([(area["id"], area["error"], bool(area["rows"])) for area in doc["areas"] if area["read"]],
-                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "doc", "aws", "stat")])
+                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "doc", "aws", "stat", "gone")])
 
     def test_a_reader_past_the_page_budget_is_its_area_error_and_the_page_does_not_wait(self):
         # The reader answers only once the page has returned, so a page that
@@ -1450,7 +1450,7 @@ class TheViews(Collectors, ScreenCase):
             called.append("ports")
             return ports_snapshot()
         found = health_screen.part(self.connection, "checkouts", now=NOW, **self.seams(ports=ports))
-        self.assertEqual((found["view"], [area["id"] for area in found["areas"]]), ("checkouts", ["wt", "br"]))
+        self.assertEqual((found["view"], [area["id"] for area in found["areas"]]), ("checkouts", ["wt", "br", "gone"]))
         self.assertEqual({area["view"] for area in found["areas"]}, {"checkouts"})
         self.assertEqual(called, [], "the Checkouts view ran the port inventory")
         self.assertEqual([row["id"] for row in found["areas"][0]["rows"]], ["gone:group/alpha", "unread:beta"])
@@ -1462,7 +1462,7 @@ class TheViews(Collectors, ScreenCase):
             raise ZeroDivisionError("a reader bug no area guard names")
         seams = self.seams(fleet=broken)
         failed = health_screen.part(self.connection, "checkouts", now=NOW, **seams)
-        self.assertEqual([(area["id"], area["rows"]) for area in failed["areas"]], [("wt", []), ("br", [])])
+        self.assertEqual([(area["id"], area["rows"]) for area in failed["areas"]], [("wt", []), ("br", []), ("gone", [])])
         for area in failed["areas"]:
             self.assertIn("the Checkouts read failed: ZeroDivisionError('a reader bug no area guard names')", area["error"])
         github = health_screen.part(self.connection, "github", now=NOW, **seams)
@@ -1658,6 +1658,56 @@ class TheMachines(Collectors, ScreenCase):
         self.assertEqual(len(stored["services"]), len(SERVICES["services"]))
 
 
+class TheMissingCheckouts(Collectors, ScreenCase):
+    """sd:13614: Checkouts lists a registered repo no host holds a checkout of, with the prune `sd db repo remove`
+    runs; a checkout a satellite's reading lists is not missing, and an open item withholds the prune."""
+
+    def reading(self, host, checkouts):
+        body = {"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"]}
+        if checkouts is not None:
+            body["checkouts"] = checkouts
+        record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + host,
+                     timestamp="2026-09-06T11:30:00Z", body=body)
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp.name)
+        self.here = str(root / "here")
+        Path(self.here).mkdir()
+        self.sat, self.gone, self.held = (str(root / name) for name in ("on-sat", "gone", "held"))
+        for key in (self.here, self.sat, self.gone, self.held):
+            upsert_repo(self.connection, key)
+        create_item(self.connection, kind="task", title="open work", repo=self.held)
+        create_item(self.connection, kind="task", title="old work", status="done", repo=self.gone)
+        patcher = patch.object(health_screen, "this_host", lambda: "hub-a")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def rows(self):
+        found = health_screen.part(self.connection, "checkouts", now=NOW, fleet=fleet_of(TREES))
+        return next(area for area in found["areas"] if area["id"] == "gone")["rows"]
+
+    def test_only_a_repo_missing_on_every_host_is_listed_with_its_prune(self):
+        self.reading("sat-a", [self.sat])
+        rows = {row["repo_path"]: row for row in self.rows()}
+        self.assertEqual(sorted(rows), [self.gone, self.held])
+        self.assertEqual(rows[self.gone]["cli"], f"sd db repo remove {self.gone} --with-items  # previews; --apply prunes")
+        self.assertNotIn("disabled", rows[self.gone])
+        self.assertIn("open item #1 name it", rows[self.held]["disabled"])
+        self.assertEqual(rows[self.gone]["facts"]["Hosts"], "hub-a, sat-a")
+
+    def test_a_host_that_lists_no_checkouts_leaves_the_area_unknown(self):
+        self.reading("sat-a", None)
+        rows = self.rows()
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [("gone:unread", "unknown")])
+        self.assertEqual(rows[0]["list"], ["sat-a"])
+
+    def test_the_reading_lists_this_machines_registered_checkouts(self):
+        with patch.object(health_collectors, "this_host", lambda: "sat-a"):
+            body = health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
+        self.assertEqual(body["checkouts"], [self.here])
+
+
 class ThePage(Collectors, BrowserSession):
     fleet_backend = staticmethod(fleet_of(TREES))
 
@@ -1713,7 +1763,7 @@ class ThePage(Collectors, BrowserSession):
         self.assertEqual(self.request("/api/health/checkouts")[0], 403)
         self.assertEqual(self.request("/api/health/checkouts?area=wt", headers=cookie)[0], 400)
         status, _, body = self.request("/api/health/checkouts", headers=cookie)
-        self.assertEqual((status, [area["id"] for area in json.loads(body)["areas"]]), (200, ["wt", "br"]))
+        self.assertEqual((status, [area["id"] for area in json.loads(body)["areas"]]), (200, ["wt", "br", "gone"]))
         status, _, body = self.request("/api/health/summary", headers=cookie)
         self.assertEqual((status, len(json.loads(body)["lamps"])), (200, len(health_screen.AREAS) - 2))
         # sd:11202: GitHub is not a Health view any more; its rows are /api/github/protection.
@@ -2046,7 +2096,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         self.assertEqual({tag for tag, _ in cell_grammar(self, lamps)}, {"button"})
         areas = out["R"]["areas"]
         # The Checkouts view draws its own areas only.
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', areas), ["wt", "br"])
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', areas), ["wt", "br", "gone"])
         self.assertNotIn("<b>Not read here:</b>", areas)
         self.assertIn('data-id="gone:group/alpha"', areas)
         self.assertIn("4 views · ", out["R"]["sub"])
@@ -2632,7 +2682,7 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["areas"]), ["disk", "ports", "svc", "ctr", "doc", "aws"])
         # sd:5840: Containers heads its rows with the count and the checkouts they mount.
         self.assertRegex(out["R"]["areas"], r"<p class=\"counts\">2 containers running · \d mount a checkout under ")
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["back"]), ["wt", "br"])
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["back"]), ["wt", "br", "gone"])
 
     def test_with_no_view_named_the_first_opens_and_an_area_value_opens_its_view(self):
         first = self.run_page("", view=None)

@@ -681,7 +681,7 @@ def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, l
 
 #: The heartbeat each machine's `sd services list --record` writes (sd:9757): its Disk and Services readings, keyed by
 #: host, so the hub's Health reads a satellite from the database and never reaches the machine.
-MACHINE_PREFIX = "machine-health:"
+MACHINE_PREFIX = repos.MACHINE_PREFIX
 #: How often the job that records a reading runs, unless it names its own: a reading older than this is stale.
 MACHINE_INTERVAL = 3600
 
@@ -691,18 +691,21 @@ def this_host() -> str:
     return socket.gethostname().split(".")[0].lower()
 
 
-def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_INTERVAL, disk=None, services=None) -> dict:
-    """This machine's Disk and Services readings, stored as its `machine-health:<host>` heartbeat.
+def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_INTERVAL, disk=None, services=None,
+                   checkouts=None) -> dict:
+    """This machine's Disk and Services readings and the registered checkouts it holds (sd:13614), stored as its
+    `machine-health:<host>` heartbeat.
 
     Disk is `disk_scan` with no registered worktree: the build-output rule reads the hub's registry, whose paths are
-    not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine.
+    not this machine's. `disk`, `services` and `checkouts` are seams a test fills; unset, they read this machine.
     """
     from sd_db import services as service_store
     from sd_db.writes import record_state
 
     disk = disk if disk is not None else disk_scan(connection, repo_paths=[])
     found = services if services is not None else service_store.inventory(connection)
-    body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"]}
+    body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"],
+            "checkouts": repos.present_here(connection) if checkouts is None else checkouts}
     record_state(connection, "heartbeat", key=MACHINE_PREFIX + this_host(), body=body)
     return body
 
