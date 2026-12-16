@@ -8,7 +8,10 @@ runs `sd` with its verb, until every caller moves.
 
 from __future__ import annotations
 
+import argparse
+import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,8 @@ from tests.clean_env import clean_environment
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BIN = REPO_ROOT / "bin"
+#: The entry of each verb's module that is not `main`.
+ENTRIES = {"rules": "run_rules_for", "size-report": "run_size_report"}
 FOLDED = ("note", "rules", "size-report", "pr-state", "skill-adopt", "status")
 
 
@@ -91,7 +96,8 @@ class TheFollow(unittest.TestCase):
         import sd_lib
 
         for verb in FOLDED:
-            module, entry = sd_main.FOLDED_VERBS[verb][:2]
+            entry = ENTRIES.get(verb, "main")
+            module = f"sd_{verb.replace('-', '_')}_cli"
             seen = {}
 
             def record(argv, *_rest, seen=seen, **_named):
@@ -107,8 +113,75 @@ class TheFollow(unittest.TestCase):
                 # DIR reaches the verb's parser as typed: it alone checks and enters it.
                 self.assertEqual(seen["passed"], ["-C", "tests", "--json"])
                 # A follow re-runs `sys.argv` from DIR, so note's re-run names none; no other verb re-runs.
-                self.assertEqual(seen["argv"], ["sd", verb, "--json"] if verb == "note"
-                                 else ["sd", "-C", "tests", verb, "--json"])
+                self.assertEqual(seen["argv"], [os.path.abspath("sd"), *([] if verb == "note" else ["-C", "tests"]),
+                                                verb, "--json"])
+
+    def test_the_rerun_resolves_from_the_directory_the_first_run_entered(self) -> None:
+        """Lane review of build/sd-3780: a relative DIR after `note`, where the `sd-note` shim puts it,
+        stayed in `sys.argv`, so the re-run looked for DIR/DIR. `bin/sd` by a relative path did too."""
+        sd_main = _sd_main()
+        import sd_lib
+        import sd_notes
+
+        tail = ["list", "1"]
+        lines = (["-C", "tests", "note", *tail], ["-Ctests", "note", *tail],
+                 ["note", "-C", "tests", *tail], ["note", "-Ctests", *tail])
+        self.addCleanup(os.chdir, os.getcwd())
+        for line in lines:
+            os.chdir(REPO_ROOT)
+            seen = {}
+
+            def record(_args, *_rest, seen=seen):
+                seen.update(argv=list(sys.argv), cwd=os.getcwd())
+                return 0
+
+            with self.subTest(line=line), \
+                    mock.patch.object(sd_notes, "cmd_list", record), \
+                    mock.patch.object(sd_lib, "on_mismatch", None), \
+                    mock.patch.object(sys, "argv", ["bin/sd", *line]):
+                self.assertEqual(sd_main.main(), 0)
+                self.assertEqual(seen["cwd"], str(REPO_ROOT / "tests"))
+                self.assertEqual(seen["argv"], [str(BIN / "sd"), "note", *tail])
+
+    def test_a_verb_of_the_shared_parser_reruns_by_an_absolute_path_too(self) -> None:
+        sd_main = _sd_main()
+        import sd_lib
+
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(REPO_ROOT)
+        seen = {}
+
+        class Parser:
+            def parse_args(self, _argv):
+                return argparse.Namespace(chdir=None, handler=lambda _args: seen.update(argv=list(sys.argv)) or 0)
+
+        with mock.patch.object(sd_main, "build_parser", Parser), \
+                mock.patch.object(sd_lib, "on_mismatch", None), \
+                mock.patch.object(sys, "argv", ["bin/sd", "-C", "tests", "today"]):
+            self.assertEqual(sd_main.main(), 0)
+        self.assertEqual(seen["argv"], [str(BIN / "sd"), "today"])
+
+
+class TheSelection(unittest.TestCase):
+    """Lane review of build/sd-3780: the dispatch imported a name held in a variable, which
+    `.github/scripts/select-tests.py` cannot read, so a change to a folded module skipped its tests."""
+
+    def test_a_change_to_a_folded_module_selects_the_tests_that_run_its_command(self) -> None:
+        for verb in FOLDED:
+            path = f"lib/sd_pack/sd_{verb.replace('-', '_')}_cli.py"
+            with self.subTest(path=path):
+                done = run(str(REPO_ROOT / ".github/scripts/select-tests.py"), path)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                chosen = set(done.stdout.split())
+                if "full" in chosen:
+                    continue
+                # The command as a whole string is one a test runs; in prose it is not,
+                # and the `test_skill_*` modules mean the skill of that name.
+                runs = re.compile(rf"""["'/]sd-{verb}["']""")
+                expected = {f"tests.{test.stem}" for test in (REPO_ROOT / "tests").glob("test_*.py")
+                            if not test.stem.startswith("test_skill_")
+                            and runs.search(test.read_text(encoding="utf-8"))}
+                self.assertEqual((expected | {"tests.test_sd_folded_verbs"}) - chosen, set())
 
 
 #: Arguments each verb parses cleanly, so a run reaches the directory check.

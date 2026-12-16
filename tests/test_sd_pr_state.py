@@ -25,8 +25,9 @@ from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BIN = REPO_ROOT / "bin"
-SD_PR_STATE = BIN / "sd-pr-state"
-SD_STATUS = BIN / "sd-status"
+# The shims' code is named too: the test selector reads no path from a shim to it.
+SD_PR_STATE = BIN / "sd-pr-state"  # lib/sd_pack/sd_pr_state_cli.py
+SD_STATUS = BIN / "sd-status"  # lib/sd_pack/sd_status_cli.py
 
 GIT_IDENTITY = (
     "-c",

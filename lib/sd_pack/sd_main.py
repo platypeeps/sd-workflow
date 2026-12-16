@@ -79,6 +79,7 @@ import threading as threading
 import time as time
 from collections.abc import Callable as Callable
 from collections.abc import Iterator as Iterator
+from importlib import import_module
 from typing import Any as Any
 
 import sd_ci
@@ -478,7 +479,7 @@ def build_parser() -> argparse.ArgumentParser:
     # The folded verbs run ahead of this parser too (sd:13597). `sd --help`
     # lists only `note`, which it listed before: the help stays within its
     # line budget (tests/test_bin_help.py); `sd VERB --help` prints each.
-    folded = groups.add_parser("note", add_help=False, help=FOLDED_VERBS["note"][2])
+    folded = groups.add_parser("note", add_help=False, help=FOLDED_VERBS["note"][1])
     folded.add_argument("argv", nargs=argparse.REMAINDER)
 
     sd_work.register(groups, kept)
@@ -534,13 +535,27 @@ def database_verb(directory: str | None, argv: list[str]) -> int:
 #: The verbs that were commands of their own, ahead of the parser as `db` is
 #: (sd:13597): each module's entry parses its own arguments and prints what
 #: the old `bin/sd-<verb>` printed. The old names are shims that run these.
+#: Each import names its module in a literal: the test selector reads no
+#: name held in a variable, and skipped the verbs' tests (lane review of build/sd-3780).
 FOLDED_VERBS = {
-    "note": ("sd_note_cli", "main", "write, list and resolve an item's action notes"),
-    "rules": ("sd_rules_cli", "run_rules_for", "print the live registry rows in scope for a file"),
-    "size-report": ("sd_size_report_cli", "run_size_report", "report the size of bin/ as a trend, never a gate"),
-    "pr-state": ("sd_pr_state_cli", "main", "live pull-request state for this repository; reads only"),
-    "skill-adopt": ("sd_skill_adopt_cli", "main", "adopt an outside skill through screen, lint and provenance"),
-    "status": ("sd_status_cli", "main", "where this repository stands, and the next actions; reads only"),
+    "note": (
+        lambda: import_module("sd_note_cli").main,
+        "write, list and resolve an item's action notes"),
+    "rules": (
+        lambda: import_module("sd_rules_cli").run_rules_for,
+        "print the live registry rows in scope for a file"),
+    "size-report": (
+        lambda: import_module("sd_size_report_cli").run_size_report,
+        "report the size of bin/ as a trend, never a gate"),
+    "pr-state": (
+        lambda: import_module("sd_pr_state_cli").main,
+        "live pull-request state for this repository; reads only"),
+    "skill-adopt": (
+        lambda: import_module("sd_skill_adopt_cli").main,
+        "adopt an outside skill through screen, lint and provenance"),
+    "status": (
+        lambda: import_module("sd_status_cli").main,
+        "where this repository stands, and the next actions; reads only"),
 }
 
 
@@ -565,18 +580,16 @@ def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line:
     `main` does for its own verbs. Only a verb `FOLLOWS` names arms the
     follow; the others stay as their old commands were, with none.
     """
-    import importlib
-
-    rest = argv
+    if verb in FOLLOWS:
+        if from_line:
+            # `sd-note -C DIR` arrives as `sd note -C DIR`: the verb's own DIR is dropped too.
+            sys.argv[1:] = [verb, *leading_directory(argv)[1]]
+        sd_lib.on_mismatch = follow_and_rerun
     if directory is not None:
         argv = ["-C", directory, *argv]
-    if verb in FOLLOWS:
-        if from_line and directory is not None:
-            sys.argv[1:] = [verb, *rest]
-        sd_lib.on_mismatch = follow_and_rerun
-    module, entry, _summary = FOLDED_VERBS[verb]
+    entry, _summary = FOLDED_VERBS[verb]
     try:
-        return int(getattr(importlib.import_module(module), entry)(argv))
+        return int(entry()(argv))
     except SystemExit as stop:
         # A usage error, or `--help`: an exit status, as `main` returns one for its own parser.
         if stop.code is None or isinstance(stop.code, int):
@@ -589,6 +602,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     from_line = argv is None
     if argv is None:
+        # A follow re-runs `sys.argv` from DIR: a relative script path would resolve there.
+        sys.argv[0] = os.path.abspath(sys.argv[0])
         argv = sys.argv[1:]
     directory, argv = leading_directory(argv)
     if argv[:1] == ["db"]:
