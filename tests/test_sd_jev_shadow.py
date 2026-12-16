@@ -293,7 +293,7 @@ class DedupeTests(ReviewFixture):
         # The library keys a checkout under `$HOME` as `~/...` (sd:1439), so
         # this row and the CLI's agree only when both read the scratch home.
         with unittest.mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
-                sd_db.connect(sd_db.default_path(self.home), write=True) as connection:
+                contextlib.closing(sd_db.connect(sd_db.default_path(self.home), write=True)) as connection, connection:
             sd_db.repos.add(connection, self.root, home=self.home)
 
     def add(self, title: str, **env: str) -> subprocess.CompletedProcess[str]:
