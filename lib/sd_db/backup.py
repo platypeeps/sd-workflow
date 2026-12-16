@@ -1037,7 +1037,9 @@ def _settle_compression(directory: Path, value: dict) -> None:
     extra = _stopped_extra(directory, value)
     if extra is None:
         return
-    identity = _check_backup(directory, ignore=extra.name)
+    # `read_only`: a snapshot taken before `migrate` has no checkpoint row
+    # by design; only a real integrity failure keeps both files (sd:13607).
+    identity = _check_backup(directory, read_only=True, ignore=extra.name)
     # The check proves the file the manifest names. The other one goes only
     # as its byte-identical twin: a `.zst` that unpacks to something else, or
     # a raw file written since, is not this backup's to delete (round 3).
@@ -1066,6 +1068,11 @@ def _compress(directory: Path) -> bool:
         raise BackupError("its manifest is not a backup manifest")
     _settle_compression(directory, value)
     if value.get("compressed") == "zstd":
+        return False
+    if value.get("checkpoint") is False:
+        # Taken before `migrate`: it stays raw and ages out by retention;
+        # the check still reports a damaged one (lead ruling, sd:13607).
+        _check_backup(directory, read_only=True)
         return False
     _check_backup(directory)
     database = value["database"]

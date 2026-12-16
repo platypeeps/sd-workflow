@@ -433,3 +433,46 @@ class Compression(BackupCase):
             found = backup.newest_restorable([backup.backup_root(self.home)])
         self.assertEqual(found.snapshot, third.directory)
         self.assertIn("compression.zstd", dict(found.refused)[first.directory])
+
+    # Class: a snapshot taken before `migrate` checked as a checkpointed one
+    # (lead ruling, note #136385): every check `compress_older` and
+    # `_settle_compression` run on it reads it `read_only`.
+
+    def pre_migration(self):
+        """A snapshot of a store one migration back, then the store migrated."""
+        from sd_db.migrate import migrate
+
+        from .test_backup import one_migration_back
+        one_migration_back(self.database)
+        old = self.snapshot()
+        self.assertIs(self.manifest(old.directory)["checkpoint"], False)
+        migrate(self.database, home=self.home)
+        return old
+
+    def test_a_valid_pre_migration_snapshot_stays_raw_and_quiet_on_two_nights(self):
+        old = self.pre_migration()
+        for day in (1, 2):
+            night = self.snapshot(day)
+            self.assertEqual(night.kept_raw, [], day)
+            self.assertNotIn(old.directory, night.compressed)
+        self.assertTrue((old.directory / "sd.db").is_file())
+        self.assertFalse((old.directory / "sd.db.zst").exists())
+
+    def test_a_corrupted_pre_migration_snapshot_is_reported_once_per_night(self):
+        old = self.pre_migration()
+        raw = old.directory / "sd.db"
+        raw.write_bytes(raw.read_bytes()[:-4096])
+        for day in (1, 2):
+            reasons = [reason for reason in self.snapshot(day).kept_raw if old.directory.name in reason]
+            self.assertEqual(len(reasons), 1, reasons)
+        self.assertTrue(raw.is_file())
+
+    def test_a_pre_migration_snapshot_with_a_stopped_twin_is_settled_quietly(self):
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+        old = self.pre_migration()
+        raw = old.directory / "sd.db"
+        (old.directory / "sd.db.zst").write_bytes(zstd.compress(raw.read_bytes()))
+        night = self.snapshot(1)
+        self.assertEqual(night.kept_raw, [])
+        self.assertFalse((old.directory / "sd.db.zst").exists())
+        self.assertTrue(raw.is_file())
