@@ -53,7 +53,7 @@ from sd_db.protection import github_slug
 from sd_db.records import DOCUMENT_VIEWS
 from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
-from sd_db.writes import parked_since
+from sd_db.writes import parked_since, status_under_park
 
 from . import issue_filing, sweep
 from .markup import href
@@ -326,6 +326,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "allowed": workflow.allowed_statuses(connection, row["id"], state=state),
             "edit": _edit_capability(row),
             "parked": parked_since(row),
+            # The status a park left (`park.from`), which a Parked row names (sd:12744); `parked` when unread.
+            "park_from": status_under_park(row) if row["status"] == "parked" else None,
             # Build takes a blocked item whose bundle a split holds (pack sd:9581); its Retry refuses. And one
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
