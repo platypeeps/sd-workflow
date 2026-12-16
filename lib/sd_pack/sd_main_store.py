@@ -504,9 +504,9 @@ def set_request(args: argparse.Namespace,
             raise Refusal(
                 f"the kind declares no section {section!r}"
                 f" (it declares {', '.join(order)})")
-    if not scalars and not filled:
+    if not scalars and not filled and args.body_file is None:
         raise UsageError(
-            "give `FIELD VALUE`, or --field NAME=VALUE, or --section NAME=TEXT")
+            "give `FIELD VALUE`, or --field NAME=VALUE, or --section NAME=TEXT, or --body-file PATH")
 
     for field, value in scalars.items():
         refuse_protected(kind, field, "set")
@@ -545,6 +545,8 @@ def store_set(args: argparse.Namespace) -> int:
             " --field/--field-file, not both")
     if args.field is not None and args.value is None:
         raise UsageError("the positional form is `set KIND TITLE FIELD VALUE`")
+    if args.body_file is not None and args.section:
+        raise UsageError("--body-file is the whole body; give it or --section, not both")
 
     refuse_blank_revision(args)
     kind, _, name, _ = resolve_kind(args.kind)
@@ -554,15 +556,18 @@ def store_set(args: argparse.Namespace) -> int:
     stage = scalars.pop("status", None)
     if stage is not None:
         refuse_human_only(kind, stage, DB_HUMAN)
+    # sd:13710: a whole body (a routine's prompt) replaces the row's, checked as `add` checks it.
+    whole = None if args.body_file is None else sectioned(kind, whole_body(args.body_file))
     with db_store(name) as (records, rules, connection):
         row = records.get_row(connection, kind=name, title=args.title)
-        body = edit_sections(row["body"], filled, order)
+        body = whole if whole is not None else edit_sections(row["body"], filled, order) if filled else None
         done = records.edit_row(connection, row["id"], rules, revision=read_revision(args, row), who=STORE_WHO,
-                                stage=stage, fields=scalars, body=body if filled else None)
+                                stage=stage, fields=scalars, body=body)
     if done["revision"] == row["revision"]:
         print(f"item {row['id']} already holds that")
     else:
-        print(f"set {', '.join([*(['status'] if stage else []), *scalars, *filled])} in item {row['id']}")
+        print(f"set {', '.join([*(['status'] if stage else []), *scalars, *filled, *(['body'] if whole else [])])}"
+              f" in item {row['id']}")
     return 0
 
 

@@ -55,8 +55,7 @@ ROOTS = (SKILLS, CONTRIB)
 # the roster when sd:10 requirement 13 cut its `contrib/` skill. The suggest
 # skill left it in sd:3040; the `sd suggest` verb stays.
 COMMANDS = frozenset({
-    "sd-check", "sd-review", "sd-ship", "sd-status", "sd-skill-adopt",
-    "sd-handoff",
+    "sd-check", "sd-review", "sd-ship", "sd-status", "sd-handoff",
 })
 EXPECTED = COMMANDS
 
@@ -148,8 +147,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn("publication-contract", text)
         import json
         paths = json.loads((SKILLS / "paths.json").read_text(encoding="utf-8"))
-        self.assertIn("sd-handoff", paths["paths"]["development"]["skills"])
-        self.assertNotIn("sd-handoff", paths["paths"]["research"]["skills"])
+        named = {skill for path in paths["paths"].values() for skill in path["skills"]}
+        self.assertNotIn("sd-handoff", named, "sd-handoff is contrib/ since sd:13598")
 
     def test_the_named_surfaces_are_all_present(self) -> None:
         found = {p.parent.name for p in surfaces()}

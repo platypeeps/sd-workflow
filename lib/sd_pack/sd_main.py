@@ -280,6 +280,9 @@ def build_parser() -> argparse.ArgumentParser:
     edit.add_argument("--section-file", dest="section", action=Pair, const=True,
                       metavar="NAME=PATH",
                       help="the same, with the text read from a file")
+    edit.add_argument("--body-file", metavar="PATH",
+                      help="the new whole body from a file, or stdin for `-`, verbatim,"
+                           " as `add --body-file` takes it; not with --section")
     edit.add_argument("--revision", metavar="REV",
                       help="the revision `get --json` reported when the editor"
                            " read the note; a write since then refuses the edit"

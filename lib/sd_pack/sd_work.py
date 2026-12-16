@@ -25,7 +25,6 @@ import sys
 from typing import Any
 
 import sd_handoff_rows
-import sd_jev_shadow
 import sd_lib
 from sd_notes import ITEM_HELP, item_id, note_id, note_kind
 
@@ -550,8 +549,12 @@ def _print_today(connection: Any, repos: list[str | None] | None, *, show_all: b
     from sd_db import today
 
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    found = today.sections(connection, repos=repos, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), gate=_today_gate())
+    gate = _today_gate()
+    found = today.sections(connection, repos=repos, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), gate=gate)
     if issues and repos is not None:  # `--here` (sd:8844)
+        # sd:14039: a job report belongs to no checkout, so this machine's findings are every repository's
+        found["operations"] = today.operations(connection, gate=gate)
+        found["summary"]["operations"] = len(found["operations"]["findings"])
         found["issues"] = today.issues(connection, repos=repos)
         found["summary"]["issues"] = len(found["issues"])
         # sd:12224: an issue an item is filed under is the item's row, where the view prints that row
@@ -1513,7 +1516,7 @@ def run(args: argparse.Namespace) -> int:
         # thing `_emit` cannot read off the result: a row that already sat in
         # the destination looks the same afterwards as one that just moved.
         # `following` is the row a recurring completion created, if any.
-        moved, following, dedupe, reviews = False, None, None, None
+        moved, following, reviews = False, None, None
         result: Any
         if action == "items":
             result = _items(sd_db, workflow, args, connection)
@@ -1523,7 +1526,7 @@ def run(args: argparse.Namespace) -> int:
                 from sd_db import reads
                 reviews = reads.review_costs(connection, [args.item]).get(args.item)
         elif action == "add":
-            result, dedupe = _add(sd_db, workflow, args, connection, who)
+            result = _add(sd_db, workflow, args, connection, who)
         elif action == "edit" and getattr(args, "experiment", None):
             result = _designate(sd_db, args, connection, who, revision)
         elif action == "edit":
@@ -1545,7 +1548,6 @@ def run(args: argparse.Namespace) -> int:
             raise WorkRefusal(f"unknown workflow operation: {action}")
         _emit(result, machine=args.json, moved=moved, following=following,
               audit=getattr(args, "audit", False), audited=workflow.is_audit_note, reviews=reviews)
-        _dedupe(dedupe)
         return 0
     except sd_db.SdDbError as error:
         raise WorkRefusal(str(error)) from error
@@ -1553,65 +1555,10 @@ def run(args: argparse.Namespace) -> int:
         connection.close()
 
 
-def _add(sd_db: Any, workflow: Any, args: argparse.Namespace, connection: Any,
-         who: str) -> tuple[dict, tuple[Any, Any, dict]]:
-    """The filed row, and what the shadow duplicate hint (sd:2093) reads it from.
-
-    `run` asks the hint after the row is filed and printed; Jev's pick goes to
-    its ledger and is never read back. Nothing here reads for the hint: every
-    read is `_dedupe_ask`'s, inside `shadow_safely` and after the switch.
-    """
+def _add(sd_db: Any, workflow: Any, args: argparse.Namespace, connection: Any, who: str) -> dict:
+    """The filed row."""
     _kinds(workflow)
-    state = _capture(sd_db, workflow, args, connection, who)
-    return state, (sd_db, connection, state)
-
-
-#: The duplicate hint's stage, its name in the judgment ledger, and its shadow
-#: answer: `add` looks for no duplicate today, which is `none`.
-DEDUPE_STAGE = "JEV_SD_TASK_DEDUPE"
-DEDUPE_CALLER = "sd-task-add"
-NO_DUPLICATE = "none"
-#: How many open items one add offers as candidates.
-MAX_CANDIDATES = 40
-
-
-def _dedupe(inputs: tuple[Any, Any, dict] | None, env: Any = os.environ) -> None:
-    """Record which open item Jev reads as a duplicate of the one `_add` filed (sd:2093).
-
-    Shadow only: `sd_jev_shadow.shadow_ready` says when. Sent: the new title,
-    and the ids and titles of up to `MAX_CANDIDATES` open items of the same
-    repository. Any failure is a note.
-    """
-    if inputs is not None:
-        sd_jev_shadow.shadow_safely(DEDUPE_CALLER, DEDUPE_STAGE, sys.stderr, _dedupe_ask, *inputs, env)
-
-
-def _dedupe_ask(sd_db: Any, connection: Any, state: dict, env: Any) -> None:
-    """The hint itself. An item with no checkout has no repository whose
-    visibility could make its titles sendable."""
-    item = state["item"]
-    if not item.get("repo"):
-        return
-    root = pathlib.Path(item["repo"]).expanduser()
-    ready = sd_jev_shadow.shadow_ready(DEDUPE_STAGE, DEDUPE_CALLER, root, env, sys.stderr)
-    if ready is None:
-        return
-    rows = sd_db.reads.backlog_items(connection, repo=item["repo"])
-    shown = [(row["id"], _bare(row["title"])) for row in rows
-             if row["status"] != "done" and row["id"] != item["id"]][:MAX_CANDIDATES]
-    if not shown:
-        return
-    criteria = ",".join([f"{NO_DUPLICATE}=no listed item tracks the same work"]
-                        + [f"sd-{number}={text}" for number, text in shown])
-    sd_jev_shadow.shadow_ask(ready[0], "Which open item already tracks the same work as the new item?",
-                      criteria, json.dumps({"new_item_title": _bare(item["title"])}), env, sys.stderr,
-                      caller=DEDUPE_CALLER, stage=DEDUPE_STAGE, answer=NO_DUPLICATE, scope=ready[2],
-                      subject=f"sd-task-dedupe:sd-{item['id']}")
-
-
-def _bare(text: object) -> str:
-    """One line of `text`, bounded, with no `,` to split a criteria list on."""
-    return " ".join(str(text).replace(",", ";").split())[:sd_jev_shadow.MAX_TEXT]
+    return _capture(sd_db, workflow, args, connection, who)
 
 
 def _recurrence_flags(parser: argparse.ArgumentParser, *, clear: bool = False) -> None:
