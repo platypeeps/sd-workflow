@@ -2787,11 +2787,13 @@ def review(
     skills = skills_report(SKILLS_NOT_PROBED, "", "no codex-json entry is selected" if codex_entry is None
                            else "the codex auth preflight refused, so no codex process started" if not auth["ok"]
                            else "no codex process started here; see --explain on a ready lane")
+    # No server to ask with an injected client (sd:12654); a preflight and a dry run promise no call of their own.
+    probe = None if client is not None or preflight or args.dry_run else sd_registry.endpoint_issue
     def unready(provider: sd_registry.Provider) -> bool:  # an unready reader blocks no ready one (sd:12530)
-        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest))
+        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest, probe=probe))
     local_ready = sd_review_readiness.review_readiness(
         {"requested_reviews": sd_route.reader_depth(asked, sum(not unready(provider) for provider in meter_candidates)), "codex_preflight": auth, "input_manifest": input_manifest, "repo": str(root)},
-        meter_candidates, env)["status"] == "ready"
+        meter_candidates, env, probe)["status"] == "ready"
     capped = capped_bills(registry, ledger, read_only=args.explain or args.dry_run or not local_ready)
     meter_candidates, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
@@ -2903,7 +2905,7 @@ def review(
     expected_timing = getattr(args, "expected_timing", None)
     if expected_timing is not None and expected_timing != hashlib.sha256(json.dumps(timing, sort_keys=True).encode()).hexdigest():
         raise Refusal("review timing inputs changed; explain again before dispatch")
-    result["readiness"] = sd_review_readiness.review_readiness(result, chosen, env)
+    result["readiness"] = sd_review_readiness.review_readiness(result, chosen, env, probe)
     if args.explain:
         # A blocked lane starts nothing, so the probe waits for a ready one.
         if codex_entry is not None and auth["ok"] and result["readiness"]["status"] == "ready":
@@ -2917,9 +2919,11 @@ def review(
         result["status"] = "dry_run"
         return result
     if result["readiness"]["status"] == "blocked":
-        result["status"] = "refused" if chosen else "unavailable"
+        # A stopped local server is an outage, not a refusal: every blocker must say so (sd:12654).
+        down = all(row["code"] == "endpoint_unavailable" for row in result["readiness"]["blockers"])
+        result["status"] = REFUSED if chosen and not down else UNAVAILABLE
         result["outcomes"] = [
-            _outcome(row["provider"], REFUSED, row["next_action"]).outcome_report()
+            _outcome(row["provider"], UNAVAILABLE if row["code"] == "endpoint_unavailable" else REFUSED, row["next_action"]).outcome_report()
             for row in result["readiness"]["blockers"] if row["provider"] is not None
         ]
         return result
@@ -2943,7 +2947,8 @@ def review(
             looks = (held,) if reads_checkout(provider) and subject.scope != "planning" else ()
             return measured, _attempts(provider, lambda: partial(unlocated(run_provider(provider, root, subject, prompt, runner, env, phase,
                 codex_auth_home, client, ledger, measured or skills), cited, result["severity_floor"], *looks), unread))
-        answers = sd_lib.fill_slots(chosen, depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
+        # A reader the model probe refused is no fallback either: its server may answer with another model (sd:12654).
+        answers = sd_lib.fill_slots([provider for provider in chosen if not (probe and probe(provider, sd_registry.provider_environment(provider, env)))], depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
         # The result key carries the first binary that ignored the key, else the last measured; each outcome its own.
         measures = [measured for measured, _attempts_made in answers if measured is not None]
         result["codex_skill_suppression"] = next((row for row in measures if row["state"] != SKILLS_SUPPRESSED), measures[-1]) if measures else skills
