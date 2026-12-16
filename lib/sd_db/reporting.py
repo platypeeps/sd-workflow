@@ -27,6 +27,8 @@ from .writes import (
 )
 
 MAX_REPORT = 200_000
+#: The longest `attention_basis` a report takes, in characters.
+MAX_BASIS = 2000
 #: The line prefix a job declares a finding with (`ingest_log`).
 MARK = b"SD_REPORT_ATTENTION: "
 #: The finding a failed job declares once it proved its data safe, then the
@@ -315,7 +317,7 @@ def ingest(connection, *, job, run_id, started, ended, exit_code, text, source_p
         raise workflow.WorkflowError("report exit code and attention must be explicit typed values")
     if not isinstance(text, str) or len(text.encode()) > MAX_REPORT or not isinstance(source_path, str):
         raise workflow.WorkflowError("report text exceeds the bounded report size")
-    if not isinstance(attention_basis, str) or len(attention_basis) > 2000 or len(source_path) > 4000:
+    if not isinstance(attention_basis, str) or len(attention_basis) > MAX_BASIS or len(source_path) > 4000:
         raise workflow.WorkflowError("report provenance exceeds its size limit")
     if removed is not None and (not isinstance(removed, dict) or len(removed) > 20
                                 or any(not isinstance(key, str) or type(count) is not int or count < 0
@@ -764,7 +766,7 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
     graded = f" ({grade})" if exit_code and any(mark.startswith(SAFE) for mark in marks) else ""
     basis, ungraded = ((f"job exited {exit_code} on {host or ''}{suffix}" + (f": {declared}" if declared else "")
                         if exit_code else declared or "not supplied by the job") for suffix in (graded, ""))
-    basis, ungraded = (value if len(value) <= 2000 else f"{value[:1900]} [sha256 {hashlib.sha256(value.encode()).hexdigest()[:16]}]"
+    basis, ungraded = (value if len(value) <= MAX_BASIS else f"{value[:1900]} [sha256 {hashlib.sha256(value.encode()).hexdigest()[:16]}]"
                        for value in (basis, ungraded))
     # Each invalid byte decodes to a three-byte replacement character, so
     # this second cut can drop text the first kept: that body is cut too.
