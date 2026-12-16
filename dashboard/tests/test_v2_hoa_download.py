@@ -376,7 +376,7 @@ class TheJournal(Stubs, unittest.TestCase):
         self.stubs()
 
     def test_a_download_record_ends_with_its_runs_end(self):
-        settle = command_journal.SETTLE["download"]
+        settle = command_journal.command("/api/hoa/download")[0].run
         self.assertEqual(settle.handle({"started": "2026-09-06T08:00:00+00:00"}, {"target": "mission"}),
                          {"started": "2026-09-06T08:00:00+00:00", "source": "mission"})
         self.assertEqual(hoa_download.run("mission", self.hoa, out=StringIO(), err=StringIO()), 0)
