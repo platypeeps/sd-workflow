@@ -275,21 +275,20 @@ def ruleset_path(owner: str, name: str, ruleset_id: int) -> str:
 
 
 def reserve(connection: sqlite3.Connection) -> int:
-    """Requests `sync` needs to reach every registered GitHub repository,
-    and to read the alerts of every managed one.
+    """Requests the default `sync` needs to reach every repository it polls, and to read its alerts.
 
     The contribution refresh runs first on the shared budget and stops this
     many short, so a long detail backlog cannot turn every protection row
     `unknown` with `budget exhausted`.
     """
-    return ((REQUESTS_PER_REPO + BYPASS_MARGIN_PER_REPO) * _fleet_size(connection)
-            + ALERT_REQUESTS_PER_MANAGED * _fleet_size(connection, managed=True)
+    polled = _fleet_size(connection)
+    return ((REQUESTS_PER_REPO + BYPASS_MARGIN_PER_REPO + ALERT_REQUESTS_PER_MANAGED) * polled
             # `baseline_owners` may read the token's login when the variable is unset.
-            + (1 if BASELINE_OWNERS is None else 0))
+            + (1 if polled and BASELINE_OWNERS is None else 0))
 
 
 def reserve_seconds(connection: sqlite3.Connection, max_seconds: float) -> float:
-    """Seconds `sync` needs to reach every registered GitHub repository,
+    """Seconds the default `sync` needs to reach every repository it polls,
     at most half of the run's `max_seconds`.
 
     The same stop as `reserve`, on the clock: the budget has a deadline as
@@ -301,9 +300,15 @@ def reserve_seconds(connection: sqlite3.Connection, max_seconds: float) -> float
     return min(SECONDS_PER_REPO * _fleet_size(connection), max_seconds / 2)
 
 
-def _fleet_size(connection: sqlite3.Connection, *, managed: bool = False) -> int:
-    query = "SELECT remote FROM repo" + (" WHERE managed = 1" if managed else "")
-    return sum(1 for row in connection.execute(query) if github_slug(row["remote"]) is not None)
+def _polled(row: sqlite3.Row) -> bool:
+    """Whether the default sweep reads this repository: managed, with a github.com remote (sd:13640).
+
+    The one scope `sync`, `_drop_not_polled` and the two reserves share."""
+    return bool(row["managed"]) and github_slug(row["remote"]) is not None
+
+
+def _fleet_size(connection: sqlite3.Connection) -> int:
+    return sum(1 for row in connection.execute("SELECT managed, remote FROM repo") if _polled(row))
 
 
 # ------------------------------------------------- the checks a repo produces
@@ -2030,7 +2035,7 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
     unjudged = False
     wanted = None if paths is None else set(paths)
     for registered in _sweep_order(connection):
-        if (not registered["managed"]) if wanted is None else registered["path"] not in wanted:
+        if (not _polled(registered)) if wanted is None else registered["path"] not in wanted:
             continue
         slug = github_slug(registered["remote"])
         if slug is None:
@@ -2111,7 +2116,7 @@ def _drop_not_polled(connection: sqlite3.Connection) -> None:
     for row in list(connection.execute(
             "SELECT p.repo, p.reason, p.body, repo.managed, repo.remote "
             "FROM repo_protection p LEFT JOIN repo ON repo.path = p.repo")):
-        if (row["managed"] and github_slug(row["remote"]) is not None) or row["reason"] == NOT_POLLED:
+        if _polled(row) or row["reason"] == NOT_POLLED:
             continue
         flags = _stored_baseline_flags(row["body"])
         if flags:
@@ -2147,7 +2152,7 @@ def _sweep_order(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         "p.body AS kept_body "
         "FROM repo LEFT JOIN repo_protection p ON p.repo = repo.path "
         "ORDER BY repo.managed DESC, "
-        "(p.repo IS NULL OR COALESCE(p.reason, '') LIKE ? || '%' OR p.reason = ?) DESC, "
+        "(p.repo IS NULL OR COALESCE(p.reason, '') LIKE ? || '%' OR COALESCE(p.reason, '') = ?) DESC, "
         "p.observed_at ASC, repo.path",
         (BUDGET_EXHAUSTED, NOT_POLLED),
     ))

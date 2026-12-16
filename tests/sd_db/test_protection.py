@@ -913,6 +913,30 @@ class Sync(SyncCase):
         protection.sync(self.db, client=client, observed_at=AT)
         self.assertEqual(transport.calls[0], "repos/example-org/z")
 
+    def test_an_old_answer_goes_before_a_newer_failed_read(self):
+        """A protected row's reason is NULL, and NULL compared in the order put each failed read before it for good."""
+        rows, paths = self.fleet(["failed", "old"], managed=("failed", "old"))
+        rows["repos/example-org/failed"] = Response(404, {}, "")
+        self.keep_row(paths["old"], "protected", {}, "2026-09-01T00:00:00Z")
+        with self.db:
+            self.db.execute("INSERT INTO repo_protection (repo, observed_at, status, reason, body) "
+                            "VALUES (?, '2026-09-02T00:00:00Z', 'unknown', 'API HTTP 404', '{}')", (paths["failed"],))
+        client, transport = self.client(rows, requests=3)
+        protection.sync(self.db, client=client, observed_at=AT)
+        self.assertEqual(transport.calls[0], "repos/example-org/old")
+        self.assertEqual(self.stored()[paths["old"]]["observed_at"], AT)
+
+    def test_the_reserve_holds_back_only_what_the_default_sweep_reads(self):
+        """The contribution refresh stops this far short: unmanaged repositories are no longer read behind it."""
+        _, paths = self.fleet(["a", "b", "m"])
+        self.assertEqual((protection.reserve(self.db), protection.reserve_seconds(self.db, 600)), (0, 0))
+        with patch.object(protection, "BASELINE_OWNERS", None):
+            self.assertEqual(protection.reserve(self.db), 0, "a sweep that reads nothing reads no login")
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["m"],))
+        self.assertEqual((protection.reserve(self.db), protection.reserve_seconds(self.db, 600)),
+                         (4 + 3, protection.SECONDS_PER_REPO))
+
     def test_a_row_no_longer_read_shows_a_polled_sibling_and_never_lends(self):
         rows, paths = self.fleet(["m"], managed=("m",))
         for name in ("owned", "bare"):
@@ -943,9 +967,10 @@ class Sync(SyncCase):
         self.assertEqual(summary["errors"], [f"example-org/a: {protection.TIME_EXHAUSTED}"])
 
     def test_reserve_seconds_covers_the_fleet_and_never_more_than_half_the_run(self):
-        self.fleet([f"r{n}" for n in range(19)])
+        names = [f"r{n}" for n in range(19)]
+        self.fleet(names, managed=names)
         self.register("local", "/srv/git/local.git")
-        self.assertEqual(protection.reserve(self.db), 19 * 4)
+        self.assertEqual(protection.reserve(self.db), 19 * (4 + 3))
         self.assertEqual(protection.reserve_seconds(self.db, 600), 19 * protection.SECONDS_PER_REPO)
         self.assertEqual(protection.reserve_seconds(self.db, 60), 30)
 
@@ -1290,7 +1315,9 @@ class Baseline(SyncCase):
         self.assertEqual([flag["id"] for flag in after], [flag["id"] for flag in body["merge_settings"]])
 
     def test_the_reserve_holds_the_request_that_reads_the_tokens_login(self):
-        self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        path = self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (path,))
         known = protection.reserve(self.db)
         self.unset_owners()
         self.assertEqual(protection.reserve(self.db), known + 1)
@@ -1919,7 +1946,7 @@ class Alerts(SyncCase):
         """Dependabot alerts, the setting probe a 403 costs, and secret-scanning alerts."""
         self.managed("mine")
         self.register("other", "git@github.com:example-org/other.git")
-        self.assertEqual(protection.reserve(self.db), 2 * 4 + 3)
+        self.assertEqual(protection.reserve(self.db), 4 + 3)
 
 
 class Slugs(unittest.TestCase):
