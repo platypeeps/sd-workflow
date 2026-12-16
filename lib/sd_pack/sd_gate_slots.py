@@ -990,13 +990,13 @@ def placement_of(cwd: str) -> str:
 
 
 def git_text(argv: list[str], cwd: str) -> str | None:
-    """Git's stripped output in `cwd`, or None when it fails; bounded, so a slot's info never waits long."""
+    """Git's stripped output in `cwd` through the one git policy, `sd_lib.git_output`, or None when it fails or
+    a lone copy of this file has no `sd_lib` beside it: a slot's info is only a hint."""
     try:
-        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *argv], cwd=cwd, capture_output=True,
-                              text=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
+        import sd_lib
+    except ImportError:
         return None
-    return done.stdout.strip() if done.returncode == 0 else None
+    return sd_lib.git_output(argv, pathlib.Path(cwd))
 
 
 def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
