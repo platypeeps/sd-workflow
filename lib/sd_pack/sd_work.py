@@ -1698,6 +1698,18 @@ def _emit_contributions(value: Any, *, machine: bool) -> None:
         print(f"revision: {value['revision']}")
 
 
+def _note_id(text: str) -> int:
+    """A note id `--note` takes: 1 to SQLite's largest integer; another value is a usage error (exit 2), never an
+    overflow inside the store (sd:13740)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a note id: {text}") from None
+    if not 1 <= value <= 9223372036854775807:
+        raise argparse.ArgumentTypeError(f"not a note id: {text}")
+    return value
+
+
 def _usage(message: str) -> None:
     """Refuse an argument combination the parser cannot state, as argparse refuses one: exit 2 (sd:13740)."""
     print(f"sd task contribution ack: error: {message}", file=sys.stderr)
@@ -1802,7 +1814,7 @@ def _register_contributions(verbs: Any) -> None:
             parser.add_argument("key", nargs="?", help=CONTRIBUTION_KEY_HELP)
             parser.add_argument("--event", action="append", help="observed event ID; repeat as needed")
             parser.add_argument("--if-revision", help="checkpoint revision from contribution show")
-            parser.add_argument("--note", type=int,
+            parser.add_argument("--note", type=_note_id,
                                 help="a followup note: answer the request it raised, open or closed (sd:13740)")
             parser.set_defaults(handler=run_contribution_ack)
         if action == "dismiss":

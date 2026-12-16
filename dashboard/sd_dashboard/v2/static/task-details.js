@@ -300,12 +300,14 @@
       const filed = r.state === 'filed' ? html`<p class="why">Filed at <a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a>.</p>` : '';
       return html`<section aria-live="polite">${head}${filed}${preview}${r.reason ? html`<p class="why">${r.reason}</p>` : ''}${unread}${C.bar(`issue:${r.id}`)}</section>`;
     }
+    // sd:13740: a contribution followup's command line is the ack that answers it; `sd note resolve` would close it and
+    // leave its request on you. Every hint on the note names it.
+    const noteCli = o => o.answerable ? `sd task contribution ack --note ${o.note}` : `sd note resolve ${o.note}`;
     // note.resolve: one declaration, copied on every page that lists followups (Tasks, Today; commands.md § Shared declarations).
     const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'action' && !o.resolved,
       does: 'Closes this action; nothing reopens it.',
       when: o => o.kind !== 'action' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
-      // sd:13740: a contribution followup's Resolve answers its event; `sd note resolve` would close it and leave it on you.
-      cli: o => o.answerable ? `sd task contribution ack --note ${o.note}` : `sd note resolve ${o.note}`,
+      cli: noteCli,
       consequence: () => 'Closes the action. Nothing reopens it.',
       run: o => done(o) });
     // A closed contribution followup whose event is still on you: Acknowledge answers it, as Resolve would have (sd:13740).
@@ -560,10 +562,11 @@
         when: () => 'a task cannot be deleted; move it to Done to keep a record',
         cli: o => rowOr(o, t => `sd task delete ${t.id}`),
         consequence: () => 'The task, its notes and its history go. Its builds stay in the runner log. This cannot be undone; to keep a record, move it to Done instead.' },
-      // A followup note closes with sd note resolve. sd note has resolve and list only, so nothing reopens it: confirm, no Undo.
+      // A followup note closes with sd note resolve, a contribution followup with sd task contribution ack --note (noteCli).
+      // Nothing reopens it: confirm, no Undo.
       // build: POST /api/notes/<note>/resolve with the item's revision; the readback is the item's state.
       NOTE_RESOLVE(o => { const item = String(o.item);
-        return landing(write(item, () => `/api/notes/${o.note}/resolve`, {}).then(() => redrawDet(o.item)), () => `Resolved note ${o.note} · sd note resolve ${o.note}`); }),
+        return landing(write(item, () => `/api/notes/${o.note}/resolve`, {}).then(() => redrawDet(o.item)), () => `Resolved note ${o.note} · ${noteCli(o)}`); }),
       // build: POST /api/notes/<note>/answer with the item's revision; the readback is the item's state.
       NOTE_ANSWER(o => { const item = String(o.item);
         return landing(write(item, () => `/api/notes/${o.note}/answer`, {}).then(() => redrawDet(o.item)), () => `Acknowledged note ${o.note} · sd task contribution ack --note ${o.note}`); }),

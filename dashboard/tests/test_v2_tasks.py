@@ -2075,6 +2075,14 @@ shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
         out = self.run_page(f"""open({plan}); await flush(); R.cli = cmd('note.resolve').cli(C.get('note:{note["id"]}'));""")
         self.assertEqual(out["R"]["cli"], f"sd task contribution ack --note {note['id']}")
 
+    def test_resolve_on_a_contribution_followup_names_the_ack_in_its_toast(self):
+        plan = self.ids["plan"]
+        note = self.details[str(plan)]["notes"][0]
+        note["answerable"] = True
+        answer = f"() => [200, {{ item: {{ id: {plan}, status: 'ready', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"
+        out = self.run_page(f"""open({plan}); await flush(); shellRun(cmd('note.resolve'), C.get('note:{note["id"]}')); await flush();""", answer)
+        self.assertEqual(out["toasts"], [[f"Resolved note {note['id']} · sd task contribution ack --note {note['id']}", False]])
+
     def test_a_closed_contribution_followup_still_on_you_offers_acknowledge(self):
         plan = self.ids["plan"]
         note = self.details[str(plan)]["notes"][0]

@@ -295,6 +295,10 @@ class ContributionStoreCLI(unittest.TestCase):
         self.assertEqual(answered["answered"], ["review:review:77"])
         self.assertFalse(json.loads(self.call("show", key, "--json").stdout)["contribution"]["needs_you"])
         self.call("ack", "--note", note, code=1)
+        for value in ("9223372036854775808", "0", "-3"):
+            with self.subTest(value=value):
+                refused = self.call("ack", "--note", value, code=2)
+                self.assertIn("--note", refused.stderr)
 
     def test_dismiss_closes_an_observed_row_with_no_item_and_refuses_a_stale_checkpoint(self):
         from sd_db import contributions
