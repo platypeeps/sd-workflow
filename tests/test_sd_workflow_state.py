@@ -287,7 +287,7 @@ class PolicyReferenceBinding(unittest.TestCase):
         classes = bindings.VERDICT_FILES + bindings.GATE_FILES + bindings.CHECK_FILES
         self.assertEqual(len(classes), len(set(classes)))
         self.assertFalse(set(classes) & set(bindings.IMPORT_EXEMPT))
-        self.assertTrue({"sd_jev.py", "sd_review_request.py"}.issubset(bindings.VERDICT_FILES))
+        self.assertIn("sd_review_request.py", bindings.VERDICT_FILES)
 
     def test_no_verdict_file_reads_its_docstrings(self):
         """The normalizer drops docstrings, which is only sound while no

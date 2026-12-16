@@ -552,9 +552,10 @@ def teaching_section_errors() -> list[str]:
 
 
 def skill_documents() -> list[tuple[str, str]]:
-    """Every authored markdown file under `skills/`, walked from the index."""
+    """Every authored markdown file under `skills/` and `contrib/` (sd:13598 demoted
+    sd-handoff, which teaches two rows), walked from the index."""
 
-    return read_corpus(f"{SKILLS}*.md", f"{SKILLS}**/*.md")
+    return read_corpus(f"{SKILLS}*.md", f"{SKILLS}**/*.md", "contrib/**/*.md")
 
 
 def checker_location_errors(rule: sd_rules.Rule) -> list[str]:
@@ -2139,7 +2140,7 @@ class TheRepealedRowStillTeaches(unittest.TestCase):
     """`R10-D2` teaches from the `sd-handoff` section that says why it went."""
 
     def test_r10_d2_teaches_from_a_section_that_cites_it(self) -> None:
-        rule_id, path, heading = ("R10-D2", "skills/sd-handoff/SKILL.md",
+        rule_id, path, heading = ("R10-D2", "contrib/sd-handoff/SKILL.md",
                                   "Lane B is not implemented")
         rows = [rule for rule in sd_rules.RULES if rule.id == rule_id]
         self.assertEqual(len(rows), 1, f"{rule_id} is not one row")

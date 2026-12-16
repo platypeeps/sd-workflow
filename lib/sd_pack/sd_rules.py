@@ -212,7 +212,7 @@ RULES: tuple[Rule, ...] = (
         checker=None,
         proof=None,
         scope="code",
-        teaches="skills/sd-handoff/SKILL.md#Lane B is not implemented",
+        teaches="contrib/sd-handoff/SKILL.md#Lane B is not implemented",
         state=REPEALED,
     ),
     #: The other half of the handoff design, narrowed to the lane that exists.
@@ -239,7 +239,7 @@ RULES: tuple[Rule, ...] = (
               "`test_the_hook_table_is_exactly_these_registrations` "
               "goes red",
         scope="code",
-        teaches="skills/sd-handoff/SKILL.md#The restore side",
+        teaches="contrib/sd-handoff/SKILL.md#The restore side",
     ),
     #: The local block reaches the prompt. `R10-D7` is the design's partial
     #: fallback for a provider with no untracked-file import: in the lanes the

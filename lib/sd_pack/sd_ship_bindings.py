@@ -29,11 +29,11 @@ BIN = sd_lib.BIN_ROOT
 # The tuples are hand-maintained. `tests/test_sd_workflow_state.py` walks the
 # imports of `sd-ship`, `sd-review` and `sd-check` and fails naming any module
 # that is in no class and not in `IMPORT_EXEMPT` -- `sd_protection.py` was a
-# silent gap for a day (sd:1327 review, finding 3), `sd_jev.py` for
-# longer (sd:1834).
+# silent gap for a day (sd:1327 review, finding 3), `sd_jev.py` and
+# `sd_opencode.py` for longer (sd:1834).
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
-    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_jev.py",
+    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
@@ -69,7 +69,6 @@ IMPORT_EXEMPT = {
     "sd_install.py": "sd-ship imports it only after a verified merge, to re-provision sd_db (sd:2108)",
     "sd_ship_hotfix.py": "sd-ship runs it only for `hotfix pin`, which reads a review and a gate, never makes one",
     "sd_lane.py": "sd-ship's `lane` verbs queue and run prepare and merge; they decide no verdict or gate",
-    "sd_jev_shadow.py": "the Jev shadow stages record an answer and never read it back; they decide no verdict",
 }
 REVIEW_TOOL_FILES = VERDICT_FILES + GATE_FILES + CHECK_FILES
 ADJUDICATOR_POLICY_FILES = (

@@ -213,6 +213,18 @@ class TheSetup(unittest.TestCase):
                      "promote --undo`"):
             self.assertIn(word, text, word)
 
+    def test_hub_and_satellites_says_the_hub_follows_too(self):
+        # sd:13683: the hub runs repo-sync-follow as well, not only satellites.
+        text = section("Hub and satellites")
+        self.assertIn("The hub and each satellite run repo-sync-follow", text)
+        self.assertNotIn("Each satellite runs repo-sync-follow", text)
+        # The active hub is the `sd.hub_name` setting; a local fence answers for its own machine.
+        self.assertIn("`sd config get sd.hub_name`", text)
+
+    def test_auto_pickup_stop_counts_only_its_own_builds(self):
+        # sd:13683: hand-queued builds do not count toward the two blocked in a row.
+        self.assertIn("hand-queued builds do not count", section("Load and capacity"))
+
 
 #: sd:12649: Help's top-level groups, in order, and the sections each holds.
 HELP_GROUPS = {

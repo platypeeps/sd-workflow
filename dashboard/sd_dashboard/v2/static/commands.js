@@ -483,10 +483,12 @@
   // the defaults move; the dialog asks for the score and the age, lists the rows they move, and posts those rows with
   // their revisions to /api/triage/decline. Only this press declines: nothing declines on a schedule. A market row has
   // no score, so its Decline is by age alone. The rows move to declined and stay listed under the Declined filter.
+  // A queue object's own `defaults` replace the 6 and 30: News leads starts at 10 and 14 (sd:14362).
   const DECLINE = { score: 6, days: 30 };
+  const declineFrom = o => ({ ...DECLINE, ...(o && o.defaults) });
   const numOr = (v, d) => { const t = String(v ?? '').trim(), n = Number(t); return t && Number.isFinite(n) ? n : d; };
   function declinePick(o, v) {
-    const s = numOr(v?.score, DECLINE.score), d = Math.max(0, Math.trunc(numOr(v?.days, DECLINE.days)));
+    const from = declineFrom(o), s = numOr(v?.score, from.score), d = Math.max(0, Math.trunc(numOr(v?.days, from.days)));
     return { s, d, rows: (o.pool || []).filter(r => r.age != null && r.age > d && (!o.scored || r.score == null || r.score < s)) };
   }
   const declineLabel = (o, v) => { const { s, d, rows } = declinePick(o, v); return `Decline ${rows.length}${o.scored ? ` below score ${s}` : ''} older than ${d} days`; };
@@ -494,8 +496,8 @@
   function decline({ post }) {
     return { id: 'queue.decline', on: 'queue', label: 'Decline', icon: 'archive', risk: 'confirm',
       does: 'Asks first, then declines the stale rows; Declined still lists them.',
-      fields: o => [...(o.scored ? [{ name: 'score', label: 'Below score', value: String(DECLINE.score) }] : []),
-        { name: 'days', label: 'Older than (days)', value: String(DECLINE.days) }],
+      fields: o => [...(o.scored ? [{ name: 'score', label: 'Below score', value: String(declineFrom(o).score) }] : []),
+        { name: 'days', label: 'Older than (days)', value: String(declineFrom(o).days) }],
       when: o => declinePick(o).rows.length ? true : 'no row is that old and low',
       // The confirm calls it again as the score and age are typed, so it names the rows OK will post (sd:8014 review).
       consequence: (o, v) => `${declineLabel(o, v)} in ${o.label}: ${declineRows(declinePick(o, v).rows)}. They stay listed under Declined; nothing is removed.`,
