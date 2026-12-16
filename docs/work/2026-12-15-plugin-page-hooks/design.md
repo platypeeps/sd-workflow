@@ -46,3 +46,10 @@ code, so JSON would name functions to import: a second registry beside `PAGE`.
 | resume: the plugin is gone or skipped | none | no page declares the reader | stderr names the route once; the record stays open for the next start, and ends unknown past the bound | `test_a_record_whose_plugin_is_gone_stays_open` |
 | upload: stage the bytes | `staged/<sha256>` (atomic rename) | a suffix or size outside the page's bounds, or a cut-off upload | 400 or 503, nothing staged; a retry writes the same name | `test_an_upload_stages_within_the_page_s_bounds` |
 | settings: save a row | one `setting` row | the row changed since the page read it, or the value has a problem | 409 or 400, nothing written | `test_settings_rows_list_save_and_refuse` |
+
+## Acceptance criteria
+
+- [x] With the core HOA and Home pages and modules gone, fixture plugins keep
+      votes, uploads, journal settle and Settings rows (`test_v2_plugin_hooks`).
+- [x] The core's journal, server and Settings tables name no HOA or Home hook.
+- [x] A bad declaration skips its plugin alone, and Health names why.
