@@ -62,6 +62,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 from . import pack
 from .database import (
@@ -925,9 +926,10 @@ def _retention_inventory(directory: Path, *, moved: bool = False, hashed: bool =
 
 
 #: A verified snapshot's database once compressed (sd:13607): `sd.db` becomes
-#: `sd.db.zst`, and the manifest says `"compressed": "zstd"`. Its date is
-#: still its own checkpoint row, unpacked to read: a manifest field proves no
-#: time (review round 1).
+#: `sd.db.zst`, and the manifest says `"compressed": "zstd"`, with the
+#: `.zst`'s size and the raw database's digest for `_unpack` to prove it by.
+#: Its date is still its own checkpoint row, unpacked to read: a manifest
+#: field proves no time (review round 1).
 PACKED_SUFFIX = ".zst"
 #: What `_compress` stages beside a snapshot, in the root: no dated name, so
 #: nothing reads it as a backup. Each name is new to its run, so a run never
@@ -937,34 +939,64 @@ STAGING_NAME = re.compile(r"\.(\d{4}-\d{2}-\d{2}(?:\.[1-9]\d*)?)\.[0-9a-f]{32}\.
 
 
 @contextmanager
-def _readable(directory: Path, database: str, packed: bool | None = None) -> Iterator[Path]:
-    """`directory/database`, or while open, its `.zst` unpacked into a private temporary directory.
-
-    `packed` names which one the manifest holds; None takes the raw file when it exists.
-    """
-    raw = directory / database
-    if packed is None:
-        packed = not raw.exists() and (directory / (database + PACKED_SUFFIX)).exists()
-    if not packed:
-        yield raw
+def _readable(directory: Path, value: dict) -> Iterator[Path]:
+    """The database the manifest `value` names; a compressed one is proven and unpacked while open (`_unpack`)."""
+    if "compressed" not in value:
+        yield directory / value["database"]
         return
     with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
-        target = Path(stage) / database
-        _unpack(directory / (database + PACKED_SUFFIX), target)
+        target = Path(stage) / "sd.db"
+        _unpack(directory, value, target)
         yield target
 
 
-def _unpack(packed: Path, target: Path) -> None:
-    from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+def _unpack(directory: Path, value: object, target: Path) -> None:
+    """Write the compressed database the manifest `value` names to `target`, or raise `BackupError`.
 
+    The one door to a compressed database (ruling #136139): the `.zst` has the
+    size and digest the manifest records, and what it unpacks to has the
+    recorded digest of the raw database, before any caller reads `target`. The
+    second digest is taken from the bytes written, so a `.zst` swapped after
+    the first is refused too. `target` is the caller's private file: a refused
+    one is never read, and goes with its stage.
+    """
+    if not isinstance(value, dict):
+        raise BackupError("no readable manifest names its compressed database")
+    database, entries = value.get("database"), value.get("entries")
+    if (value.get("compressed") != "zstd" or not isinstance(database, str) or Path(database).name != database
+            or not isinstance(entries, dict)):
+        raise BackupError("its manifest names no compressed database")
+    packed = directory / (database + PACKED_SUFFIX)
+    recorded, size, raw = entries.get(packed.name), value.get("packed_size"), value.get("raw_sha256")
+    if not isinstance(recorded, str) or type(size) is not int or not isinstance(raw, str):
+        raise BackupError(f"its manifest does not record what {packed.name} holds")
+    if packed.lstat().st_size != size or _file_hash(packed) != recorded:
+        raise BackupError(f"{packed.name} differs from its manifest")
+    with target.open("xb") as sink:
+        if _unpacked_hash(packed, sink) != raw:
+            raise BackupError(f"{packed.name} unpacks to another database than its manifest records")
+
+
+def _unpacked_hash(packed: Path, sink: BinaryIO | None = None) -> str:
+    """The digest of what `packed` decompresses to, each byte also written to `sink`."""
     # EOFError is a file cut short: with ZstdError alone it left this function
     # as no BackupError, and one damaged copy stopped a prune or a restore
-    # walk over every other one (review round 3).
+    # walk over every other one (review round 3). So did ImportError on a
+    # Python before 3.14, which still restores a raw snapshot.
     try:
-        with zstd.open(packed, "rb") as source, target.open("xb") as sink:
-            shutil.copyfileobj(source, sink, 1 << 20)
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+    except ImportError:
+        raise BackupError(f"{packed.name} needs Python 3.14 or later: this one has no compression.zstd") from None
+    digest = hashlib.sha256()
+    try:
+        with zstd.open(packed, "rb") as source:
+            while chunk := source.read(1 << 20):
+                digest.update(chunk)
+                if sink is not None:
+                    sink.write(chunk)
     except (zstd.ZstdError, EOFError) as error:
         raise BackupError(f"{packed.name} did not decompress: {error}") from None
+    return digest.hexdigest()
 
 
 def _file_hash(path: Path) -> str:
@@ -986,10 +1018,8 @@ def _stopped_extra(directory: Path, value: dict) -> Path | None:
 def _check_copies(directory: Path, database: str) -> None:
     """Raise `BackupError` unless the directory's `.zst` unpacks byte-identical to its raw file."""
     raw, packed = directory / database, directory / (database + PACKED_SUFFIX)
-    with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
-        _unpack(packed, Path(stage) / database)
-        if _file_hash(Path(stage) / database) != _file_hash(raw):
-            raise BackupError(f"it holds {raw.name} and {packed.name}, and one is no copy of the other")
+    if _unpacked_hash(packed) != _file_hash(raw):
+        raise BackupError(f"it holds {raw.name} and {packed.name}, and one is no copy of the other")
 
 
 def _settle_compression(directory: Path, value: dict) -> None:
@@ -1051,13 +1081,9 @@ def _compress(directory: Path) -> bool:
             shutil.copyfileobj(source, sink, 1 << 20)
         with stage.open("rb") as written:
             os.fsync(written.fileno())
-        digest = hashlib.sha256()
-        with zstd.open(stage, "rb") as unpacked:
-            while chunk := unpacked.read(1 << 20):
-                digest.update(chunk)
-        if digest.hexdigest() != entries[database]:
+        if _unpacked_hash(stage) != entries[database]:
             raise BackupError(f"{database}{PACKED_SUFFIX} does not restore byte-identical")
-        packed_hash = _file_hash(stage)
+        packed_hash, packed_size = _file_hash(stage), stage.stat().st_size
         os.replace(stage, directory / (database + PACKED_SUFFIX))
         _sync_directory(directory)
     except (zstd.ZstdError, EOFError) as error:
@@ -1065,9 +1091,10 @@ def _compress(directory: Path) -> bool:
     finally:
         if ours:
             stage.unlink(missing_ok=True)
-    del entries[database]
+    # What `_unpack` proves a copy by: the `.zst`'s digest and size, and the raw database's digest.
+    raw_hash = entries.pop(database)
     entries[database + PACKED_SUFFIX] = packed_hash
-    value.update(entries=entries, compressed="zstd")
+    value.update(entries=entries, compressed="zstd", packed_size=packed_size, raw_sha256=raw_hash)
     _write_recovery_record(staged_manifest, (json.dumps(value, sort_keys=True) + "\n").encode())
     os.replace(staged_manifest, directory / BACKUP_MANIFEST)
     _sync_directory(directory.parent)
@@ -1193,7 +1220,7 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
         if owned_only:
             _checkpoint(directory)
         else:
-            with _readable(directory, database, packed) as readable:
+            with _readable(directory, value) as readable:
                 if verify(readable, run_id=run_id, expected=counts, checkpointed=checkpointed) != counts:
                     raise BackupError("its database holds other counts than its manifest")
         details = directory.stat()
@@ -1479,12 +1506,8 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
             raise ValueError("the manifest names no database file")
         # A compressed copy is unpacked to read its row: the manifest's word is
         # no date, and an age prune deletes by it (review round 1). It must
-        # first hash to the manifest, so the row read is this backup's own.
-        packed = value.get("compressed") == "zstd"
-        if packed and _file_hash(directory / (database + PACKED_SUFFIX)) != value["entries"].get(
-                database + PACKED_SUFFIX):
-            raise BackupError("its compressed database differs from its manifest")
-        with _readable(directory, database, packed) as readable:
+        # first match the manifest (`_unpack`), so the row read is this backup's own.
+        with _readable(directory, value) as readable:
             connection = sqlite3.connect(f"file:{readable}?mode=ro", uri=True)
             try:
                 row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
@@ -2229,10 +2252,20 @@ def restore(directory: Path | str, *, home: Path | str, origin: Path | None = No
     keep_stage = False
     try:
         candidate = stage / "sd.db"
-        if snapshot.exists():
+        try:
+            value = json.loads((directory / BACKUP_MANIFEST).read_bytes())
+        except (FileNotFoundError, ValueError):
+            value = None
+        # A compressed snapshot is restored only as the manifest proves it. Its
+        # raw file, left by a stopped compression, is one no entry names. A raw
+        # snapshot restores without a manifest, as a hand-made copy has none.
+        if snapshot.exists() and not (isinstance(value, dict) and "compressed" in value):
             shutil.copy2(snapshot, candidate)
         else:
-            _unpack(packed, candidate)
+            try:
+                _unpack(directory, value, candidate)
+            except BackupError as error:
+                raise BackupError(f"restore refuses {packed}: {error}") from None
         _upgrade_restore_candidate(candidate)
         publications = _prepare_publications(directory, state, stage)
         runner_journal = _prepare_runner_journal(directory, state)
@@ -2436,9 +2469,9 @@ def _walk_newest(roots: Sequence[Path | str], *, report=None,
                 # A compressed snapshot is unpacked beside the copy, not into it,
                 # so the copy still lists what its manifest names (sd:13607).
                 database = local / "sd.db"
-                if not database.exists() and (local / ("sd.db" + PACKED_SUFFIX)).exists():
+                if "compressed" in value:
                     database = Path(stage) / "sd.db"
-                    _unpack(local / ("sd.db" + PACKED_SUFFIX), database)
+                    _unpack(local, value, database)
             except (BackupError, OSError, ValueError, AttributeError, KeyError, TypeError) as error:
                 refuse(path, str(error))
                 continue

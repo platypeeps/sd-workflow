@@ -2,6 +2,8 @@
 import hashlib
 import json
 import shutil
+import sqlite3
+import sys
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from unittest.mock import patch
@@ -39,7 +41,7 @@ class Compression(BackupCase):
         manifest = self.manifest(first.directory)
         self.assertEqual(manifest["compressed"], "zstd")
         self.assertNotIn("sd.db", manifest["entries"])
-        with backup._readable(first.directory, "sd.db") as unpacked:
+        with backup._readable(first.directory, manifest) as unpacked:
             self.assertEqual(digest(unpacked), raw)
 
     def test_a_compressed_snapshot_is_still_owned_and_restores(self):
@@ -322,3 +324,112 @@ class Compression(BackupCase):
         self.assertIsNone(found.snapshot)
         self.assertEqual(found.newer[0], newer.directory, found.refused)
         self.assertTrue(older.directory.is_dir())
+
+    # Class: a reader that takes a compressed copy without proving it is the
+    # one its manifest names (review round 4, ruling #136139). `_unpack` is the
+    # one door; these cover both ways a restore reaches it.
+
+    def rows(self, database):
+        """The runs a store holds a checkpoint of: each snapshot's copy has one more than the one before."""
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            return {row[0] for row in connection.execute("SELECT key FROM state WHERE kind = 'checkpoint'")}
+        finally:
+            connection.close()
+
+    def rewrite(self, directory, change):
+        value = self.manifest(directory)
+        change(value)
+        (directory / backup.BACKUP_MANIFEST).write_text(json.dumps(value))
+
+    def swap(self, older, newer):
+        shutil.copy2(older / "sd.db.zst", newer / "sd.db.zst")
+
+    def swap_and_relist(self, older, newer):
+        """The manifest's entry follows the swap, so only the raw database's recorded digest still tells."""
+        self.swap(older, newer)
+        packed = newer / "sd.db.zst"
+        self.rewrite(newer, lambda value: value["entries"].update({"sd.db.zst": digest(packed)})
+                     or value.update(packed_size=packed.stat().st_size))
+
+    def truncate(self, older, newer):
+        packed = newer / "sd.db.zst"
+        packed.write_bytes(packed.read_bytes()[:-20])
+
+    def unlist(self, older, newer):
+        self.rewrite(newer, lambda value: value["entries"].pop("sd.db.zst"))
+
+    def unsize(self, older, newer):
+        self.rewrite(newer, lambda value: value.update(packed_size=value.get("packed_size", 0) + 1))
+
+    def undigest(self, older, newer):
+        self.rewrite(newer, lambda value: value.pop("raw_sha256", None))
+
+    def unname(self, older, newer):
+        self.rewrite(newer, lambda value: value.pop("compressed"))
+
+    UNPROVEN = ("swap", "swap_and_relist", "truncate", "unlist", "unsize", "undigest", "unname")
+
+    def unproven(self, damage):
+        """Two compressed snapshots under a raw newest one; `damage` unbinds the second from its manifest."""
+        shutil.rmtree(backup.backup_root(self.home), ignore_errors=True)
+        first, second, third = self.snapshot(), self.snapshot(1), self.snapshot(2)
+        getattr(self, damage)(first.directory, second.directory)
+        return first.directory, second.directory, third.directory
+
+    def test_restore_of_a_directory_refuses_a_zst_its_manifest_does_not_prove(self):
+        for damage in self.UNPROVEN:
+            with self.subTest(damage=damage):
+                _, second, _ = self.unproven(damage)
+                live = self.rows(self.database)
+                before = digest(self.database)
+                with self.assertRaises(backup.BackupError):
+                    backup.restore(second, home=self.home)
+                self.assertEqual(digest(self.database), before)
+                self.assertEqual(self.rows(self.database), live)
+
+    def test_restore_newest_passes_over_a_zst_its_manifest_does_not_prove(self):
+        for damage in self.UNPROVEN:
+            with self.subTest(damage=damage):
+                first, second, third = self.unproven(damage)
+                wanted = self.manifest(first)["run_id"]
+                (third / "sd.db").write_bytes(b"damaged")
+                restored = backup.restore_newest([backup.backup_root(self.home)], home=self.home)
+                self.assertEqual(restored.snapshot, first)
+                self.assertIn(second, [path for path, _ in restored.refused])
+                self.assertIn(wanted, self.rows(self.database))
+                self.assertNotIn(self.manifest(second)["run_id"], self.rows(self.database))
+
+    def test_a_zst_with_no_readable_manifest_is_refused_and_a_raw_file_is_taken(self):
+        for text in (None, "{", "[]"):
+            with self.subTest(manifest=text):
+                first, _, third = self.unproven("unname")
+                for directory in (first, third):
+                    manifest = directory / backup.BACKUP_MANIFEST
+                    manifest.unlink() if text is None else manifest.write_text(text)
+                before = digest(self.database)
+                with self.assertRaisesRegex(backup.BackupError, "sd.db.zst"):
+                    backup.restore(first, home=self.home)
+                self.assertEqual(digest(self.database), before)
+                wanted = self.rows(third / "sd.db")
+                backup.restore(third, home=self.home)
+                self.assertEqual(self.rows(self.database), wanted)
+
+    def test_restore_of_a_stopped_compression_takes_the_file_its_manifest_names(self):
+        first = self.snapshot()
+        self.stopped_before_unlink(first.directory)
+        wanted = self.rows(first.directory / "sd.db")
+        self.snapshot(1, keep=None)
+        # A raw file the manifest no longer names, holding another database.
+        shutil.copy2(self.database, first.directory / "sd.db")
+        backup.restore(first.directory, home=self.home)
+        self.assertEqual(self.rows(self.database), wanted)
+
+    def test_a_python_without_zstd_refuses_the_compressed_copy_and_takes_the_raw_newest(self):
+        first, third = self.snapshot(), self.snapshot(1)
+        with patch.dict(sys.modules, {"compression": None}):
+            with self.assertRaisesRegex(backup.BackupError, "compression.zstd"):
+                backup.restore(first.directory, home=self.home)
+            found = backup.newest_restorable([backup.backup_root(self.home)])
+        self.assertEqual(found.snapshot, third.directory)
+        self.assertIn("compression.zstd", dict(found.refused)[first.directory])

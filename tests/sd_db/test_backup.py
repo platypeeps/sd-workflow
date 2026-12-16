@@ -326,7 +326,8 @@ class TheRestoreAndCompare(BackupCase):
         first = run(home=self.home)
         second = run(home=self.home)
         # The second run compressed the first (sd:13607).
-        with self.assertRaises(BackupError) as raised, _readable(first.directory, "sd.db") as copy:
+        manifest = json.loads((first.directory / "backup-manifest.json").read_bytes())
+        with self.assertRaises(BackupError) as raised, _readable(first.directory, manifest) as copy:
             verify(copy, run_id=second.run_id, expected=second.counts)
         self.assertIn("some other moment", str(raised.exception))
 
