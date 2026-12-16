@@ -101,6 +101,18 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two of its own builds in a row end blocked; hand-queued builds do not count. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 - Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
+## Local models
+
+- A local model is a server on this machine that speaks the OpenAI API. Three work: Ollama, oMLX and llama.cpp. machine-setup installs oMLX and llama.cpp, not Ollama.
+- Ollama: `brew install ollama`, then `ollama serve` (port 11434) and `ollama pull <model>`. Its base URL is http://127.0.0.1:11434/v1.
+- oMLX, an MLX server for Apple silicon: `omlx serve --model-dir DIR`. Its base URL is http://127.0.0.1:8000/v1. It serves the mlx-community models.
+- llama.cpp: `llama-server -m MODEL.gguf --port 8080`. Its base URL is http://127.0.0.1:8080/v1. Name the port: the default differs between builds.
+- Downloaded models sit in `~/.cache/huggingface/hub`. On a machine with a bulk storage root, that folder links there.
+- To use one, add a `url` entry to the installed registry: the base URL, the `model` the server lists, `bill: local` (the `local` bill costs nothing) and `price: { in: 0, out: 0 }`. Put it on the reviewer list, or the fallback list for Scoring's Suggest labels. `sd providers list` shows the order in force.
+- A loopback entry needs no key. A remote OpenAI-compatible endpoint needs `https` and a key: the entry's `env` names the variable, and the value comes from your environment, filled from your secret store. The registry never holds the key.
+- What the workflow can use: a local model reviews a branch and suggests labels. What it cannot: author a build. A build's author edits the worktree through a CLI (`start` entry); a `url` entry only answers text.
+- Before each review, `sd-review` asks the server for its models. A server that does not answer is unavailable, and a model it does not list is refused by name; neither blocks another ready reviewer.
+
 # Architecture
 
 ## How work flows
@@ -122,7 +134,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The lead's next `sd-review` checks only the fix when the fix changes only the files the blockers name, or tests. Any other change, a merge of main, or a lane review since gets the full review again.
 - A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
 - Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
-- A reviewer can be a model server on this machine that speaks the OpenAI API: llama.cpp, oMLX or Ollama. Add it to the registry as a `url` entry on a loopback address, with its `model`. Before each review, `sd-review` asks the server for its models: a server that does not answer is unavailable, and a model it does not list is refused by name. Neither blocks another ready reviewer.
+- A reviewer can be a model server on this machine: see Local models, under Configuration.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - While an entry waits, up to two deep, the lane gates its predicted landing and then reviews it. The Queue row shows that verdict as `review`. A passing one stands at the entry's turn when the catch-up holds the same trees; a wrong prediction gets the full review.

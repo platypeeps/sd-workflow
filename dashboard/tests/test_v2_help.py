@@ -221,6 +221,15 @@ class TheSetup(unittest.TestCase):
         # The active hub is the `sd.hub_name` setting; a local fence answers for its own machine.
         self.assertIn("`sd config get sd.hub_name`", text)
 
+    def test_local_models_name_each_server_its_setup_and_what_the_workflow_uses(self):
+        # sd:12653: what runs locally, how to set it up, and what the workflow can and cannot use.
+        text = section("Local models")
+        for word in ("`brew install ollama`", "`ollama serve`", "`ollama pull", "http://127.0.0.1:11434/v1",
+                     "`omlx serve", "http://127.0.0.1:8000/v1", "`llama-server", "--port",
+                     "~/.cache/huggingface/hub", "`url` entry", "`env`", "`local`", "reviewer", "fallback",
+                     "author", "machine-setup", "`sd providers list`"):
+            self.assertIn(word, text, word)
+
     def test_auto_pickup_stop_counts_only_its_own_builds(self):
         # sd:13683: hand-queued builds do not count toward the two blocked in a row.
         self.assertIn("hand-queued builds do not count", section("Load and capacity"))
@@ -230,7 +239,7 @@ class TheSetup(unittest.TestCase):
 HELP_GROUPS = {
     "Getting started": ["Say this to a session", "Pages", "Item kinds"],
     "Installation": ["Machines", "The repositories", "Plugins"],
-    "Configuration": ["Hub and satellites", "Load and capacity"],
+    "Configuration": ["Hub and satellites", "Load and capacity", "Local models"],
     "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
     "Tips and tricks": ["Status of the fixes", "Pauses and exemptions"],
     "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],
