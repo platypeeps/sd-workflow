@@ -18,7 +18,6 @@ import json
 import os
 import pathlib
 import re
-import secrets
 import shlex
 import shutil
 import stat
@@ -4206,57 +4205,6 @@ def acknowledgement_problems(label: str, entry: Any) -> list[str]:
             for fact in sorted(state) if state[fact] is None
         )
     return problems
-
-
-# --------------------------------------------------------------------------
-# The Jev stage switch, shared by every gate in this repository
-#
-# Last in the file rather than beside the other small helpers, because work
-# items cite this one by `path:line`: inserting thirty lines at the top moved
-# every citation below them, and `test_doc_citations` measured one falling out
-# of the symbol it named. Append here and nothing above can move.
-# --------------------------------------------------------------------------
-
-#: The words that switch a Jev stage off, in any case. Anything else leaves it
-#: on, including the ``1`` these gates used to require -- a typo is not an
-#: outage.
-#:
-#: This vocabulary is `jev.py`'s `FLAG_OFF`, copied rather than imported: `jev`
-#: ships in a private companion repository and this one is public, so there is
-#: nothing to import from. Two copies drift, so the words are pinned by
-#: `tests/test_sd_jev_shadow.py` and named here to be grepped for.
-JEV_FLAG_OFF = ("0", "off", "false", "no", "disabled")
-
-
-def jev_stage_off(value: str | None) -> bool:
-    """Whether a stage variable has been used to switch its Jev reading off.
-
-    Unset means on, and so does any word outside `JEV_FLAG_OFF`. The variable
-    only ever subtracts: setting it cannot make a reading happen that `jev`
-    itself would decline.
-
-    One definition, reached by both gates. Two of these lived in `bin/` for
-    the length of one rejected commit, and the dead-code check refused it:
-    a name defined twice is a name its evidence can no longer count.
-    """
-
-    return value is not None and value.strip().lower() in JEV_FLAG_OFF
-
-
-def jev_env(env: Mapping[str, str], caller: str) -> dict[str, str]:
-    """`env` with this run's `JEV_RUN`, the one id every `jev` call of a run inherits (sd:2954).
-
-    The ledger groups a run's calls by it. The run's own when `env` or this
-    process already has one, so a run started by another run stays one run;
-    else `<caller>-<UTC yyyymmddThhmmss>-<4 hex>`, made once and kept in this
-    process's environment for every later call and child.
-    """
-
-    run = env.get("JEV_RUN") or os.environ.get("JEV_RUN")
-    if not run:
-        run = f"{caller}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
-        os.environ["JEV_RUN"] = run
-    return {**env, "JEV_RUN": run}
 
 
 #: How long `run_group` waits for a killed group's leader to be reaped.
