@@ -183,7 +183,13 @@ one of the kind's `fields`. A plugin without the block imports nothing.
   `PAGE`, as the core pages in `dashboard/sd_dashboard/v2/pages/` do, beside
   their HTML and a `static/` folder. Routes sit under `/<prefix>` and
   `/api/<prefix>/`; static files serve at `/ui/<prefix>/`. A page that fails
-  to load is skipped and named on Health. `tile` and `tabs` refuse: nothing
+  to load is skipped and named on Health. `PAGE` also declares what the core
+  does for the page: `commands`, the POSTs the execution journal records, each
+  with the reader that says how its run ended; `uploads`, its raw upload
+  routes with their suffixes and byte limit; and `settings`, the
+  `<prefix>.<name>` or `dashboard.<name>` rows Settings lists and saves
+  (`source:dashboard/sd_dashboard/v2/pages/__init__.py::Page`). One that does
+  not check skips the plugin. `tile` and `tabs` refuse: nothing
   reads them (sd:12087). `dashboard.actions` are
   `{id, label, run}` the dashboard may offer. `acmeops` declares four. **Check
   before declaring one:** the local dashboard finds document roots on disk and
