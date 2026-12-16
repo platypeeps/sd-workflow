@@ -9,7 +9,7 @@
 This module only starts a run and reads it back, as `adversarial` starts the gate. `start` answers `POST /api/hoa/sweep`
 and `POST /api/tasks/sweep {"realm"}`, in three steps, and answers 202 at once:
 
-1. The runner: for `hoa`, the repo the table holds as `hoa` (`hoa_screen.checkout`) with `SCRIPT` in it, none a 400;
+1. The runner: for `hoa`, the repo the table holds as `hoa` (`places.checkout`) with `SCRIPT` in it, none a 400;
    for the others, `REALM_RUNNER` from this checkout.
 2. The realm's lock, `<state>/lock`, taken without waiting: a second start of that realm while a run holds it is a 409
    naming when it started. Each realm has its own state folder, so the Work and Personal sweeps may run together.
@@ -56,7 +56,7 @@ def _now() -> str:
 
 
 def _place(connection) -> Path:
-    from .hoa_screen import checkout
+    from .places import checkout
 
     _, place, problems = checkout(connection)
     if problems:

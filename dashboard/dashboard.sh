@@ -390,7 +390,7 @@ cmd_pages() {
     echo "usage: $(basename "$0") pages (no arguments)" >&2
     exit 2
   fi
-  PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}" exec "${PYTHON:-python3}" -m sd_dashboard.v2
+  PYTHONPATH="$DIR:$SD_DB${PYTHONPATH:+:$PYTHONPATH}" exec "${PYTHON:-python3}" -m sd_dashboard.v2
 }
 
 cmd_test() {

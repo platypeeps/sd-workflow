@@ -625,8 +625,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     from sd_db import today
     from sd_db.workflow import item_area
 
-    from .hoa_screen import checkout
-    from .places import realms
+    from .places import checkout, realms
 
     local = _stamp(now).astimezone(zone)
     monday = local.date() - timedelta(days=local.weekday() + 7 * (AREA_WEEKS - 1))
