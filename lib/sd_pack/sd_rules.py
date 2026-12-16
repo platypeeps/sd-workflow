@@ -139,7 +139,7 @@ RULES: tuple[Rule, ...] = (
               "guest-mode fork and "
               "`test_a_fork_with_no_mode_line_is_refused` goes red",
         scope="code",
-        teaches="skills/sd-review/SKILL.md#setup-github",
+        teaches="skills/sd-review/references/procedure.md#setup-github",
     ),
     Rule(
         id="R10-D6",
@@ -157,7 +157,7 @@ RULES: tuple[Rule, ...] = (
               "banned spelling; the scan of `bin/` finds it and "
               "`test_no_command_accepts_a_repository_path` goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#Never",
+        teaches="skills/sd-check/references/procedure.md#Never",
     ),
     Rule(
         id="R10-D4",
@@ -171,7 +171,7 @@ RULES: tuple[Rule, ...] = (
               "`apikey` login and `test_a_non_chatgpt_auth_mode_refuses` "
               "goes red",
         scope="code",
-        teaches="skills/sd-review/SKILL.md#"
+        teaches="skills/sd-review/references/procedure.md#"
                 "The `codex-json` entry is subscription-only (R10-D4)",
     ),
     #: Registered once `bin/sd-status` stopped carrying the id in its strings
@@ -292,10 +292,10 @@ RULES: tuple[Rule, ...] = (
               "`test_shell_lives_only_in_this_repository_s_own_tooling` "
               "goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#Code health",
+        teaches="skills/sd-check/references/procedure.md#Code health",
     ),
     #: The store and plugin contract, taught from one section of
-    #: `skills/sd-check/SKILL.md`; it moved there from `sd-help` (sd:6357),
+    #: `skills/sd-check/references/procedure.md`; it moved there from `sd-help` (sd:6357),
     #: then from the planning skill when it retired (pack sd:7368). `R11-D14` closed the kind
     #: vocabulary at the eight keys `KIND_KEYS` holds and made a ninth a decision record;
     #: what enforces it is `validate_kind`, once, by name, and the subject
@@ -316,7 +316,7 @@ RULES: tuple[Rule, ...] = (
               "carrying a ninth key registers; `test_a_ninth_key_refuses` in "
               "`tests/test_sd_plugin.py` goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#The store and plugin contract",
+        teaches="skills/sd-check/references/procedure.md#The store and plugin contract",
     ),
     #: The code rules, registered against sd:430's checkers and nothing new
     #: (owner decision 2026-09-14, Dec-1 and Dec-2): a new round for rules the
@@ -341,7 +341,7 @@ RULES: tuple[Rule, ...] = (
               "it is in no baseline and "
               "`test_no_function_is_branchier_than_the_ceiling` goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#Code health",
+        teaches="skills/sd-check/references/procedure.md#Code health",
     ),
     Rule(
         id="R12-D2",
@@ -356,7 +356,7 @@ RULES: tuple[Rule, ...] = (
               "baseline and `test_no_function_is_longer_than_the_ceiling` "
               "goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#Code health",
+        teaches="skills/sd-check/references/procedure.md#Code health",
     ),
     Rule(
         id="R12-D3",
@@ -371,7 +371,7 @@ RULES: tuple[Rule, ...] = (
               "in no baseline and "
               "`test_no_function_nests_deeper_than_the_ceiling` goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#Code health",
+        teaches="skills/sd-check/references/procedure.md#Code health",
     ),
     Rule(
         id="R12-D4",
@@ -386,7 +386,7 @@ RULES: tuple[Rule, ...] = (
               "`lib/sd_pack/sd_review_request.py`; the pair is not in `CLONES` and "
               "`test_no_two_functions_are_the_same_function` goes red",
         scope="code",
-        teaches="skills/sd-check/SKILL.md#Code health",
+        teaches="skills/sd-check/references/procedure.md#Code health",
     ),
     #: The prose rules, in the narrowed forms sd:431's design records, on a
     #: round of their own for the same reason `R12` is one: the registry is
@@ -407,7 +407,7 @@ RULES: tuple[Rule, ...] = (
         checker=None,
         proof=None,
         scope="prose",
-        teaches="skills/sd-check/SKILL.md#Prose rules",
+        teaches="skills/sd-check/references/procedure.md#Prose rules",
         state=REPEALED,
     ),
     Rule(
@@ -419,7 +419,7 @@ RULES: tuple[Rule, ...] = (
         checker=None,
         proof=None,
         scope="prose",
-        teaches="skills/sd-check/SKILL.md#Prose rules",
+        teaches="skills/sd-check/references/procedure.md#Prose rules",
         state=REPEALED,
     ),
     #: Repealed with leg b of `tests/test_rule_registry.py` (operator

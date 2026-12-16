@@ -535,14 +535,12 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
             raise ValueError("Provide the new monthly cap, or null to clear it, and the current revision.")
         return lambda connection: provider_controls.set_cap(connection, match[1], values["cap_usd_month"],
             expected_revision=values["revision"], who="dashboard")
-    match = re.fullmatch(r"/api/skills/(sd-[a-z0-9-]+)/(try|review|promote|demote)", path)
+    match = re.fullmatch(r"/api/skills/(sd-[a-z0-9-]+)/(review|promote|demote)", path)
     if match:
         from sd_db import skills_catalog
 
         if set(values) - {"revision", "path_name"} or "revision" not in values:
             raise ValueError("Provide the current skill revision and optional workflow path.")
-        if match[2] == "try":
-            return lambda connection: skills_catalog.trial(connection, match[1], expected_revision=values["revision"])
         return lambda connection: skills_catalog.request(connection, match[1], match[2],
             expected_revision=values["revision"], path_name=values.get("path_name"), who="dashboard")
     match = re.fullmatch(r"/api/skill-reviews/([1-9][0-9]*)/apply", path)

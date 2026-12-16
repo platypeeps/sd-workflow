@@ -8,11 +8,8 @@ open the library, write one row. Two files would duplicate this header, the
 library open, `resolve_root` and `main` to save an eight-line branch.
 
 What it records is `skill_use`: which skill, on which surface, in which mode,
-in which directory. The row is the evidence `sd_install` reads when it decides
-whether a skill installed by a path is actually used (`expire_trials` in
-`bin/sd_install.py` calls `sd_db.writes.skill_use_since`). Until this hook existed nothing wrote
-those rows in production -- the table, its writer and its reader were all
-built and only tests ever filled it.
+in which directory. The rows are the use counts `sd skill list --usage` and
+the dashboard's skill catalog show.
 
 `mode` is the column's own vocabulary and the SQL constrains it to two values
 (`sd_db/schema/050_baseline.sql:151`):
@@ -23,8 +20,7 @@ built and only tests ever filled it.
     `skills/<name>/SKILL.md` under any platform home.
 
 The distinction is the whole point of the table. A skill that is only ever
-read because a path lists it is a skill nobody chose, and `sd skill try`'s
-trial verdict turns on which of the two a use was.
+read because a path lists it is a skill nobody chose.
 
 `surface` is the platform key, from the three `platform_homes` in
 `bin/sd_install.py` already names: `claude` here, `codex` for the nightly parse of

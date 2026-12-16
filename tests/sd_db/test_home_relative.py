@@ -86,7 +86,6 @@ COLUMNS = {
                        "review_decision checks mergeable"},
     "skill_use": {"key": "cwd", "none": "id timestamp skill surface mode"},
     "state": {"key": "key", "history": "body", "none": "id kind timestamp resolved_at"},
-    "trial": {"none": "id skill started expires"},
     # pack sd:8050: a vote's text is the board's record, kept as written.
     "vote": {"key": "repo", "history": "topic motion type moved seconded votes tally outcome follow_up source notes",
              "none": "id key date state item revision created_at updated_at"},

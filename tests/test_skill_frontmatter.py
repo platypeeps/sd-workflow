@@ -43,7 +43,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKILLS = REPO_ROOT / "skills"
 #: Requirement 10 splits the tree in two without splitting the conventions.
 #: `skills/` is what a path names and the installer renders; `contrib/` is
-#: everything `sd skill try` can still reach. A skill in either is a skill
+#: everything `sd skill promote` can still reach. A skill in either is a skill
 #: in this pack, so every rule in this file reads both roots -- a skill that
 #: moves to `contrib/` must not lose its frontmatter on the way.
 CONTRIB = REPO_ROOT / "contrib"

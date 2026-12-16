@@ -62,7 +62,7 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 import sd_registry  # noqa: E402
 
-SKILL = REPO_ROOT / "skills/sd-ship/SKILL.md"
+SKILL = REPO_ROOT / "skills/sd-ship/references/procedure.md"
 #: The workflow rules in full; WORKFLOW.md summarizes them (sd:11290).
 WORKFLOW = REPO_ROOT / "docs" / "workflow-reference.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
@@ -1058,7 +1058,7 @@ class AStandingRejection(unittest.TestCase):
         self.assertEqual(SKILL_TEXT.count(self.RULE), 1)
         reference = (REPO_ROOT / "skills/sd-ship/references/adjudication.md").read_text(encoding="utf-8")
         self.assertNotIn(self.RULE, reference, "one statement of the rule; the reference cross-references it")
-        self.assertIn("before the next fix is pushed (`skills/sd-ship/SKILL.md`", reference)
+        self.assertIn("before the next fix is pushed (`skills/sd-ship/references/procedure.md`", reference)
 
 
 class TheMergeNotRebasePin(unittest.TestCase):

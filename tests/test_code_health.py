@@ -1661,7 +1661,6 @@ UNSHIELDED = {
     "test_sd_ship_no_item.py": 1,
     "test_sd_ship_squash.py": 2,
     "test_sd_size_report.py": 5,
-    "test_sd_skill.py": 1,
     "test_sd_skill_adopt.py": 1,
     "test_sd_skill_promotion.py": 1,
     "test_sd_skill_use.py": 2,

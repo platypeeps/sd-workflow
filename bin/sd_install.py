@@ -42,7 +42,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -367,26 +366,16 @@ def missing_skills(checkout: Path) -> list[str]:
     )
 
 
-def discover_surfaces(
-    checkout: Path, trials: Iterable[str] | None = None
-) -> list[Surface]:
-    """The union of what the paths name and what is on trial.
+def discover_surfaces(checkout: Path) -> list[Surface]:
+    """What the paths name: a skill installs because a path names it.
 
-    Requirement 10: a skill installs because a path names it, or because it
-    was used. `trials` is the second half -- the skills with an unexpired
-    trial row, read from the library by the caller, because this function
-    knows about files and the database is not one of its concerns.
-
-    A trial's skill lives in `contrib/`, so both directories are searched and
-    `skills/` wins when a name is in both. The order is not arbitrary: a
-    promotion moves the directory from `contrib/` to `skills/` and a stale
-    trial row for the promoted skill would otherwise keep rendering the copy
-    that is no longer the one under review.
+    A path may name a skill that still lives in `contrib/`, so both
+    directories are searched and `skills/` wins when a name is in both.
     """
     root = checkout / "skills"
     if not root.is_dir():
         return []
-    wanted = named_skills(checkout) | set(trials or ())
+    wanted = named_skills(checkout)
     shared = shared_references(checkout)
     surfaces: list[Surface] = []
     for name in sorted(wanted):
@@ -1119,9 +1108,8 @@ def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = N
     retarget it. Only the serving tree passes `recorded` (sd:3141). Anything
     else at the path -- a regular file, a dangling link, a link into another
     checkout no row names -- is foreign, and one foreign entry refuses the
-    whole run. The plan runs first thing in `cmd_user`, before the library is
-    opened, because `expire_trials` writes to the shared database and a
-    refusal must leave nothing changed.
+    whole run. The plan runs first thing in `cmd_user`, before anything is
+    written, so a refusal leaves nothing changed.
     """
     recorded = recorded or {}
     plans: list[Link] = []
@@ -1734,58 +1722,6 @@ def registry_drift(ctx: Context) -> list[str]:
     return lines
 
 
-def open_library(ctx: Context):
-    """The pack's connection to the one database, or None with a reason.
-
-    Imported here rather than at module scope, so the installer still renders
-    skills on a machine where the import fails.
-
-    Through `sd_lib.import_sd_db`, loaded as a sibling like every other
-    `sd_lib` read here, so the render under a PATH `python3` reads the
-    checkout's `lib/` (sd:746, sd:3280). Its sentence says which of the two
-    faults it was: nothing to import, or a `lib/` copy that would not.
-    """
-    imported = sibling("sd_lib").import_sd_db()
-    if imported.module is None:
-        return None, f"{imported.problem}; trials unavailable"
-    sd_db = imported.module
-    path = sd_db.default_path(ctx.home)
-    if not path.exists():
-        return None, f"no database at {path}; run `bin/sd db init` for trials"
-    try:
-        return sd_db.connect(path), ""
-    except Exception as problem:  # pragma: no cover - a corrupt file
-        return None, f"sd_db could not open {path}: {problem}"
-
-
-def expire_trials(connection, out, *, dry_run: bool = False) -> list[str]:
-    """Remove every expired trial that earned no use, and say which.
-
-    Criterion 25's second half. The window is the trial's own `started`, not
-    all of history: a use from before the trial began is not evidence the
-    trial earned anything, and counting it would keep a skill installed on the
-    strength of the very usage that made somebody trial it in the first place.
-    """
-    import sd_db  # noqa: PLC0415 - only reached when the import already worked
-
-    removed: list[str] = []
-    now = sd_db.writes.now()
-    for row in sd_db.trials(connection):
-        if row["expires"] > now:
-            continue
-        if sd_db.skill_use_since(connection, row["skill"], row["started"]):
-            continue
-        if not dry_run:
-            sd_db.end_trial(connection, row["skill"])
-        removed.append(row["skill"])
-        print(
-            f"{'would remove' if dry_run else 'removed'} {row['skill']}: "
-            f"trial expired {row['expires'][:10]} with no use",
-            file=out,
-        )
-    return removed
-
-
 # ------------------------------------------------------------------- commands
 
 
@@ -1850,7 +1786,7 @@ def link_directory(ctx: Context, receipt: dict) -> Path:
 
 
 def cmd_user(ctx: Context, out) -> int:
-    """Render what the paths name plus what is on trial, and converge.
+    """Render what the paths name, and converge.
 
     This reads the library from the checkout's `lib/`; it never installs
     one (sd:3280). A render that ran `pip` once replaced `sd_db` underneath a
@@ -1858,7 +1794,7 @@ def cmd_user(ctx: Context, out) -> int:
     'sd_db.testing.home'`. A machine whose library will not import is told so
     and gets its skills.
     """
-    # Before the library: `expire_trials` writes, and a refusal writes nothing.
+    # Before any write: a refusal writes nothing.
     recorded = read_receipt(ctx.receipt)
     bin_dir = link_directory(ctx, recorded)
     # The serving tree takes over the links an earlier install recorded, such
@@ -1878,17 +1814,8 @@ def cmd_user(ctx: Context, out) -> int:
             )
             return 1
 
-    connection, reason = open_library(ctx)
-    if reason:
-        print(f"warning: {reason}", file=out)
-    trials: list[str] = []
-    if connection is not None:
-        import sd_db  # noqa: PLC0415 - only reached when the import worked
-
-        trials = [row["skill"] for row in sd_db.active_trials(connection)]
-
     try:
-        surfaces = discover_surfaces(ctx.checkout, trials)
+        surfaces = discover_surfaces(ctx.checkout)
         unnamed = unnamed_directories(ctx.checkout)
         absent = missing_skills(ctx.checkout)
     except PathsRefused as problem:
@@ -1950,12 +1877,6 @@ def cmd_user(ctx: Context, out) -> int:
     except (MetadataRefused, OSError) as problem:
         print(f"error: {problem}", file=out)
         return 1
-    if connection is not None:
-        expired = set(expire_trials(connection, out, dry_run=ctx.dry_run))
-        expired -= named_skills(ctx.checkout)
-        surfaces = [surface for surface in surfaces if surface.name not in expired]
-        render_files = render_plan(surfaces, ctx.homes, "skill")
-        render_files += render_plan(agents, ctx.agents, "agent")
     with ExitStack() as recovery:
         if not ctx.dry_run:
             backups = [(path, data, path.read_bytes() if path.exists() else None)
@@ -2216,16 +2137,10 @@ def verify_receipt(ctx: Context, receipt: dict) -> dict:
 
 
 def verification_payload(ctx: Context, receipt: dict) -> list:
-    """Include installed trials without opening or migrating the live database."""
-    root = ctx.home / ".claude" / "skills"
-    trials = []
-    for row in receipt["owned"]:
-        path = Path(row["path"])
-        if row["kind"] == "skill:claude" and path.parent.parent == root:
-            trials.append(path.parent.name)
-    surfaces = discover_surfaces(ctx.checkout, trials)
+    """What `--user` renders from this checkout, without opening the live database."""
+    surfaces = discover_surfaces(ctx.checkout)
     found = {surface.name for surface in surfaces}
-    missing = (named_skills(ctx.checkout) | set(trials)) - found
+    missing = named_skills(ctx.checkout) - found
     if missing:
         raise MetadataRefused("missing source skills: " + ", ".join(sorted(missing)))
     return (render_plan(surfaces, ctx.homes, "skill")
@@ -2428,8 +2343,8 @@ def cmd_status(ctx: Context, out) -> int:
 
     surfaces = discover_surfaces(ctx.checkout)
     try:
-        # What `--user` renders: agents too, and installed trials once the
-        # receipt is this checkout's (sd:3494).
+        # What `--user` renders, agents too, once the receipt is this
+        # checkout's (sd:3494).
         if verify_receipt(ctx, receipt)["status"] == "passed":
             planned = verification_payload(ctx, receipt)
         else:

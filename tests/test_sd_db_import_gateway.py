@@ -73,8 +73,6 @@ REACHED_WITH_THE_LIBRARY = {
     "sd_shadow.py::shadow_sync": "shadow_sync() calls rows.library() (sd_handoff_rows) before the import",
     # Only called from `run`, after `sd_handoff_rows.library()`.
     "sd_operations.py::service_result": "run() calls sd_handoff_rows.library() first",
-    # Only called from `cmd_user`, once `open_library` returned a connection.
-    "sd_install.py::expire_trials": "cmd_user() calls open_library() first",
     # `Ship` is built only by `main`, after `sd_lib.import_sd_db()` answered.
     # Its steps live in sd_ship_cli's mixin modules since sd:11310.
     "sd_ship_cli.py::Ship.__init__": "main() calls sd_lib.import_sd_db() before building Ship",

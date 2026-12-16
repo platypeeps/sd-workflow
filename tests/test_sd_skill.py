@@ -1,8 +1,6 @@
-"""Criterion 25: a trial is a row with an expiry, and use is what decides.
+"""`sd skill list` against a temporary database, and the render that reads no library.
 
-`sd skill try` writes the row and prints the date; the next install run after
-expiry with no `skill_use` rows removes the skill and says so. Both against a
-temporary database, which is what the criterion asks for.
+The skill trial is gone (sd:13637): a skill installs because a path names it.
 
 This file is also where hand-off 7 lands: `sd_db.testing` has to be importable
 from *this* repository's test suite, not only from the library's own, and the
@@ -12,7 +10,6 @@ assertion belongs beside the first tests that need the library.
 import importlib.util
 import io
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -67,66 +64,21 @@ class TrialCase(unittest.TestCase):
         self.addCleanup(self.connection.close)
 
 
-class TheTrialVerb(TrialCase):
-    def run_try(self, name: str) -> tuple[int, str]:
-        """`sd skill try <name>` through the CLI, against the scratch home."""
+class TheTrialIsGone(TrialCase):
+    def test_the_try_verb_is_gone(self):
+        """sd:13637: `sd skill` lost its try verb with the trial table."""
         done = subprocess.run(
-            [sys.executable, str(REPO_ROOT / "bin" / "sd"), "skill", "try", name],
-            capture_output=True,
-            text=True,
-            env={**os.environ, "HOME": str(self.home)},
+            [sys.executable, str(REPO_ROOT / "bin" / "sd"), "skill", "try", "sd-watchlist"],
+            capture_output=True, text=True, env=clean_environment(HOME=str(self.home)),
             cwd=tempfile.gettempdir(),
         )
-        return done.returncode, done.stdout + done.stderr
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("invalid choice: 'try'", done.stderr)
 
-    def trial_rows(self) -> list:
-        return sd_db.trials(self.connection)
-
-    def test_a_trial_writes_one_row_and_prints_its_expiry(self):
-        contrib = sorted(
-            entry.name
-            for entry in (REPO_ROOT / sd_skill.CONTRIB_DIR).iterdir()
-            if entry.is_dir()
-        )
-        self.assertTrue(contrib, "contrib/ is empty; requirement 10 says it holds the rest")
-        rc, output = self.run_try(contrib[0])
-        self.assertEqual(rc, 0, output)
-        rows = self.trial_rows()
-        self.assertEqual([row["skill"] for row in rows], [contrib[0]])
-        # The printed date is the row's expiry, not a second number computed
-        # for the message. A test that only checked "some date appeared" would
-        # pass against a message that lied about the row.
-        self.assertIn(rows[0]["expires"][:10], output)
-
-    def test_the_expiry_is_thirty_days_out(self):
-        contrib = sorted(
-            entry.name
-            for entry in (REPO_ROOT / sd_skill.CONTRIB_DIR).iterdir()
-            if entry.is_dir()
-        )
-        self.run_try(contrib[0])
-        row = self.trial_rows()[0]
-        started = row["started"]
-        expires = row["expires"]
-        self.assertEqual(
-            (
-                sd_skill.datetime.datetime.fromisoformat(expires)
-                - sd_skill.datetime.datetime.fromisoformat(started)
-            ).days,
-            sd_skill.TRIAL_DAYS,
-        )
-
-    def test_a_skill_already_on_a_path_is_refused_rather_than_trialled(self):
-        rc, output = self.run_try("sd-check")
-        self.assertEqual(rc, 1)
-        self.assertIn("already on a path", output)
-        self.assertEqual(self.trial_rows(), [])
-
-    def test_a_name_in_neither_place_is_refused_and_says_what_there_is(self):
-        rc, output = self.run_try("sd-not-a-skill")
-        self.assertEqual(rc, 1)
-        self.assertIn("available:", output)
-        self.assertEqual(self.trial_rows(), [])
+    def test_a_contrib_skill_does_not_render(self):
+        names = {surface.name for surface in sd_install.discover_surfaces(REPO_ROOT)}
+        self.assertIn("sd-check", names)
+        self.assertNotIn("sd-watchlist", names)
 
 
 class TheListVerb(TrialCase):
@@ -179,102 +131,6 @@ class TheListVerb(TrialCase):
         self.assertEqual(rc, 0, output)
         self.assertIn("sd-check  path  last=2026-09-02  ", self.line(output, "sd-check"))
         self.assertIn("sd-ship  path  last=never  ", self.line(output, "sd-ship"))
-
-
-class TheExpiry(TrialCase):
-    """The install run that removes a trial nobody used, and says so."""
-
-    def context(self) -> "sd_install.Context":
-        return sd_install.Context(
-            checkout=REPO_ROOT,
-            home=self.home,
-            environ={
-                "XDG_STATE_HOME": str(self.home / ".local" / "state"),
-                "XDG_CONFIG_HOME": str(self.home / ".config"),
-            },
-        )
-
-    def test_an_expired_trial_with_no_use_is_removed_and_named(self):
-        sd_db.start_trial(self.connection, "sd-watchlist", "2001-01-01T00:00:00Z")
-        out = io.StringIO()
-        removed = sd_install.expire_trials(self.connection, out)
-        self.assertEqual(removed, ["sd-watchlist"])
-        self.assertIn("sd-watchlist", out.getvalue())
-        self.assertIn("no use", out.getvalue())
-        self.assertEqual(sd_db.trials(self.connection), [])
-
-    def test_an_expired_trial_that_earned_use_is_kept(self):
-        sd_db.start_trial(self.connection, "sd-watchlist", "2001-01-01T00:00:00Z")
-        row = sd_db.trials(self.connection)[0]
-        sd_db.record_skill_use(self.connection, "sd-watchlist", timestamp=row["started"])
-        out = io.StringIO()
-        self.assertEqual(sd_install.expire_trials(self.connection, out), [])
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(len(sd_db.trials(self.connection)), 1)
-
-    def test_use_from_before_the_trial_does_not_save_it(self):
-        """The window is the trial's own, which is the whole point of the row.
-
-        A skill somebody used last year and then put on trial has not earned
-        the trial. Counting the old rows would keep it installed on the
-        strength of the usage that made somebody curious in the first place.
-        """
-        sd_db.record_skill_use(self.connection, "sd-watchlist", timestamp="2000-01-01T00:00:00Z")
-        sd_db.start_trial(self.connection, "sd-watchlist", "2001-01-01T00:00:00Z")
-        out = io.StringIO()
-        self.assertEqual(sd_install.expire_trials(self.connection, out), ["sd-watchlist"])
-
-    def test_an_unexpired_trial_is_left_alone_however_unused(self):
-        sd_db.start_trial(self.connection, "sd-watchlist", "2099-01-01T00:00:00Z")
-        out = io.StringIO()
-        self.assertEqual(sd_install.expire_trials(self.connection, out), [])
-        self.assertEqual(len(sd_db.trials(self.connection)), 1)
-
-    def test_the_whole_run_expires_removes_and_renders_in_one_pass(self):
-        """`cmd_user` end to end, against this checkout and a real database.
-
-        The pieces above are tested one at a time. This is the pass an
-        operator actually gets: an expired unused trial goes, an active one
-        stays and installs from `contrib/`, and the skills the paths name are
-        rendered alongside it. Nothing here is mocked -- the database is the
-        real schema, the checkout is this repository, and only `$HOME` is
-        scratch.
-        """
-        sd_db.start_trial(self.connection, "sd-watchlist", "2099-01-01T00:00:00Z")
-        sd_db.start_trial(self.connection, "sd-handoff", "2001-01-01T00:00:00Z")
-        self.connection.commit()
-
-        out = io.StringIO()
-        self.assertEqual(sd_install.cmd_user(self.context(), out), 0)
-        report = out.getvalue()
-
-        # No library warning: the library imported and the database was there.
-        # Named by their text rather than by the `warning:` prefix, which the
-        # link step also uses when the scratch home's `.local/bin` is not on
-        # PATH -- and in this context it never is.
-        self.assertNotIn("trials unavailable", report)
-        self.assertNotIn("no database at", report)
-        self.assertIn("sd-handoff", report)
-        self.assertIn("no use", report)
-
-        claude = self.home / ".claude" / "skills"
-        self.assertTrue((claude / "sd-watchlist" / sd_install.SKILL_FILE).is_file())
-        self.assertFalse((claude / "sd-handoff").exists())
-        self.assertTrue((claude / "sd-check" / sd_install.SKILL_FILE).is_file())
-
-        remaining = {row["skill"] for row in sd_db.trials(self.connection)}
-        self.assertEqual(remaining, {"sd-watchlist"})
-
-    def test_the_install_run_renders_an_active_trial_from_contrib(self):
-        sd_db.start_trial(self.connection, "sd-watchlist", "2099-01-01T00:00:00Z")
-        names = [
-            surface.name
-            for surface in sd_install.discover_surfaces(
-                REPO_ROOT, [row["skill"] for row in sd_db.active_trials(self.connection)]
-            )
-        ]
-        self.assertIn("sd-watchlist", names)
-        self.assertNotIn("sd-watchlist", sd_install.named_skills(REPO_ROOT))
 
 
 class RenderingInstallsNothing(unittest.TestCase):
@@ -336,70 +192,6 @@ class RenderingInstallsNothing(unittest.TestCase):
             self.marker.exists(),
             f"the render installed: {self.marker.read_text() if self.marker.exists() else ''}",
         )
-
-class NoLibrary:
-    """A `sys.meta_path` finder that refuses `sd_db` wherever it is installed."""
-
-    def find_spec(self, name, path=None, target=None):
-        if name == "sd_db" or name.startswith("sd_db."):
-            raise ImportError("sd_db is not installed (blocked by the test)")
-        return None
-
-
-class TheLibraryDoor(unittest.TestCase):
-    """Every way `open_library` can answer.
-
-    A library that will not import, a database that was never created: the
-    installer answers both with a line and a working install of whatever it
-    could still render, so neither may raise.
-    """
-
-    def setUp(self) -> None:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.home = Path(scratch.name).resolve()
-        self.checkout = self.home / "checkout"
-        self.checkout.mkdir()
-
-    def context(self, **overrides) -> "sd_install.Context":
-        fields = {
-            "checkout": self.checkout,
-            "home": self.home,
-            "environ": {
-                "XDG_STATE_HOME": str(self.home / ".local" / "state"),
-                "XDG_CONFIG_HOME": str(self.home / ".config"),
-            },
-        }
-        fields.update(overrides)
-        return sd_install.Context(**fields)
-
-    def test_a_library_that_will_not_import_leaves_the_render_working(self) -> None:
-        """No library anywhere: the blocker answers before the checkout's `lib/`.
-
-        `open_library` goes through `sd_lib.import_sd_db`, which prepends
-        `lib/` to `sys.path`; that is put back so no later test inherits it.
-        """
-        blocker = NoLibrary()
-        sys.meta_path.insert(0, blocker)
-        self.addCleanup(sys.meta_path.remove, blocker)
-        saved = dict(sys.modules)
-        self.addCleanup(lambda: (sys.modules.clear(), sys.modules.update(saved)))
-        saved_path = list(sys.path)
-        self.addCleanup(sys.path.__setitem__, slice(None), saved_path)
-        for name in [n for n in sys.modules if n == "sd_db" or n.startswith("sd_db.")]:
-            del sys.modules[name]
-        connection, reason = sd_install.open_library(self.context())
-        self.assertIsNone(connection)
-        self.assertEqual(
-            reason, "sd_db is not installed here: sd_db is not installed (blocked by the test); trials unavailable"
-        )
-
-    def test_a_home_with_no_database_names_the_command_that_makes_one(self) -> None:
-        connection, reason = sd_install.open_library(self.context())
-        self.assertIsNone(connection)
-        self.assertIn("no database at", reason)
-        self.assertIn("bin/sd db init", reason)
-
 
 if __name__ == "__main__":
     unittest.main()

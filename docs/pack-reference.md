@@ -325,7 +325,7 @@ relevant rather than invoked. They are not listed here: `sd skill list`
 reads both roots, which are the only two inventories that cannot go stale.
 
 `sd-handoff` is the named surface in `contrib/`.
-It installs with `sd skill try` instead of the default installer.
+The default installer skips it until `sd skill promote` puts it on a path.
 It remains a command because it authorizes side effects.
 Each of the five commands sets `disable-model-invocation`.
 Every other surface omits that marker.

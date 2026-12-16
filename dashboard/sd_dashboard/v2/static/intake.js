@@ -1,13 +1,13 @@
 // Intake (sd:2123; Skills until sd:13303): the design source's products/system/designs/pages/skills.js at 2729265, ported. Each change from the
 // reference is marked "build:". The rows are /api/skills (skills_screen.document): the catalog the old screen renders, each
 // skill's use in the last three Monday-start weeks, and the use records no catalog skill explains; never sample data.
-// Try, Review, Promote and Demote ask first and post the routes the old screen posts: no verb ends a trial early, and a
+// Review, Promote and Demote ask first and post the routes the old screen posts: a
 // request files an sd item that closes in Tasks (system sd:5477), so none carries the reference's Undo. Schedule is copy only: a
 // job is a launchd agent and sd adds none. Scan runs `sd skill scan` through /api/actions/run (sd:5886); Run and Adopt ask first and
 // start claude in a new herdr workspace through /api/actions/run (sd:5887), and Details shows which. Re-import and Evaluate (sd:3992) post /api/skills/intake, which runs `sd skill intake` and answers its report;
 // Approve shows only under a report that can install, asks first, and posts the URL, scope and revision that report printed.
 // A skill the intake installed in ~/.claude/skills (sd:3997) is a "user skill": the Adopt panel lists it with Re-import, which
-// runs the intake with the user scope. It is no catalog row, so Try, Review, Promote and Demote are not on it.
+// runs the intake with the user scope. It is no catalog row, so Review, Promote and Demote are not on it.
 // The Intake view (system sd:5478) lists the repositories `sd skill intake --tracked` names, from /api/skills/intake/repos.
 // Track, Review, Refresh and Remove post /api/skills/intake/tracking; Remove keeps the installed skills and its Undo tracks the
 // repository again. Review lists each skill's intake report and installs nothing: Approve under a report is the intake's.
@@ -41,14 +41,13 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
 
   // ---------- Data (build: /api/skills) ----------
   let DOC = null, S = [], byName = {}, U = [], FAILED = '', selected = null, picked = [];
-  let onPath = [], trials = [], contrib = [], unusedPath = [];
+  let onPath = [], contrib = [], unusedPath = [];
   const total = s => s.weeks.reduce((a, b) => a + b, 0);
   const now = s => s.weeks[s.weeks.length - 1];
-  // A skill row's glyph: ▲ a path skill with no use in the three weeks; ◌ on trial (waiting on a keep/drop decision); ● the
-  // rest installed; none for contrib.
-  const glyph = s => s.status === 'path' && !total(s) ? ['▲', 'caution', 'on a path, no recorded use'] : s.status === 'trial' ? ['◌', 'queued', 'on trial']
+  // A skill row's glyph: ▲ a path skill with no use in the three weeks; ● the rest installed; none for contrib.
+  const glyph = s => s.status === 'path' && !total(s) ? ['▲', 'caution', 'on a path, no recorded use']
     : s.status === 'path' ? ['●', 'ok', 'on a path, used'] : ['', 'none', 'contrib, not installed'];
-  const avail = s => s.status === 'path' ? `path · ${s.paths.join(', ')}` : s.status === 'trial' ? `trial · to ${md(s.trial[1])}` : 'contrib';
+  const avail = s => s.status === 'path' ? `path · ${s.paths.join(', ')}` : 'contrib';
   const weekOf = i => md(DOC.weeks[i]);
   // build: the reference's "*recording starts 09-11" is read: the first skill_use row, when it falls inside the first week.
   const startsLate = () => DOC.use.first && DOC.use.first.slice(0, 10) > DOC.weeks[0] ? md(DOC.use.first) : '';
@@ -58,7 +57,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
     DOC = doc;
     S = doc.skills.map(s => ({ ...s, id: s.name, type: 'skill', label: s.name, q: [] }));
     byName = Object.fromEntries(S.map(s => [s.name, s]));
-    onPath = S.filter(s => s.status === 'path'); trials = S.filter(s => s.status === 'trial'); contrib = S.filter(s => s.status === 'contrib');
+    onPath = S.filter(s => s.status === 'path'); contrib = S.filter(s => s.status === 'contrib');
     unusedPath = onPath.filter(s => !total(s));
     U = (doc.user || []).map(u => ({ ...u, id: `user:${u.name}`, type: 'user skill', label: u.name }));
     // Attention: the read's own, unused path skills (row glyph ▲) and the use-record fault (sd:3446, skills_screen._attention).
@@ -71,7 +70,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
     };
   }
   function clear(err) {
-    DOC = null; S = []; byName = {}; U = []; onPath = trials = contrib = unusedPath = []; FAILED = err.message;
+    DOC = null; S = []; byName = {}; U = []; onPath = contrib = unusedPath = []; FAILED = err.message;
     window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'skills not read' };
     window.shell.attention?.();
   }
@@ -83,14 +82,11 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
     attrs: facet ? html` data-facet="${facet}"` : '', label, mark: lampGlyph(state), val: html`<span class="ph">${value}</span>`, small });
   function drawHead() {
     const paths = Object.keys(DOC.paths), [, lastWeek, thisWeek] = DOC.totals;
-    const first = trials.map(s => s.trial[1]).sort()[0];
-    const days = first ? Math.max(0, Math.ceil((Date.parse(first) - Date.parse(DOC.read)) / 864e5)) : 0;
     const other = others();
-    document.getElementById('sub').textContent = `The sd pack catalog: ${plural(S.length, 'skill')}. ${onPath.length} on paths, ${trials.length} on trial, ${contrib.length} in contrib.`;
+    document.getElementById('sub').textContent = `The sd pack catalog: ${plural(S.length, 'skill')}. ${onPath.length} on paths, ${contrib.length} in contrib.`;
     put(document.getElementById('annunciator'), cells([
       lamp(onPath.length && 'path', 'ok', 'Paths', html`<b>${onPath.length}</b> on ${plural(paths.length, 'path')}`, paths.join(' · ')),
-      lamp(trials.length && 'trial', 'ok', 'Trials', html`<b>${trials.length}</b> on trial`, first ? `first ends ${md(first)} · ${plural(days, 'day')}` : 'none running'),
-      lamp(contrib.length && 'contrib', 'ok', 'Contrib', html`<b>${contrib.length}</b> to try`, 'not installed'),
+      lamp(contrib.length && 'contrib', 'ok', 'Contrib', html`<b>${contrib.length}</b> in contrib`, 'not installed'),
       // build: a plain lamp, not the reference's link to Metrics: Metrics has no v2 page yet.
       lamp('', 'ok', 'Use this week', html`<b>${thisWeek}</b> uses`, `${lastWeek} the week before · all skills`),
       lamp(unusedPath.length && 'unused', unusedPath.length ? 'caution' : 'ok', 'Unused on paths', html`<b>${unusedPath.length}</b> of ${onPath.length}`,
@@ -105,7 +101,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
 
   // ---------- Catalog ledger: filter, sort, page (shell.list, sd:2682) ----------
   // pack sd:7084: no All chip; none pressed is every skill, and a second press on the pressed one clears it.
-  const FACETS = () => [['path', 'Path', onPath.length], ['trial', 'Trial', trials.length], ['contrib', 'Contrib', contrib.length], ['unused', 'Unused on path', unusedPath.length]];
+  const FACETS = () => [['path', 'Path', onPath.length], ['contrib', 'Contrib', contrib.length], ['unused', 'Unused on path', unusedPath.length]];
   const KEYS = ['n', 'st', 'u'], LIST = { sort: 'u', dir: -1, size: 25 }, L = { ...LIST, page: 1 };
   const COLS = [[null, html`<span class="sr">State</span>`, 'g'], ['n', 'Skill'], ['st', 'Availability'], ['u', 'Use / week', 'use'], [null, html`<span class="sr">Actions</span>`, 'act']];
   let filter = 'all', q = '';
@@ -114,7 +110,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   function visible() {
     let v = S.filter(s => filter === 'all' || (filter === 'unused' ? s.status === 'path' && !total(s) : s.status === filter));
     if (q) v = v.filter(s => (s.name + ' ' + s.description + ' ' + s.paths.join(' ')).toLowerCase().includes(q));
-    const ord = { path: 0, trial: 1, contrib: 2 };
+    const ord = { path: 0, contrib: 1 };
     const key = s => L.sort === 'n' ? s.name : L.sort === 'st' ? ord[s.status] : now(s) * 1000 + total(s);
     return v.sort((a, b) => key(a) < key(b) ? -L.dir : key(a) > key(b) ? L.dir : a.name < b.name ? -1 : 1);
   }
@@ -211,7 +207,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
       <dl><dt>Recorded as</dt><dd>${modes}</dd><dt>Last use</dt><dd>${utc(s.last)}</dd>
         <dt>Installed</dt><dd>${s.installed.length ? s.installed.join(' · ') + ' · current' : 'not installed'}${s.changed.length ? ` · changed on ${s.changed.join(', ')}` : ''}</dd>
         ${s.imported ? html`<dt>Imported from</dt><dd>${s.imported.url} at ${s.imported.commit.slice(0, 12)}</dd>` : ''}
-        ${s.trial ? html`<dt>Trial</dt><dd>${String(s.trial[0]).slice(0, 10)} → ${String(s.trial[1]).slice(0, 10)}</dd>` : ''}<dt>Source</dt><dd>${s.source}</dd><dt>Revision</dt><dd>${String(s.revision).slice(0, 12)}</dd></dl>
+        <dt>Source</dt><dd>${s.source}</dd><dt>Revision</dt><dd>${String(s.revision).slice(0, 12)}</dd></dl>
       ${s.q.length ? html`<p class="why">Asked from here: ${s.q.join(' · ')}</p>` : ''}
       <details class="when"><summary>When to use</summary><p>${s.when}</p></details>
       <h3>Act</h3>${C.bar(id)}<div id="form-slot"></div><div id="intake-slot"></div>`);
@@ -680,7 +676,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   let CHECKOUTS = [];
   window.shell.repos?.().then(list => { CHECKOUTS = list; }, () => {});
   const RUN = { id: 'skill.run', on: 'skill', label: 'Run', does: 'Opens a Claude session in the repo you pick, with this skill started.', key: 'r', icon: 'play', risk: 'confirm', executes: true,
-    when: o => sk(o).status !== 'contrib' || 'not installed · try it first',
+    when: o => sk(o).status !== 'contrib' || 'not installed · promote it first',
     fields: () => [{ name: 'repo', label: 'Repo', required: true, options: CHECKOUTS.map(r => ({ value: r.path, label: r.name })), help: CHECKOUTS.length ? '' : 'The repo list was not read; Reload retries it.' }],
     consequence: o => `This opens a Claude session (herdr workspace skill-${o.id}) in the repo you picked, with /${o.id} typed in. The session is yours to steer or close.`,
     cli: (o, v) => `cd ${shq(v.repo || 'REPO')} && claude ${shq('/' + o.id)}`, sends: o => `POST /api/actions/run {action: skill.run, skill: ${o.id}, repo}`,
@@ -691,10 +687,6 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
     run: o => window.commands.runAction({ ...o, id: 'adopt' }, 'skill.adopt', { source: o.source }) };
   function registerCommands() {
     C.register(
-      { id: 'skill.try', on: 'skill', label: 'Try', does: 'Starts a 30-day trial at the next install; it cannot end early.', key: 't', icon: 'flask-conical', risk: 'confirm', bulk: true, primary: o => sk(o).status === 'contrib',
-        when: o => sk(o).status !== 'contrib' ? `already installed · ${sk(o).status}` : asked(o, 'trial queued'),
-        consequence: o => `This starts a 30-day trial of ${o.id} at the next install. The trial cannot end early.`,
-        cli: o => `sd skill try ${shq(o.id)}`, run: o => write(o, 'try', 'trial queued', () => `Trial of ${o.id} starts at the next install`) },
       { id: 'skill.review', on: 'skill', label: 'Review', does: 'Files an item in Tasks for an independent review of this skill.', key: 'v', risk: 'safe', askFirst: true, bulk: true, when: o => asked(o, 'review filed'),
         consequence: o => `This files an item in Tasks for a review of ${o.id} by a reviewer independent of its latest author.`,
         cli: o => `sd skill review ${shq(o.id)}`, run: o => write(o, 'review', 'review filed', out => `Review of ${o.id} filed${itemOf(out)}`) },
@@ -713,7 +705,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
       { id: 'skill.rollback.user', on: 'user skill', label: 'Rollback', does: 'Shows the swap back to the copy this user skill\'s last install replaced.', key: 'b', risk: 'safe',
         cli: o => `sd skill intake ${shq(o.name)} --rollback --scope user`, run: o => { showAdopt(); return evaluate('adopt', { source: o.name, scope: 'user', rollback: true }); } },
       RUN,
-      { id: 'skill.schedule', on: 'skill', label: 'Schedule', does: 'Says why a skill cannot be scheduled here.', key: 's', risk: 'safe', executes: false, when: o => sk(o).status !== 'contrib' || 'not installed · try it first',
+      { id: 'skill.schedule', on: 'skill', label: 'Schedule', does: 'Says why a skill cannot be scheduled here.', key: 's', risk: 'safe', executes: false, when: o => sk(o).status !== 'contrib' || 'not installed · promote it first',
         cli: () => 'no sd verb: a job is a launchd agent', run: () => 'Skills cannot be scheduled here: the dashboard adds no scheduled jobs' },
       // build: applying review notes lives on the review item's page, where the notes are.
       { id: 'skill.apply', on: 'skill', label: 'Apply', does: 'Applies a review\'s notes to this skill; use it on the review task.', key: 'a', risk: 'confirm', when: () => 'apply review notes from the review task, where the notes are',
@@ -731,7 +723,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   // The reader (read.js) numbers each read so only the newest draws, retires the objects a reading drops, moves a selection
   // whose row is gone, and queues a reread behind a read that started before its write landed.
   const u = new URLSearchParams(location.search);
-  if (['path', 'trial', 'contrib', 'unused'].includes(u.get('facet'))) filter = u.get('facet');
+  if (['path', 'contrib', 'unused'].includes(u.get('facet'))) filter = u.get('facet');
   window.shell.list.listParams(u, L, { sorts: KEYS, size: LIST.size });
   if (/^-(n|st|u)$/.test(u.get('sort') || '')) { L.sort = u.get('sort').slice(1); L.dir = -1; } // an older link's ?sort=-key
   if (u.get('q')) { input.value = u.get('q'); q = u.get('q').toLowerCase(); window.shell.filter(q); }
