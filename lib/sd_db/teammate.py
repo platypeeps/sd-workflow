@@ -110,7 +110,7 @@ def lane_holding(connection, item: int) -> str | None:
     (`reads.lane_delivered`). A merged entry that claimed delivery owes each
     of them a close until a status note on it records `delivered at` the
     merge commit, the sentence every delivering transition writes
-    (`workflow.DELIVERED_AT`), or the comment a second delivery of a done
+    (`reads.done_delivered_at`), or the comment a second delivery of a done
     item leaves (sd:13776); a reopen after that close owes nothing. A
     failed delivering entry whose ship receipt reached `merge_dispatch` may
     have published, so it owes the close the same way, at the receipt's
