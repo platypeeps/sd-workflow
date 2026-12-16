@@ -1965,6 +1965,36 @@ class Runner(Lane):
         self.assertEqual(newest["expected_head"], new)
         self.assertNotEqual([row for row in listed if row["item"] == 2][-1]["expected_head"], new)
 
+    def test_lane_list_drops_the_failed_rows_of_a_delivered_item(self) -> None:
+        """sd:13889. An item that failed twice and then landed still listed both failures, as work to fix. The
+        merged row stays, its round counted over the rows that are gone."""
+        import argparse  # noqa: PLC0415
+
+        import sd_db  # noqa: PLC0415
+        sd_lane.enqueue_entry(self.feature, 1, "fix: held", self.body, self.environ, claim="deliver")
+        sd_lane.set_hold(self.repo, 1, self.environ, held=True)
+        self.moved_above(2)
+        del self.answers[(2, "prepare")]
+        sd_lane.retry(self.repo, 2, self.environ, manual=True)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+
+        def listed() -> list[tuple[int, str]]:
+            with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(sd_lane.lane_main(parser.parse_args(["lane", "list"])), 0)
+            rows = json.loads(said.getvalue())["entries"]
+            return sorted((row["round"], row["status"]) for row in rows if row["item"] == 2)
+
+        connection = sd_db.connect(home=self.tmp)
+        self.addCleanup(connection.close)
+        self.assertEqual(self.register_items(2), [1, 2])
+        self.assertEqual(listed(), [(1, "failed"), (2, "failed"), (3, "merged")])
+        connection.execute("UPDATE item SET status = 'done' WHERE id = 2")
+        connection.commit()
+        self.assertEqual(listed(), [(3, "merged")])
+
     def test_retry_refuses_a_newer_entry_written_between_its_read_and_its_write(self) -> None:
         """sd:3412. With no expected head, the write still finds the entry it read is no longer the item's newest."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
