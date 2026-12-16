@@ -77,6 +77,15 @@ class TheSections(TodayCase):
         found = today.sections(self.connection)
         self.assertEqual((found["summary"]["delivered"], found["summary"]["closed_by_hand"]), (2, 1))
 
+    def test_a_hand_close_that_names_a_commit_is_no_delivery(self):
+        """pack sd:14488: Today read `delivered at <sha>` anywhere in a status note, so "duplicate, never delivered
+        at <sha>" listed a hand close as delivered."""
+        by_hand = self.item("Duplicate", status="in_progress")
+        transition(self.connection, by_hand, "done", who="operator",
+                   reason=f"duplicate, never delivered at {self.SHA} on origin/main")
+        self.assertEqual(today.delivered(self.connection), [])
+        self.assertEqual([row["id"] for row in today.closed_by_hand(self.connection)], [by_hand])
+
     def test_landing_is_each_items_newest_live_entry_with_its_place(self):
         first, second, third, finished, failed, delivered = (
             self.item(title) for title in ("First", "Second", "Third", "Finished", "Failed", "Delivered"))
