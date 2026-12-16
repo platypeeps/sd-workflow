@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 import test_v2_tasks
-from sd_dashboard import tasks_screen
+from sd_dashboard import tasks_screen, triage
 from sd_db import create_item, workflow
 from support import NOW, ScreenCase
 from test_workflow_actions import BrowserSession
@@ -269,6 +270,17 @@ class TheLeadsQueue(Bases, BrowserSession):
         self.assertEqual([(row["item"], row["score"], row["age"]) for row in doc["pool"]],
                          [(self.old, 9.0, 40), (self.due, 6.0, 15), (self.edge, 6.0, 14)])
         self.assertEqual((doc["defaults"], doc["declined"]), ({"score": 10, "days": 14}, []))
+
+    def test_the_list_and_the_press_count_days_by_one_clock(self):
+        """Past midnight UTC and before midnight here, the read counted a day more than the press, which then refused
+        rows the page had offered."""
+        with patch.dict(os.environ, {"TZ": "Etc/GMT+7"}):
+            time.tzset()
+            try:
+                days = [str(triage._today(now)) for now in ("2026-12-16T00:11:00+00:00", "2026-12-16T07:00:00Z")]
+            finally:
+                self.addCleanup(time.tzset)
+        self.assertEqual(days, ["2026-12-15", "2026-12-16"])
 
     def test_a_press_declines_only_the_old_leads_at_the_revisions_shown(self):
         shown = {row["item"]: row["revision"] for row in self.read()["pool"]}

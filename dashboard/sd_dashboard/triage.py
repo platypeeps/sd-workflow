@@ -54,7 +54,8 @@ def age(row, today: date) -> int | None:
 
 
 def _today(now: str) -> date:
-    return datetime.fromisoformat(now.replace("Z", "+00:00")).date()
+    """The local day of `now`: `dateCreated` is one, and the page's clock is UTC while the press's is local."""
+    return datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone().date()
 
 
 def matches(kind: str, row: dict, *, below: float, days: int) -> bool:

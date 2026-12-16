@@ -178,7 +178,7 @@ addEventListener('DOMContentLoaded', () => {
       ${pool.length ? html`<details class="ruling-group"><summary class="ruling-session">Waiting ${pool.length}</summary><table class="ledger decisions" aria-label="Waiting news leads"><tbody>${pool.map(r => html`<tr>${item(r)}
         <td>${r.score == null ? 'no score' : `score ${r.score}`}</td><td>${r.age == null ? 'age not known' : `${plural(r.age, 'day')} old`}</td></tr>`)}</tbody></table></details>` : ''}
       ${gone.length ? html`<details class="ruling-group"><summary class="ruling-session">Declined ${gone.length}</summary><table class="ledger decisions" aria-label="Declined news leads"><tbody>${gone.map(r => html`<tr>${item(r)}
-        <td>${r.at ? `declined ${String(r.at).slice(0, 10)}` : 'declined at a time not recorded'}${r.by ? ` by ${r.by}` : ''}</td></tr>`)}</tbody></table></details>` : ''}`);
+        <td>${r.at ? `declined ${iso(new Date(r.at))}` : 'declined at a time not recorded'}${r.by ? ` by ${r.by}` : ''}</td></tr>`)}</tbody></table></details>` : ''}`);
   }
 
   // ---------- Followups ----------

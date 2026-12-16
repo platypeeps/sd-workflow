@@ -12,8 +12,10 @@ followups the operator owes as one count that links the tab, never the list.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 from sd_dashboard import now_screen, tasks_screen, v2
 from sd_db import create_item, workflow
@@ -317,6 +319,13 @@ shellRun(cmd('queue.decline'), o); await flush(); await flush();""")
         self.assertIn("Decline 1 below score 10 older than 14 days in News leads: #701", r["said"])
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/triage/decline", {
             "kind": "lead", "score": 10, "days": 14, "items": [{"item": 701, "revision": "d" * 64}]}]])
+
+    def test_a_declined_lead_shows_the_local_day(self):
+        self.leads = [200, {"pool": [], "defaults": {"score": 10, "days": 14}, "declined": [
+            {"item": 703, "title": "Gone lead", "at": "2026-12-16T00:11:00+00:00", "by": "dashboard"}]}]
+        with patch.dict(os.environ, {"TZ": "Etc/GMT+7"}):
+            out = self.run_page("R.list = ELS['leads-list'].html;")
+        self.assertIn("declined 2026-12-15 by dashboard", out["R"]["list"])
 
     def test_the_leads_section_hides_with_no_lead_and_says_a_failed_read(self):
         out = self.run_page("R.hidden = ELS['leads-sec'].hidden;")
