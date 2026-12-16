@@ -71,6 +71,7 @@ import hashlib
 import html.parser
 import http.client
 import importlib.util
+import io
 import json
 import os
 import re
@@ -564,6 +565,68 @@ def _lock(state: Path, kind: str, checkout: Path) -> Path:
     return state / f"deep-{hashlib.sha256(str(checkout).encode()).hexdigest()[:16]}.lock"
 
 
+def _pack() -> None:
+    """Put the pack's helper modules (`lib/sd_pack/`, sd:11310) on the path, beside the `sd_db` this server loaded."""
+    import sd_db
+
+    folder = str(Path(sd_db.__file__).resolve().parent.parent / "sd_pack")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+
+def _reader_refusal(connection, kind: str) -> tuple[int, str] | None:
+    """sd:13644: why this kind's reader may not run, as `(status, words)`, or None when it may.
+
+    The reader is the gate verb's own (`_engine`): the registry must hold it as an enabled reviewer, and it must not
+    sit out the cooldown sd-review gives a reader after `reads.PROVIDER_STREAK` unusable answers in a row. A registry
+    or receipt read that fails is unknown, and refused as such, never run as if clear.
+    """
+    from sd_db import reads, registry
+
+    name = _engine({"kind": kind})
+    try:
+        held = registry.read(connection=connection)
+    except Exception as error:  # noqa: BLE001 - any failed read is unknown, named
+        return 503, f"The provider registry did not read, so {name} was not run: {type(error).__name__}: {error}"
+    provider = held.providers.get(name)
+    if provider is None or not provider.enabled or "reviewer" not in provider.roles:
+        why = ("has no entry" if provider is None else
+               f"is disabled: {provider.reason or 'no reason recorded'}" if not provider.enabled else
+               "does not hold the reviewer role")
+        return 409, (f"This review runs {name}, and {name} {why} in the provider registry; `sd providers list` "
+                     f"shows it.")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        answers = reads.provider_answers(
+            connection, since=(now - datetime.timedelta(days=reads.PROVIDER_DAYS)).isoformat(timespec="seconds"))
+        until = reads.provider_health(answers, now=now.isoformat(timespec="seconds")).get(name, {}).get("cooling_until")
+    except (sqlite3.Error, ValueError) as error:
+        return 503, f"{name}'s recent answers did not read, so its cooldown is unknown: {error}"
+    if until:
+        return 409, (f"{name} is sitting out sd-review's cooldown until {until} after {reads.PROVIDER_STREAK} "
+                     f"unusable answers in a row; start this review after that.")
+    return None
+
+
+def _review_slot(label: str):
+    """sd:13644: a machine review slot (`sd_review_slots`), taken without waiting; `(slot, None)` or `(None, why)`.
+
+    The slot is the one `sd-review` takes, so a dashboard review and the lanes' reviews share one cap.
+    """
+    _pack()
+    import sd_lib  # type: ignore[import-not-found]  # `_pack` puts lib/sd_pack on the path
+    import sd_review_slots  # type: ignore[import-not-found]
+
+    said = io.StringIO()
+    slot = sd_review_slots.take_review_slot(
+        os.environ, lambda: sd_lib.core_setting("review_slots", dict(os.environ)), stream=said,
+        label=f"dashboard adversarial {label}", deadline=sd_review_slots.clock())
+    if slot is None:
+        return None, (f"Every review slot on this machine is in use, shared with sd-review; start this review when "
+                      f"one frees. {said.getvalue().strip()}")
+    return slot, None
+
+
 def start(connection, kind: str, target, *, base=None, item=None, body=None, pr=None, source=None,
           now: datetime.datetime | None = None):
     """Steps 1 to 4 above: `(202, run)`, or `(409, {"error"})` when a run holds the lock."""
@@ -575,6 +638,7 @@ def start(connection, kind: str, target, *, base=None, item=None, body=None, pr=
     runs.mkdir(parents=True, exist_ok=True)
     plan = _resolve(connection, kind, target, base, item, body, pr, source)
     handle = open(_lock(state, kind, plan["checkout"]), "a+", encoding="utf-8")
+    slot = None
     try:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -591,7 +655,13 @@ def start(connection, kind: str, target, *, base=None, item=None, body=None, pr=
         except (sd_db.SdDbError, sqlite3.Error) as unread:
             return 503, {"error": f"The review's model and effort did not read from the workflow database: {unread}"}
         plan["sets"].update(extra)
+        refusal = _reader_refusal(connection, kind)
+        if refusal is not None:
+            return refusal[0], {"error": refusal[1]}
         label = re.sub(r"[^A-Za-z0-9._-]", "-", plan["label"])[:60].strip("-.") or "x"
+        slot, busy = _review_slot(label)
+        if slot is None:
+            return 409, {"error": busy}
         run_id = f"{kind}-{label}-{_stamp(now)}"
         record = runs / f"{run_id}.json"
         if record.exists():
@@ -623,11 +693,14 @@ def start(connection, kind: str, target, *, base=None, item=None, body=None, pr=
         # Jev ordering sends each finding's text to a third party; a review of private items keeps it off unless
         # the server was started with the switch set (local-adversarial-gate/README.md, "What leaves the machine").
         environment.setdefault("JEV_ADVERSARIAL_GATE", "0")
+        # The slot's descriptor goes to the runner as the lock's does: held until the runner and the gate exit.
+        held = slot.handle.fileno() if slot.handle is not None else None
         try:
             runner = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", str(record),
-                                       str(handle.fileno())],
+                                       str(handle.fileno()), "-" if held is None else str(held)],
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                      pass_fds=(handle.fileno(),), start_new_session=True, env=environment,
+                                      pass_fds=(handle.fileno(),) if held is None else (handle.fileno(), held),
+                                      start_new_session=True, env=environment,
                                       cwd=str(state))
         except OSError as problem:
             _write(record, {**document, "state": "failed", "reason": f"the runner did not start: {problem}",
@@ -637,6 +710,8 @@ def start(connection, kind: str, target, *, base=None, item=None, body=None, pr=
         threading.Thread(target=runner.wait, name=f"adversarial {run_id}", daemon=True).start()
         return 202, public(document)
     finally:
+        if slot is not None:
+            slot.give_back()
         handle.close()
 
 
@@ -1129,15 +1204,17 @@ def _piece(document: dict) -> str | None:
     return None
 
 
-def run(record: Path, lock: int | None = None) -> int:
+def run(record: Path, lock: int | None = None, slot: int | None = None) -> int:
     """The runner: the gate, its outcome and the filing; the exit code is 0 for a done run and 1 for a failed one.
 
     `lock` is the lock's descriptor, handed on to the gate, so the lock outlives a runner that dies before codex.
+    `slot` is the review slot's (sd:13644), handed on and let go the same way.
     """
     document = json.loads(record.read_text(encoding="utf-8"))
     document.update(state="running", pid=os.getpid())
     _write(record, document)
-    reason = _piece(document) if document["kind"] == "piece" else _gate(document, record, lock)
+    held = tuple(fd for fd in (lock, slot) if fd is not None)
+    reason = _piece(document) if document["kind"] == "piece" else _gate(document, record, held)
     finished = _iso(datetime.datetime.now(datetime.timezone.utc))
     document.update(state="failed" if reason else "done", reason=reason, finished=finished)
     if _files(document):
@@ -1146,13 +1223,14 @@ def run(record: Path, lock: int | None = None) -> int:
         document["filed"] = "written" if problem is None else f"not written: {problem}"
     # The gate has exited, so this is the lock's last descriptor: it goes before the write a page reads as settled,
     # so a review started at once finds the lock free.
-    if lock is not None:
-        os.close(lock)
+    for fd in (lock, slot):
+        if fd is not None:
+            os.close(fd)
     _write(record, document)
     return 1 if reason else 0
 
 
-def _gate(document: dict, record: Path, lock: int | None) -> str | None:
+def _gate(document: dict, record: Path, held: tuple[int, ...] = ()) -> str | None:
     """`adversarial-gate.sh` on the run, bounded; the reason it failed, or None when it wrote its result."""
     # A deep review is the gate's `deep`, which runs claude on `lenses/deep.md`; every other kind is codex's `run`.
     if document["kind"] == "source":
@@ -1172,7 +1250,7 @@ def _gate(document: dict, record: Path, lock: int | None) -> str | None:
     log = record.with_suffix(".log")
     with open(log, "w", encoding="utf-8") as sink:
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
-                                 start_new_session=True, pass_fds=(lock,) if lock is not None else ())
+                                 start_new_session=True, pass_fds=held)
         try:
             code = child.wait(timeout=document["timeout"] + GRACE)
         except subprocess.TimeoutExpired:
@@ -1198,7 +1276,9 @@ def _gate(document: dict, record: Path, lock: int | None) -> str | None:
 
 
 if __name__ == "__main__":
-    # `run <state file> <lock descriptor>`: the descriptor stays open, unread, until this process and the gate exit.
-    if len(sys.argv) != 4 or sys.argv[1] != "run":
-        sys.exit("usage: adversarial.py run <state file> <lock descriptor>")
-    sys.exit(run(Path(sys.argv[2]), int(sys.argv[3])))
+    # `run <state file> <lock descriptor> [<slot descriptor> | -]`: each stays open, unread, until this process and
+    # the gate exit; `-` is no slot (no review cap).
+    if len(sys.argv) not in (4, 5) or sys.argv[1] != "run":
+        sys.exit("usage: adversarial.py run <state file> <lock descriptor> [<slot descriptor> | -]")
+    sys.exit(run(Path(sys.argv[2]), int(sys.argv[3]),
+                 None if len(sys.argv) == 4 or sys.argv[4] == "-" else int(sys.argv[4])))

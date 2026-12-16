@@ -33,6 +33,7 @@ import threading
 import time
 
 from sd_db.reads import item_repos_and_moves
+from sd_db.untrusted import wrap
 
 __all__ = ["MAX_BATCH", "NO_PROVIDER", "ROLE", "available", "request", "suggest"]
 
@@ -92,7 +93,8 @@ def _prompt(question: dict) -> str:
     evidence = [_cut(line) for line in question.get("evidence") or [] if not str(line).startswith("Proposed label: ")]
     asked = {"question": _cut(question["text"]), "subject": _cut(question.get("subject")), "evidence": evidence,
              "options": {str(number): option for number, option in enumerate(question["options"], 1)}}
-    return "\n\n".join([PROMPT, json.dumps(asked, ensure_ascii=False, indent=1)])
+    # sd:12599: the question and its evidence quote reviewers and outside text: marked as data.
+    return "\n\n".join([PROMPT, wrap("review question", json.dumps(asked, ensure_ascii=False, indent=1))])
 
 
 def allowances(registry, repo, environ=None) -> tuple[dict, str]:

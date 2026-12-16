@@ -1924,6 +1924,10 @@ def resolve_item_note(
         if row["kind"] not in NOTE_KINDS:
             raise WorkflowError("status and execution history cannot be resolved as user notes")
         resolve_note(connection, note)
+        if row["kind"] == "action":
+            # The operator answering a contribution followup takes its event off them (sd:13740).
+            from . import contributions  # noqa: PLC0415 -- contributions imports this module
+            contributions.answer_note(connection, note, who=who)
         state = item_state(connection, row["item"])
         state["note"] = next(found for found in state["notes"] if found["id"] == note)
         return state
