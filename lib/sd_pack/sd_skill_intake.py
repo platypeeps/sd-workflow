@@ -29,6 +29,7 @@ import json
 import os
 import pathlib
 import re
+import resource
 import shutil
 import stat
 import subprocess
@@ -111,13 +112,26 @@ def _git_env() -> dict[str, str]:
     return sd_lib.without_fsmonitor(env)
 
 
-def _git(work: pathlib.Path, *args: str, text: bool = True) -> Any:
-    """One git call in the fetch directory. A failure is an error, never an empty answer."""
+def _file_limit(size: int) -> Any:
+    """A child's start hook that lets it, and the children it starts, write no file past `size` bytes."""
+
+    def limit() -> None:
+        _soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (size if hard == resource.RLIM_INFINITY else min(size, hard), hard))
+    return limit
+
+
+def _git(work: pathlib.Path, *args: str, text: bool = True, fsize: int | None = None) -> Any:
+    """One git call in the fetch directory. A failure is an error, never an empty answer.
+
+    `fsize` caps every file the call writes, so a download past it stops while it runs (sd:13964).
+    """
 
     verb = next((arg for arg in args if not arg.startswith("-")), "")  # past global options, as a message names it
     try:
         done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(work), *args],
-                              capture_output=True, text=text, timeout=GIT_TIMEOUT, env=_git_env(), check=False)
+                              capture_output=True, text=text, timeout=GIT_TIMEOUT, env=_git_env(), check=False,
+                              preexec_fn=_file_limit(fsize) if fsize is not None else None)  # noqa: PLW1509
     except (OSError, subprocess.SubprocessError) as error:
         raise IntakeError(f"git {verb} did not finish: {error}") from error
     if done.returncode:
@@ -1350,6 +1364,8 @@ DOC_SUFFIXES = (".md", ".mdx", ".rst", ".txt", ".adoc")
 DOC_TEXT_FILES = 8
 DOC_TEXT_CHARS = 1500
 DOC_BLOB_BYTES = 512 * 1024
+#: What a one-blob fetch writes beside the blob: the pack's header and trailer, its index, the promisor mark.
+PACK_SLACK = 4096
 
 
 def _doc(path: str) -> bool:
@@ -1376,45 +1392,48 @@ def _tags(work: pathlib.Path, remote: str) -> dict[str, str]:
 def _doc_texts(work: pathlib.Path, remote: str, head: str, paths: list[str]) -> list[dict[str, str]]:
     """The first DOC_TEXT_FILES of `paths` still at `head`, each `{"path", "text"}` cut at DOC_TEXT_CHARS.
 
-    Any failure leaves the review to run on the digest, each doc saying why its text is missing.
+    The digest's fetch took no blobs, and no local read may fetch one lazily behind the caps: each runs
+    with `--no-lazy-fetch` (review of build/sd-3818). A failure costs one doc its text, or every doc's
+    when the listing fails; the review runs on the digest either way, each doc saying why.
     """
 
     shown = paths[:DOC_TEXT_FILES]
     try:
-        return _read_docs(work, remote, head, shown)
+        listed = _git(work, "--no-lazy-fetch", "--literal-pathspecs", "ls-tree", "-z", head, "--", *shown).split("\0")
     except IntakeError as error:
         return [{"path": path, "text": f"(text not read: {error})"} for path in shown]
-
-
-def _read_docs(work: pathlib.Path, remote: str, head: str, paths: list[str]) -> list[dict[str, str]]:
-    """`_doc_texts`' reads. The digest's fetch took no blobs, so every local read runs with
-    `--no-lazy-fetch`: a size or blob read must not download behind the caps (review of build/sd-3818).
-    The one download is an explicit fetch of at most DOC_TEXT_FILES blobs by id; no server says a
-    blob's size before sending it, so DOC_BLOB_BYTES caps what is read, and GIT_TIMEOUT the fetch.
-    """
-
-    listed = _git(work, "--no-lazy-fetch", "--literal-pathspecs", "ls-tree", "-z", head, "--", *paths).split("\0")
     blobs = {}
     for line in listed:
         meta, _tab, path = line.partition("\t")
         fields = meta.split()
         if len(fields) == 3 and fields[1] == "blob" and SHA_RE.fullmatch(fields[2]):
             blobs[path] = fields[2]
-    if blobs:
-        _git(work, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote,
-             *blobs.values())
     out = []
-    for path in paths:
-        if path not in blobs:
-            out.append({"path": path, "text": "(deleted at the new head)"})
-            continue
-        size = int(_git(work, "--no-lazy-fetch", "cat-file", "-s", blobs[path]).strip())
-        if size > DOC_BLOB_BYTES:
-            out.append({"path": path, "text": f"({size} bytes, not read)"})
-            continue
-        text = _git(work, "--no-lazy-fetch", "cat-file", "blob", blobs[path], text=False).decode("utf-8", "replace")
-        out.append({"path": path, "text": text[:DOC_TEXT_CHARS] + (" …(cut)" if len(text) > DOC_TEXT_CHARS else "")})
+    for path in shown:
+        try:
+            text = _doc_text(work, remote, blobs[path]) if path in blobs else "(deleted at the new head)"
+        except (IntakeError, ValueError) as error:
+            text = f"(text not read: {error})"
+        out.append({"path": path, "text": text})
     return out
+
+
+def _doc_text(work: pathlib.Path, remote: str, oid: str) -> str:
+    """One blob's text, cut at DOC_TEXT_CHARS, or a line saying it is over DOC_BLOB_BYTES.
+
+    No server says a blob's size before it sends it, so the blob is fetched alone under a file-size
+    limit of DOC_BLOB_BYTES: git cannot write a larger pack, and the fetch fails while it downloads
+    (second review of build/sd-3818). A blob that packs under the limit and unpacks over it is
+    measured, then not read.
+    """
+
+    _git(work, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote, oid,
+         fsize=DOC_BLOB_BYTES + PACK_SLACK)
+    size = int(_git(work, "--no-lazy-fetch", "cat-file", "-s", oid).strip())
+    if size > DOC_BLOB_BYTES:
+        return f"({size} bytes, not read)"
+    text = _git(work, "--no-lazy-fetch", "cat-file", "blob", oid, text=False).decode("utf-8", "replace")
+    return text[:DOC_TEXT_CHARS] + (" …(cut)" if len(text) > DOC_TEXT_CHARS else "")
 
 
 def watch_digest(entry: dict[str, Any], *, texts: bool = False) -> dict[str, Any]:

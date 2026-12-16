@@ -1253,6 +1253,54 @@ class TheWatch(TrackedCase):
             intake._git(self.upstream, "--no-lazy-fetch", "cat-file", "-s", "0" * 40)
         self.assertTrue(str(caught.exception).startswith("git cat-file failed: "), caught.exception)
 
+    def two_docs(self) -> None:
+        """A pinned watch, then one commit with a small doc and one no compression brings under 4 KiB."""
+        self.git("config", "uploadpack.allowFilter", "true")  # as a hosted remote: the digest takes no blobs
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        self.watch()
+        self.refresh()
+        (self.upstream / "small.md").write_text("Keep one journal per run.\n")
+        (self.upstream / "big.md").write_text(os.urandom(40_000).hex())
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "docs: two")
+
+    def test_a_doc_over_the_cap_is_stopped_while_it_downloads(self) -> None:
+        """Second review of build/sd-3818: every blob was downloaded whole, then measured. Each blob now
+        comes alone, under a file-size limit git cannot write past, so the large one stops mid-download
+        and the small one's text still reaches the reviewer."""
+        self.two_docs()
+        real, fetched = intake._git, []
+
+        def spy(work, *args, **kwargs):
+            if "--no-write-fetch-head" in args:
+                fetched.append((args[-1], kwargs.get("fsize")))
+            return real(work, *args, **kwargs)
+
+        prompts: list[str] = []
+        with mock.patch.object(intake, "DOC_BLOB_BYTES", 4096), mock.patch.object(intake, "_git", spy):
+            report = intake.review_watched(self.connection, self.root, self.home,
+                                           lambda prompt: prompts.append(prompt) or "Recommendation: watch")
+        self.assertEqual([each["outcome"] for each in report["reviewed"]], ["reviewed"])
+        self.assertIn("Keep one journal per run.", prompts[0], "one doc's failure dropped another's text")
+        self.assertIn('<doc path="big.md">\n(text not read: git fetch ', prompts[0])
+        self.assertNotIn("bytes, not read)", prompts[0], "the large doc was downloaded, then measured")
+        self.assertEqual(len(fetched), 2, "one fetch per blob")
+        for oid, fsize in fetched:
+            self.assertRegex(oid, r"\A[0-9a-f]{40}\Z")
+            self.assertEqual(fsize, 4096 + intake.PACK_SLACK)
+
+    def test_a_size_git_answers_in_another_shape_fails_one_doc_alone(self) -> None:
+        """Second review of build/sd-3818: `int()` of the size raised past the fallback."""
+        self.changed()
+        real = intake._git
+        prompts: list[str] = []
+        with mock.patch.object(intake, "_git", lambda work, *args, **kwargs:
+                               "not a size\n" if "-s" in args else real(work, *args, **kwargs)):
+            report = intake.review_watched(self.connection, self.root, self.home,
+                                           lambda prompt: prompts.append(prompt) or "Recommendation: watch")
+        self.assertEqual([each["outcome"] for each in report["reviewed"]], ["reviewed"])
+        self.assertIn("(text not read: ", prompts[0])
+
     def test_a_doc_over_the_read_cap_is_named_not_read(self) -> None:
         with mock.patch.object(intake, "DOC_BLOB_BYTES", 3):
             _calls, prompts, _report = self.doc_review()
