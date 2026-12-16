@@ -32,7 +32,6 @@ if _PACK not in sys.path:
     sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
-import sd_jev  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_opencode  # noqa: E402
 import sd_registry  # noqa: E402
@@ -2965,9 +2964,6 @@ def review(
             result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
         slot.give_back()  # sd:2523: on every exit; the gate below queues in its own pool
-    # Shadow only (sd:2092): Jev's kind for each finding goes to its ledger and
-    # is never read back, for a public repository only. `lib/sd_pack/sd_jev_shadow.py` says what is sent.
-    sd_jev.jev_triage(result["findings"], env, root)
     if reused is not None or result["status"] not in GATED_STATUSES or unmanaged:
         result["check"] = reused or {"status": NOT_RUN_CHECK, "exit_code": None, "reason": f"{unmanaged}; review only" if unmanaged
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
