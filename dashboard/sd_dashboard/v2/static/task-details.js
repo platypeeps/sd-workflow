@@ -409,6 +409,14 @@
     // sd:5295: the Details' Status, Priority and Due fields do what Status →, Done → next occurrence, Edit → P1-4, Edit and Move
     // to do, so those stay off its Act bar (`bar: false`); 1-5, e, m, the ⋯ menu, the palette and the bulk bar still run them.
     // sd:6687: Status → and Edit → P leave the row ⋯ menu too (`menu: false`); keys 1-5, the palette and bulk keep them.
+    // A write whose answer is not this row's state (sd:13654 review round 2): the apply route answers the new application
+    // task, the palette an execution. write() would fold such an answer into the row, so these post themselves; the item's
+    // revision moved all the same (a note was written), so the rows and the Details are read again whether the post landed,
+    // was refused or failed after an earlier step landed. A failed reread leaves the row as it was read.
+    function elsewhere(t, post) {
+      const again = () => Promise.resolve(host.reread()).catch(() => {}).then(() => { redrawDet(t.id); });
+      return Promise.resolve().then(post).then(out => again().then(() => out), err => again().then(() => { throw err; }));
+    }
     // Apply proposals' list, from the Details read; `picked` is the notes a choice names ('all', or one note id).
     const PROPOSALS = t => (t && detOf(t)?.proposals) || [];
     const picked = (t, v = {}) => { const P = PROPOSALS(t).map(p => p.note); return !v.notes || v.notes === 'all' ? P : P.filter(n => String(n) === v.notes); };
@@ -443,12 +451,13 @@
         }
       }
       try {
-        const p = await S.post('/api/palette/prepare', { item: inv.item, command: e.name, values, revision: inv.revision, catalog: inv.sha256, screen: 'item', target });
-        const n = p.execution.note;
-        if (p.builds.length) toast(`${e.label}: queued build #${p.builds[0].id}`);
-        else { const out = await S.post(`/api/palette/${n}/execute`, {}); toast(`${e.label} ended with exit ${out.exit_code} · output in Activity`); }
+        toast(await elsewhere(t, async () => {
+          const p = await S.post('/api/palette/prepare', { item: inv.item, command: e.name, values, revision: inv.revision, catalog: inv.sha256, screen: 'item', target });
+          const n = p.execution.note;
+          if (p.builds.length) return `${e.label}: queued build #${p.builds[0].id}`;
+          const out = await S.post(`/api/palette/${n}/execute`, {});
+          return `${e.label} ended with exit ${out.exit_code} · output in Activity`; }));
       } catch (err) { toast(`${e.label} not run: ${err.message}. Inspect it in Activity before running it again.`); }
-      redrawDet(t.id);
     }
     C.register(
       ...Object.values(STATUS_CMD), COMPLETE, DONE_RESOLVE,
@@ -524,7 +533,7 @@
         sends: o => `POST /api/skill-reviews/${T(o).id}/apply {revision, notes}`,
         consequence: (o, v = {}) => `Queues one build that applies ${picked(T(o), v).length} proposal(s); their notes are resolved when it lands.`,
         run: (o, v) => { const t = must(o), notes = picked(t, v);
-          return landing(write(t.key, x => `/api/skill-reviews/${x.id}/apply`, { notes }).then(out => { redrawDet(t.id); return out; }),
+          return landing(elsewhere(t, () => window.shell.post(`/api/skill-reviews/${t.id}/apply`, { notes, revision: t.revision })),
             () => `${label(t)}: ${notes.length} proposal(s) queued to apply · sd skill apply ${t.id} ${notes.join(' ')}`); } },
       // Run registered command (sd:13654 review): the item page's palette, the commands commands.yaml registers for an item.
       { id: 'item.registered', on: 'item', label: 'Run registered command', risk: 'safe', icon: 'terminal',

@@ -3385,6 +3385,90 @@ R.reads = OUT.gets.filter(g => g === '/api/tasks/{port}').length;""", answer)
         self.assertEqual([p[:2] for p in out["posts"]], [[f"/api/builds/{asg['id']}/cancel", {"revision": asg["revision"]}]])
         self.assertGreaterEqual(out["R"]["reads"], 2, "the Details were not read again after the refusal")
 
+    # sd:13654 review round 2, class: a Details command this change added whose write left the page's row wrong.
+
+    PROPOSALS = [{"note": 71, "path": "contrib/x/SKILL.md", "lines": "5–6", "body": "Clarify"},
+                 {"note": 72, "path": "contrib/x/SKILL.md", "lines": "6–6", "body": "Bound it"}]
+
+    def applied(self, body, answer, prelude="var FAIL_TASKS = null;\n"):
+        plan = self.ids["plan"]
+        self.details[str(plan)]["proposals"] = self.PROPOSALS
+        return self.run_page(f"open({plan}); await flush(); const O = C.get('{plan}'); R.label = O.label;\n" + body, answer, prelude=prelude)
+
+    def test_apply_proposals_leaves_the_review_row_its_own(self):
+        """The apply route answers the new application task's state. Folded into the review's row, its title, status
+        and revision became that task's, so the next write on the review sent another item's revision."""
+        plan, revision = self.ids["plan"], self.row("plan")["revision"]
+        answer = f"""(path) => path === '/api/skill-reviews/{plan}/apply'
+  ? [200, {{ item: {{ id: 99999, title: 'Apply 2 proposals to x', kind: 'task', status: 'ready', priority: 1, due: null, recurrence: null }}, revision: '{"f" * 64}', builds: [{{ id: 5 }}] }}]
+  : [200, {{ item: {{ id: {plan}, status: 'ready', priority: null, due: null, recurrence: null }}, revision: '{"e" * 64}' }}]"""
+        # The rows read fails after the apply, so nothing but the write itself can have changed the row.
+        out = self.applied(f"""FAIL_TASKS = 'the store is locked'; const reads = OUT.gets.length;
+R.msg = await cmd('item.apply').run(O, {{ notes: 'all' }}).then(v => v.text); await flush();
+R.reads = OUT.gets.slice(reads);
+cmd('item.park').run(C.get('{plan}')); await flush();""", answer)
+        self.assertEqual(out["posts"][0][:2], [f"/api/skill-reviews/{plan}/apply", {"notes": [71, 72], "revision": revision}])
+        self.assertEqual(out["posts"][1][:2], [f"/api/items/{plan}", {"parked": True, "revision": revision}],
+                         "the next write sent the application task's revision")
+        self.assertIn("/api/tasks", out["R"]["reads"], "the rows were not read again")
+        self.assertIn(f"/api/tasks/{plan}", out["R"]["reads"], "the Details were not read again")
+        self.assertIn("2 proposal(s) queued to apply", out["R"]["msg"])
+
+    def test_apply_proposals_sends_one_pick_and_a_refusal_reads_again(self):
+        plan = self.ids["plan"]
+        answer = "(path) => [409, { error: 'The item changed. Reload it.', reload: true }]"
+        out = self.applied("""const reads = OUT.gets.length;
+try { await cmd('item.apply').run(O, { notes: '72' }); } catch (e) { R.err = e.message; } await flush();
+R.reads = OUT.gets.slice(reads); R.cli = cmd('item.apply').cli(O, { notes: '72' });""", answer)
+        self.assertEqual(out["posts"][0][1]["notes"], [72])
+        self.assertEqual(out["R"]["err"], "The item changed. Reload it.")
+        self.assertIn("/api/tasks", out["R"]["reads"], "a refused apply did not read the rows again")
+        self.assertEqual(out["R"]["cli"], f"sd skill apply {plan} 72")
+
+    INVENTORY = {"configured": True, "sha256": "c" * 64, "rejected": [], "items": [], "builds": [], "providers": [],
+                 "entries": [{"name": "inspect", "label": "Inspect", "argv": ["/bin/x"], "screens": ["item"], "mutates": False,
+                              "scope": "worktree", "placeholders": {}}]}
+
+    def registered(self, execute, prepare="[200, { execution: { note: 31 }, builds: [] }]"):
+        port = self.ids["port"]
+        inventory = {**self.INVENTORY, "item": port, "revision": self.row("port")["revision"]}
+        answer = f"""(path) => path.startsWith('/api/palette?') ? [200, {json.dumps(inventory)}]
+  : path === '/api/palette/prepare' ? {prepare} : path === '/api/palette/31/execute' ? {execute} : [404, {{ error: 'no answer' }}]"""
+        return self.run_page(f"""window.shell.ask = async a => ({{ yes: true, values: {{ command: 'inspect' }} }});
+open({port}); await flush(); R.on = cmd('item.registered').when(C.get('{port}')); const reads = OUT.gets.length;
+cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.slice(reads);""", answer)
+
+    def reread(self, out, why):
+        port = self.ids["port"]
+        self.assertIs(out["R"]["on"], True)
+        self.assertIn("/api/tasks", out["R"]["reads"], f"the rows were not read again {why}")
+        self.assertIn(f"/api/tasks/{port}", out["R"]["reads"], f"the Details were not read again {why}")
+
+    def test_a_registered_command_reads_the_rows_again_after_it_ran(self):
+        """prepare writes an exec note on the item, so its revision moves: a row left at the old one refused the next
+        Description edit as stale, on Tasks and on a place page."""
+        out = self.registered("[200, { exit_code: 0 }]")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/palette/prepare", "/api/palette/31/execute"])
+        self.assertEqual(out["posts"][0][1]["revision"], self.row("port")["revision"])
+        self.reread(out, "after the run")
+        self.assertIn(["Inspect ended with exit 0 · output in Activity", False], out["toasts"])
+
+    def test_a_registered_command_reads_the_rows_again_after_a_queued_build(self):
+        out = self.registered("[500, {}]", prepare="[200, { execution: { note: 31 }, builds: [{ id: 8 }] }]")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/palette/prepare"])
+        self.reread(out, "after the build was queued")
+
+    def test_a_registered_command_reads_the_rows_again_after_a_failed_execute(self):
+        # The prepare landed its note before the execute failed: the revision moved all the same.
+        out = self.registered("[500, { error: 'the command could not start' }]")
+        self.reread(out, "after the failed execute")
+        self.assertIn("Inspect not run: the command could not start.", out["toasts"][-1][0])
+
+    def test_a_registered_command_reads_the_rows_again_after_a_refused_prepare(self):
+        out = self.registered("[200, {}]", prepare="[409, { error: 'The item changed. Reload it.', reload: true }]")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/palette/prepare"])
+        self.reread(out, "after the refused prepare")
+
     def test_the_cancel_confirm_promises_a_park_only_for_a_build(self):
         # Review round 4 of pack sd:9222: only a build's cancel parks; the confirm read the status alone, so a
         # queued or running build of another scope was promised a park that does not happen.

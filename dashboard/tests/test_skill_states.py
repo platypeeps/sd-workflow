@@ -127,7 +127,7 @@ class SkillStates(BrowserSession):
     def test_details_offers_apply_proposals_through_the_same_route(self):
         js = (Path(server.__file__).parent / "v2" / "static" / "task-details.js").read_text(encoding="utf-8")
         self.assertIn("id: 'item.apply'", js)
-        self.assertIn("`/api/skill-reviews/${x.id}/apply`", js)
+        self.assertIn("`/api/skill-reviews/${t.id}/apply`", js)
         self.assertIn("sd skill apply", js)
 
     def test_applying_both_proposals_queues_one_apply_build_carrying_exactly_them(self):
