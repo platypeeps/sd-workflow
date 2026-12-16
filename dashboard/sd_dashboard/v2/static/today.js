@@ -898,7 +898,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // Auto-pickup (pack sd:6097): its state, and On or Off, bound to the value this read saw. On has no end (pack sd:8930).
     const pk = QV.built && QV.built.pickup;
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
-    const pkBy = pk && pk.since ? html` Set ${at(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : html``;
+    // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
+    const lift = pk && (pk.lifted || [])[0];
+    const pkBy = html`${pk && pk.since ? html` Set ${at(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${at(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
     put($('queue-pickup'), !pk ? html`` : pk.error ? html`Auto-pickup not read: ${pk.error}`
       : pk.on ? html`Auto-pickup is on: each tick queues ready items into free builder room.${pkBy} <button class="btn quiet sm" type="button" data-pickup="off"${QV.busy ? html` disabled` : ''}>Turn off</button>`
       : html`Auto-pickup is off.${pkBy} <button class="btn quiet sm" type="button" data-pickup="on" aria-label="Turn auto-pickup on"${QV.busy ? html` disabled` : ''}>Turn on</button>`);

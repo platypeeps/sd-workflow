@@ -688,7 +688,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
             raise ValueError("Choose a valid item for the followup to follow up.")
         return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
-    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
+    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
     if not match:
         raise NotFound(path)
     entity, number, suffix = match.groups()
@@ -724,6 +724,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         return lambda connection: workflow.add_item_note(connection, number, **values, **options)
     if entity == "notes" and suffix == "/resolve" and not values:
         return lambda connection: workflow.resolve_item_note(connection, number, **options)
+    if entity == "notes" and suffix == "/answer" and not values:
+        from sd_db import contributions
+
+        return lambda connection: contributions.answer_item_note(connection, number, **options)
     if entity == "items" and suffix in ("/park", "/revive"):
         from sd_db import writing
 
