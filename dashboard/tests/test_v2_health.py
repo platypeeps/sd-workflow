@@ -1662,12 +1662,11 @@ class TheMissingCheckouts(Collectors, ScreenCase):
     """sd:13614: Checkouts lists a registered repo no host holds a checkout of, with the prune `sd db repo remove`
     runs; a checkout a satellite's reading lists is not missing, and an open item withholds the prune."""
 
-    def reading(self, host, checkouts):
+    def reading(self, host, checkouts, at="2026-09-06T11:30:00Z"):
         body = {"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"]}
         if checkouts is not None:
             body["checkouts"] = checkouts
-        record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + host,
-                     timestamp="2026-09-06T11:30:00Z", body=body)
+        record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + host, timestamp=at, body=body)
 
     def setUp(self):
         super().setUp()
@@ -1691,16 +1690,46 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.reading("sat-a", [self.sat])
         rows = {row["repo_path"]: row for row in self.rows()}
         self.assertEqual(sorted(rows), [self.gone, self.held])
-        self.assertEqual(rows[self.gone]["cli"], f"sd db repo remove {self.gone} --with-items  # previews; --apply prunes")
+        self.assertEqual(rows[self.gone]["id"], f"missing:{self.gone}")
         self.assertNotIn("disabled", rows[self.gone])
         self.assertIn("open item #1 name it", rows[self.held]["disabled"])
         self.assertEqual(rows[self.gone]["facts"]["Hosts"], "hub-a, sat-a")
 
+    def test_each_command_line_a_row_gives_parses_as_its_command_does(self):
+        """Review round 1: the prune line carried no --who or --reason, and the record line no SECONDS; each failed
+        before it acted. Each line is parsed here by the parser the command runs."""
+        import importlib
+        import shlex
+        import sys
+
+        from sd_db.jobs.cli import _remove_options
+
+        self.reading("sat-a", [self.sat])
+        for row in self.rows():
+            words = shlex.split(row["cli"], comments=True)
+            options = _remove_options("repo", words[4:])
+            self.assertEqual((options["target"], options["who"], options["apply"]), (row["repo_path"], "dashboard", False))
+        self.reading("sat-a", None, at="2026-09-06T11:40:00Z")
+        unread, = self.rows()
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        sd_main = importlib.import_module("sd_main")  # a bin-side module, not on the type checker's path
+        parsed = sd_main.build_parser().parse_args(shlex.split(unread["cli"], comments=True)[1:])
+        self.assertEqual((parsed.group, parsed.verb, parsed.record), ("services", "list", 3600))
+
     def test_a_host_that_lists_no_checkouts_leaves_the_area_unknown(self):
         self.reading("sat-a", None)
         rows = self.rows()
-        self.assertEqual([(row["id"], row["state"]) for row in rows], [("gone:unread", "unknown")])
-        self.assertEqual(rows[0]["list"], ["sat-a"])
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
+        self.assertEqual(rows[0]["facts"]["Hosts"], "sat-a")
+
+    def test_a_reading_older_than_its_interval_cannot_say_a_checkout_is_missing(self):
+        """Review round 1: a satellite that cloned after its last reading still holds the checkout; an expired
+        reading leaves the area unknown, not a prune of it."""
+        self.reading("sat-a", [self.sat], at="2026-09-06T10:00:00Z")
+        rows = self.rows()
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
+        self.assertIn("older than its interval", rows[0]["detail"])
 
     def test_the_reading_lists_this_machines_registered_checkouts(self):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):
@@ -1833,7 +1862,7 @@ window.shell.state = (s, at) => { OUT.states.push(s); (OUT.slots = OUT.slots || 
 
 
 SNOOZED_TYPES = ("check", "doctor check", "storage folder", "build output", "volume", "worktree registrations", "unread registrations",
-                 "merged branches", "merged worktrees", "port", "credential", "service",
+                 "merged branches", "merged worktrees", "missing checkout", "port", "credential", "service",
                  "dashboard service", "launch agent", "service status")
 
 
@@ -2023,6 +2052,24 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         self.assertEqual(out["replaced"], "/github#view=protection")
         self.assertNotIn("replaced", self.run_page("", view="jobs"))
 
+    def test_a_missing_checkout_row_shows_its_prune_line_or_why_not_and_its_area_help(self):
+        """Review round 1: the row type had no command, snooze or help, so Details showed no line and no reason."""
+        doc = self.run_doc()
+        area = next(area for area in doc["areas"] if area["id"] == "gone")
+        line = "sd db repo remove /c/alpha --who dashboard --reason x  # previews; its last line applies"
+        area["rows"] = [{"id": "missing:/c/alpha", "state": "caution", "type": "missing checkout", "repo_path": "/c/alpha",
+                         "what": "alpha: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
+                         "facts": {"Repo": "/c/alpha"}, "cli": line},
+                        {"id": "missing:/c/beta", "state": "queued", "type": "missing checkout", "repo_path": "/c/beta",
+                         "what": "beta: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
+                         "facts": {"Repo": "/c/beta"}, "cli": line, "disabled": "open item #7 names it: close it first"}]
+        out = self.run_page("const on = x => REG.filter(c => c.on === x.type).map(c => [c.id, c.when ? c.when(x) : true, c.cli ? c.cli(x) : null]);\n"
+                            "R.alpha = on(C.get('missing:/c/alpha')); R.beta = on(C.get('missing:/c/beta')); R.areas = BODY().html;", doc)
+        self.assertEqual(out["R"]["alpha"][0], ["missing checkout.prune", True, line])
+        self.assertEqual(out["R"]["beta"][0], ["missing checkout.prune", "open item #7 names it: close it first", line])
+        self.assertIn("missing checkout.snooze", [entry[0] for entry in out["R"]["alpha"]])
+        self.assertRegex(out["R"]["areas"], r'id="h-gone"><svg class="i" aria-hidden="true"><use href="#i-folder-x"/>')
+
     def test_every_command_is_registered_with_the_design_id_risk_and_key(self):
         out = self.run_page("""R.reg = REG.map(c => [c.id, c.on, c.risk, c.key || null, typeof c.executes === 'boolean' ? c.executes : null, !!c.bulk]);""")
         self.assertEqual(out["R"]["reg"], [
@@ -2051,6 +2098,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
             ["service status.open", "service status", "safe", "o", False, False],
+            ["missing checkout.prune", "missing checkout", "safe", "p", False, False],
         ] + [[f"{t}.snooze", t, "undo", "z", None, True] for t in SNOOZED_TYPES]
           + [[f"{t}.ignore", t, "undo", "h", None, True] for t in SNOOZED_TYPES]
           + [["snoozed row.unsnooze", "snoozed row", "undo", "s", None, True],

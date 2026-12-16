@@ -22,9 +22,10 @@ launchd jobs, other agents and drift (Management's Machine view until
 sd:11202), less its Containers table. Missing checkouts (sd:13614) lists a
 registered repo no host holds: this Mac read live, each other host from the
 `checkouts` list in its `machine-health:<host>` reading; a host whose reading
-lists none makes the area unknown. Its row copies `sd db repo remove`, which
-previews first, refuses an open item (P3) and a checkout a reading lists (P8);
-an open item withholds the line. Protection and Security moved to the
+lists none, or is older than its interval, makes the area unknown. Its row's
+Prune registration copies `sd db repo remove ... --who --reason`, which
+previews first and refuses an open item (P3) and a host that holds the
+checkout or has no fresh reading (P8); an open item withholds the line. Protection and Security moved to the
 GitHub page's Protection view (sd:11202); an old `#view=github` link opens it. A view whose read fails marks its own areas unknown
 with the reason; no other view is touched. The lamps on top come from
 `GET /api/health/summary` (`health_screen.summary`), which is also the rail

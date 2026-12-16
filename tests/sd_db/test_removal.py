@@ -710,6 +710,19 @@ class RepoRefusals(Store):
         record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"checkouts": []})
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
+    def test_p8_a_reading_that_cannot_answer_keeps_the_repo(self):
+        """Review round 1: a satellite whose reading is past its interval, or lists no checkouts, may have cloned
+        since; its silence proves no absence, so the remove refuses until a fresh reading leaves the path out."""
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2020-01-01T00:00:00Z",
+                     body={"interval_seconds": 3600, "checkouts": []})
+        refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("older than its interval", refusal["message"])
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600})
+        refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("lists no checkouts", refusal["message"])
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600, "checkouts": []})
+        self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
+
     def test_a_repo_with_no_items_lists_itself_and_its_protection(self):
         self.db.execute("INSERT INTO repo_protection (repo, observed_at, status) VALUES (?, ?, 'unknown')",
                         (self.source, STAMP))

@@ -444,39 +444,48 @@ def _merged_worktree_rows(found: dict | None) -> list[dict]:
 CLOSED_ITEM = ("done", "cancelled")
 
 
-def _missing_rows(connection: sqlite3.Connection) -> list[dict]:
+#: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
+PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
+
+
+def _missing_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
-    runs, or why none is offered. Only a repository missing on every host that answered is listed; a host whose
-    reading lists no checkouts makes the area unknown rather than guessed. The remove refuses an item that names the
-    repo (P3) and a checkout a machine reading lists (P8); this row offers it only where neither holds.
+    previews, or why none is offered. Only a repository missing on every host is listed; a host whose reading lists
+    no checkouts, or is older than its interval, makes the area unknown rather than guessed. The remove refuses an
+    open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
+    neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
+    the other.
     """
-    held, unread = repos.checkout_hosts(connection, this_host())
+    held, unread = repos.checkout_hosts(connection, this_host(), now)
     gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
     hosts = [this_host(), *sorted(set(usage.newest_heartbeats(connection, MACHINE_PREFIX)) - {this_host()})]
     if unread:
-        return [{"id": "gone:unread", "state": "unknown", "type": "check",
-                 "what": f"{len(unread)} {_plural(len(unread), 'host has', 'hosts have')} not listed its checkouts",
-                 "detail": "a machine reading from before sd:13614 lists none, so no checkout counts as missing",
-                 "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(unread)}, "list": unread,
-                 "cli": "sd services list --record  # on each host named"}]
+        names = sorted(unread)
+        return [{"id": "missing:unread", "state": "unknown", "type": "check",
+                 "what": f"{len(names)} {_plural(len(names), 'host has', 'hosts have')} no fresh list of checkouts",
+                 "detail": "; ".join(unread[name] for name in names) + ": no checkout counts as missing",
+                 "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(names)},
+                 "list": [unread[name] for name in names],
+                 "cli": f"sd services list --record {health_collectors.MACHINE_INTERVAL}  # on each host named"}]
     rows = []
     for key in gone:
         items = connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
         open_ = [row["id"] for row in items if row["status"] not in CLOSED_ITEM]
-        prune = ["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
-        row = {"id": f"gone:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",
+        prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
+                 + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])
+        row = {"id": f"missing:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",
                "repo_path": key, "what": f"{repos.short(key)}: no checkout on any host",
                "detail": f"read on {', '.join(hosts)}",
                "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
                                                       "Items": str(len(items)), "Open": str(len(open_))},
-               "cli": " ".join(shlex.quote(word) for word in prune) + "  # previews; --apply prunes"}
+               "cli": " ".join(shlex.quote(word) for word in prune) + "  # previews; its last line applies"}
         if open_:
             row["disabled"] = (f"open {_plural(len(open_), 'item', 'items')} "
                                f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "
                                f"{_plural(len(open_), 'it', 'them')} first")
         rows.append(row)
     if not rows:
-        rows.append({"id": "gone:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
+        rows.append({"id": "missing:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
                      "detail": f"read on {', '.join(hosts)}", "kind": "Missing checkouts",
                      "facts": {"Repos": str(len(held)), "Hosts": ", ".join(hosts)}, "cli": "sd db repo list"})
     return rows
@@ -1284,7 +1293,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "disk": lambda: _disk_rows(scan_disk(connection)),
         "wt": lambda: _fleet_rows(read_fleet("sessions")),
         "br": lambda: _branch_rows(scan_branches(connection)),
-        "gone": lambda: _missing_rows(connection),
+        "gone": lambda: _missing_rows(connection, now),
         "ports": lambda: _port_rows(collect_ports()),
         "ctr": lambda: _container_rows(collect_ports()),
         "prot": lambda: _protection_rows(read_protection(connection)),

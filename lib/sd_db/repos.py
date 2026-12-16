@@ -661,26 +661,57 @@ def present_here(connection: sqlite3.Connection) -> list[str]:
             if str(row["path"]).startswith(("~", "/")) and Path(os.path.expanduser(row["path"])).is_dir()]
 
 
-def checkout_hosts(connection: sqlite3.Connection, here: str) -> tuple[dict[str, list[str]], list[str]]:
-    """`({repo key: [host, ...]}, [host, ...])`: the hosts holding each registered
-    checkout, this one (`here`) read live and every other from its newest
-    machine reading; then the hosts whose reading lists no checkouts, so
-    they cannot answer (a reading from before sd:13614, or one not parsed).
+#: How long a machine reading answers when it names no interval: the job's default (`sd services list --record`).
+READING_SECONDS = 3600
+
+
+def checkout_readings(connection: sqlite3.Connection, now: str) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """`({host: [repo key, ...]}, {host: why})`: the checkouts each host's newest machine reading lists, at any age,
+    then the hosts that cannot answer for a checkout they leave out, and why. A reading that lists none (one from
+    before sd:13614, or one not parsed) cannot answer, nor can one older than its interval: the host may have cloned
+    since, so its silence proves no absence.
     """
+    from datetime import datetime
+
     from .usage import newest_heartbeats
 
+    def when(stamp: str) -> datetime:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+
+    listed: dict[str, list[str]] = {}
+    unread: dict[str, str] = {}
+    for host, (stamp, body) in sorted(newest_heartbeats(connection, MACHINE_PREFIX).items()):
+        reading = body if isinstance(body, dict) else {}
+        keys = reading.get("checkouts")
+        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+            unread[host] = f"{host}'s machine reading lists no checkouts"
+            continue
+        listed[host] = keys
+        try:
+            interval = int(reading.get("interval_seconds") or READING_SECONDS)
+            age = (when(now) - when(stamp)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            unread[host] = f"{host}'s machine reading of {stamp} has no readable time"
+            continue
+        if age > interval:
+            unread[host] = f"{host}'s machine reading of {stamp} is older than its interval of {interval} s"
+    return listed, unread
+
+
+def checkout_hosts(connection: sqlite3.Connection, here: str, now: str) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """`({repo key: [host, ...]}, {host: why})`: the hosts holding each registered checkout, this one (`here`)
+    read live and every other from its newest fresh machine reading; then the other hosts that cannot answer
+    (`checkout_readings`), whose stale list counts for nothing here.
+    """
     held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
     for key in present_here(connection):
         held[key].append(here)
-    unread = []
-    for host, (_, body) in sorted(newest_heartbeats(connection, MACHINE_PREFIX).items()):
-        if host == here:
+    listed, unread = checkout_readings(connection, now)
+    unread.pop(here, None)
+    for host, keys in listed.items():
+        if host == here or host in unread:
             continue
-        listed = body.get("checkouts") if isinstance(body, dict) else None
-        if not isinstance(listed, list) or not all(isinstance(key, str) for key in listed):
-            unread.append(host)
-            continue
-        for key in listed:
+        for key in keys:
             if key in held:
                 held[key].append(host)
     return held, unread
