@@ -230,6 +230,29 @@ class TheSetup(unittest.TestCase):
                      "author", "machine-setup", "`sd providers list`"):
             self.assertIn(word, text, word)
 
+    def test_each_registry_entry_local_models_shows_reads_in_both_readers(self):
+        # Review of sd:12653: the recipe left out `vendor`, and both readers refuse a file with such an entry.
+        # Each `name: { ... }` example in the section goes into a registry beside the `local` bill and must read.
+        import importlib
+        import sys
+        sys.path.insert(0, str(help_screen.HELP.parents[3] / "lib" / "sd_pack"))
+        sd_registry = importlib.import_module("sd_registry")
+        from sd_db import registry
+        entries = [entry for entry in re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", section("Local models"))
+                   if "url:" in entry]
+        self.assertEqual(len(entries), 2, "a loopback and a remote example")
+        for entry in entries:
+            name = entry.split(":", 1)[0]
+            # The remote example's bill is its own, as the section says to declare it.
+            text = (f"bills:\n  local: {{ cost: local }}\n  example: {{ cost: subscription }}\n"
+                    f"providers:\n  {entry}\n"
+                    f"  claude: {{ start: \"claude -p\", vendor: anthropic, bill: example, roles: [author],"
+                    f" reader: claude-json, env: [] }}\n"
+                    f"roles:\n  author: [claude]\n  reviewer: [{name}]\n  fallback: []\n")
+            for reader in (sd_registry.parse, registry.parse):
+                with self.subTest(entry=entry, reader=reader.__module__):
+                    self.assertIn(name, reader(text).providers)
+
     def test_auto_pickup_stop_counts_only_its_own_builds(self):
         # sd:13683: hand-queued builds do not count toward the two blocked in a row.
         self.assertIn("hand-queued builds do not count", section("Load and capacity"))
