@@ -1924,6 +1924,55 @@ class LaneNoteTests(ContributionCase):
 
 
 class ResolvedFollowupAnswers(ContributionCase):
+    """sd:13740: the operator resolving an attention followup takes its event off them; nothing else does."""
+
+    def answer(self, note):
+        """The operator's resolve control (`workflow.resolve_item_note`): the one resolve that answers."""
+        from sd_db.workflow import resolve_item_note
+        resolve_item_note(self.db, note, who="operator")
+
+    def unanswered(self, note):
+        """The followup is closed, and its event is still on the operator: listed, not acknowledged."""
+        self.assertFalse(self.open_note(note))
+        state = c.snapshot(self.db, "github:" + URL)
+        self.assertNotIn("review:review:1", state["acknowledged"])
+        self.assertEqual([a["id"] for a in state["attention"]], ["review:review:1"])
+
+    def test_the_priority_sweep_closing_the_task_answers_no_request(self):
+        """Lead review of build/sd-13732-only at 51e301819: the sweep closed an unranked task, its close resolved
+        the followup, and that read as the operator's answer for good."""
+        from datetime import UTC, datetime
+
+        from sd_db import priority_sweep
+        item, _, _, note = self.changes_requested()
+        self.db.execute("UPDATE item SET priority = NULL, created_at = ? WHERE id = ?",
+                        ("2026-08-01T00:00:00+00:00", item))
+        self.db.commit()
+        priority_sweep.sweep(self.db, who="priority-sweep", now=datetime(2026, 9, 10, tzinfo=UTC))
+        self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
+        self.unanswered(note)
+
+    def test_a_close_that_resolves_its_followups_answers_no_request(self):
+        from sd_db.workflow import change_status
+        item, _, _, note = self.changes_requested()
+        change_status(self.db, item, "done", who="operator", resolve_actions=True, reason="done by hand")
+        self.unanswered(note)
+
+    def test_a_machine_resolve_of_the_note_answers_no_request(self):
+        """`writes.resolve_note` is what the lane, the needs sweep, the build reap and reporting call."""
+        _, _, _, note = self.changes_requested()
+        resolve_note(self.db, note)
+        self.unanswered(note)
+
+    def test_the_operators_resolve_control_answers_the_request(self):
+        item, reviews, _, note = self.changes_requested()
+        self.answer(note)
+        state = c.snapshot(self.db, "github:" + URL)
+        self.assertEqual(state["attention"], [])
+        self.assertEqual(state["notifications"]["review:review:1"]["acknowledged_by"], "operator")
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+        self.assertEqual(self.observe(observed_at=T1, reviews=reviews)["attention"], [])
+
     """sd:13740: resolving an attention followup note takes its event off the operator."""
 
     def test_resolving_the_followup_moves_the_lane_to_awaiting_them(self):
@@ -1931,7 +1980,7 @@ class ResolvedFollowupAnswers(ContributionCase):
         result = self.observe(events=[self.event()])
         note = next(iter(result["notifications"].values()))["note_id"]
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
-        resolve_note(self.db, note)
+        self.answer(note)
         self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
         c.record_lanes(self.db)
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
@@ -1958,7 +2007,7 @@ class ResolvedFollowupAnswers(ContributionCase):
         item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
         reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
         note = self.observe(reviews=reviews)["notifications"]["review:review:1"]["note_id"]
-        resolve_note(self.db, note)
+        self.answer(note)
         self.observe(observed_at=T1, reviews=reviews, state="closed")
         self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
@@ -2044,7 +2093,7 @@ class ResolvedFollowupAnswers(ContributionCase):
 
     def test_a_hand_resolve_stays_closed_through_a_relink(self):
         item, reviews, first, note = self.changes_requested()
-        resolve_note(self.db, note)
+        self.answer(note)
         c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
         c.configure(self.db, item, {"pull_url": URL}, who="operator")
         self.assertEqual(self.observe(observed_at=T1, reviews=reviews)["attention"], [])
@@ -2165,7 +2214,7 @@ class ResolvedFollowupAnswers(ContributionCase):
         item, reviews, first, note = self.changes_requested()
         self.before_upgrade(first)
         self.observe(observed_at=T2, reviews=reviews)
-        resolve_note(self.db, note)
+        self.answer(note)
         self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
         self.assertEqual(self.observe(observed_at=T3, reviews=reviews)["attention"], [])
         self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
@@ -2175,7 +2224,7 @@ class ResolvedFollowupAnswers(ContributionCase):
         item, reviews, first, note = self.changes_requested()
         self.before_upgrade(first)
         self.observe(observed_at=T1, reviews=reviews)
-        resolve_note(self.db, note)
+        self.answer(note)
         self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
         self.observe(observed_at=T2, reviews=reviews, state="closed")
         self.assertEqual(self.observe(observed_at=T3, reviews=reviews)["attention"], [])
@@ -2188,7 +2237,7 @@ class ResolvedFollowupAnswers(ContributionCase):
         key, event = "github:" + URL, first["attention"][0]["id"]
         claim = c.claim_notification(self.db, key, event, owner="notifier")
         assert claim is not None
-        resolve_note(self.db, note)
+        self.answer(note)
         c.finish_notification(self.db, key, event, claim["token"], outcome="not_started")
         self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, note))
         self.db.commit()
