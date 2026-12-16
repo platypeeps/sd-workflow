@@ -1014,6 +1014,7 @@ class TheScript(ScreenCase):
             ["issue.discard", "issue draft", "safe", None, True, True, False],
             ["item.delete", "item", "confirm", None, None, False, False],
             ["note.resolve", "note", "confirm", "v", None, True, False],
+            ["note.answer", "note", "confirm", None, None, True, False],  # Acknowledge a closed followup (sd:13740)
             ["asg.cancel", "build", "confirm", "x", None, True, False],
             ["asg.get", "build", "safe", "o", True, True, False],  # runs sd builds get (sd:6682)
             ["item.build", "item", "safe", None, True, True, False],  # Build (pack sd:6095)
@@ -2064,6 +2065,30 @@ shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
         self.assertEqual(out["confirms"], ["note.resolve"])
         self.assertEqual(out["posts"], [[f"/api/notes/{note}/resolve", {"revision": row["revision"]}, 64]])
         self.assertEqual(out["toasts"], [[f"Resolved note {note} · sd note resolve {note}", False]])
+
+    def test_a_contribution_followups_cli_is_the_ack_that_answers_it(self):
+        """Lead review of build/sd-13732-only at 15c58d143: Resolve named `sd note resolve` as its CLI, which leaves
+        the event on the operator; a contribution followup's is `sd task contribution ack --note`."""
+        plan = self.ids["plan"]
+        note = self.details[str(plan)]["notes"][0]
+        note["answerable"] = True
+        out = self.run_page(f"""open({plan}); await flush(); R.cli = cmd('note.resolve').cli(C.get('note:{note["id"]}'));""")
+        self.assertEqual(out["R"]["cli"], f"sd task contribution ack --note {note['id']}")
+
+    def test_a_closed_contribution_followup_still_on_you_offers_acknowledge(self):
+        plan = self.ids["plan"]
+        note = self.details[str(plan)]["notes"][0]
+        note.update(answerable=True, resolved="2026-09-09T00:00:00+00:00")
+        row = next(r for r in self.doc["rows"] if r["id"] == plan)
+        answer = f"() => [200, {{ item: {{ id: {plan}, status: 'ready', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"
+        out = self.run_page(f"""open({plan}); await flush(); R.when = cmd('note.answer').when(C.get('note:{note["id"]}'));
+R.resolve = cmd('note.resolve').when(C.get('note:{note["id"]}'));
+R.cli = cmd('note.answer').cli(C.get('note:{note["id"]}'));
+shellRun(cmd('note.answer'), C.get('note:{note["id"]}')); await flush();""", answer)
+        self.assertEqual(out["R"]["when"], True)
+        self.assertEqual(out["R"]["resolve"], "resolved 2026-09-09")
+        self.assertEqual(out["R"]["cli"], f"sd task contribution ack --note {note['id']}")
+        self.assertEqual(out["posts"], [[f"/api/notes/{note['id']}/answer", {"revision": row["revision"]}, 64]])
 
     def test_a_done_refused_on_open_followups_shows_each_and_done_resolve_all(self):
         """sd:10429: the refusal names each followup; Details list each with Resolve, and Done, resolve all closes both."""

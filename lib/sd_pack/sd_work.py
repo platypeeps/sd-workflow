@@ -1698,6 +1698,38 @@ def _emit_contributions(value: Any, *, machine: bool) -> None:
         print(f"revision: {value['revision']}")
 
 
+def _usage(message: str) -> None:
+    """Refuse an argument combination the parser cannot state, as argparse refuses one: exit 2 (sd:13740)."""
+    print(f"sd task contribution ack: error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def run_contribution_ack(args: argparse.Namespace) -> int:
+    """`sd task contribution ack`: events of a key at its revision, or `--note N`, the followup's answer as the
+    dashboard's Resolve and Acknowledge record it (`contributions.answer_note`, sd:13740), open or closed."""
+    if args.note is None:
+        if not (args.key and args.event and args.if_revision):
+            _usage("ack takes a key, --event and --if-revision, or --note")
+        return run_contribution(args)
+    if args.key or args.event or args.if_revision:
+        _usage("ack --note takes no key, --event or --if-revision")
+    sd_db, contributions = _contribution_library()
+    connection = sd_handoff_rows.connect(sd_db, write=True)
+    try:
+        answered = contributions.answer_note(connection, args.note, who=getpass.getuser())
+    except sd_db.SdDbError as error:
+        raise WorkRefusal(str(error)) from error
+    finally:
+        connection.close()
+    if not answered:
+        raise WorkRefusal(f"note {args.note} answers no contribution request on you")
+    if args.json:
+        print(json.dumps({"note": args.note, "answered": answered}, ensure_ascii=False))
+    else:
+        print(f"note {args.note} answered: {', '.join(answered)}")
+    return 0
+
+
 def run_contribution(args: argparse.Namespace) -> int:
     changes = _contribution_changes(args.file) if args.verb in {"add", "edit"} else None
     sd_db, contributions = _contribution_library()
@@ -1764,11 +1796,16 @@ def _register_contributions(verbs: Any) -> None:
             else:
                 parser.add_argument("item", type=item_id, help=ITEM_HELP)
                 parser.add_argument("--if-revision", help="item revision from sd store item")
-        if action in {"show", "ack", "dismiss"}:
+        if action in {"show", "dismiss"}:
             parser.add_argument("key", help=CONTRIBUTION_KEY_HELP)
         if action == "ack":
-            parser.add_argument("--event", action="append", required=True, help="observed event ID; repeat as needed")
-        if action in {"ack", "dismiss"}:
+            parser.add_argument("key", nargs="?", help=CONTRIBUTION_KEY_HELP)
+            parser.add_argument("--event", action="append", help="observed event ID; repeat as needed")
+            parser.add_argument("--if-revision", help="checkpoint revision from contribution show")
+            parser.add_argument("--note", type=int,
+                                help="a followup note: answer the request it raised, open or closed (sd:13740)")
+            parser.set_defaults(handler=run_contribution_ack)
+        if action == "dismiss":
             parser.add_argument("--if-revision", required=True, help="checkpoint revision from contribution show")
 
 

@@ -726,6 +726,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         return lambda connection: workflow.add_item_note(connection, number, **values, **options)
     if entity == "notes" and suffix == "/resolve" and not values:
         return lambda connection: workflow.resolve_item_note(connection, number, **options)
+    if entity == "notes" and suffix == "/answer" and not values:
+        from sd_db import contributions
+
+        return lambda connection: contributions.answer_item_note(connection, number, **options)
     if entity == "items" and suffix in ("/park", "/revive"):
         from sd_db import writing
 

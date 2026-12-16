@@ -420,35 +420,68 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
         return item_state(connection, item)
 
 
-def answer_note(connection, note: int, *, who: str) -> list[str]:
-    """The operator resolved followup `note` with the resolve control: that answers its event, so it is
-    acknowledged as `acknowledge` would (sd:13740). The event ids it answered, `[]` for none.
-
-    Only this records an answer. A note any other path resolves, a close with its followups, the priority sweep,
-    the lane, a build reap, the observer or a url change, leaves its event on the operator: who resolved a note is
-    never read from the note (lead review of build/sd-13732-only).
-    """
-    row = connection.execute("SELECT item FROM note WHERE id = ?", (note,)).fetchone()
-    owner = connection.execute("SELECT * FROM item WHERE id = ?", (row["item"],)).fetchone() if row else None
+def _item_sources(connection, item: int) -> list[dict]:
+    """The checkpoints of `item`'s own key and each url it tracks; `[]` when it has no readable contribution."""
+    owner = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     try:
         metadata = (_metadata(dict(owner)) if owner else None) or {}
     except WorkflowError:
         return []
-    item = owner["id"] if owner else None
-    keys = [f"item:{item}", *(prefix + metadata[name] for prefix, name in OBSERVED.items() if metadata.get(name))]
-    answered = []
-    for key in keys if item is not None else []:
-        state = snapshot(connection, key)
-        listed = {event["id"] for event in state["attention"]}
-        events = [identifier for identifier, notice in state["notifications"].items()
-                  if identifier in listed and isinstance(notice, dict) and notice.get("note_id") == note]
-        if events:
-            _acknowledge(connection, state, events, who)
-            _save(connection, state)
-            answered.extend(events)
-    if answered:
-        _note_lane(connection, item)
-    return answered
+    return [snapshot(connection, key) for key in
+            (f"item:{item}", *(prefix + metadata[name] for prefix, name in OBSERVED.items() if metadata.get(name)))]
+
+
+def _listed_by_note(state: dict) -> dict[int, list[str]]:
+    """Each followup note of `state`'s listed events, to those events."""
+    listed = {event["id"] for event in state["attention"]}
+    found: dict[int, list[str]] = {}
+    for identifier, notice in state["notifications"].items():
+        if identifier in listed and isinstance(notice, dict) and isinstance(notice.get("note_id"), int):
+            found.setdefault(notice["note_id"], []).append(identifier)
+    return found
+
+
+def answerable_notes(connection, item: int) -> set[int]:
+    """`item`'s followup notes whose event is still on the operator, open or closed: `answer_note` answers each."""
+    return {note for state in _item_sources(connection, item) for note in _listed_by_note(state)}
+
+
+def answer_note(connection, note: int, *, who: str) -> list[str]:
+    """The operator answered followup `note`: the dashboard's Resolve or Acknowledge, or `sd task contribution ack
+    --note`. Its listed event is acknowledged as `acknowledge` would, and its note closes (sd:13740). The event
+    ids it answered, `[]` for none.
+
+    Only this records an answer. A note any other path resolves, `sd note resolve`, a close with its followups, the
+    priority sweep, the lane, a build reap, the observer or a url change, leaves its event on the operator: who
+    resolved a note is never read from the note (lead review of build/sd-13732-only).
+    """
+    with transaction(connection):
+        row = connection.execute("SELECT item FROM note WHERE id = ?", (note,)).fetchone()
+        answered = []
+        for state in _item_sources(connection, row["item"]) if row else []:
+            events = _listed_by_note(state).get(note, [])
+            if events:
+                _acknowledge(connection, state, events, who)
+                _save(connection, state)
+                answered.extend(events)
+        if answered:
+            _note_lane(connection, row["item"])
+        return answered
+
+
+def answer_item_note(connection, note: int, *, who: str, expected_revision: str | None = None) -> dict:
+    """The dashboard's Acknowledge on followup `note`, open or closed: `answer_note` at the item's revision; the
+    item's state. A note whose event is no longer on the operator refuses: nothing would be answered."""
+    with transaction(connection):
+        row = connection.execute("SELECT item FROM note WHERE id = ?", (note,)).fetchone()
+        if row is None:
+            raise WorkflowError(f"no note {note}")
+        current = item_state(connection, row["item"])
+        if expected_revision is not None and expected_revision != current["revision"]:
+            raise StaleItem("item changed; reload before acknowledging this followup")
+        if not answer_note(connection, note, who=who):
+            raise WorkflowError(f"note {note} answers no contribution request on you")
+        return item_state(connection, row["item"])
 
 
 def _release(connection, item, key) -> None:
