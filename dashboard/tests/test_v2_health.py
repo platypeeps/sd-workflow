@@ -1717,6 +1717,20 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         parsed = sd_main.build_parser().parse_args(shlex.split(unread["cli"], comments=True)[1:])
         self.assertEqual((parsed.group, parsed.verb, parsed.record), ("services", "list", 3600))
 
+    def test_a_prune_the_page_offers_is_not_refused_for_a_reading_the_page_ignored(self):
+        """Review round 3: this machine is read live, so its own stored reading, stale or listing no checkouts,
+        leaves the row offered; `repo remove` must not then refuse the same line on that reading (P8)."""
+        from sd_db import removal, ship
+
+        self.reading("sat-a", [self.sat])
+        for own in (None, [self.gone]):
+            self.reading("hub-a", own, at="2026-09-06T09:00:00Z")
+            offered = [row for row in self.rows() if row.get("repo_path") == self.gone and "disabled" not in row]
+            self.assertEqual(len(offered), 1, own)
+            with patch.object(ship, "this_host", lambda: "hub-a"), patch.object(removal, "now", lambda: NOW):
+                plan = removal.plan_repo(self.connection, self.gone, with_items=True, home=Path(self.tmp.name))
+            self.assertEqual([r["message"] for r in plan["refusals"] if r["code"] == "P8"], [], own)
+
     def test_a_host_that_lists_no_checkouts_leaves_the_area_unknown(self):
         self.reading("sat-a", None)
         rows = self.rows()

@@ -789,11 +789,16 @@ def _plan_item(connection, item, *, home):
 
 
 def _held_elsewhere(connection, path) -> list[str]:
-    """Why each host may hold a checkout of `path` (sd:13614): its newest machine reading lists it, at any age, or
-    that reading cannot answer (stale, or listing no checkouts). A satellite-only checkout is no missing one, so
-    `repo remove` keeps the row until every host's fresh reading leaves it out."""
+    """Why each other host may hold a checkout of `path` (sd:13614): its newest machine reading lists it, at any
+    age, or that reading cannot answer (stale, or listing no checkouts). A satellite-only checkout is no missing
+    one, so `repo remove` keeps the row until every other host's fresh reading leaves it out. This machine's own
+    reading is left out, as Health leaves it out (`repos.checkout_hosts`): its disk is here to look at, and an
+    hour-old list of it would refuse a line Health offered.
+    """
+    from . import ship
+
     listed, unread = repos.checkout_readings(connection, now())
-    hosts = sorted({*listed, *unread})
+    hosts = sorted({*listed, *unread} - {ship.this_host()})
     return [f"{host}'s machine reading lists a checkout of it; remove that checkout first, or keep the repo"
             if path in listed.get(host, ()) else
             f"{unread[host]}, so it cannot say whether {host} holds a checkout of it; record a fresh one there "
