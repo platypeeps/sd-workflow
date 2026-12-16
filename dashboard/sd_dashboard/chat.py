@@ -101,9 +101,9 @@ def checkout(connection, scope: str, row: dict | None) -> Path:
 
         directory = pack_library().parent
     elif scope == "hoa":
-        from . import hoa_screen
+        from . import places
 
-        directory = hoa_screen.checkout(connection)[1] or CHECKOUT
+        directory = places.checkout(connection)[1] or CHECKOUT
     else:
         directory = CHECKOUT
     if not directory.is_dir():
