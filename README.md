@@ -160,7 +160,6 @@ Each is one `SKILL.md` under `skills/` or `contrib/`; the [pack reference](docs/
 | `sd-review` | `bin/` | Local review on the exact diff; findings dispositioned locally, never posted |
 | `sd-ship` | `bin/` | Review committed work, prepare its PR, verify merge authority, and reconcile delivery |
 | `sd-status` | `bin/` | Read-only: derived status, open PRs, branch-protection gaps and the states this repo accepts (its `status` declaration) |
-| `sd-skill-adopt` | `bin/` | Safety pre-screen, lint, and canonical transform for an incoming skill |
 | `sd-handoff` | `bin/` | Write the local session packet for this directory; `/clear` restores it |
 
 ### Which skill answers what
@@ -176,7 +175,6 @@ answer those, and `/ship` pushes outside the merge lane, so type `/sd-ship`.
 | `/sd-check` | `/sd-check` | reviewing a diff, machine health |
 | `/sd-review` | `/sd-review` | a GitHub pull request, Claude Code's `/code-review`, research documents |
 | `/sd-ship` | `/sd-ship`, `/sd-ship open-prs` | uncommitted or unreviewed work |
-| `/sd-handoff` | `/sd-handoff` | handing work to another person or machine |
 | `/sd-research` | "research this" | auditing an existing draft's claims |
 | `/sd-fact-check` | "fact-check this draft" | open research on a new question |
 | `/sd-research-repo` | "review my research repos", or work in a research repo | reviewing code |

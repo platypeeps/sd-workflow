@@ -134,6 +134,23 @@ class CooldownReadTests(ReviewRunFixture):
         cooling = sd_review.provider_cooling(self.database(), self.environment())
         self.assertEqual(list(cooling), ["codex"])
 
+    def test_a_satellite_lane_reads_the_hubs_cooldowns(self) -> None:
+        """sd:14057: the lane passes the default path as `--database`, a plain path with no local file on a
+        satellite; only the default path's `HubPath` asks the hub, so its cooldowns were never read."""
+        library = sd_review.sd_lib.import_sd_db().module
+        real, hub = self.database(), self.tmp / "hub-only" / "sd.db"
+
+        class Remote(type(pathlib.Path())):  # `sd_db.hub.HubPath`'s shape: `exists()` asks the hub
+            def exists(self, *, follow_symlinks: bool = True) -> bool:
+                return True
+
+        connect = library.connect
+        with mock.patch.object(library, "default_path", lambda home=None: Remote(hub)), \
+                mock.patch.object(library, "connect", lambda target, **kw: connect(real if target == hub else target, **kw)):
+            cooling = sd_review.provider_cooling(pathlib.Path(str(hub)), self.environment())
+        self.assertEqual(list(cooling), ["codex"])
+        self.assertFalse(hub.exists())
+
     def test_no_database_cools_nothing_and_creates_none(self) -> None:
         missing = self.tmp / "absent" / "sd.db"
         self.assertEqual(sd_review.provider_cooling(missing, self.environment()), {})

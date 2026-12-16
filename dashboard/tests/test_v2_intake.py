@@ -25,6 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import metrics_screen, server, skill_intake, skills_screen, v2
+from sd_dashboard.run_actions import ADOPT
 from sd_dashboard.v2.pages import Read
 from sd_db import skills_catalog
 from sd_db.writes import record_skill_use
@@ -862,7 +863,7 @@ R.err = ELS['ad-err'].textContent;""")
                             " R.copy = ELS['ad-intake-copy'].dataset.copy; R.adopt = ELS['ad-cli'].textContent;")
         self.assertEqual(out["R"]["copy"], out["R"]["intake"])
         self.assertEqual(shell_argv(self, out["R"]["intake"], folder), ["skill", "intake", url, "--scope", "user"])
-        self.assertEqual(shell_argv(self, out["R"]["adopt"], folder), ["-p", "/sd-skill-adopt o/r/" + url.split("/main/", 1)[1]])
+        self.assertEqual(shell_argv(self, out["R"]["adopt"], folder), ["-p", ADOPT.format(source="o/r/" + url.split("/main/", 1)[1])])
 
     def test_the_report_line_and_the_approve_confirm_quote_the_url(self):
         for quote in (False, True):

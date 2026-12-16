@@ -92,9 +92,9 @@ def stage(name: str, length: str, stream, *, suffixes: tuple[str, ...] = SUFFIXE
           limit: int = STAGE_BYTES) -> tuple[int, dict]:
     """Keep one dropped file's bytes under its SHA-256 until a request names it; `(status, document)`.
 
-    HOA's Upload stages here too, with its own `suffixes` and `limit` (sd:6690)."""
+    Each page's `Upload` stages here, with its own `suffixes` and `limit` (sd:6690, sd:13737)."""
     if not length.isdigit() or not 0 < int(length) <= limit:
-        return 400, {"error": f"A dropped file is 1 byte to {limit // (1024 * 1024)} MB."}
+        return 400, {"error": f"A dropped file is 1 byte to {limit / (1024 * 1024):g} MB."}
     try:
         stored = _name(unquote(name), suffixes)  # the page sends it URI-encoded: a header carries ASCII only
     except ValueError as problem:

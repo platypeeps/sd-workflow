@@ -400,7 +400,7 @@ class TheWrites(Run):
 
         status, body = self.run_("skill.adopt", source="https://github.com/o/r/tree/main/skills/x")
         self.assertEqual((status, body["exit"]), (200, 0))
-        self.assertEqual(self.launched, [(pack_library().parent, "skill-adopt", "/sd-skill-adopt o/r/skills/x")])
+        self.assertEqual(self.launched, [(pack_library().parent, "skill-adopt", run_actions.ADOPT.format(source="o/r/skills/x"))])
         with patch.object(fix_session, "_launch", lambda *a: (503, {"error": "Fix failed: herdr is not running"})):
             status, body = self.run_("skill.adopt", source="o/r")
         self.assertEqual((status, body["exit"], body["output"]), (200, 1, "herdr is not running"))
