@@ -66,7 +66,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
         revision: d.controls.revision, control: ctlBill(b.name),
         facts: [['Spent', money(b.spent)], ['Estimated', money(b.estimated)], ['Held', money(b.held)], ['Cap', b.cap == null ? 'none' : money(b.cap)], ['Room', b.room == null ? '—' : money(b.room)], ['Source', 'usage.read: cost run + bound rows']], cli: `sd db usage --month ${u.month}` }));
       u.meter.forEach(m => put1(`win:${m.provider}:${m.window_minutes}`, { kind: 'Budget window', title: `${m.provider} · ${m.window_minutes} min`, s: pctState(m.used_percent),
-        facts: [['Used', `${m.used_percent}%`], ['Bill', m.bill], ['Read', m.timestamp], ['Source', 'cost, source meter']], cli: 'sd db usage --json' }));
+        facts: [['Used', `${m.used_percent}%`], ['Read', m.timestamp], ['Source', `heartbeat usage:${m.provider}`]], cli: 'sd db usage --json' }));
       u.roles.forEach((r, i) => put1(`role:${i}`, { kind: `Usage · ${u.month}`, title: `${r.bill || '-'} · ${r.provider || '-'} · ${r.role || '-'}`,
         facts: [['Calls', r.calls], ['Spent', money(r.spent)], ['Held', money(r.held)], ['Tokens in', fmt(r.tokens_in)], ['Tokens out', fmt(r.tokens_out)]], cli: `sd db usage --month ${u.month}` }));
       put1('spend', { kind: `Spend · ${u.month}`, title: `${money(u.spent)} spent, ${money(u.held)} held`, facts: [...u.bills.map(b => [b.name, `${money(b.spent)}${b.cap == null ? '' : ` of ${money(b.cap)}`}`]), ...(u.unbilled == null ? [] : [['No bill', money(u.unbilled)]])],
@@ -168,7 +168,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     $('bills-note').textContent = `Total ${money(u.spent)} spent${u.unbilled == null ? '' : ` (${money(u.unbilled)} on no bill)`} and ${money(u.held)} held in ${u.month}. ▨ marks a bill that spends a vendor window, not a zero.`;
     burns(u);
     // A past month keeps this month's meter (metrics_screen._past); meter_error says that read failed.
-    put($('windows'), u.meter_error ? html`<li>${unknownBlock(u.meter_error)}</li>` : u.meter.length ? html`${u.meter.map(m => { const st = pctState(m.used_percent); return bar(`win:${m.provider}:${m.window_minutes}`, m.provider, `${m.window_minutes} min window`, m.used_percent, `${m.used_percent}%`, st === 'ok' ? 's1' : st, st === 'ok' ? '' : st); })}` : html`<li class="why">No meter reading yet.</li>`);
+    put($('windows'), u.meter_error ? html`<li>${unknownBlock(u.meter_error)}</li>` : u.meter.length ? html`${u.meter.map(m => { const st = pctState(m.used_percent); return bar(`win:${m.provider}:${m.window_minutes}`, m.provider, `${m.window_minutes} min window`, m.used_percent, `${m.used_percent}%`, st === 'ok' ? 's1' : st, st === 'ok' ? '' : st); })}` : html`<li class="why">No current meter reading.</li>`);
   }
   // pack sd:7524: Operations Usage's burn line (charts.burn_svg), drawn here. A capped bill that is not a plan bill draws
   // spend to date as cumulative points, flat from its last row to today, the cap as a dashed rule, and, in the month
@@ -594,7 +594,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
 
   document.addEventListener('DOMContentLoaded', () => {
     const S = window.shell, C = S.commands;
-    reader = S.read(spec);
+    // sd:14215: every read of the Metrics document says so, whoever asks (Read again and its r key, the palette, a
+    // write's reread, a new window, range or month), so a panel that reads its own document reads with it (lane-runs.js).
+    const reads = S.read(spec), told = how => (...a) => { document.dispatchEvent(new CustomEvent('metrics:read')); return reads[how](...a); };
+    reader = { load: told('load'), reread: told('reread') };
     // ---------- Commands (products/system/commands.md) ----------
     // Metrics' two write homes (sd:3387). Each posts its route with the revision this page
     // read, and settles itself: write() toasts what landed with its Undo, and says in Details when the outcome is unknown.

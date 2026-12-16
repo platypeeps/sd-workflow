@@ -247,7 +247,8 @@ def run(args: argparse.Namespace) -> int:
                     print(f"{entry['name']}  {entry['state']}")
                 else:
                     lead = f"in #{entry['parent']}  " if entry.get("parent") else ""
-                    print(f"#{entry['id']}  {entry['status']}  {entry['role']}  {lead}{entry['title']}")
+                    print(f"#{entry['id']}  {entry.get('listed', entry['status'])}  {entry['role']}  "
+                          f"{lead}{entry['title']}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("request", {}).get("status") in {"failed", "unknown"} else 0
@@ -279,6 +280,11 @@ def queue_builds(args: argparse.Namespace) -> int:
         if args.drop:
             queued = sd_bundle_drop.drop_item(connection, build, args.items[0], who=getpass.getuser())
         else:
+            import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
+
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404).
+            build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
             queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
                                        expected_branch=args.expected_branch)
     except (sd_db.SdDbError, ValueError) as error:
@@ -931,11 +937,16 @@ def supervise_build(args: argparse.Namespace) -> int:
             scope = connection.execute("SELECT build.scope FROM runner_run JOIN build "
                                        "ON build.id = runner_run.build WHERE runner_run.id = ?",
                                        (args.run,)).fetchone()
+            # The heartbeat thread's own connection (pack sd:13599): an sqlite3 one serves one thread only.
+            def beating() -> Any:
+                return sd_db.connect(write=True)
             if scope is not None and scope[0] == build_run.draft.SCOPE:
-                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local)
+                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local,
+                                                    connect=beating)
                 return connection, drafter
             return connection, build_run.Supervisor(connection, args.run, tools=tools(build_run), log_root=local,
-                                                    cited=cited, checked=enqueue_refusals, checks=own_checks)
+                                                    cited=cited, checked=enqueue_refusals, checks=own_checks,
+                                                    connect=beating)
         except BaseException:
             connection.close()
             raise

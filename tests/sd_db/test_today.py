@@ -185,6 +185,24 @@ class TheSections(TodayCase):
         self.assertEqual([row["id"] for row in today.queues(self.connection, repos=[LIB], now=NOW)], [stuck])
         self.assertEqual(today.sections(self.connection, now=NOW)["summary"]["queues"], 5)
 
+    def test_a_build_at_a_lane_step_is_landing_not_running(self):
+        """Sd:13980, operator ruling: 18 hub runs read running against sd.machine_cap 4, though only 2 held a
+        builder; the rest sat at lane steps, which hold no slot (sd:8277). Queues lists those as landing."""
+        rows = {}
+        for step in ("building", "enqueued", "checking", "cleaning"):
+            item = self.item(step.title(), repo=APP, status="in_progress")
+            ident = create_build(self.connection, item=item, role="author", status="running")
+            self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+            self.connection.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                "created_at, updated_at, step) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
+                "?, ?, ?)", (f"run{ident}", ident, APP, f"build/sd-{item}", WHEN, WHEN, step))
+            rows[item] = step
+        found = {row["id"]: (row["status"], row["detail"]) for row in today.queues(self.connection, now=NOW)
+                 if row["queue"] == "build"}
+        self.assertEqual(found, {item: ("running" if step == "building" else "landing", step)
+                                 for item, step in rows.items()})
+
     def test_a_lane_entry_in_review_names_its_reviewers_in_queues(self):
         """sd:12463: a merge held for approval names the reviewers it waits on, or that none were requested."""
         two, none = self.item("Two", repo=APP), self.item("None", repo=APP)
@@ -386,6 +404,16 @@ class TheSections(TodayCase):
         self.item("Open", repo=APP)
         self.assertEqual(today.riders(self.connection),
                          {lead: [{"id": r, "title": f"Rider {n}", "pr": 60} for n, r in enumerate(rides)]})
+
+    def test_a_rider_its_own_old_prepared_entry_holds_still_rides(self):
+        """sd:13216: a rider whose own pull request closed into the lead's draft keeps its old prepared lane
+        entry, which holds it; `blocked` leaves it out as landing, so it folded under no lead."""
+        lead = self.item("Lead", repo=APP)
+        rider = self.item("Rider", repo=APP)
+        transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead})")
+        self.lane("example-owner/app", f"e-{rider}", item=rider, status="prepared", step="prepare")
+        self.assertEqual(today.blocked(self.connection), [])
+        self.assertEqual(today.riders(self.connection), {lead: [{"id": rider, "title": "Rider", "pr": 60}]})
 
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
