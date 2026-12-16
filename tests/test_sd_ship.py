@@ -2198,6 +2198,11 @@ roles:
         _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
         return _git(self.root, "rev-parse", "origin/main")
 
+    def changed(self, name="tip.py"):
+        """Stage one new file: a rebase prepare refuses a commit that changes none (sd:14074)."""
+        (self.root / name).write_text("tip = 1\n")
+        _git(self.root, "add", name)
+
     def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
         """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default
         branch, and the merge lands it there; main stays where it was."""
@@ -2282,7 +2287,8 @@ roles:
         a builder wrote becomes `Refs:`; only the trailers prepare composes close anything."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
         _git(self.root, "commit", "--amend", "-q", "-m", "change\n\nDelivers: sd:43\nAuthored-with: human")
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", "fix: tip\n\nCloses: sd:42\nAuthored-with: human")
+        self.changed()
+        _git(self.root, "commit", "-q", "-m", "fix: tip\n\nCloses: sd:42\nAuthored-with: human")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         self.prepare()
         base = _git(self.root, "rev-parse", "origin/main")
@@ -2309,7 +2315,8 @@ roles:
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
         _git(self.root, "commit", "--amend", "-q", "--cleanup=verbatim", "-m",
              "change\n\t\nDelivers: sd:43\nAuthored-with: human")
-        _git(self.root, "commit", "--allow-empty", "-q", "--cleanup=verbatim", "-m",
+        self.changed()
+        _git(self.root, "commit", "-q", "--cleanup=verbatim", "-m",
              "fix: tip\n \nCloses: sd:42\nAuthored-with: human")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         self.prepare()
@@ -2354,7 +2361,8 @@ roles:
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance), "--item", str(other))
         self.assertIn(f"Delivers: sd:{other}", _git(self.root, "show", "-s", "--format=%B", "HEAD"))
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.changed("third.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
         with self.assertRaises(ship.Refusal) as caught:
             self.prepare()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "reviewed_head_orphaned")
@@ -2370,7 +2378,8 @@ roles:
         """sd:6790. A rebase lands every commit on main as it is, so one that names no item refuses before
         the review or a push."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", "fix: tip\n\nAuthored-with: human")
+        self.changed()
+        _git(self.root, "commit", "-q", "-m", "fix: tip\n\nAuthored-with: human")
         with self.assertRaisesRegex(ship.Refusal, r"commit [0-9a-f]{12} \('change'\) names no item") as caught:
             self.prepare()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
@@ -2430,8 +2439,9 @@ roles:
              "Authored-with: human\nSigned-off-by: Fixture <fixture@example.invalid>")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         self.prepare()
-        _git(self.root, "-c", "user.name=Second", "-c", "user.email=second@example.test", "commit", "--allow-empty",
-             "-q", "-m", f"fix: third\n\nWhy.\n\nRefs: sd:{self.item}\nAuthored-with: human\n"
+        self.changed()
+        _git(self.root, "-c", "user.name=Second", "-c", "user.email=second@example.test", "commit", "-q", "-m",
+             f"fix: third\n\nWhy.\n\nRefs: sd:{self.item}\nAuthored-with: human\n"
              "Signed-off-by: Second <second@example.test>")
         self.prepare()
         tip = _git(self.root, "show", "-s", "--format=%an|%B", "HEAD")
@@ -2512,7 +2522,8 @@ roles:
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
         self.rebase_branch()
         self.delivering()
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.changed("third.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
         with patch.object(ship.time, "sleep"):
             with self.assertRaises(ship.Refusal):
                 self.merge()
@@ -2523,6 +2534,49 @@ roles:
         pull.checks = [{**row, "head_sha": head} for row in pull.checks]
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_a_rebase_refuses_an_empty_commit_before_it_writes_or_pushes(self):
+        """sd:14074. GitHub's rebase merge drops a commit that was empty to begin with, so the `Delivers:`
+        prepare amended onto an empty tip never landed, and an empty commit below the tip made `~N` count
+        one too many. Prepare refuses, and the command it names drops the commit."""
+        self.rebase_branch()
+        full = _git(self.root, "rev-parse", "HEAD")
+        empty = ("commit", "--allow-empty", "-q", "-m", f"fix: nothing\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        for place in ("tip", "below the tip"):
+            with self.subTest(place=place):
+                _git(self.root, "reset", "-q", "--hard", full)
+                _git(self.root, *empty)
+                if place != "tip":
+                    self.changed()
+                    _git(self.root, "commit", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
+                queued = _git(self.root, "rev-parse", "HEAD")
+                _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+                with self.assertRaisesRegex(ship.Refusal, "'fix: nothing' changes no file") as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "empty_commit")
+                self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
+                self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+                self.assertEqual(self.remote.pull_requests, {})
+        command = re.search(r"`GIT_SEQUENCE_EDITOR=true git (rebase [^`]+)`", caught.exception.workflow["next_action"])
+        with patch.dict(os.environ, {"GIT_SEQUENCE_EDITOR": "true"}):
+            _git(self.root, *command.group(1).split())
+        _git(self.root, "push", "-q", "--force-with-lease", "origin", "topic")
+        self.delivering()
+        base = _git(self.root, "rev-parse", "origin/main")
+        landing = _git(self.root, "log", "--format=%s", f"{base}..HEAD").splitlines()
+        self.assertNotIn("fix: nothing", landing)
+        self.assertIn(f"Delivers: sd:{self.item}\nReviewed-base: {base} ~{len(landing)}",
+                      _git(self.root, "show", "-s", "--format=%B", "HEAD"))
+
+    def test_a_rebase_folds_an_empty_reword_and_refuses_no_branch_for_it(self):
+        """sd:14074. `git commit --fixup=reword:` writes an empty `amend!` commit; the fold takes it."""
+        self.rebase_branch()
+        second = _git(self.root, "rev-parse", "HEAD~1")
+        message = f"amend! fix: second\n\nfix: second, reworded\n\nCloses: sd:{self.item}\nAuthored-with: human"
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", message)
+        self.prepare()
+        self.assertEqual(_git(self.root, "show", "-s", "--format=%s", "HEAD"), "fix: second, reworded")
+        self.assertNotEqual(_git(self.root, "rev-parse", "HEAD"), second)
 
     def test_a_rebase_push_refuses_a_remote_head_this_checkout_never_held(self):
         """sd:6790. The force push is leased to a head this branch had; another writer's push refuses."""
@@ -8464,8 +8518,11 @@ roles:
         # empty diff, so the merge itself is not driven here.
         self.assertIsNone(self.operation().check_review(head))
         _git(self.root, "commit", "--allow-empty", "-m", "moved\n\nAuthored-with: human")
-        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
+        # sd:13137: the refusal named no verb, and `sd-ship review --item` then refused too.
+        self.assertIn(f"run `sd-ship prepare --item {self.item}`", str(caught.exception))
+        self.assertIn(f"sd-ship prepare --item {self.item}", caught.exception.workflow["next_action"])
         self.assertFalse(calls.exists())
 
     def tiered_branch(self, files: dict[str, str], *, check: str = "true", policy: str | None = None) -> pathlib.Path:
