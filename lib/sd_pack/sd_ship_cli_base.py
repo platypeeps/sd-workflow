@@ -24,6 +24,13 @@ from datetime import datetime, timezone
 
 import sd_lane
 import sd_lib
+
+# sd:2998's steering rule is `sd_lib`'s, so the research lens reads the same one (sd:13401).
+from sd_lib import AGENT_INSTRUCTION_NAMES as AGENT_INSTRUCTION_NAMES
+from sd_lib import AGENT_INSTRUCTION_SUFFIXES as AGENT_INSTRUCTION_SUFFIXES
+from sd_lib import CODE_DIRECTORIES as CODE_DIRECTORIES
+from sd_lib import DESIGN_RECORDS as DESIGN_RECORDS
+from sd_lib import steers_agents as steers_agents
 from sd_ship_bindings import binding_manifest, review_binding
 from sd_ship_history import digest
 from sd_ship_remote import (
@@ -142,17 +149,6 @@ UNSHIPPED_PREFIXES = ("docs/",)
 #: sd:2998. The pack pin a consumer repository carries; a branch changing only
 #: these is a pin bump, which gets the gate and no model review.
 PIN_FILES = (".sd-pack-rev",)
-#: sd:2998. Directories whose files run or steer an agent, prose included: a
-#: path under one is never docs-only, whatever a repository's `docs_skip` says.
-#: `skills/` is the pack's payload, so a `SKILL.md` is code here.
-CODE_DIRECTORIES = frozenset({"bin", "tests", "skills", "hooks", "scripts"})
-#: sd:2998. Agent-instruction files by name, compared case-folded, anywhere in
-#: the tree: they steer automation however Markdown-shaped they are.
-AGENT_INSTRUCTION_NAMES = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md",
-                                     "copilot-instructions.md"})
-AGENT_INSTRUCTION_SUFFIXES = (".mdc", ".instructions.md")
-#: sd:2998. A design record gets the planning review, not a skip here.
-DESIGN_RECORDS = "docs/work/"
 #: The prepare flags that ask for a model review; any one keeps it.
 REVIEW_REQUEST_FLAGS = ("provider", "additional_review_for", "retry_review", "restart_review")
 #: How many shipped paths a stale-review refusal names before it counts the rest.
@@ -161,19 +157,6 @@ UNSHIPPED_NAMED = 5
 #: object. JSON's names, not Python's: the reader is looking at a review's
 #: output. `bool` is looked up by exact type, so it does not fall into `int`.
 JSON_KINDS = {list: "array", str: "string", int: "number", float: "number", bool: "boolean", type(None): "null"}
-
-
-def steers_agents(path: str) -> bool:
-    """Whether `path` may run or steer an agent, so it is never docs-only (sd:2998).
-
-    Any dot-directory or dotfile counts (`.claude/`, `.github/`, `.cursorrules`,
-    and every tool's next one), as do the `CODE_DIRECTORIES` and the
-    agent-instruction names: docs-only is the allow-list, plain prose outside them.
-    """
-    parts = path.split("/")
-    name = parts[-1].casefold()
-    return (any(part.startswith(".") for part in parts) or bool(CODE_DIRECTORIES & set(parts[:-1]))
-            or name in AGENT_INSTRUCTION_NAMES or name.endswith(AGENT_INSTRUCTION_SUFFIXES))
 
 
 def design_only(paths: list[str]) -> bool:

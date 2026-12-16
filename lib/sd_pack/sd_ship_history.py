@@ -94,7 +94,7 @@ def verified_index(passes: list[dict]) -> int | None:
         if not reservation(entry):
             return index
         if ((entry.get("report") or {}).get("findings") or timeout_evidence(entry) is not None
-                or entry.get("review_binding_change")):
+                or entry.get("review_binding_change") or entry.get("review_kind_switch")):
             return None
     return None
 
@@ -147,9 +147,10 @@ def validate_additional_requests(passes: list[dict]) -> None:
 def full_branch_pass(entry: dict) -> bool:
     """A pass that reviews the whole branch again rather than a fix delta.
 
-    Three things put a pass in this shape: an explicit post-cap request that
+    Four things put a pass in this shape: an explicit post-cap request that
     dispatched with no `--base`, a review binding that moved out from under a
-    completed receipt, and a `--catch-up` merge of the base (sd:2023). All
+    completed receipt, a `--catch-up` merge of the base (sd:2023), and a switch
+    of review kind, plain to a lens or back (`review_kind_switch`). All
     dispatch with no `--base` and resume the complete prior history, so all
     are checked by `full_branch_coverage` and all supersede what came before
     them. A request that verified the fix since the last head (sd:2147) stored
@@ -166,13 +167,18 @@ def full_branch_pass(entry: dict) -> bool:
     report without a resume digest fails.
     """
     request = entry.get("additional_review_request") and entry.get("base") is None
-    return bool(request or entry.get("review_binding_change") or entry.get("catch_up"))
+    return bool(request or entry.get("review_binding_change") or entry.get("catch_up")
+                or entry.get("review_kind_switch"))  # plain to a lens or back (review of build/sd-3728)
 
 
 def verification_link(previous: dict, report: dict) -> bool:
-    """`report` verifies `previous`: same head reviewed, same evidence carried."""
+    """`report` verifies `previous`: same head reviewed, same evidence carried, one review kind (plain or one
+    lens): a pass of another kind is full (`switches_kind`, round 5 of build/sd-3728)."""
+    earlier = previous.get("report") or {}
     return (report.get("subject", {}).get("base") == previous.get("head")
-            and report.get("verification_report_digest") == digest(previous.get("report") or {}))
+            and report.get("verification_report_digest") == digest(earlier)
+            and (report.get("lens") if isinstance(report, dict) else None)
+            == (earlier.get("lens") if isinstance(earlier, dict) else None))
 
 
 def carries(stored, prior: dict) -> bool:

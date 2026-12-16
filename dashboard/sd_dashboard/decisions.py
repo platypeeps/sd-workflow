@@ -29,6 +29,10 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
   `N: fix|file|reject - reason` line per blocker (`form` is its placeholder), and a button writes those lines for
   every blocker (pack sd:13655). A stale revision writes nothing (`StaleItem`, a 409).
   `sd task show <item>` prints the ruling and the resolved question.
+  Both `answer` and `reverse` call `workflow.rule_question` and `workflow.reverse_ruling`, the paths `sd task note
+  --answers` shares. The sweep's wait question (`workflow.SWEEP_WAIT_QUESTION`, sd:13023) acts on its followup there:
+  `Close it` moves the followup to done in the same transaction (a refusal, such as an open action, writes nothing),
+  and reversing that ruling reopens the followup with the question; `Keep waiting` changes only the question.
 
 - `drafts` is the document's `drafts` (pack sd:6361), read by `sd_db.draft.drafted`: each item in planning whose
   newest draft build is done, with its `Draft spec:` comment and the count of its draft questions still open.
@@ -148,28 +152,7 @@ def rulings(connection, *, now: str | None = None) -> list[dict]:
 
 def reverse(connection, item: int, note: int, *, expected_revision: str, who: str) -> dict:
     """Reverse ruling `note` of `item`: note the reversal and reopen the question it answered (pack sd:6015)."""
-    from sd_db import writes
-
-    with workflow.transaction(connection):
-        state = workflow.item_state(connection, item)
-        if state["revision"] != expected_revision:
-            raise workflow.StaleItem(f"item {item} changed; reload it before applying this change")
-        row = next((found for found in state["notes"] if found["id"] == note), None)
-        if row is None:
-            raise workflow.MissingNote(f"item {item} has no note {note}")
-        ruled = RULING.match(row["body"]) if row["kind"] == "decision" else None
-        asked = ruled and next((found for found in state["notes"] if found["id"] == int(ruled[1])), None)
-        if not asked or asked["kind"] != "question":
-            raise workflow.WorkflowError(f"note {note} answered no question on sd:{item}; note the item to reverse it")
-        if asked["resolved_at"] is None:
-            raise workflow.WorkflowError(f"question #{asked['id']} is open already: answer it there")
-        # A done item's reopened question lists in Decisions too (pack sd:6329), so a done item reverses (was sd:6281).
-        done = workflow.add_item_note(connection, item, kind="decision", who=who, expected_revision=expected_revision,
-                                      body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
-        writes.reopen_note(connection, asked["id"])
-        state = workflow.item_state(connection, item)
-        state["reversal"] = done["note"]
-        return state
+    return workflow.reverse_ruling(connection, item, note, expected_revision=expected_revision, who=who)
 
 
 def reverse_request(payload: dict):
@@ -205,12 +188,7 @@ def answer(connection, item: int, note: int, option: str, *, expected_revision: 
         if _cap(row["body"]) and option in options:
             from sd_db.needs_sweep import cap_button  # noqa: PLC0415 - as `_cap` reads it
             option = cap_button(row["body"], option) or option
-        option = option.strip()
-        ruled = workflow.add_item_note(connection, item, kind="decision", who=who,
-                                       body=f"Ruling on note #{note}: {option}", expected_revision=expected_revision)
-        state = workflow.resolve_item_note(connection, note, who=who, expected_revision=ruled["revision"])
-        state["ruling"] = ruled["note"]
-        return state
+        return workflow.rule_question(connection, item, note, option.strip(), who=who, expected_revision=expected_revision)
 
 
 def request(payload: dict):
