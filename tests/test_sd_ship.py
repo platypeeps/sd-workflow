@@ -8518,8 +8518,11 @@ roles:
         # empty diff, so the merge itself is not driven here.
         self.assertIsNone(self.operation().check_review(head))
         _git(self.root, "commit", "--allow-empty", "-m", "moved\n\nAuthored-with: human")
-        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
+        # sd:13137: the refusal named no verb, and `sd-ship review --item` then refused too.
+        self.assertIn(f"run `sd-ship prepare --item {self.item}`", str(caught.exception))
+        self.assertIn(f"sd-ship prepare --item {self.item}", caught.exception.workflow["next_action"])
         self.assertFalse(calls.exists())
 
     def tiered_branch(self, files: dict[str, str], *, check: str = "true", policy: str | None = None) -> pathlib.Path:
