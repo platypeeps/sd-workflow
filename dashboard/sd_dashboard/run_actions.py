@@ -22,7 +22,7 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | idea.capture       | `notes_screen.quick_text`'s rules            | `sd store add sdw.blog-idea <text> ...`       |
 | declaration.write  | a registered repo row, the page's `before`   | `repos.set_declaration`, as `repo declare`    |
 | skill.run          | a skill on disk, a registered repo row       | claude `/<skill>` in herdr (`fix_session`)    |
-| skill.adopt        | an owner/repo[/path] source                  | claude `/sd-skill-adopt <source>` in herdr    |
+| skill.adopt        | an owner/repo[/path] source                  | claude adopts it with `sd-skill-adopt`, herdr |
 | contribution.nudge | a contribution row and its revision          | `gh pr|issue comment <url> --body-file -`     |
 | repo.pull          | `pull_refusal`, read again under the lock    | `git pull --ff-only`, under the lane's lock   |
 | watch.refresh      | an active market row, its routine row        | claude, one market-watch entity, in herdr     |
@@ -98,6 +98,8 @@ CONSENT = re.compile(r"https://accounts\.google\.com/[^\s)\]>\"'`]+")
 DEVICE_URL = re.compile(r"https://[^\s)\]>\"'`]+")
 DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
 SOURCE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+#: The Adopt session's prompt; `intake.js` spells the same words (sd:13598 retired the slash skill).
+ADOPT = "Adopt the outside skill github.com/{source} with the sd-skill-adopt command; it screens before it writes."
 
 
 @dataclass(frozen=True)
@@ -496,7 +498,7 @@ def skill_run(connection, values, jobs=None) -> Step:
 
 
 def skill_adopt(connection, values, jobs=None) -> Step:
-    """Adopt: claude runs `/sd-skill-adopt <owner/repo[/path]>` in a new herdr workspace in the pack checkout."""
+    """Adopt: claude adopts `<owner/repo[/path]>` with `sd-skill-adopt` in a new herdr workspace in the pack checkout."""
     from . import pack_library
 
     source = _text(_fields(values, {"source"})["source"], "source")
@@ -505,7 +507,8 @@ def skill_adopt(connection, values, jobs=None) -> Step:
     if not SOURCE.fullmatch(source):
         raise ValueError("Adopt takes owner/repo or owner/repo/path, or its github.com URL; nothing ran.")
     pack = pack_library().parent
-    return Step(line=f"cd {pack} && claude '/sd-skill-adopt {source}'", call=_herdr(pack, "skill-adopt", f"/sd-skill-adopt {source}"),
+    prompt = ADOPT.format(source=source)
+    return Step(line=f"cd {pack} && claude '{prompt}'", call=_herdr(pack, "skill-adopt", prompt),
                 seconds=100)
 
 
