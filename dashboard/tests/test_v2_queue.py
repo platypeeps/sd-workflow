@@ -3523,6 +3523,28 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn("Parked idea", out["R"]["tiled"])
         self.assertRegex(out["R"]["tiled"], rf'data-tile-clear="{re.escape(str(self.checkout))}">2 parked \(\d+ rows\) · Show all</button>')
 
+    def test_a_parked_row_names_the_status_its_park_left_never_parked_twice(self):
+        """sd:12744: since parked became a status, a Parked row read 'parked · parked'. It names the status the
+        park left (`fields.park.from`); a park whose record does not read says 'parked' once."""
+        from sd_dashboard import tasks_screen
+        made = {}  # items 1 and 2: the fixture's lane entries take 3 on
+        for title, held in (("No record", None), ("From ready", "ready")):
+            made[title] = self.item(title, kind="task", priority=4, repo=str(self.checkout))
+            if held:
+                self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', ?, 'at', ?)) WHERE id = ?", (held, NOW, made[title]))
+            else:
+                self.connection.execute("UPDATE item SET status = 'parked', updated_at = ?, fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', 'parked')) WHERE id = ?", (NOW, made[title]))
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_view(self.TILE + " open('system'); tile('system', 'parked'); R.tiled = ELS.queue.html;",
+                            answers=answers, search="?show=parked")
+        def detail(item):
+            row = out["R"]["tiled"].split(f'data-type="parked" data-item="{item}"')[1].split("</tr>")[0]
+            return row.split('<td class="detail">')[1].split("</td>")[0]
+        self.assertTrue(detail(made["From ready"]).startswith("parked · ready · P4"), detail(made["From ready"]))
+        self.assertTrue(detail(made["No record"]).startswith("parked · P4"), detail(made["No record"]))
+        for item in made.values():
+            self.assertNotIn("parked · parked", detail(item))
+
     def test_each_box_has_a_visible_label_and_an_accessible_name_in_box_order(self):
         """sd:9315: seven boxes sat under one 'Detail' head; the head now names each, in the order they draw."""
         self.doc["advisories"]["show"] = True  # sd:12211: every box counts
