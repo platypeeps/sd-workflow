@@ -1816,6 +1816,30 @@ def lane_delivered(entry: dict) -> list:
     return list(dict.fromkeys([entry.get("item"), *(entry.get("closes") or ())]))
 
 
+def undelivered_lane(connection: sqlite3.Connection, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`entries` as `sd-ship lane list` prints them: without the failed and skipped rows of delivered items (sd:13889).
+
+    An item that failed and then landed kept each failure as a row to fix. A row goes once every item it delivers
+    (`lane_delivered`) is `done`; the stored entry stays, as the metrics count it. A row whose branch an unreleased
+    build run holds stays too: the dispatch tick ends that run on the failure it reads there. So does a row whose
+    items are not the shape the lane writes, which no one can call delivered.
+    """
+    from .workflow import is_item_id  # `workflow` imports this module
+
+    ended = {index: set(lane_delivered(row)) for index, row in enumerate(entries)
+             if row.get("status") in ("failed", "skipped") and _lane_shaped(row)}
+    wanted = sorted({item for items in ended.values() for item in items if is_item_id(item)})
+    if not wanted:
+        return entries
+    done = {row[0] for row in connection.execute(
+        "SELECT item.id FROM item JOIN json_each(?) AS wanted ON item.id = wanted.value WHERE item.status = 'done'",
+        (json.dumps(wanted),))}
+    held = {row[0] for row in connection.execute(
+        "SELECT branch FROM runner_run WHERE released_at IS NULL AND branch IS NOT NULL")}
+    return [row for index, row in enumerate(entries)
+            if not (index in ended and ended[index] <= done and row.get("branch") not in held)]
+
+
 def lane_reviewers(entry: dict[str, Any]) -> str | None:
     """Who a lane entry held for approval waits on (sd:12463): `reviewers @a, @b` from the names `sd-ship` asked,
     `reviewers: none requested` when it asked none, plain `reviewers` for an entry that kept no list. None for an
@@ -1877,7 +1901,7 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
 
 
 __all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
-            "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended"]
+            "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended", "undelivered_lane"]
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:
