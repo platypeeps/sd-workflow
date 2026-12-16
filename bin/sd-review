@@ -232,7 +232,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "severity_floor": "high", "copilot_review": {"automatic_deep": None},
 }
 
-POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema"}
+POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema", "lens"}  # `lens`: a research repo's (sd:13401)
 
 #: The readers this build can run an entry with. The chain marks an entry
 #: whose `reader` is not here ineligible, so a tier's depth counts providers
@@ -307,6 +307,7 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
         f"{source}: large_change_lines must be a non-negative integer",
     )
 
+    _require(policy.get("lens") in (None, *sd_lib.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_lib.REVIEW_LENSES)}")
     floor = policy["severity_floor"]
     _require(isinstance(floor, str) and floor in BLOCKING_ORDER, f"{source}: severity_floor must be one of {', '.join(SEVERITIES)}")
 
@@ -2361,6 +2362,14 @@ def gate_seconds(args: argparse.Namespace, env: Mapping[str, str] | None = None)
     return getattr(args, "timeout", None) or sd_lib.gate_check_seconds(env)
 
 
+def gate_checks(report: Mapping[str, Any]) -> Any:
+    """`sd-check`'s check rows, led by a failed precheck's: the rows it stopped read skipped, naming nothing (sd:13853)."""
+    checks, precheck = report.get("checks"), report.get("precheck")
+    if isinstance(precheck, dict) and precheck.get("status") == "fail":
+        return [precheck, *(checks if isinstance(checks, list) else [])]
+    return checks
+
+
 def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, branch: str | None,
                    args: argparse.Namespace, head: str | None = None) -> dict[str, Any]:
     """The gate step in a clean worktree at `head`, HEAD by default, never the live checkout (sd:2041, sd:2077).
@@ -2391,7 +2400,7 @@ def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], t
                                              only=sd_lib.PRECHECK_NAME if getattr(args, "precheck_only", False) else None)  # a builder's gate (sd:11147)
     except sd_gate_run.GateError as error:
         gate = {"status": "failure", "exit_code": None, "stderr": str(error), "head": head}
-    checks = (gate.get("report") or {}).get("checks")
+    checks = gate_checks(gate.get("report") or {})
     report: dict[str, Any] = {
         "status": "pass" if (gate["status"] == "success" if branch else gate["exit_code"] == 0) else "fail",
         "exit_code": gate["exit_code"],
@@ -2538,12 +2547,26 @@ def metered_bills(
     return lines, faults
 
 
-def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
-    """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
-    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
+def branch_paths(subject: Subject, args: argparse.Namespace, root: pathlib.Path | None) -> tuple[str, ...]:
+    """The whole branch's paths: a full pass's own; a verify pass's from its fork, listed unquoted; none unread."""
+    if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
+        return subject.paths  # a full pass, of the branch or of base..head (sd:13935)
+    listed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", subject.main_base, subject.head], root) if root and subject.main_base else None
+    return tuple(sorted(set(filter(None, (listed or "").split("\0")))))
+
+
+def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any, policy: Any = None,
+                root: pathlib.Path | None = None) -> str | None:
+    """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding.
+    A lens pass stands for a prose branch where the review declaration names its lens (`sd_lib.lens_covers`, sd:13401),
+    judged on the whole branch, not a verify pass's delta; and a chain links only passes of one kind, plain or one
+    lens: a pass of another kind read the branch otherwise (round 5 of build/sd-3728)."""
+    lens, whole = getattr(args, "lens", None), branch_paths(subject, args, root) if getattr(args, "lens", None) else subject.paths
+    lensed = sd_lib.lens_covers(policy, lens, whole) and sd_route._first_match(whole, (policy or {}).get("never_skip")) is None
+    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:] if not (lensed and name == "lens")):  # an unread binding is none
         if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
             return subject.base  # a full pass, of the branch or of base..head (sd:13935), stands for its own base
-        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and (previous or {}).get("lens") == lens else None  # one kind per chain (sd:13072)
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
         return chained
@@ -2801,7 +2824,7 @@ def review(
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
                              for provider in chosen]}
     timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + timing["check_seconds"] + phase * len(chosen)
-    cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root))
+    cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root), policy, root)
     branch_plan = plan
     if verify and cover:  # the pass stands for the whole branch, so Copilot routes it, not the delta (sd:9769)
         whole = resolve_subject(root, "branch", base=cover)
@@ -3437,10 +3460,13 @@ def lead_branch_review(args: argparse.Namespace) -> bool:
 
 
 def plain_lead_pass(record: dict, since: str) -> str:
-    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it rests on a ruling, a rebuttal or a held
-    repeat, which judged its head alone, or the lane recorded for the branch since (`sd_lib.lane_since`)."""
+    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it read the branch through a lens, not as
+    code (sd:13401), it rests on a ruling, a rebuttal or a held repeat, which judged its head alone, or the lane
+    recorded for the branch since (`sd_lib.lane_since`)."""
     if record.get("status") not in ("clean", "advisory", "blocking") or not isinstance(record.get("head"), str):
         return "no earlier lead pass to verify a fix against"
+    if record.get("lens"):  # only a plain run narrows (`lead_branch_review`), so any lens is another kind
+        return f"the lead pass read the branch through the {record['lens']} lens, not as code"
     if record.get("head_only") or record.get("rebuttals") != 0 or record["status"] != "blocking" and record.get("held") != []:
         return "the lead pass rests on a ruling, a rebuttal or a held repeat, which judged its head alone"
     return since
@@ -3481,7 +3507,7 @@ def lead_fix_verification(root: pathlib.Path, args: argparse.Namespace, env: Map
         return
     args.lead_fix = {
         "scope": "branch", "status": record["status"], "subject": {"head": record["head"], "base": record["base"]},
-        "covers_from": record["base"], "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
+        "covers_from": record["base"], "lens": record.get("lens"), "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
         "findings": [row for row in record.get("findings") or record.get("held") or [] if isinstance(row, dict) and isinstance(row.get("path"), str)],
         "remote_reviews": {"copilot": {"automatic": record.get("copilot_automatic")}}}
     args.base, args.verify_report = record["head"], f"the lead pass of {record['head']}"
@@ -3521,6 +3547,14 @@ def _blockers(result: dict[str, Any]) -> dict[str, Any]:
     return {"findings" if result.get("status") == "blocking" else "held": rows}  # `held` always: no list reads as unknown
 
 
+def _recordable_options(args: argparse.Namespace, result: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
+    """The `UNRECORDED_OPTIONS` this pass may carry and still be recorded, and whether it is a lens pass that
+    stands for a declared research repo's prose (`covers_from`, sd:13401)."""
+    verified = ("base", "verify_report") if getattr(args, "verify_report", None) and getattr(args, "base", None) else ()
+    lensed = bool(getattr(args, "lens", None) and result.get("covers_from"))
+    return verified + (("lens",) if lensed else ()), lensed
+
+
 def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dict[str, Any],
                        env: Mapping[str, str]) -> None:
     """Record a plain `--scope branch` review of HEAD, so lane prepare can skip its own (sd:5988).
@@ -3530,14 +3564,14 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
     A record that cannot be written is said on stderr; the exit code stands.
     """
     status = result.get("status")
-    verified = bool(getattr(args, "verify_report", None) and getattr(args, "base", None))
-    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory"):
+    verified, lensed = _recordable_options(args, result)
+    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory") and not lensed:
         # sd:13072: a lens reads the change as an argument, so no reader of the lead record may take it as a code review.
         print(f"sd-review: the {args.lens} lens pass is not recorded for lane prepare, which reviews the branch "
               "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
               file=sys.stderr)
     if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
-            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))
+            getattr(args, name, None) for name in UNRECORDED_OPTIONS if name not in verified)
             or getattr(args, "branch", None)):  # a named branch's rebuttals judged it, not the checkout's (sd:13935)
         return
     try:
@@ -3548,13 +3582,14 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
         library = imported.module
         if reason := unrecorded_reason(result, head, current, branch, imported, binding):
             raise Refusal(reason)
-        base = recorded_base(root, result, head, verified)
+        base = recorded_base(root, result, head, "verify_report" in verified)
         copilot = (result.get("remote_reviews") or {}).get("copilot") or {}
         with contextlib.closing(library.connect(args.database or library.default_path(env.get("HOME")))) as connection:
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result)})  # sd:13110
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result),  # sd:13110
+                **({"lens": args.lens} if lensed else {})})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)

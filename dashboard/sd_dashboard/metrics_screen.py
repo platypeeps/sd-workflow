@@ -1275,10 +1275,47 @@ def _ranged(connection, now, today):
             "ci": _guard(lambda: _ci(connection, now, since=since))}
 
 
+def _meter(connection, now: str) -> list[dict]:
+    """Budget used and the week lamps (sd:13866): each `usage:<provider>` heartbeat's windows, the newest row per
+    provider, in the shape a `meter` cost row had; claude's is its active cswap account's seven days. A reading not
+    ok, one over the Usage strip's age or with no time of its own, and a window whose length or share is not a
+    number, carry nothing (system sd:13554 retires the meter rows)."""
+    from .usage_screen import (
+        USAGE_PREFIX,
+        USAGE_STALE_MINUTES,
+        _age,
+        _number,
+        _stale,
+        _utc,
+        _when,
+    )
+
+    found = []
+    for name, (_, body) in usage.newest_heartbeats(connection, USAGE_PREFIX).items():
+        if not isinstance(body, dict) or body.get("status") != "ok":
+            continue
+        read_at = _utc(body.get("read_at"))
+        listed, accounts = (value if isinstance(value, list) else [] for value in (body.get("windows"), body.get("accounts")))
+        windows = [(window, read_at) for window in listed if isinstance(window, dict)]
+        windows += [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
+                     _utc(account.get("fetchedAt")))
+                    for account in accounts if isinstance(account, dict) and account.get("active") is True
+                    and _number(account.get("pct")) is not None][:1]
+        for window, at in windows:
+            minutes, used = window.get("window_minutes"), _number(window.get("used_percent"))
+            read, clock = _when(at), _when(now)
+            if read is None or clock is None or _stale(_age(read, clock), USAGE_STALE_MINUTES):
+                continue
+            if type(minutes) is int and minutes > 0 and used is not None:
+                found.append({"provider": name, "bill": None, "window_minutes": minutes, "used_percent": used,
+                              "timestamp": at})
+    return sorted(found, key=lambda row: (row["provider"], row["window_minutes"]))
+
+
 def slow(connection, name: str, *, now: str) -> dict:
-    """One part of `SLOW`, read now; it raises what its read raised."""
+    """One part of `SLOW`, read now; it raises what its read raised. `usage`'s `meter` is the heartbeats' (`_meter`)."""
     if name == "usage":
-        return {"error": "", **usage.read(connection, month=None, now=now).document()}
+        return {"error": "", **usage.read(connection, month=None, now=now).document(), "meter": _meter(connection, now)}
     if name == "numbers":
         return _numbers(connection, now)
     raise ValueError(f"{name!r} is not a slow Metrics part")

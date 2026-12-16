@@ -130,6 +130,10 @@ def queue_mark(root: pathlib.Path, speculative: bool) -> dict[str, str]:
 
 #: How often a queued gate says it is still queued, so it does not look hung.
 REPORT_EVERY_SECONDS = 60.0
+#: The longest a hand run, `make test` or a bare test run, waits for a slot: a builder's foreground run has
+#: 10 minutes, and one waited 4 x 240 s behind two lane gates (sd:13887). Past it the run refuses, with who
+#: holds the slots, and runs nothing.
+HAND_RUN_WAIT_SECONDS = 300
 #: Cores per default slot. A repository gate runs a test worker on nearly every
 #: core, so a quarter of the cores in gates keeps the load near four per core.
 CORES_PER_SLOT = 4
@@ -1102,7 +1106,11 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     except ValueError as error:
         stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
         slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
-    slot = acquire(slots, environ, stream=stream, label=label, rule=rule)
+    slot = acquire(slots, environ, stream=stream, label=label, rule=rule, timeout=HAND_RUN_WAIT_SECONDS)
+    if slot is None:
+        stream.write(f"error: no gate slot came free within {HAND_RUN_WAIT_SECONDS}s, so no test ran; run again "
+                     "when `sd gate status --json` shows a free slot (sd:13887)\n")
+        raise SystemExit(RUN_NO_SLOT)
     environ.update(holder_environment(environ, slots))
     return slot
 
@@ -1375,7 +1383,8 @@ def slot_command(argv: list[str] | None = None) -> int:
     try:
         taken = wait_for_slot(args.fds, where, poll=poll_seconds(os.environ), stream=sys.stderr,
                               stop=lambda: os.getppid() != shell or gate_gone(), rule=rule,
-                              label=f"run-tests.sh pid {args.pid}")
+                              label=f"run-tests.sh pid {args.pid}",
+                              deadline=time.monotonic() + HAND_RUN_WAIT_SECONDS)  # sd:13887
     except LauncherExited:
         return LAUNCHER_EXITED
     if taken is None:
