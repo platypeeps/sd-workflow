@@ -14,8 +14,8 @@ from sd_dashboard import builds
 from sd_db import build, runner, ship, upsert_repo, workflow
 from sd_db.testing.family import patch_family
 from sd_db.workflow import item_state
+from sd_db.writes import add_note, park_record, record_state, transition
 from sd_db.writes import now as clock
-from sd_db.writes import park_record, record_state, transition
 from support import NOW
 from test_workflow_actions import BrowserSession
 
@@ -1013,6 +1013,39 @@ class LaneFix(Fixture):
         fix = builds.lane_fix_state(self.connection, run["branch"])
         self.assertEqual((fix["allowed"], fix["reason"]), (True, ""), fix)
 
+    def test_fix_and_build_of_a_member_whose_lead_waits_on_a_question_name_it(self):
+        """sd:13711: the run blocked its lead on an operator question, then the lane entry failed. Fix read "the
+        bundle is blocked again" and a Build of the member "is in_progress"; both name the lead's question and
+        Retry of the lead, and queue nothing."""
+        items = [self.ready(), self.ready()]
+        run = self.claimed(items)
+        asked = add_note(self.connection, items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"], items[1:]))
+        self.entry(run, "failed", items[1], "e-failed")
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), "gate red"))
+        said = f"its lead sd:{items[0]} waits on question note #{asked}; answer it, then Build sd:{items[0]} (Retry)"
+        fix = builds.lane_fix_state(self.connection, run["branch"])
+        self.assertEqual((fix["allowed"], fix["reason"]), (False, said), fix)
+        status, _, body = self.fix(fix)
+        self.assertEqual(status, 400, body)
+        self.assertIn(said, body["error"])
+        status, _, body = self.post("/api/tasks/build", {"items": [items[1]],
+                                                         "revisions": {str(items[1]): self.revision(items[1])}})
+        self.assertEqual(status, 409, body)
+        self.assertIn(said, body["error"])
+        self.assertEqual((self.queued(), self.lane_entry("e-failed")["status"]), (0, "failed"))
+        # The step both name, from the Queue: answered, Retry of the bundle queues the lead and the failed member.
+        add_note(self.connection, items[0], "decision", f"Ruling on note #{asked}: Yes")
+        press = {"build": run["build"], "revision": runner.queue_state(self.connection, run["build"])["revision"]}
+        status, _, body = self.post("/api/queue/builds/retry", press)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(sorted(row["item"] for row in body["queued"]), items)
+        self.assertEqual([item_state(self.connection, item)["item"]["status"] for item in items], ["ready", "ready"])
+        self.assertEqual((self.queued(), self.lane_entry("e-failed")["handed_back"]["run"]), (2, run["id"]))
+        again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual((again["branch"], [member["item"] for member in again["members"]]), (run["branch"], items))
+
     def test_retry_without_a_finding_still_refuses_a_lane_failed_run_and_writes_nothing(self):
         run = self.lane_failed([self.ready()])
         fix = builds.lane_fix_state(self.connection, run["branch"])
@@ -1237,6 +1270,55 @@ class LaneFix(Fixture):
         self.assertEqual(sorted(row["item"] for row in body["queued"]), [lead, left])
         self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
         self.assertEqual(self.builds_of(rider), 1)
+
+    def blocked_lead_split(self):
+        """The run blocked the lead on a question and delivered the rest; a member then left for its own entry,
+        which merged; the question is answered. Answers the items and the run."""
+        lead, left, rider = items = [self.ready(), self.ready(), self.ready()]
+        run = self.claimed(items)
+        asked = add_note(self.connection, lead, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"], items[1:]))
+        self.entry(run, "failed", left, "e-failed")
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), "gate red"))
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "merged")
+        transition(self.connection, rider, "done", who="operator", reason=f"merged on lead/sd-{rider}")
+        add_note(self.connection, lead, "decision", f"Ruling on note #{asked}: Yes")
+        return items, run
+
+    def test_tasks_builds_a_blocked_lead_fresh_after_a_hand_split(self):
+        """Lead review at 43ee9ad55 (sd:13711): after that split, Retry and Fix name "Build the other items
+        again", but Tasks kept Build off for the blocked lead and its POST refused it as blocked. Once the
+        question is answered, Tasks offers Build for it and queues it fresh."""
+        from sd_dashboard import tasks_screen
+
+        (lead, left, _), run = self.blocked_lead_split()
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[item]["split_held"] for item in (lead, left)], [True, True])
+        status, _, body = self.post("/api/tasks/build", {"items": [lead, left], "revisions": {
+            str(lead): self.revision(lead), str(left): self.revision(left)}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(sorted(row["item"] for row in body["queued"]), [lead, left])
+        self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
+        again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertNotEqual(again["branch"], run["branch"], "a new branch, not the one that holds its commits")
+
+    def test_tasks_keeps_build_off_for_a_split_lead_whose_own_pull_request_is_open(self):
+        """Lead review at 35f1fd0c8 (sd:13711): Tasks offered Build for that blocked lead past its own open pull
+        request, and its POST queued it. Build stays off, the POST refuses with the hold, and nothing queues."""
+        from sd_dashboard import tasks_screen
+
+        (lead, left, _), _ = self.blocked_lead_split()
+        with self.connection:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                    (json.dumps({"contribution": {"pull_url": "https://github.com/example/repo/pull/9"}}), lead))
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[item]["split_held"] for item in (lead, left)], [False, True])
+        status, _, body = self.post("/api/tasks/build", {"items": [lead], "revisions": {
+            str(lead): self.revision(lead)}})
+        self.assertEqual(status, 409, body)
+        self.assertIn("open pull request holds its work", body["error"])
+        self.assertEqual(self.queued(), 0)
 
     def test_tasks_keeps_build_off_for_a_split_member_whose_own_work_is_held(self):
         """Advisory of sd:12374 round 6 (sd:12761): Tasks offered Build for a member a hand split left behind
@@ -1898,7 +1980,7 @@ class AutoPickup(Fixture):
         """pack sd:8930: On writes "on" with no end; Off clears it; each is bound to the value the panel read."""
         state = builds.panel(self.connection, now=clock())["pickup"]
         self.assertEqual(state, {"on": False, "value": None, "since": None, "who": None, "reason": None, "paused": {},
-                                 "paused_value": None, "error": ""}, "no end and no next 09:00")
+                                 "paused_value": None, "lifted": [], "error": ""}, "no end and no next 09:00")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None})
         self.assertEqual((status, body["on"], body["value"]), (200, True, "on"), body)
         self.assertEqual({k: build.pickup_state(self.connection)[k] for k in ("who", "reason")},
@@ -1931,6 +2013,9 @@ class AutoPickup(Fixture):
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": held["paused_value"],
                                                                  "repo": REPO})
         self.assertEqual((status, body["paused"]), (200, {}), body)
+        lifted = builds.panel(self.connection, now=clock())["pickup"]["lifted"]
+        self.assertEqual([(x["repo"], x["who"], x["reason"]) for x in lifted],
+                         [(REPO, "dashboard", "Resume on the Queue panel")], "sd:13732: who lifted it")
         for payload in ({"on": True, "value": None, "repo": ""}, {"on": True, "value": None, "repo": 3}):
             self.assertEqual(self.post("/api/queue/builds/pickup", payload)[0], 400, payload)
 
