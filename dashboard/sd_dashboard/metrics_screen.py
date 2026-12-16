@@ -38,6 +38,8 @@ Progress areas made:
   (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
 - `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
+- `split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
+  unassigned, by `_area`'s rule (`bill_split`, sd:12604); None while it is off.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -79,7 +81,7 @@ from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "area_weeks", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
+           "AREAS", "AREA_WEEKS", "SPLIT_KEY", "area_weeks", "bill_split", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -677,6 +679,45 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
             cell["unknown"] += 1
     return {"error": "", "areas": list(AREAS), "weeks": list(weeks.values()), "rule": AREA_RULE,
             "realms": found["state"], "realms_problems": found["problems"]}
+
+
+#: sd:12604: the setting row that splits each bill's month into work, personal and unassigned dollars, `on` or `off`;
+#: unset is off, and the page is as before. Settings' Dashboard section offers it (`Page.settings`).
+SPLIT_KEY = "dashboard.metrics_bill_split"
+SPLIT_RULE = ("Work is an item or repo AREA_RULE places in work; personal is every other place it finds (personal, home "
+              "and research); unassigned is a cost row with no item and no repo.")
+
+
+def bill_split(connection, *, month: str) -> dict | None:
+    """Each bill's month of `run` and `bound` dollars by `_area`'s rule, the one `area_weeks` uses (sd:12604):
+    `work`, `personal` (every other area) and `unassigned` (a row with no item and no repo), which add up to the bill's
+    `spent`; a row with no dollar figure adds nothing, as `spent` counts it. None while `SPLIT_KEY` is not `on`. A
+    realm list that did not read is an error: without it no row could be work."""
+    from sd_db import writes
+    from sd_db.workflow import item_area
+
+    from .places import checkout, realms
+
+    if (writes.read_settings(connection, [SPLIT_KEY]).get(SPLIT_KEY) or "").strip() != "on":
+        return None
+    found = realms(connection)
+    if found["state"] == "error":
+        return {"error": f"the realm list did not read: {'; '.join(found['problems'])}", "bills": {}}
+    rules, hoa = found["list"] if found["state"] in ("read", "partial") else None, checkout(connection)[0]
+    bills: dict[str, dict] = {}
+    for row in reads.bill_area_rows(connection, month):
+        cell = bills.setdefault(row["bill"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
+        usd = row["usd"]
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+            continue
+        if row["item"] is None and not row["cost_repo"]:
+            cell["unassigned"] += usd
+            continue
+        own = item_area(row) if row["item"] is not None else None
+        repo = row["repo"] if row["item"] is not None else row["cost_repo"]
+        cell["work" if _area(repo, row["kind"] or "task", own, rules, hoa) == "work" else "personal"] += usd
+    return {"error": "", "month": month, "rule": SPLIT_RULE, "realms": found["state"],
+            "bills": {name: {key: round(value, 6) for key, value in cell.items()} for name, cell in bills.items()}}
 
 
 #: The phases of a delivered bundle, in order (sd:11155): `review` holds `gate`, the lane prepares that failed in it.
@@ -1368,6 +1409,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
+        "split": _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now))),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,

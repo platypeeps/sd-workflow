@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from . import Api, Page
+from . import Api, Page, Setting
 
 
 def _read(read):
@@ -46,4 +46,7 @@ PAGE = Page(
     item="sd:2119",
     api=(Api("/api/metrics", _read, query=True), Api("/api/metrics/lane-runs", _lane_runs, query=True)),
     count="/api/metrics",
+    # sd:12604: Spend's per-bill work and personal split, off unless the operator turns it on.
+    settings=(Setting("dashboard.metrics_bill_split", "Metrics' Spend splits each bill's month into work, personal and "
+                      "unassigned dollars, by the realm rule its area split uses: on or off. Unset is off.", "on|off"),),
 )

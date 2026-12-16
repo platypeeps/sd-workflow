@@ -988,6 +988,80 @@ class TheReviewerAccuracy(Fixture):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
 
 
+class TheBillSplit(Fixture):
+    """sd:12604: with dashboard.metrics_bill_split on, each bill's month as work, personal and unassigned dollars."""
+
+    def spent(self, title, usd, *, bill="capped", repo=None, area=None, at="2026-09-03T10:00:00Z"):
+        from sd_db.writes import create_build
+
+        made = self.item(title, kind="task", repo=repo)
+        if area:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"area": area}), made))
+        lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+        self.cost("run", at, provider="kimi", bill=bill, role="author", build=lead, usd=usd)
+
+    def seed(self):
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        self.spent("Work change", 6.5, repo=self.repo("/srv/client/example"))
+        self.spent("Vault chore", 1.25, area="home")
+        self.spent("Notes", 0.5, area="research")
+        self.spent("Unknown cost", None, repo="/srv/client/example")
+        self.spent("Last month", 40, repo="/srv/client/example", at="2026-08-20T10:00:00Z")
+        # No build: the row's own repo places it.
+        self.cost("bound", "2026-09-04T10:00:00Z", provider="kimi", bill="capped", role="reviewer",
+                  repo="/srv/client/other", usd=2)
+
+    def test_off_by_default_the_page_reads_no_split(self):
+        self.seed()
+        self.assertIsNone(self.doc()["split"])
+        from sd_db import writes
+
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "off")
+        self.assertIsNone(self.doc()["split"])
+
+    def test_on_each_bill_splits_by_the_area_rule_and_adds_up_to_its_spend(self):
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        doc = self.doc()
+        split = doc["split"]
+        self.assertEqual((split["error"], split["month"], split["realms"]), ("", "2026-09", "read"))
+        # The fixture's $80 kimi row names no build and no repo: unassigned.
+        self.assertEqual(split["bills"]["capped"], {"work": 8.5, "personal": 1.75, "unassigned": 80.0})
+        self.assertEqual(split["bills"]["plan"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
+        for bill in doc["usage"]["bills"]:
+            with self.subTest(bill=bill["name"]):
+                self.assertAlmostEqual(sum(split["bills"][bill["name"]].values()), bill["spent"], places=6)
+
+    def test_a_past_month_splits_that_month(self):
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        split = metrics_screen.document(self.connection, now=NOW, month="2026-08")["split"]
+        self.assertEqual(split["bills"], {"capped": {"work": 40.0, "personal": 0.0, "unassigned": 0.0}})
+
+    def test_a_realm_list_that_did_not_read_is_the_splits_error(self):
+        from sd_dashboard import places
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        with mock.patch.object(places, "realms", return_value={"state": "error", "problems": ["locked"], "list": []}):
+            split = self.doc()["split"]
+        self.assertEqual(split, {"error": "the realm list did not read: locked", "bills": {}})
+
+    def test_the_setting_is_the_pages_own_and_the_bars_draw_the_split(self):
+        from sd_dashboard.v2.pages import metrics
+
+        self.assertEqual([(row.key, row.pattern) for row in metrics.PAGE.settings], [(metrics_screen.SPLIT_KEY, "on|off")])
+        self.assertIn("splitLine(b.name)", METRICS_JS)
+        self.assertIn("Work and personal split not read", METRICS_JS)
+
+
 class TheAreaWeeks(Fixture):
     """sd:11194: per week, the last eight, the items delivered and the dollars spent in each area."""
 

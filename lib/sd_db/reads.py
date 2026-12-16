@@ -1711,6 +1711,21 @@ def area_week_rows(connection: sqlite3.Connection, since: str,
 __all__ += ["area_week_rows"]
 
 
+def bill_area_rows(connection: sqlite3.Connection, month: str) -> list[sqlite3.Row]:
+    """sd:12604: the month's `run` and `bound` cost rows billed to a listed bill, as `cost_by_bill` sums them
+    (`bill`, `usd`, `cost_repo`), each with the `item`, `repo`, `kind` and `fields` of its build's item, NULL without
+    one. A row naming no listed bill is `usage_month`'s `unbilled`, no bill's, so it is not read here."""
+    return connection.execute(
+        "SELECT cost.bill AS bill, cost.usd AS usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost JOIN bill ON bill.name = cost.bill"
+        " LEFT JOIN build ON build.id = cost.build LEFT JOIN item ON item.id = build.item"
+        " WHERE cost.source IN ('run', 'bound') AND substr(cost.timestamp, 1, 7) = ? ORDER BY cost.id",
+        (month,)).fetchall()
+
+
+__all__ += ["bill_area_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
