@@ -1271,13 +1271,9 @@ class LaneFix(Fixture):
         self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
         self.assertEqual(self.builds_of(rider), 1)
 
-    def test_tasks_builds_a_blocked_lead_fresh_after_a_hand_split(self):
-        """Lead review at 43ee9ad55 (sd:13711): the run blocked the lead on a question and delivered the rest; a
-        member then left for its own entry, which merged. Retry and Fix name "Build the other items again", but
-        Tasks kept Build off for the blocked lead and its POST refused it as blocked. Once the question is
-        answered, Tasks offers Build for it and queues it fresh."""
-        from sd_dashboard import tasks_screen
-
+    def blocked_lead_split(self):
+        """The run blocked the lead on a question and delivered the rest; a member then left for its own entry,
+        which merged; the question is answered. Answers the items and the run."""
         lead, left, rider = items = [self.ready(), self.ready(), self.ready()]
         run = self.claimed(items)
         asked = add_note(self.connection, lead, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
@@ -1288,6 +1284,15 @@ class LaneFix(Fixture):
         self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "merged")
         transition(self.connection, rider, "done", who="operator", reason=f"merged on lead/sd-{rider}")
         add_note(self.connection, lead, "decision", f"Ruling on note #{asked}: Yes")
+        return items, run
+
+    def test_tasks_builds_a_blocked_lead_fresh_after_a_hand_split(self):
+        """Lead review at 43ee9ad55 (sd:13711): after that split, Retry and Fix name "Build the other items
+        again", but Tasks kept Build off for the blocked lead and its POST refused it as blocked. Once the
+        question is answered, Tasks offers Build for it and queues it fresh."""
+        from sd_dashboard import tasks_screen
+
+        (lead, left, _), run = self.blocked_lead_split()
         rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual([rows[item]["split_held"] for item in (lead, left)], [True, True])
         status, _, body = self.post("/api/tasks/build", {"items": [lead, left], "revisions": {
@@ -1297,6 +1302,23 @@ class LaneFix(Fixture):
         self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
         again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
         self.assertNotEqual(again["branch"], run["branch"], "a new branch, not the one that holds its commits")
+
+    def test_tasks_keeps_build_off_for_a_split_lead_whose_own_pull_request_is_open(self):
+        """Lead review at 35f1fd0c8 (sd:13711): Tasks offered Build for that blocked lead past its own open pull
+        request, and its POST queued it. Build stays off, the POST refuses with the hold, and nothing queues."""
+        from sd_dashboard import tasks_screen
+
+        (lead, left, _), _ = self.blocked_lead_split()
+        with self.connection:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                    (json.dumps({"contribution": {"pull_url": "https://github.com/example/repo/pull/9"}}), lead))
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[item]["split_held"] for item in (lead, left)], [False, True])
+        status, _, body = self.post("/api/tasks/build", {"items": [lead], "revisions": {
+            str(lead): self.revision(lead)}})
+        self.assertEqual(status, 409, body)
+        self.assertIn("open pull request holds its work", body["error"])
+        self.assertEqual(self.queued(), 0)
 
     def test_tasks_keeps_build_off_for_a_split_member_whose_own_work_is_held(self):
         """Advisory of sd:12374 round 6 (sd:12761): Tasks offered Build for a member a hand split left behind

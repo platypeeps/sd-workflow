@@ -114,12 +114,14 @@ def _item(connection, item: int, *, lead: int | None = None, riding: Collection[
         if record is None:
             raise BuildRefused(f"item {item} {parked_why(connection, item)}")
         status = record["from"]
-    if status == "in_progress" and (away := split_left(connection, item)) is not None:
-        # A member a hand split left behind builds fresh, as Fix's refusal names, from every Build: Tasks, its
-        # plan and `queue_again` (lead review round 5 of sd:12374); its own held work still refuses it.
-        if _split_holds(connection, item, away):
-            raise BuildRefused(held_work(connection, item))
-    elif status != "ready" and not (status == "blocked" and split_held(connection, item)):
+    away = split_left(connection, item) if status in ("in_progress", "blocked") else None
+    # A member a hand split left behind builds fresh, as Fix's refusal names, from every Build: Tasks, its plan and
+    # `queue_again` (lead review round 5 of sd:12374); its own held work still refuses it, the blocked lead's
+    # too, which `_rebuild_since` admits (lead review at 35f1fd0c8).
+    if away is not None and _split_holds(connection, item, away):
+        raise BuildRefused(held_work(connection, item))
+    if (status != "ready" and not (status == "in_progress" and away is not None)
+            and not (status == "blocked" and split_held(connection, item))):
         if status != "blocked" or (since := _rebuild_since(connection, item)) is None:
             raise BuildRefused((status == "in_progress" and member_lead_asks(connection, item))
                                or f"item {item} is {status}; a build takes a ready item")
@@ -1047,9 +1049,12 @@ def _rebuild_since(connection, item: int) -> str | None:
     state = queue_state(connection, row["parent"] or row["id"])
     # After a hand split Retry refuses and every item builds fresh, the blocked lead included (`split_left`, lead
     # review at 43ee9ad55).
+    away = split_left(connection, item)
     if (state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"])
-            and not _detached(state["run"]) and split_left(connection, item) is None):
+            and not _detached(state["run"]) and away is None):
         return None  # Retry of the bundle resumes its branch
+    if away is not None and _split_holds(connection, item, away):
+        return None  # its own lane entry or open pull request holds its work: no fresh Build (lead review at 35f1fd0c8)
     return since
 
 

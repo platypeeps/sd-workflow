@@ -9034,6 +9034,25 @@ class Tick(Case):
                     build.queue(self.db, pressed, who="operator")
                     self.assert_fresh(run, pressed)
 
+    def test_a_split_lead_whose_own_pull_request_is_open_stays_held(self):
+        """Lead review at 35f1fd0c8: the blocked lead of a split bundle built fresh past its own open pull request,
+        which the in_progress hold (`_split_holds`) refuses for a member: Tasks and Build queued it, and the claim
+        opened a second branch beside that pull request. Every press refuses it with that hold and writes nothing."""
+        presses = {"tasks": lambda items: build.queue(self.db, items, who="operator"),
+                   "build": lambda items: build.queue_again(self.db, items, who="operator")}
+        for how, (name, press), places in itertools.product(self.LEAVES, presses.items(), ([0], [0, 1])):
+            with self.subTest(leaves=how, press=name, places=places):
+                self.setUp()
+                run, _ = self.split_after_failure(True, how)
+                with self.db:
+                    self.db.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.contribution', "
+                                    "json(?)) WHERE id = ?", (json.dumps({"pull_url": "https://github.com/example/repo/pull/9"}), self.items[0]))
+                with self.assertRaisesRegex(build.BuildRefused,
+                                            f"sd:{self.items[0]} is blocked and its lane entry or open pull request "
+                                            "holds its work"):
+                    press([self.items[place] for place in places])
+                self.assertEqual((self.builds(), self.statuses()), ([0, 0, 0], ["blocked", "in_progress", "done"]))
+
     def test_retry_and_fix_of_a_bundle_after_a_hand_split_name_the_fresh_build(self):
         """The Queue's Retry of the answered lead resumed the old branch, and Fix's refusal named that Retry while
         the question waited. Both refuse with the split's own words, which name the fresh Build, and write nothing."""

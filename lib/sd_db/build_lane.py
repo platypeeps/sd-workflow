@@ -332,9 +332,11 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # live lane entry on any branch, the old bundle's included (a lane Retry), or an entry of its own
                 # elsewhere that failed and waits on Retry or Fix. The old bundle's failed entry is the split's and
                 # holds nothing (lead review of sd:12374).
-                if state["item"]["status"] == "in_progress" and (
-                        (item in split_off and _split_holds(connection, item, split_off[item]))
-                        or (finding and item not in split_off
+                # A blocked split lead's too: the step below sets it ready past `_item`'s hold (lead review at
+                # 35f1fd0c8).
+                if ((state["item"]["status"] in ("in_progress", "blocked") and item in split_off
+                     and _split_holds(connection, item, split_off[item]))
+                        or (state["item"]["status"] == "in_progress" and finding and item not in split_off
                             and (lane_waits(connection, item) or _pull_waits(connection, item)))):
                     raise BuildRefused(held_work(connection, item))
                 if state["item"]["status"] == "planning" or (
