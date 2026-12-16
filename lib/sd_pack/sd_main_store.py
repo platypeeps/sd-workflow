@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator
@@ -549,6 +551,8 @@ def store_set(args: argparse.Namespace) -> int:
     refuse_blank_revision(args)
     kind, _, name, _ = resolve_kind(args.kind)
     scalars, filled, order = set_request(args, kind)
+    if args.approval is not None:
+        return set_approved(args, name, scalars, filled)
     stage = scalars.pop("status", None)
     if stage is not None:
         refuse_human_only(kind, stage, DB_HUMAN)
@@ -564,6 +568,27 @@ def store_set(args: argparse.Namespace) -> int:
     else:
         print(f"set {', '.join([*(['status'] if stage else []), *scalars, *filled, *(['body'] if whole else [])])}"
               f" in item {row['id']}")
+    return 0
+
+
+def set_approved(args: argparse.Namespace, name: str, scalars: dict[str, str], filled: dict[str, str]) -> int:
+    """`set KIND ID,ID status STAGE --approval Q`: a move the operator approved on the dashboard (sd:14364).
+
+    Every check on the approval is `records.move_approved`'s, in the
+    transaction that moves the rows; here only the command's shape.
+    """
+
+    ids = [part.strip() for part in args.title.split(",")]
+    if not all(re.fullmatch(r"[0-9]{1,18}", part, re.ASCII) for part in ids):
+        raise UsageError("--approval takes item ids for TITLE, as `4591,4592`")
+    if set(scalars) != {"status"} or filled or args.revision is not None:
+        raise UsageError("--approval moves the stage alone: give `status STAGE` and no other field, section or revision")
+    with db_store(name) as (records, rules, connection):
+        from sd_db import sessions  # noqa: PLC0415 - `db_store` put the checkout's lib/ on the path
+        moved = records.move_approved(connection, map(int, ids), rules, approval=args.approval, stage=scalars["status"],
+                                      who=STORE_WHO, session=sessions.harness() or getpass.getuser())
+    for item in dict.fromkeys(map(int, ids)):
+        print(f"set status in item {item}" if item in moved else f"item {item} already holds that")
     return 0
 
 
@@ -747,7 +772,7 @@ def store_get(args: argparse.Namespace) -> int:
 # callers: the dashboard is the operator and may make those moves, and
 # `sd store` is how an agent writes, so they are checked here.
 
-DB_HUMAN = "the operator makes that move on the dashboard"
+DB_HUMAN = "the operator makes that move on the dashboard, or approves a list there for `sd store set --approval`"
 
 
 @contextlib.contextmanager
