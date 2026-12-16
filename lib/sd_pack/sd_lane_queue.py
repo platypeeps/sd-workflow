@@ -60,6 +60,7 @@ from sd_lane_checks import (
     check_revision,
     newest_entry,
     pending_entry,
+    refuse_unowned_manual,
     refuse_unruled,
     refuse_untabled,
     session_field,
@@ -871,6 +872,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     `check_unmerged`. The new entry joins the queue last, as any enqueue
     does. A branch that moves after these reads leaves the entry pending;
     the runner's head check (`checkout_for`) then skips it `HEAD_MOVED`.
+    A `manual` grant, new or kept, that the merge would refuse refuses before
+    the publish (`refuse_unowned_manual`, sd:13125).
     """
     def newest_at_expected_head(connection: Any) -> dict[str, Any]:
         latest = newest_entry(connection, queue.repository, item)
@@ -908,6 +911,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         raise LaneError(f"sd:{item}'s last entry names no branch; queue it with `sd-ship lane enqueue`")
     if not isinstance(last.get("body"), str):
         raise LaneError(f"sd:{item}'s last entry kept no body; enqueue it again with --body-file")
+    if manual or last.get("authority") == "manual":
+        refuse_unowned_manual(root)
     if cancelled:
         branch_unmoved(root, last)
         check_unmerged(root, queue, last)
