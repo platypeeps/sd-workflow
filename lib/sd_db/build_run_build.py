@@ -417,19 +417,18 @@ class BuildSteps:
         # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
         # the newest round's blockers replaces them (round 1 review of pack sd:13825).
         reviewed = "" if cap else reviewed
-        ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
-                          for note in standing_rulings(self.db.execute(
-                              f"SELECT id, item, body, timestamp FROM note WHERE item IN "
-                              f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
-                              items).fetchall()) if inside(note) and not (
-                              (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped))
+        own = [note for note in standing_rulings(self.db.execute(
+            f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+            f"AND kind = 'decision' ORDER BY id", items).fetchall()) if inside(note) and not (
+            (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped)]
         # A member that left its bundle carries the lead's answer to that run's question, on the lead alone, as
         # its own ruling (ruling #137151 on sd:13852); a former lead this bundle holds is read above already.
         carried = {note["id"]: note for item in items for note in build.carried_rulings(self.db, item, lead)
                    if note["item"] not in items}
-        ruled = "\n".join(filter(None, [ruled, *(
-            f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
-            for _, note in sorted(carried.items()))]))
+        # One list by note id, so `oldest first` holds across both: listed after the member's own, an older
+        # carried ruling read as the one that replaces a newer decision on the member (round-cap ruling).
+        ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ")
+                          + asked(note) for note in sorted([*own, *carried.values()], key=lambda note: note["id"]))
         if not sent and not reviewed and not ruled and not cap:
             return ""
         # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane

@@ -1385,7 +1385,9 @@ def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
     while `item` was not that run's lead: the ruling a member carries once it builds apart (ruling #137151 on
     sd:13852). The run asks on its lead alone (`build_reap.end`), so the answer is a decision note there, and
     the member's own brief read only its own items' notes. Read from the run history, not from the path that
-    moved it out, so every path carries it: a Retry that builds it fresh, a Build or auto-pickup of it, a Drop."""
+    moved it out, so every path carries it: a Retry that builds it fresh, a Build or auto-pickup of it, a Drop.
+    Never a round cap's answer: it rules that build's numbered blockers in its own ruling round (`cap_answer`),
+    which another build cannot run, and read as a plain ruling it put the lead's fixes on the member's branch."""
     from . import needs_sweep  # noqa: PLC0415
     from .build_run_judge import standing_rulings  # noqa: PLC0415
     ran = _rode(connection, item, besides=bundle)
@@ -1394,7 +1396,7 @@ def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
     opens = (f"Build run {ran['id']}:", f"Build run {ran['id']} ")
     asked = {row["id"] for row in connection.execute(
         "SELECT id, body FROM note WHERE kind = 'question' AND item = ?", (ran["item"],))
-        if (row["body"] or "").startswith(opens)}
+        if (row["body"] or "").startswith(opens) and not needs_sweep.CAP_QUESTION.match(row["body"] or "")}
     if not asked:
         return []
     return [note for note in standing_rulings(connection.execute(

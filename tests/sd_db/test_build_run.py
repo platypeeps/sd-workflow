@@ -5797,6 +5797,76 @@ class Supervise(Case):
                 self.assertRegex(prompt, rf"- sd:{lead}, ruling #\d+: Ruling on note #{asked}: Fix it - guard the "
                                          r"a\.py:2 check \(question: Build run \S+ cannot rule on: a\.py:2 check\)")
 
+    QUESTION = " cannot rule on: a.py:2 check\nOption: Fix it (Recommended)\nOption: No"
+
+    def leave_apart(self, question: str, answer: str, *, members: int = 1) -> int:
+        """The `members` the lead waits on leave by a Retry, queued to build apart, once the lead's `answer`
+        ruled the run's `question`, whose note id this returns."""
+        self.press(1 + members)
+        lead = self.items[0]
+        build.write(self.db, self.bundle["id"], step="building")
+        build.end(self.db, self.bundle["id"], "blocked", "review rounds left blockers: a.py:2",
+                  question=f"Build run {self.bundle['id']}{question}")
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (lead,)).fetchone()[0]
+        add_note(self.db, lead, "decision", f"Ruling on note #{asked}: {answer}")
+        workflow.edit_item(self.db, lead, {"blocked_by": self.items[1:]}, who="operator")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        return asked
+
+    def apart_brief(self) -> str:
+        """The brief of the run that builds `leave_apart`'s members apart from their lead."""
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([row["item"] for row in again["members"]], self.items[1:])
+        return build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+
+    def test_a_carried_ruling_is_listed_by_its_note_s_age_among_the_member_s_own(self):
+        """Blocker 1 of the round-cap ruling on sd:13852: the carried rulings were appended after the member's
+        own, and the brief says the later ruling replaces the earlier, so the lead's older `Fix the check`
+        replaced the newer `Reject the check instead` ruled on the member once it built apart."""
+        self.leave_apart(self.QUESTION, "Fix the check")
+        add_note(self.db, self.items[1], "decision", "Lead ruling: Reject the check instead")
+        prompt = self.apart_brief()
+        ruled = prompt[prompt.index("The lead recorded these rulings"):]
+        self.assertLess(ruled.index("Fix the check"), ruled.index("Reject the check instead"))
+
+    def test_a_member_built_apart_carries_no_round_cap_answer_of_its_former_bundle(self):
+        """Blocker 2 of the round-cap ruling on sd:13852: a round cap's answer rules numbered blockers for the
+        ruling round of its own build (`cap_answer`, `ruled`); a member built apart is another build, and read
+        `1: fix - fix lead.py` as an ordinary ruling to carry out on its own branch."""
+        self.leave_apart(": past the cap of 3 blocking review rounds per item (sd:1 4), so no fix round runs. "
+                         "Rule every blocker below:\n1. lead.py:2 check\n"
+                         "Option: Fix each blocker in the next build (Recommended)\n"
+                         "Option: Reject each blocker and deliver", "1: fix - fix lead.py")
+        prompt = self.apart_brief()
+        self.assertNotIn("fix lead.py", prompt)
+        self.assertNotIn("The lead recorded these rulings", prompt)
+
+    def test_a_carried_ruling_is_briefed_as_it_stands_on_the_lead(self):
+        """Class pass of the round-cap ruling on sd:13852: the carried path reads the former lead's decisions on
+        its own, so it applies what the brief applies to the bundle's. An answer the lead took back is no
+        ruling, and its question holds the member's claim again; the answer that follows replaces the first."""
+        asked = self.leave_apart(self.QUESTION, "Fix the check")
+        lead = self.items[0]
+        first = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'", (lead,)).fetchone()[0]
+        add_note(self.db, lead, "decision", f"Reversed ruling #{first}: question #{asked} asks again.")
+        self.assertEqual(build.carried_rulings(self.db, self.items[1], 0), [])
+        add_note(self.db, lead, "decision", f"Ruling on note #{asked}: No, leave the check")
+        prompt = self.apart_brief()
+        self.assertIn("No, leave the check", prompt)
+        for gone in ("Fix the check", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_two_members_built_apart_together_carry_the_lead_s_ruling_once(self):
+        """Class pass of the round-cap ruling on sd:13852: each member of the new bundle rode in the run that
+        asked, so each carries the lead's answer; the brief lists a ruling once, by its note."""
+        self.leave_apart(self.QUESTION, "Fix the check", members=2)
+        self.assertEqual(self.apart_brief().count(": Fix the check"), 1)
+
     def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
                       claimed: Callable[[int], None] = lambda item: None) -> str:
         """The brief of a Retry's run after `rulings(item)` notes decisions; `before_run` dates the parked run."""
