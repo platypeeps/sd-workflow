@@ -399,6 +399,8 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
                     _save(connection, state)
                 if old.get(name) and old[name] != value.get(name):
                     _release(connection, item, prefix + old[name])
+                if value.get(name) and old.get(name) != value[name]:
+                    _adopt(connection, item, prefix + value[name])
             # The url a change links is named, so `link_shipped` reads when, and by whom, the link was set (sd:7939).
             linked = value.get("pull_url") if value.get("pull_url") != old.get("pull_url") else None
             add_note(connection, item, "comment", f"Updated contribution metadata by {who}"
@@ -420,19 +422,46 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
 
 def _release(connection, item, key) -> None:
     """Close each of `item`'s open followups on `key`, a url the item no longer tracks, so none holds the merge
-    close of the url it tracks now. The observer never reopens them: it reopens a note only on the item that
-    tracks the url it reads. Each such notice says its note is not seen open, so `_take_answers` reads no answer.
+    close of the url it tracks now. It is the observer's own close, kept in `observer_closed` as a drop keeps
+    it: the observer reopens a note only on the item that tracks the url it reads, so it reopens when the item
+    links `key` again (`_adopt`). Each such notice says its note is not seen open, so it reads as no answer.
     """
     state = snapshot(connection, key)
-    closed = False
-    for notice in state["notifications"].values():
+    closed = set(state.get("observer_closed") or [])
+    for identifier, notice in state["notifications"].items():
         note = notice.get("note_id") if isinstance(notice, dict) else None
         if isinstance(note, int) and connection.execute(
                 "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone() \
                 and resolve_note(connection, note):
             notice["seen_open"] = False
-            closed = True
-    if closed:
+            closed.add(identifier)
+    if closed != set(state.get("observer_closed") or []):
+        state["observer_closed"] = sorted(closed)
+        _save(connection, state)
+
+
+def _adopt(connection, item, key) -> None:
+    """`item` links `key` again: reopen each of its followups there that the observer closed and whose event the
+    last read still lists, so a merge read first does not find the request answered. A note a person resolved is
+    not in `observer_closed` and stays closed."""
+    state = snapshot(connection, key)
+    closed = set(state.get("observer_closed") or [])
+    listed = {event["id"] for event in state["attention"]}
+    reopened = False
+    for identifier in sorted(closed & listed):
+        notice = state["notifications"].get(identifier)
+        note = notice.get("note_id") if isinstance(notice, dict) else None
+        if isinstance(note, int) and connection.execute(
+                "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
+            reopen_note(connection, note)
+            notice["seen_open"] = True
+            closed.discard(identifier)
+            reopened = True
+    if reopened:
+        if closed:
+            state["observer_closed"] = sorted(closed)
+        else:
+            state.pop("observer_closed", None)
         _save(connection, state)
 
 
@@ -617,9 +646,10 @@ def _publish_attention(connection, state, attention, item=None) -> None:
     it when the event returns (a reopened pull); a note whose event stayed listed it leaves as it is. Each listed
     notice then says whether its note is open (`seen_open`), which `_take_answers` reads.
 
-    `observer_closed` names the dropped events whose note this observer closed: `resolve_note` closed a row. A
-    note already closed, by a person or by a version that kept no such list, is not the observer's, so its event's
-    return leaves it closed and the event on you. The key is written only while it names an event.
+    `observer_closed` names the events whose note this observer closed: `resolve_note` closed a row, on a drop
+    or on a url change (`_release`). A note already closed, by a person or by a version that kept no such list,
+    is not the observer's, so its event's return leaves it closed and the event on you. The key is written only
+    while it names an event.
     """
     unique = {event["id"]: event for event in attention}
     active = [event for identifier, event in unique.items() if identifier not in state["acknowledged"]]
@@ -635,10 +665,11 @@ def _publish_attention(connection, state, attention, item=None) -> None:
             note = state["notifications"][event["id"]].get("note_id")
             # Only the observer's own close reopens, and a note on an item that tracks another pull now stays
             # closed: it would hold that pull's close.
+            # The record stays while no item tracking this url can take the note back (`_adopt`).
             if note and event["id"] in closed and item is not None and connection.execute(
                     "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
                 reopen_note(connection, note)
-            closed.discard(event["id"])
+                closed.discard(event["id"])
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
