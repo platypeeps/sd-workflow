@@ -3416,10 +3416,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         want = {False: {"open": 1, "suggested": 1, "parked": 1}, True: {"open": 4, "suggested": 2, "parked": 2}}
         for ext in (False, True):
             for v in ("open", "ended", "suggested", "parked"):
-                # Suggested on moves the ready items off All items' count, and its press turns Suggested off: that
-                # disagreement is External's no more than it is any filter's, so All items starts without it.
-                show = [s for s in ("open", "ended", "suggested", "parked") if not (v == "open" and s == "suggested")]
-                search = "?show=" + ",".join(show + (["external"] if ext else []))
+                # sd:13977: All items' press turns Suggested off, so its count holds the suggested items too.
+                search = "?show=open,ended,suggested,parked" + (",external" if ext else "")
                 with self.subTest(external=ext, count=v):
                     out = self.run_view(self.COUNT + f" R.n = shown('{v}'); count('{v}'); await flush(); await flush();"
                                         f" await flush(); R.rows = every('{v}'); R.filters = ELS['queue-filters'].html;",
@@ -3455,6 +3453,24 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             (NOW, NOW))
         rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(rows[made["Jira one"]]["external"], {"by": "unknown", "owner": "unknown"})
+
+    def test_details_owner_follows_a_tracker_sync_at_the_same_revision(self):
+        """sd:13977: a tracker sync writes the shadow row, not the item, so the revision holds. The row the
+        Details read kept (SROW) was dropped only at another revision: Details still named the old owner."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n = made["Jira one"]
+        answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        self.connection.execute("UPDATE shadow SET assignee = 'owner-b' WHERE url LIKE '%/ABC-1'")
+        synced = tasks_screen.document(self.connection, now=NOW)
+        rows = {r["id"]: r for r in synced["rows"]}
+        self.assertEqual(rows[n]["revision"], answers["/api/tasks"][1]["rows"][
+            [r["id"] for r in answers["/api/tasks"][1]["rows"]].index(n)]["revision"], "the sync moves no revision")
+        out = self.run_view(self.PICK.replace("ID", str(n)) + " R.before = ELS.details.html;"
+                            f" QDOCS['/api/tasks'] = [200, {json.dumps(synced)}]; refresh(); await flush(); await flush();"
+                            " await flush(); R.after = ELS.details.html;", search="?show=open,external", answers=answers)
+        self.assertIn("owner owner-a", out["R"]["before"])
+        self.assertIn("owner owner-b", out["R"]["after"])
 
     def test_a_pull_request_task_is_no_external_issue_row(self):
         """sd:13784 re-review: GitHub Merge files a pull request's task under github:owner/repo#N, the form an

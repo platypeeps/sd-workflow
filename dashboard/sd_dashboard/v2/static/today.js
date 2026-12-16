@@ -653,11 +653,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // pack sd:8127: `all` gives them while All items is off too, so its tile counts them; its rows stay hidden.
   // Lead review of sd:12211: an open advisory is its advisory row alone (advItems holds every one), so All items
   // neither draws nor counts it, whatever the Advisories filter says.
-  function openItems(all) {
+  // sd:13977: `sugg` false keeps the suggested items too, as All items' count press turns Suggested off.
+  function openItems(all, sugg = qShow.has('suggested')) {
     TASKS = new Map((QV.tasks ? QV.tasks.rows.map(TD.shape) : []).map(t => [t.key, t]));
     const ideas = new Set((QV.tasks && QV.tasks.ideas) || []);
     return new Map([...TASKS].filter(([k, t]) => (all || qShow.has('open')) && t.status !== 'done' && !t.parked && t.repo_path && !ideas.has(t.kind)
-      && !advTask(t) && !t.advisory && !(qShow.has('suggested') && SUGG.has(k))));
+      && !advTask(t) && !t.advisory && !(sugg && SUGG.has(k))));
   }
   // sd:10915: parkedAll is every parked task, hidden advisories too: it is the set whose blocked rows fold into Parked, so
   // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
@@ -671,7 +672,11 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return new Map((QV.tasks ? QV.tasks.rows : []).filter(t => t.advisory && t.status !== 'done' && t.repo_path && !ideas.has(t.kind)).map(TD.shape).map(t => [t.key, t])); };
   // A task's read row (SROW) holds while it is still an item row at the revision its /api/tasks row has (pack sd:7251): a
   // row read at another revision is dropped, so taskOf acts on the fresh row, not the status it had when it was selected.
-  const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && listedTask(k).revision !== t.revision)).forEach(([k]) => SROW.delete(k));
+  // sd:13977: a tracker sync writes the shadow row, not the item, so `external` moves at the same revision; the
+  // selected row's Details draw again then, as no Details read follows (TD.adopt reads again on a revision alone).
+  const rowMoved = (a, b) => a.revision !== b.revision || JSON.stringify(a.external ?? null) !== JSON.stringify(b.external ?? null);
+  const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && rowMoved(listedTask(k), t))).forEach(([k]) => {
+    SROW.delete(k); if (k === row() && isItem(k) && TD) TD.renderDetails(); });
   // sd:9078: the items with a lane entry not yet ended.
   const lanedItems = () => new Set((QV.lanes ? QV.lanes.lanes : []).flatMap(l => l.rows)
     .filter(r => r.item != null && !['cancelled', 'landed'].includes(r.state)).map(r => Number(r.item)));
@@ -864,7 +869,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // QV.taken, sd:12787); a failed read counts nothing.
     const taken = QV.taken || new Set();
     // sd:13784 review: and less the issue items External hides, as qGroups' add drops their rows.
-    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path) && !extOff([t.id])).length : null;
+    // sd:13977: and its press turns Suggested off, so it counts the suggested items that press then shows.
+    const opens = QV.tasks ? [...openItems(true, false).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path) && !extOff([t.id])).length : null;
     // sd:13784: External is no row type, so it has no count to press.
     // sd:14284: each header count is the sum of its box over the repos the view lists (a box counts every row of
     // its repo, so filter text hides no count). A Show filter that is off counts the repos its press would list as
