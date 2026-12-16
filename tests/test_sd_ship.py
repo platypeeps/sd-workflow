@@ -8,6 +8,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
@@ -455,6 +457,56 @@ def shim_answer(double: ShipDouble, shim: pathlib.Path, argv, kwargs: dict) -> s
     return subprocess.CompletedProcess(list(argv), code, output, errors)
 
 
+_IN_PROCESS_REVIEW = None
+
+
+def review_answer(root: pathlib.Path, argv, kwargs: dict) -> subprocess.CompletedProcess | None:
+    """What the `sd-review` child of a prepare prints for `argv`, run in this process; None where the child must run.
+
+    Each prepare started `bin/sd-review` twice, `--explain` then the pass,
+    about 0.7 s a child and over a third of this module (pack sd:14249).
+    This calls its `main` with the child's cwd and environment, and returns
+    its stdout, stderr and exit status as `review_process` does. Only argv
+    `[sys.executable, bin/sd-review, ...]` with the `timeout` keyword alone
+    is taken: a test that calls `review_process` with another command, as
+    the watchdog and group tests do, still gets the child. A grandchild's own
+    stderr reaches this process's stderr, not the captured text.
+    """
+    global _IN_PROCESS_REVIEW
+    if (not isinstance(argv, (list, tuple)) or len(argv) < 2 or set(kwargs) - {"timeout"}
+            or [str(word) for word in argv[:2]] != [sys.executable, str(ROOT / "bin/sd-review")]):
+        return None
+    if _IN_PROCESS_REVIEW is None:
+        _IN_PROCESS_REVIEW = sd_review_module()
+    output, errors, code = io.StringIO(), io.StringIO(), 0
+    here = os.getcwd()
+    try:
+        os.chdir(root)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                code = _IN_PROCESS_REVIEW.main([str(word) for word in argv[2:]])
+            except SystemExit as ended:
+                # As the interpreter ends: None is 0, an int its own code, anything else printed and 1.
+                code = 0 if ended.code is None else ended.code if isinstance(ended.code, int) else 1
+                if not isinstance(ended.code, (int, type(None))):
+                    print(ended.code, file=sys.stderr)
+            except Exception:  # an uncaught exception: a traceback on stderr and exit 1, as the child
+                traceback.print_exc()
+                code = 1
+    finally:
+        os.chdir(here)
+    return subprocess.CompletedProcess(list(argv), code, output.getvalue(), errors.getvalue())
+
+
+def fixture_homes(environment: dict[str, str]) -> dict[str, str]:
+    """`environment`'s `HOME` and config roots, which `clean_environment` would point elsewhere (sd:3133).
+
+    A function, not a ShipCase method: other modules borrow `ShipCase.cli`
+    and its setUp without the class, so a method they lack failed there.
+    """
+    return {key: environment[key] for key in ("HOME", "XDG_CONFIG_HOME", "SYSTEM_TOOLS_CONFIG")}
+
+
 REMOTE_URL = "https://github.com/fixture/repo.git"
 _TEMPLATE: pathlib.Path | None = None
 
@@ -475,13 +527,13 @@ def fixture_template() -> pathlib.Path:
         remote = FixtureRemote(directory / "fixture")
         remote.commit_on("topic", "change\n\nAuthored-with: human", files={"src.py": "value = 1\n", "Makefile": "check:\n\t@echo fixture-check-pass\n"})
         root = directory / "clone"
-        subprocess.run(["git", "clone", "-q", str(remote.path), str(root)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote.path), str(root)], check=True, env=clean_environment())
         _git(root, "checkout", "topic")
         _git(root, "config", "user.name", "Fixture")
         _git(root, "config", "user.email", "fixture@example.invalid")
         _git(root, "remote", "set-url", "origin", REMOTE_URL)
         operator = directory / "operator"
-        subprocess.run(["git", "clone", "-q", str(remote.path), str(operator)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote.path), str(operator)], check=True, env=clean_environment())
         _git(operator, "remote", "set-url", "origin", REMOTE_URL)
         _TEMPLATE = directory
     return _TEMPLATE
@@ -624,6 +676,15 @@ roles:
         door = patch.object(subprocess, "run", run)
         door.start()
         self.addCleanup(door.stop)
+        # And each prepare's `sd-review` runs in this process, not as a child (pack sd:14249).
+        real_review = self.real_review = ship.review_process
+
+        def review(root, argv, **kwargs):
+            answered = review_answer(root, argv, kwargs)
+            return answered if answered is not None else real_review(root, argv, **kwargs)
+        in_process = patch_family(ship, "review_process", review)
+        in_process.start()
+        self.addCleanup(in_process.stop)
 
     def args(self, command="prepare", *extra):
         return ship.parser().parse_args([command, "--item", str(self.item), "--json", *extra])
@@ -667,7 +728,9 @@ roles:
 
     def cli(self, command, *extra):
         return subprocess.run([sys.executable, str(ROOT / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
-                              cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+                              cwd=self.root, env=clean_environment(**fixture_homes(self.environment)), text=True, capture_output=True,
+                              timeout=CLI_TIMEOUT)
+
 
     def test_the_in_process_gh_prints_what_the_shim_child_prints(self):
         """pack sd:13611. `shim_answer` stands in for the `SHIM` child, so both say the same for each call shape."""
@@ -709,6 +772,45 @@ roles:
         self.assertIsNone(shim_answer(self.double, shim, argv, kwargs))
         written = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=60)
         self.assertEqual(json.loads(written.stdout)["full_name"], self.remote.slug)
+
+    def test_the_in_process_review_prints_what_the_review_child_prints(self):
+        """pack sd:14249. `review_answer` stands in for the `sd-review` child: the same code, stdout and stderr."""
+        review = [sys.executable, str(ROOT / "bin/sd-review")]
+        planned = sd_ship_review.sd_review_request.review_argv(ROOT / "bin", self.database, SimpleNamespace(), None)
+        calls = [[*planned, "--explain"],  # the plan each prepare asks for first
+                 [*review, "--scope", "brnach", "--json"],  # argparse refuses: exit 2
+                 [*review, "--scope", "branch", "--timeout", "0", "--json"],  # sd-review's own usage error
+                 [*review, "--scope", "branch", "--json", "--database", str(self.database), "--explain",
+                  "--expected-timing", "0" * 64]]  # the pass's timing flag beside --explain
+        here = os.getcwd()
+        for argv in calls:
+            with self.subTest(argv=argv[2:]):
+                child = self.real_review(self.root, argv, timeout=CLI_TIMEOUT)
+                answered = review_answer(self.root, argv, {"timeout": CLI_TIMEOUT})
+                self.assertIsNotNone(answered)
+                # Under the gate the child's interpreter loads the coverage sitecustomize, which may warn.
+                errors = "".join(line for line in child.stderr.splitlines(keepends=True)
+                                 if not line.startswith("sitecustomize: coverage.py"))
+                self.assertEqual((answered.returncode, answered.stdout, answered.stderr),
+                                 (child.returncode, child.stdout, errors))
+        self.assertEqual(os.getcwd(), here, "the cwd is put back")
+
+    def test_another_command_or_a_keyword_runs_the_review_child(self):
+        """pack sd:14249. The door takes only `bin/sd-review` under this interpreter with `timeout`; else a child."""
+        review = [sys.executable, str(ROOT / "bin/sd-review"), "--scope", "brnach"]
+        self.assertIsNotNone(review_answer(self.root, review, {"timeout": 5}))
+        for argv, kwargs in (([sys.executable, "-c", "pass"], {"timeout": 5}),
+                             (["python3", *review[1:]], {"timeout": 5}),
+                             ([sys.executable, str(self.root / "sd-review"), *review[2:]], {"timeout": 5}),
+                             (review, {"timeout": 5, "env": {}}), (review[0], {"timeout": 5})):
+            with self.subTest(argv=argv, kwargs=kwargs):
+                self.assertIsNone(review_answer(self.root, argv, kwargs))
+        here = os.getcwd()
+        with patch.object(importlib.import_module("sd_lib"), "repo_root", side_effect=RuntimeError("boom")):
+            crashed = review_answer(self.root, [*review[:2], "--scope", "branch", "--json"], {"timeout": 5})
+        self.assertEqual((crashed.returncode, crashed.stdout), (1, ""))
+        self.assertIn("RuntimeError: boom", crashed.stderr)
+        self.assertEqual(os.getcwd(), here, "a crash puts the cwd back")
 
 
     # -- criterion 21: a ship leaves `docs/work/archive/` untouched ---------
@@ -2719,6 +2821,25 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_an_in_order_copilot_review_under_an_alias_asks_nothing_more(self):
+        """sd:13575. A bot_order naming Copilot by one login reads its in-turn review posted under another
+        login as given: a prepare records it and makes no second request, and the merge goes on."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", "copilot-pull-request-reviewer[bot]"]}})
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "submitted_at": "2026-09-19T20:00:00Z"},
+            {**review, "user": {"login": "Copilot", "type": "Bot"}, "submitted_at": "2026-09-19T20:01:00Z"}]
+        self.double.copilot_pending.clear()
+        again = self.prepare("--copilot-review", "request")
+        self.assertEqual(again["copilot_review"]["decision"], "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
     def test_an_out_of_turn_bot_with_a_review_requested_waits(self):
         """sd:12420 review. A bot that reviewed out of turn and is a requested reviewer of the pull has its
         replacement asked for: the hold waits, retryable. One GitHub names no request for, or a pull of an
@@ -4395,7 +4516,8 @@ roles:
         body.write_text(self.remote.pull(1).body)
         (self.root / "docs/work").mkdir(parents=True)
         linted = subprocess.run([sys.executable, str(ROOT / "bin/sd-docs-lint"), "--pr-body", str(body)],
-                                cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+                                cwd=self.root, env=clean_environment(**fixture_homes(self.environment)), text=True, capture_output=True,
+                                timeout=CLI_TIMEOUT)
         self.assertEqual(linted.returncode, 0, linted.stdout + linted.stderr)
         self.assertIn("sd-docs-lint: clean", linted.stdout)  # rule 5 is retired (sd:2999)
         result = self.merge()
@@ -5664,7 +5786,7 @@ roles:
         self.assertEqual([debt["item"] for debt in carrier["carried_closes"]], [held])
         message = _git(self.remote.path, "log", "-1", "--format=%B", "main")
         parsed = subprocess.run(["git", "interpret-trailers", "--parse"], input=message, capture_output=True,
-                                text=True, check=True).stdout
+                                text=True, check=True, env=clean_environment()).stdout
         self.assertIn(f"Closes: sd:{held}\n", parsed)
         self.assertNotIn("Authored-with:", parsed)
         self.assertEqual(ship.sd_lib.delivered(self.root, f"sd:{held}"), ship.sd_lib.YES)
@@ -5862,7 +5984,8 @@ roles:
         with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             result = self.merge()
         self.assertTrue(result["delivery_pending"])
-        missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True)
+        missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True,
+                                 env=clean_environment())
         self.assertNotEqual(missing.returncode, 0)
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
         fixed = self.operation("reconcile").reconcile()
@@ -6388,9 +6511,9 @@ roles:
             # rather than left to the caller's three string literals.
             (site / "sd_db").mkdir()
             (site / "sd_db/__init__.py").write_text("raise ImportError('the provisioned copy is broken')\n")
-        environment = {**self.environment, "PYTHONPATH": str(pack / "bin")}
         return subprocess.run([sys.executable, "-S", str(pack / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
-                              cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
+                              cwd=self.root, env=clean_environment(**fixture_homes(self.environment), PYTHONPATH=str(pack / "bin")),
+                              text=True, capture_output=True, timeout=60)
 
     def test_a_python3_without_the_library_ships_off_the_provisioned_copy(self):
         """The defect was every verb on every machine, not a verb on a rare one.
@@ -8548,6 +8671,155 @@ roles:
         self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a head the lead's plain pass covers")
 
+    def test_a_declared_research_repo_records_a_prose_lens_pass_and_the_lane_reuses_it(self):
+        """sd:13401: a repository whose review declaration names the research-brief lens records a lens pass of
+        a prose-only branch, and lane prepare reuses it as the lead's review."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        said = self.lens_review()
+        self.assertEqual((self.lead_record() or {}).get("lens"), "research-brief", said)
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result.get("review_skipped"), "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's lens pass covers")
+
+    def test_a_plain_lead_pass_never_stands_for_a_declared_lens_review(self):
+        """Round 5 of build/sd-3728 (sd:13401), class: a receipt of one review kind that another kind's branch
+        reuses. A plain lead pass of a prose branch in a repository that declares the research-brief lens
+        cleared the lane, and no reader read the prose through the lens. The receipt's kind must match the
+        branch's review: the lane reviews it, through the lens."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertNotIn("lens", self.lead_record() or {"lens": "unrecorded"})
+        calls.unlink()
+        self.assert_full_review(calls, "it is a plain pass, and this branch's review is the declared "
+                                       "research-brief lens")
+
+    def test_a_declared_research_repo_s_lens_pass_never_stands_for_a_steering_or_code_file(self):
+        """sd:13401: an agent-steering or executable file in the branch keeps the code review, declared or not."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n", "AGENTS.md": "Do this.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        said = self.lens_review()
+        self.assertIsNone(self.lead_record(), "a lens pass of a steering file was recorded")
+        self.assertIn("sd-review: the research-brief lens pass is not recorded for lane prepare", said)
+        calls.unlink()
+        self.assert_full_review(calls, "none recorded for tiered")
+
+    def lane_lenses(self, files: dict[str, str], policy: str) -> set:
+        """The `--lens` each sd-review run lane prepare starts names, None for none (sd:13401)."""
+        module = sys.modules["sd_ship_review"]
+        self.tiered_branch(files, policy=policy)
+        seen: list[list[str]] = []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(seen, "prepare ran no review")
+        return {argv[argv.index("--lens") + 1] if "--lens" in argv else None for argv in seen}
+
+    def test_lane_prepare_in_a_declared_research_repo_reviews_a_prose_branch_through_the_lens(self):
+        """sd:13401: prepare's own review of a prose branch in a declared research repo runs the lens."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"},
+                                          '{"docs_skip": [], "lens": "research-brief"}'), {"research-brief"})
+
+    def test_lane_prepare_reviews_a_code_file_in_a_research_repo_as_code(self):
+        """sd:13401: a branch with a code file in a declared research repo gets the plain code review."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n", "src.py": "value = 2\n"},
+                                          '{"docs_skip": [], "lens": "research-brief"}'), {None})
+
+    def test_lane_prepare_reviews_prose_as_code_where_no_lens_is_declared(self):
+        """sd:13401: an undeclared repo's prose branch keeps the plain review."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, '{"docs_skip": []}'), {None})
+
+    def test_a_declared_lens_reads_prose_the_docs_tier_would_skip(self):
+        """Review of build/sd-3728 (sd:13401), class: a declared lens that no reviewer ever reads. Under the
+        default `docs_skip` a prose branch was docs-only, so the lane gated it and called no reader, lens or not.
+        A declared lens is a request to be read, as in sd-review: the lane reviews it through the lens."""
+        self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n"}, '{"lens": "research-brief"}'),
+                         {"research-brief"})
+
+    def test_no_branch_is_docs_only_where_a_lens_is_declared(self):
+        """Round 3 of build/sd-3728 (sd:13401), class: a branch that falls between the lens rule and the
+        docs-only tier. A docs branch the lens does not cover (a file that is no markdown) was docs-only, so
+        the lane called no reviewer in a repository that declared its prose is read. There the docs-only tier
+        never applies: the lens reads what it covers, and the plain review reads the rest."""
+        self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n", "docs/figure.txt": "data\n"},
+                                          '{"lens": "research-brief"}'), {None})
+
+    def test_a_prose_file_with_a_non_ascii_name_is_read_through_the_lens(self):
+        """Round 3 of build/sd-3728 (sd:13401), same class: git quoted the name, the lens rule refused the quote,
+        and the branch fell to the docs-only tier with no reviewer. The lane lists names unquoted."""
+        self.assertEqual(self.lane_lenses({"\u7814\u7a76.md": "A claim.\n"}, '{"lens": "research-brief"}'),
+                         {"research-brief"})
+
+    def test_a_saved_docs_only_skip_ends_once_a_lens_is_declared(self):
+        """Round 4 of build/sd-3728 (sd:13401): a docs-only receipt saved before the repository declared its lens
+        still cleared the same head, at the next prepare and at the merge's read, and no reviewer ran. The
+        receipt holds only while no lens is declared; then prepare reviews through the lens."""
+        calls = self.tiered_branch({"docs/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "docs-only")
+        self.assertFalse(calls.exists())
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.declare_review({"lens": "research-brief"})
+        with self.assertRaises(ship.Refusal):
+            self.operation().review_inputs(head)
+        module, seen = sys.modules["sd_ship_review"], []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            result = self.prepare()
+        self.assertNotIn("review_skipped", result)
+        self.assertTrue(calls.exists(), "no reader reviewed the head once the lens was declared")
+        self.assertTrue(seen and all("--lens" in argv for argv in seen), seen)
+
+    def test_a_saved_docs_only_skip_ends_when_the_policy_does_not_read(self):
+        """Lead review of build/sd-3728 at a08774162 (sd:13401): a policy that did not read counted as one that declares
+        no lens, so the saved docs-only skip held. It is unknown: the skip ends, and prepare names the fault."""
+        self.tiered_branch({"docs/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "docs-only")
+        head, operation = _git(self.root, "rev-parse", "HEAD"), self.operation()
+        skipped = operation.state["review_skipped"]
+        self.assertTrue(operation.lead_skip_holds(skipped, head))
+        unread = ship.sd_lib.DatabaseUnreadable("locked")
+        with patch.object(ship.sd_lib, "repo_declaration", side_effect=unread) as read:
+            held = operation.lead_skip_holds(skipped, head)
+        read.assert_called()
+        self.assertFalse(held, "an unread policy kept the docs-only skip")
+
+    def test_a_never_skip_path_keeps_the_code_review_under_a_declared_lens(self):
+        """Review of build/sd-3728 (sd:13401), class: a path the lane keeps for the code review that the lens
+        cleared. The policy's `never_skip` holds under a lens too, in the lane's pass and the lead's record."""
+        policy = '{"docs_skip": [], "lens": "research-brief", "never_skip": ["briefs/**"]}'
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, policy), {None})
+        self.lens_review()
+        self.assertIsNone(self.lead_record(), "a lens pass of a never_skip path was recorded")
+
+    def test_a_lens_stands_for_research_prose_alone(self):
+        """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
+        lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
+        self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
+        for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
+                      ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],
+                      ["../a.md"], ["a/./b.md"], ["a\nb.md"], ['"q\\303.md"'], ["a.md", "Makefile"], ["bin/run.md.sh"],
+                      # Review of build/sd-3728: every shape the lane's `steers_agents` and design records keep.
+                      [".cursor/rules/r.md"], ["notes/.hidden.md"], ["bin/notes.md"], ["tests/README.md"],
+                      ["hooks/h.md"], ["scripts/s.md"], ["docs/work/x/notes.md"], ["a/x.instructions.md"],
+                      ["CLAUDE.local.md"], ["sub/copilot-instructions.md"], ["a.mdc"],
+                      # Round 3: a skill, design or spec file by name, wherever it sits (note #123040).
+                      ["notes/SKILL.md"], ["plans/design.md"], ["Design.MD"], ["a/b/skill.md"], ["x/spec.md"]):
+            with self.subTest(paths=paths):
+                self.assertFalse(lib.lens_covers(declared, "research-brief", paths))
+        for held, lens in (({}, "research-brief"), (None, "research-brief"), ({"lens": "other"}, "other"),
+                           (declared, None), ({"lens": ["research-brief"]}, "research-brief")):
+            with self.subTest(held=held, lens=lens):
+                self.assertFalse(lib.lens_covers(held, lens, ["a.md"]))
+
     def test_a_lens_pass_covers_no_branch_and_no_chain_passes_through_one(self):
         """Review of sd:13072: `covers_from` names no base for a lens pass, so a plain verify round after a
         lensed report chains to nothing and is not recorded as a review of the whole branch."""
@@ -8569,6 +8841,47 @@ roles:
         forged = {"covers_from": base, "binding": {}, "lens": "research-brief"}
         self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
                                              verify, forged, {}))
+
+    def test_a_verify_chain_links_only_passes_of_one_review_kind_judged_on_the_whole_branch(self):
+        """Round 5 of build/sd-3728 (sd:13401), class: coverage one review kind inherits from another. A research
+        fix review of a declared repo's branch chained to a plain pass's base when its delta was prose alone,
+        though the plain pass never read the prose through the lens; and a lens fix review of a lens pass chained
+        to nothing. A chain links one kind only, and the lens is judged on the whole branch from its fork."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        parse = review.build_parser().parse_args
+        base, head, fork = "b" * 40, "h" * 40, "f" * 40
+        lens = parse(["--scope", "branch", "--verify-report", "prior.json", "--base", head, "--lens", "research-brief"])
+        declared = {"lens": "research-brief"}
+        delta = review.Subject("branch", head, "n" * 40, ("briefs/summary.md",), 1, "", fork)
+        for whole, prior_lens, wanted in (
+                (("briefs/argument.md", "briefs/summary.md"), None, None),  # plain round 1: no chain
+                (("briefs/argument.md", "briefs/summary.md"), "research-brief", base),  # lens to lens
+                (("briefs/summary.md", "src.py"), "research-brief", None),  # the whole branch holds code
+                (None, "research-brief", None)):  # a branch git cannot list is no cover
+            with self.subTest(whole=whole, prior=prior_lens):
+                listed = None if whole is None else "\0".join(whole)
+                with patch.object(review.sd_lib, "git_output", return_value=listed):
+                    self.assertEqual(review.covers_from(delta, lens, {"covers_from": base, "binding": {},
+                                                                      "lens": prior_lens}, {}, declared,
+                                                        pathlib.Path("/repo")), wanted)
+
+    def test_a_lane_pass_of_another_review_kind_reviews_the_whole_branch(self):
+        """Round 5 of build/sd-3728 (sd:13401), same class: the lane's fix review switched to the research lens
+        after a plain pass and still sent a fix range, so the lens read the delta alone. A switch of kind, either
+        way, is a full pass; one kind verifies the fix as before."""
+        review = sys.modules["sd_ship_review"].SharedReview
+        plain, lensed = {"head": "a" * 40, "report": {"lens": None}}, {"head": "a" * 40, "report": {"lens": "research-brief"}}
+        for passes, lens, wanted in (([plain], "research-brief", True), ([lensed], None, True),
+                                     ([plain], None, False), ([lensed], "research-brief", False),
+                                     ([{"head": "a" * 40}], "research-brief", True), ([], "research-brief", False)):
+            with self.subTest(passes=passes, lens=lens):
+                self.assertEqual(review.switches_kind(passes, False, lens), wanted)
+        # The lane's history check refuses a verify link across kinds, so a stored one cannot clear either.
+        history = sys.modules["sd_ship_history"]
+        earlier = {"head": "a" * 40, "report": {"lens": None}}
+        report = {"subject": {"base": "a" * 40}, "verification_report_digest": history.digest({"lens": None})}
+        self.assertTrue(history.verification_link(earlier, report))
+        self.assertFalse(history.verification_link(earlier, {**report, "lens": "research-brief"}))
 
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
@@ -8895,6 +9208,128 @@ roles:
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "none recorded for tiered; the early review's trees are not this head's")
+
+    def test_a_plain_early_pass_never_stands_for_a_declared_lens_review(self):
+        """Merge of sd:13935 into build/sd-3728 (sd:13401), class: a receipt of one review kind that another
+        kind's branch reuses. The lane's early pass is a plain review; a prose branch in a repository that
+        declares the research-brief lens asks for the lens, so the early pass covers nothing there."""
+        import sd_lane_train
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "clean", verdict)
+        calls.unlink(missing_ok=True)
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; it is a plain pass, and this branch's review "
+                                       "is the declared research-brief lens")
+
+    def lens_reviewed_branch(self, **record) -> None:
+        """sd:13401. A prose branch of a declared research repo whose newest lead record is its lens pass."""
+        self.tiered_branch({"briefs/a.md": "A claim.\n", "briefs/b.md": "Another.\n"},
+                           policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.lens_review()
+        self.assertEqual((self.lead_record() or {}).get("lens"), "research-brief")
+        if record:
+            self.rewrite_lead_record(**record)
+
+    def test_a_plain_review_never_verifies_a_fix_from_a_lens_pass(self):
+        """Lead review of build/sd-3728 at 8ac4e82c7 (sd:13401): a plain review after a lens pass narrowed to the fix
+        delta and inherited the lens pass's fork, so a mixed branch cleared with its prose and code read by no
+        plain reviewer. From a clean lens pass and from a blocking one, the plain review reads the whole branch."""
+        blocker = {"path": "briefs/a.md", "line": 1, "severity": "high", "summary": "uncited", "disposition": "blocking"}
+        for name, record, files in (
+                ("clean", {}, {"tests/test_src.py": "def test_value():\n    pass\n"}),
+                ("blocking", {"status": "blocking", "findings": [blocker]},
+                 {"briefs/a.md": "A cited claim.\n", "tests/test_a.py": "def test_a():\n    pass\n"})):
+            with self.subTest(name):
+                if name == "clean":
+                    self.lens_reviewed_branch()
+                else:
+                    _git(self.root, "reset", "-q", "--hard", "HEAD^")
+                    self.lens_review()
+                    self.rewrite_lead_record(**record)
+                self.commit_files(files)
+                self.assert_full_lead_review()
+                self.assertNotIn("lens", self.lead_record())
+
+    def test_a_lens_review_never_verifies_a_fix_from_a_pass_of_another_kind(self):
+        """The other directions: a lens run after a plain pass, and after another lens's pass, reads the whole branch."""
+        self.lens_reviewed_branch()
+        for number, prior in enumerate((None, "another-lens", "research-brief")):
+            with self.subTest(prior=prior):
+                self.rewrite_lead_record(lens=prior)
+                self.commit_files({"briefs/a.md": f"Claim {number}.\n"})
+                full = self.lead_review("--lens", "research-brief")
+                self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+                self.assertIsNone(full["verification_report_digest"], "a lens run narrowed to a fix verification")
+                self.assertEqual(self.lead_record()["lens"], "research-brief")
+
+    def test_a_report_rebuilt_from_a_lead_record_names_its_lens(self):
+        """Same class: the prior report `lead_fix_verification` rebuilds dropped the record's lens, so `covers_from`
+        read every link as plain. The rebuilt report names it, and only one kind links."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        fork, old, new = "f" * 40, "a" * 40, "b" * 40
+        for lens, wanted in ((None, fork), ("research-brief", None), ("another-lens", None)):
+            with self.subTest(lens=lens):
+                args = review.build_parser().parse_args(["--scope", "branch"])
+                record = {"status": "clean", "head": old, "base": fork, "binding": {}, "lens": lens, "held": []}
+                with patch.object(review.sd_lib, "lead_record", return_value=(record, new, "")), \
+                        patch.object(review, "lead_fix_scope", return_value=["tests/test_a.py"]), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    review.lead_fix_verification(self.root, args, {})
+                self.assertEqual(args.lead_fix["lens"], lens)
+                delta = review.Subject("branch", old, new, ("tests/test_a.py",), 1, "", fork)
+                self.assertEqual(review.covers_from(delta, args, args.lead_fix, {}), wanted)
+
+    def test_each_reader_of_a_recorded_pass_takes_its_branch_s_review_kind_alone(self):
+        """Same class, the lane's readers: `lead_review` (prepare, its recheck, history and the hotfix) takes a lead
+        pass, a ruled lead pass and an early pass only when its kind is the one the branch asks for."""
+        from sd_db.writes import record_state
+        lane = sys.modules["sd_ship_review"]
+        self.early_reviewed_branch()
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        head, binding = _git(self.root, "rev-parse", "HEAD"), lane.sd_lib.lead_review_binding(self.root)
+        lead, [body] = self.lead_record(), self.connection.execute(
+            "SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE key = ?)",
+            (self.LEAD_KEY + ":early",)).fetchone()
+        kinds = (None, "research-brief", "another-lens")
+        for reader in ("lead", "ruled", "early"):
+            for recorded, wanted in itertools.product(kinds, kinds):
+                with self.subTest(reader=reader, recorded=recorded, wanted=wanted), \
+                        patch.object(lane, "branch_lens", return_value=(True, wanted)), \
+                        patch.object(lane, "lead_ruled", return_value=True):
+                    unread = {"binding": {"moved": True}}  # the other record covers nothing, so one reader answers
+                    record_state(self.connection, "checkpoint", key=self.LEAD_KEY + ":early", body={
+                        **json.loads(body), "lens": recorded, **({} if reader == "early" else unread)})
+                    self.rewrite_lead_record(**{**lead, "lens": recorded, "status": "blocking" if reader == "ruled" else "clean",
+                                                **(unread if reader == "early" else {})})
+                    found, why = lane.lead_review(self.connection, self.root, "fixture/repo", "tiered", head, "main", binding)
+                    self.assertEqual(found is not None, recorded == wanted, why)
+
+    def test_an_early_record_of_a_lens_pass_is_no_receipt_of_the_plain_early_review(self):
+        """Same class, the lane's early reader and writer: the early review is plain, so a lens record of the same
+        trees spends no reader's turn; and the record names the lens its review read through."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        _calls, _verdict = self.early_reviewed_branch()
+        key = self.LEAD_KEY + ":early"
+
+        def newest() -> dict:
+            return json.loads(self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                                      "WHERE key = ?)", (key,)).fetchone()["body"])
+        record_state(self.connection, "checkpoint", key=key, body={**newest(), "lens": "research-brief"})
+        head, landing = self.predicted_landing()
+        read = []
+
+        def review(argv: list[str], tree: pathlib.Path) -> str:
+            read.append(argv)
+            return json.dumps({**json.loads(sd_lane_train.run_review(argv, tree)), "lens": "another-lens"})
+        self.assertEqual(sd_lane_train.review_landing(self.root, head, landing, review=review)["status"], "clean")
+        self.assertEqual(len(read), 1, "a lens pass stood for the plain early review")
+        self.assertEqual(newest().get("lens"), "another-lens", "the early record dropped its review's lens")
 
     def test_an_early_review_no_reader_read_whole_files_for_records_nothing(self):
         """Ruling #129933, blocker 1: a pass whose only readers got patches (`covers_from` None) read no

@@ -59,6 +59,7 @@ from .build_base import (
     _standing_rulings,
     _undesigned,
     aboard,
+    asked,
     asked_since,
     branch,
     branch_run,
@@ -73,6 +74,7 @@ from .build_base import (
     park,
     parked_why,
     paused,
+    refuse_paused,
     riders,
     run,
     run_host,
@@ -142,6 +144,9 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     # (sd:9222).
     waiting = paused(connection, item, riding=here | _riding(connection, row["repo"]))
     if waiting:
+        return f"item {item} {waiting}"
+    # A fresh build of an item a question holds would only skip it; a Retry reads its run's questions (sd:13626).
+    if lead is None and (waiting := asked(connection, item)):
         return f"item {item} {waiting}"
     refused = _repo_refusal(row, connection)
     if refused:
@@ -292,6 +297,8 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
         # A removed repository's run (sd:2581): a claim reads no repo from it, so it would skip the moved-repository
         # guard and build wherever the item lives now, without the old work (lead review of sd:12519).
         reason = f"its repository {latest['detached_from']} was removed; Build its items to build them fresh"
+    elif _dropped(connection, run["build"]):
+        reason = "its lead left it in a bundle drop; Build its items to build them fresh"
     elif current["status"] not in AGAIN:
         reason = f"the bundle ended {current['status']}; Retry takes a blocked or cancelled one"
     elif not held and split(connection, run["build"]) == "held":
@@ -395,7 +402,11 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on {names}, which would "
                                    "build fresh; send the finding once they are done")
             _refuse_in_lane(connection, build, ahead)
-            asked = _asked(connection, ahead, since)  # leaves parked, not queued fresh: its question waits (sd:10819)
+            # Leaves parked, not queued fresh: its question waits (sd:10819). These build fresh, so any question
+            # still pending holds them, as the press reads it (sd:13626).
+            asked = _asked(connection, ahead, "")
+            # A paused member refuses the Retry before either leave writes, as `_free` refuses (sd:11402).
+            refuse_paused(connection, ahead, lead=current["item"])
             _leave(connection, [member for member in ahead if member["item"] in asked], who=who, run=ran, parked=True,
                    note=f"left its bundle: its lead sd:{current['item']} waits on it, and its question waits on "
                         "the operator")
@@ -846,6 +857,15 @@ def _alone(connection, build: int) -> bool:
     return row is not None and (row["result"] or "").startswith(ALONE)
 
 
+def _dropped(connection, lead: int) -> bool:
+    """Whether a bundle drop ended the bundle of build `lead`: it took the lead out, or moved it under a new one.
+    A member the drop left as it was (done, or held by another lane entry) has no `ALONE` of its own, yet no
+    Retry or Drop takes that bundle (sd:13934). A lead its run skipped reads `ALONE` too, but its bundle stands."""
+    row = connection.execute("SELECT result FROM build WHERE id = ?", (lead,)).fetchone()
+    result = (row["result"] or "") if row else ""
+    return result.startswith(ALONE) and re.search(rf"{DROPPED}[0-9a-f]{{32}}\Z", result) is not None
+
+
 def _unbuilt(items: dict, item: int) -> bool:
     """Whether `item` wants no build (`UNBUILT`): done, or back in planning (pack sd:10113)."""
     return item in items and items[item]["status"] in UNBUILT
@@ -1082,7 +1102,8 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
     member whose row Build reads for its item counts (`_reads`), and a part that leaves the lead out is no
     Retry, so Build reads a fresh Build."""
     row = connection.execute("SELECT item FROM build WHERE id = ?", (lead,)).fetchone()
-    if row is None or _done(reads.items_by_ids(connection, [row["item"]]), row["item"]):
+    if (row is None or _dropped(connection, lead)
+            or _done(reads.items_by_ids(connection, [row["item"]]), row["item"])):
         return False
     members = _open_members(connection, lead, status)
     part = _part(connection, lead, status, selected, moved)
