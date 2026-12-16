@@ -8668,6 +8668,22 @@ roles:
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
 
+    def test_the_missing_receipt_refusal_names_the_whole_bundle(self):
+        """Review of sd:13137: the refusal's prepare named only the first item, and a prepare run as printed
+        rebuilds the closing set from no --item and leaves the co-delivered items open."""
+        calls = self.tiered_branch({".sd-pack-rev": "0" * 40 + "\n"})
+        first, second = self.closes_items()[:2]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--deliver", "--item", str(first), "--item", str(second))
+        self.assertFalse(calls.exists())
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", "moved\n\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
+            head = _git(self.root, "rev-parse", "HEAD")
+            self.operation("merge", "--manual", "--expected-head", head).check_review(head)
+        command = f"sd-ship prepare --item {self.item} --item {first} --item {second} --deliver"
+        self.assertIn(f"run `{command}`", str(caught.exception))
+        self.assertIn(command, caught.exception.workflow["next_action"])
+
     LEAD_KEY = "review:v1:fixture/repo:tiered"
 
     def lead_review(self, *extra: str) -> dict:
