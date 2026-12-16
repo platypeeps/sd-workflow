@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -76,6 +77,12 @@ NOW = datetime(2026, 9, 12, 2, 10, tzinfo=UTC)
 
 def ago(**delta) -> str:
     return (NOW - timedelta(**delta)).isoformat(timespec="seconds")
+
+
+#: What may stand against a cited file name: nothing beside it may hide the citation (review of build/sd-3758).
+GLUED = {"ansi": "\x1b[32m{}\x1b[0m", "ansi as json": "\\u001b[32m{}\\u001b[0m", "ansi as shell": "\\033[1;31m{}\\033[0m",
+         "percent": "a%2F{}%20b", "letter before": "Z{}", "letter after": "{}Z", "digit before": "7{}",
+         "underscores": "__{}__"}
 
 
 class PruneCase(unittest.TestCase):
@@ -1025,6 +1032,33 @@ class TheCostRow(PruneCase):
         self.assertEqual(sum(row["usd"] for row in ledger), total_before, "the item screen's total")
 
 
+class TheCitations(unittest.TestCase):
+    """What `_words` reads from a note or a lane entry."""
+
+    def test_a_run_cited_against_other_characters_keeps_its_file(self):
+        """Lead review of build/sd-3758 at dec81844a: a terminal color code ends in a letter, so the name after
+        it read as another word and its file was deleted. Nothing beside a name may hide it."""
+        from sd_db.retention import _words
+
+        run = "0123456789abcdef" * 2
+        for label, form in GLUED.items():
+            for stem in (run, "sd-123"):
+                with self.subTest(form=label, stem=stem):
+                    self.assertIn(stem, _words(form.format(f"{stem}.jsonl")))
+        self.assertNotIn("sd-12", _words("build/sd-123.jsonl"), "a longer number is another build's")
+        self.assertNotIn(run, _words(run[:31]), "a prefix of a run id cites no run")
+
+    def test_a_long_run_of_name_characters_is_read_in_linear_time(self):
+        from sd_db.retention import _words
+
+        for text in ("a-" * 500_000, "a-" * 500_000 + "-dark-1", "prepare-" * 100_000, "-dark-1" * 20_000,
+                     "g" * 1_000_000, "1" * 1_000_000):
+            with self.subTest(text=text[:20]):
+                start = time.process_time()
+                _words(text)
+                self.assertLess(time.process_time() - start, 5)
+
+
 @hub_only
 class TheBuildLogs(PruneCase):
     """sd:11320: build run files under the local and the bulk root age out after 30 days unless an open
@@ -1368,7 +1402,7 @@ class TheLaneLogs(PruneCase):
                  "log": f"prepare-{self.done}-{stamp}-retry2.log"}
         forms = {"whole": "{}", "stem": "{stem}", "nested": "a/b/../c//{}", "url": "file:///x/{}?y=1#z",
                  "quoted": "'{}', \"{}\"; ({}).", "markdown": "[x]({})", "upper": "{upper}",
-                 "unicode": "é—{}—é", "control": "\x00\t{}\r\n", "long": "x" * 5000 + " {}"}
+                 "unicode": "é—{}—é", "control": "\x00\t{}\r\n", "long": "x" * 5000 + " {}", **GLUED}
         for source in ("note", "entry"):
             for target, name in names.items():
                 for label, form in forms.items():
@@ -1618,13 +1652,12 @@ class TheLaneLogs(PruneCase):
                     self.assertEqual(f"and {count - 3} more" in basis, count > 3)
 
     def test_empty_or_odd_citations_keep_nothing_the_lane_prune_would_remove(self):
-        """Extreme notes name no lane file: an empty body, bare punctuation, a prefix or suffix of a name, a
-        name inside a longer word. Each removes the folder and the log as if no note were there."""
+        """Extreme notes name no lane file: an empty body, bare punctuation, or a prefix
+        or suffix of a name. Each removes the folder and the log as if no note were there."""
         from sd_db.retention import expire_lane_logs
 
         stamp = "20260801T010203"
-        notes = ["", ".", "/", "../..", "\x00", "root-dark", "dark-1440.png", "xroot-dark-1440.png",
-                 "root-dark-1440.pngx", f"shots-{self.done}", f"prepare-{self.done}-{stamp}-retry", "\u0000" * 3]
+        notes = ["", ".", "/", "../..", "\x00", "root-dark", "dark-1440.png", f"shots-{self.done}", f"prepare-{self.done}-{stamp}-retry", "\u0000" * 3]
         for text in notes:
             with self.subTest(text=text):
                 shutil.rmtree(self.logs)

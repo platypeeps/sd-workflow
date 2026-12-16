@@ -289,14 +289,16 @@ LANE_LOG = re.compile(r"(?:prepare|merge|speculate|train-join|train-prepare|trai
 #: `<page>-<light|dark>-<N>.png`.
 LANE_SHOTS = re.compile(r"shots-([0-9]+)-[0-9]{8}T[0-9]{6}")
 SHOT_FILE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-(?:light|dark)-[0-9]+\.png")
-#: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
-#: sentence puts at a word's ends ("see x.jsonl.").
-CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
-#: An escape as JSON writes it: a note may hold JSON text, and its `\\n` joined the file name after it.
-JSON_ESCAPE = re.compile(r"\\(?:[bfnrt]|u[0-9A-Fa-f]{4})")
-#: A run id or `sd-N` stem anywhere, whole: inside a cited file name it cites the run (lead review of
-#: build/sd-2754); a longer id or number around it is another run's.
-CITED_STEM = re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-f]{32}|sd-[0-9]+)(?![0-9A-Za-z])")
+#: What cites a file in case-folded text, by its stem's shape wherever it stands: a word split lost a name
+#: beside a letter, as a color code or a JSON escape puts there (reviews of build/sd-2754 and build/sd-3758).
+#: A run id is read at every offset, so one inside a longer hex string counts: a doubt keeps the file.
+CITED_RUN = re.compile(r"(?=([0-9a-f]{32}))")
+CITED_STEM = re.compile(r"sd-[0-9]+")
+CITED_LANE = re.compile(r"((?:prepare|merge|speculate|train-join|train-prepare|train-merge|shots)-[0-9]+"
+                        r"-[0-9]{8}t[0-9]{6})(?:-retry[0-9]*)?")
+#: The end of a shot's stem; its page is the name characters before it, at most `NAME_CHARS`.
+CITED_SHOT = re.compile(r"-(?:light|dark)-[0-9]+")
+NAME_CHARS = 255
 #: The lane entry states that are closed for good; an entry in any other state, or in none, is open.
 LANE_CLOSED = ("merged", "cancelled")
 
@@ -430,10 +432,18 @@ def build_log_roots() -> list[Path]:
 
 
 def _words(text: str) -> set[str]:
-    """The file names, run ids and `sd-N` stems `text` cites, each exact: `CITED_WORD`s with their end
-    punctuation dropped, and every whole `CITED_STEM`; read as written and with each `JSON_ESCAPE` a space."""
-    return {word for read in (text, JSON_ESCAPE.sub(" ", text))
-            for word in (*(word.strip("._-") for word in CITED_WORD.findall(read)), *CITED_STEM.findall(read))}
+    """The stem of every build file, lane log and shot `text` may cite, case folded; what stands beside a
+    name hides none. A shot's page name has no fixed start, so each of its endings counts."""
+    text = text.casefold()
+    words = {*CITED_RUN.findall(text), *CITED_STEM.findall(text)}
+    for lane in CITED_LANE.finditer(text):
+        words.update((lane[0], lane[1]))
+    for shot in CITED_SHOT.finditer(text):
+        start = shot.start()
+        while start and shot.start() - start < NAME_CHARS and (text[start - 1].isalnum() or text[start - 1] == "-"):
+            start -= 1
+            words.add(text[start:shot.end()])
+    return words
 
 
 def _strings(value: object) -> list[str]:
@@ -461,7 +471,7 @@ def _text(value: object) -> str:
 
 
 def _cited(connection) -> tuple[set[str], list[str]]:
-    """Every word an open item's note or an open lane entry holds, as `_words` reads it, and each lane entry
+    """Every file stem an open item's note or an open lane entry cites, as `_words` reads it, and each lane entry
     that does not read. A source reads as closed only when it says so: an item `done` or `cancelled`, an
     entry whose status is exactly one of `LANE_CLOSED`; an entry of another shape or status still cites.
     What an unread entry cites is unknown, so the caller deletes nothing while there is one."""
@@ -519,7 +529,7 @@ def expire_build_logs(connection, roots: Sequence[Path], *, now: datetime) -> tu
                         if unread:
                             return 0, [f"no build log removed: lane entry {', '.join(unread[:5])}"
                                        f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
-                    if path.name in cited or path.name.split(".", 1)[0] in cited or not _released(connection, path):
+                    if _named(path.name, cited) or not _released(connection, path):
                         continue
                     removed += _unlink(path)
         except OSError as error:
@@ -554,10 +564,9 @@ def _regular(path: Path) -> bool:
 
 
 def _named(name: str, cited: set[str]) -> bool:
-    """Whether `cited`, case folded, names the file `name` whole or by its stem before the first dot: the hub's
+    """Whether `cited` (`_words`) names the file `name` by its stem before the first dot, case folded: the hub's
     disk folds case, so `ROOT-DARK-1440.PNG` names `root-dark-1440.png` (lane review of build/sd-3758)."""
-    folded = name.casefold()
-    return folded in cited or folded.split(".", 1)[0] in cited
+    return name.casefold().split(".", 1)[0] in cited
 
 
 def _remove_shots(folder: Path, cited: set[str]) -> bool:
@@ -621,20 +630,19 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
             if unread:
                 return removed, [*_denied(denied, root), f"no lane log removed: lane entry {', '.join(unread[:5])}"
                                  f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
-            folded = {word.casefold() for word in cited}
             closed = {(Path(str(row[1] or "")).name, str(row[0])) for row in connection.execute(
                 "SELECT id, repo FROM item WHERE status IN ('done', 'cancelled')")}
             deadline, taken = time.monotonic() + LANE_LOCK_SECONDS, 0
             while found and (not taken or time.monotonic() < deadline):  # one file at least per lock
                 taken += 1
                 lane, item, path, is_log = found.pop()
-                if (lane, item) not in closed or _named(path.name, folded):
+                if (lane, item) not in closed or _named(path.name, cited):
                     continue
                 try:
                     mode = _old(path, cutoff)  # again: it may have changed since the scan
                     if mode is None or not (stat.S_ISREG(mode) if is_log else stat.S_ISDIR(mode)):
                         continue
-                    removed += _unlink(path) if is_log else _remove_shots(path, folded)
+                    removed += _unlink(path) if is_log else _remove_shots(path, cited)
                 except OSError as error:
                     denied.append(f"{lane}/{path.name}: {error.strerror or error}"[:DENIED_CHARS])
     return removed, _denied(denied, root)
