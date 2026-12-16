@@ -945,10 +945,12 @@ def _delivered_by(state: dict[str, Any]) -> str | None:
             url = found.group(1)
             number = url.rstrip("/").rpartition("/pull/")[2]
             return f"#{number}" if number.isdigit() else url
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    from sd_db.reads import done_delivered_at  # noqa: PLC0415 -- the one receipt rule (pack sd:14488)
     for note in reversed(notes):
-        found = sd_lib.DELIVERED_AT.search(note.get("body") or "")
-        if found and note.get("kind") == "status_change":
-            return f"commit {found.group(1)[:12]}"
+        commit = done_delivered_at(note.get("body") or "") if note.get("kind") == "status_change" else ""
+        if commit:
+            return f"commit {commit[:12]}"
     return None
 
 
