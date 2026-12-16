@@ -5758,6 +5758,44 @@ class Supervise(Case):
                                                 r"blocker FIX, the reuse email")
         self.assertNotIn("the earlier round's pin check", prompt)
 
+    def test_a_member_built_apart_carries_the_lead_s_ruling_on_the_run_s_question(self):
+        """Ruling #137151 on sd:13852: the run's question sits on the lead alone, so its answer is a decision note
+        on the lead. A member the lead waits on leaves the bundle after the answer and builds on its own; its
+        brief read only its own items' decisions, so the new builder never saw the ruling on its work. Each
+        path that builds a member apart from its bundle carries it: Retry, a Build of the member, a Drop."""
+        presses = {"retry": lambda lead, member: build.retry(self.db, self.bundle["build"], who="operator"),
+                   "build member": lambda lead, member: build.queue_again(self.db, [member], who="operator"),
+                   "retry the lead alone, then build member": lambda lead, member: (
+                       build.retry(self.db, self.bundle["build"], who="operator", only=[lead]),
+                       self.db.execute("UPDATE build SET status = 'cancelled' WHERE item = ? AND status = 'queued'",
+                                       (lead,)),
+                       build.queue_again(self.db, [member], who="operator"))}
+        for name, press in presses.items():
+            with self.subTest(name):
+                self.setUp()
+                self.press(2)
+                lead, member = self.items
+                build.write(self.db, self.bundle["id"], step="building")
+                build.end(self.db, self.bundle["id"], "blocked", "the ruling round left 1 blocker(s): a.py:2",
+                          question=f"Build run {self.bundle['id']} cannot rule on: a.py:2 check\n"
+                                   "Option: Fix it (Recommended)\nOption: No")
+                self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+                self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run "
+                                "WHERE id = ?) WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+                asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'",
+                                        (lead,)).fetchone()[0]
+                add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix it - guard the a.py:2 check")
+                if "alone" not in name:
+                    workflow.edit_item(self.db, lead, {"blocked_by": [member]}, who="operator")
+                press(lead, member)
+                again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                    root=self.root / "worktrees")
+                assert again is not None
+                self.assertEqual([row["item"] for row in again["members"]], [member])
+                prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+                self.assertRegex(prompt, rf"- sd:{lead}, ruling #\d+: Ruling on note #{asked}: Fix it - guard the "
+                                         r"a\.py:2 check \(question: Build run \S+ cannot rule on: a\.py:2 check\)")
+
     def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
                       claimed: Callable[[int], None] = lambda item: None) -> str:
         """The brief of a Retry's run after `rulings(item)` notes decisions; `before_run` dates the parked run."""

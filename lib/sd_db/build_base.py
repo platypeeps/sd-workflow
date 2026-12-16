@@ -1361,13 +1361,43 @@ def bundle_asked(connection, item: int) -> str:
     waits on its own question (`run_question`), or "". The question sits on the lead alone (sd:13852), so each path
     that builds a member apart from its bundle's Retry, or releases it, asks here before it writes: a fresh
     Build, auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped."""
-    ran = connection.execute(
-        f"SELECT runner_run.id, runner_run.build, runner_run.run, lead.item FROM runner_run JOIN build ON {rides()} "
-        "JOIN build AS lead ON lead.id = runner_run.build WHERE build.item = ? AND build.scope = ? "
-        "ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT 1",
-        (item, SCOPE)).fetchone()
+    ran = _rode(connection, item)
     waits = ran and run_question(connection, ran["item"], ran["id"], asked_since(connection, ran["build"], ran["run"]))
     return f"waits on question note #{waits} on its bundle's lead sd:{ran['item']}{cap_waits(connection, waits)}" if waits else ""
+
+
+def _rode(connection, item: int, *, besides: int | None = None):
+    """The newest build run `item` rode in (`rides`), with its lead's item, or None; `besides` leaves out the
+    runs of that bundle's build."""
+    return connection.execute(
+        f"SELECT runner_run.id, runner_run.build, runner_run.run, lead.item FROM runner_run JOIN build ON {rides()} "
+        "JOIN build AS lead ON lead.id = runner_run.build WHERE build.item = ? AND build.scope = ? "
+        "AND runner_run.build IS NOT ? "
+        "ORDER BY runner_run.created_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT 1",
+        (item, SCOPE, besides)).fetchone()
+
+
+def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
+    """The lead's standing answers to its own question of the newest run `item` rode in outside bundle `bundle`,
+    while `item` was not that run's lead: the ruling a member carries once it builds apart (ruling #137151 on
+    sd:13852). The run asks on its lead alone (`build_reap.end`), so the answer is a decision note there, and
+    the member's own brief read only its own items' notes. Read from the run history, not from the path that
+    moved it out, so every path carries it: a Retry that builds it fresh, a Build or auto-pickup of it, a Drop."""
+    from . import needs_sweep  # noqa: PLC0415
+    from .build_run_judge import standing_rulings  # noqa: PLC0415
+    ran = _rode(connection, item, besides=bundle)
+    if ran is None or ran["item"] == item:
+        return []
+    opens = (f"Build run {ran['id']}:", f"Build run {ran['id']} ")
+    asked = {row["id"] for row in connection.execute(
+        "SELECT id, body FROM note WHERE kind = 'question' AND item = ?", (ran["item"],))
+        if (row["body"] or "").startswith(opens)}
+    if not asked:
+        return []
+    return [note for note in standing_rulings(connection.execute(
+        "SELECT id, item, body, timestamp FROM note WHERE item = ? AND kind = 'decision' ORDER BY id",
+        (ran["item"],)).fetchall())
+        if (answer := needs_sweep.RULING.match(note["body"] or "")) and int(answer[1]) in asked]
 
 
 def finished_seconds(connection, *, limit: int = 20) -> list[float]:

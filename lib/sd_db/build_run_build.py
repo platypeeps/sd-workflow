@@ -423,6 +423,13 @@ class BuildSteps:
                               f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
                               items).fetchall()) if inside(note) and not (
                               (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped))
+        # A member that left its bundle carries the lead's answer to that run's question, on the lead alone, as
+        # its own ruling (ruling #137151 on sd:13852); a former lead this bundle holds is read above already.
+        carried = {note["id"]: note for item in items for note in build.carried_rulings(self.db, item, lead)
+                   if note["item"] not in items}
+        ruled = "\n".join(filter(None, [ruled, *(
+            f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
+            for _, note in sorted(carried.items()))]))
         if not sent and not reviewed and not ruled and not cap:
             return ""
         # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane
