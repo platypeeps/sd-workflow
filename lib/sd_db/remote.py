@@ -417,10 +417,20 @@ def decode_params(params):
 
 
 def send_frame(sock: socket.socket, frame: dict) -> None:
+    """Send one frame. A timeout on `sock` bounds each wait for the peer to take
+    bytes, not the whole frame, as `sendall` would (sd:14318). A failed send
+    carries how far it got as a note on its exception."""
     body = json.dumps(frame, separators=(",", ":")).encode("utf-8")
     if len(body) > MAX_FRAME:
         raise RemoteError(f"frame of {len(body)} bytes exceeds {MAX_FRAME}")
-    sock.sendall(_HEADER.pack(len(body)) + body)
+    data = memoryview(_HEADER.pack(len(body)) + body)
+    sent = 0
+    try:
+        while sent < len(data):
+            sent += sock.send(data[sent:])
+    except OSError as error:
+        error.add_note(f"{sent} of {len(data)} bytes sent")
+        raise
 
 
 def _read_exactly(sock: socket.socket, size: int) -> bytes:
