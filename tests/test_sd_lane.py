@@ -453,6 +453,34 @@ class Enqueue(Lane):
             sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
         self.assertEqual([row["item"] for row in self.entries()], [3])
 
+    def manual_on_a_coowned_repository(self, row_read: sd_lane.LaneError) -> sd_lane.LaneError:
+        """The refusal of `enqueue --manual` where another login may push and the row read raised `row_read`."""
+        others = sd_lib.RemoteAnswer(False, True, "example/pack lets operator-two push too",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+
+        def unread(root: pathlib.Path) -> str:
+            raise row_read
+        with patch_family(sd_lane, "default_ownership", lambda root: others), \
+                patch_family(sd_lane, "default_runner_merge", unread), \
+                self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual(self.entries(), [])
+        return caught.exception
+
+    def test_a_hub_that_did_not_answer_the_row_read_keeps_its_error(self) -> None:
+        """Lane review of sd:14073. The row may say `auto`; a hub fault in its read was dropped, and the
+        enqueue refused as ownership_refused where main reported the hub."""
+        hub = sd_lane.LaneError("the database did not answer: the hub is away", code=sd_lane.HUB_UNAVAILABLE)
+        self.assertIs(self.manual_on_a_coowned_repository(hub), hub)
+
+    def test_a_row_nobody_could_read_is_named_in_the_ownership_refusal(self) -> None:
+        """Lane review of sd:14073, the class: no row, and a read that failed, grant nothing, so the
+        ownership answer refuses; the refusal says why the row did not read as `auto`."""
+        refused = self.manual_on_a_coowned_repository(
+            sd_lane.LaneError("the database did not answer: disk I/O error", code="runner_merge_unknown"))
+        self.assertEqual(refused.code, "ownership_refused")
+        self.assertIn("the database did not answer: disk I/O error", str(refused))
+
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
         with self.assertRaisesRegex(sd_lane.LaneError, "already queued"):
@@ -1871,6 +1899,24 @@ class Runner(Lane):
             with self.assertRaises(sd_lane.LaneError) as caught:
                 sd_lane.retry(self.repo, 1, self.environ)
         self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
+    def test_a_retry_keeps_the_hub_error_its_row_read_met(self) -> None:
+        """Lane review of sd:14073. A hub fault in the row read was dropped, so a retry that kept its
+        manual grant refused as ownership_refused on a repository whose row may say `auto`."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        others = sd_lib.RemoteAnswer(False, True, "example/pack lets operator-two push too",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+
+        def unread(root: pathlib.Path) -> str:
+            raise sd_lane.LaneError("the database did not answer: the hub is away", code=sd_lane.HUB_UNAVAILABLE)
+        with patch_family(sd_lane, "default_ownership", lambda root: others), \
+                patch_family(sd_lane, "default_runner_merge", unread), \
+                self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.HUB_UNAVAILABLE)
         self.assertEqual([row["status"] for row in self.entries()], ["failed"])
 
     def test_retry_manual_approves_an_entry_that_stopped_prepared(self) -> None:
@@ -12800,6 +12846,27 @@ class CancelEnded(SharedQueue):
 
 
 class HubDown(SharedQueue):
+    def setUp(self) -> None:
+        self.authority = sd_lane.default_runner_merge  # the real reader, before the suite replaces it
+        super().setUp()
+
+    def test_a_manual_enqueue_on_a_coowned_repository_refuses_hub_unavailable_too(self) -> None:
+        """Lane review of sd:14073. With the database down nobody read the row, which may say `auto`; the
+        ownership question came before the queue read and refused the enqueue as ownership_refused."""
+        tree, _ = self.committed("topic", "work")
+        others = sd_lib.RemoteAnswer(False, True, "example/pack lets operator-two push too",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        before = self.rows()
+        self.git_verbs.clear()
+        with patch_family(sd_lane, "default_ownership", lambda root: others), \
+                patch_family(sd_lane, "default_runner_merge", self.authority), \
+                mock.patch.dict(os.environ, self.environ), \
+                mock.patch("sd_db.database.connect", side_effect=OSError(61, "Connection refused")), \
+                self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(tree, 2, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.HUB_UNAVAILABLE, caught.exception)
+        self.assertEqual((self.rows(), "push" in self.git_verbs), (before, False))
+
     def test_every_verb_refuses_hub_unavailable_and_writes_nothing(self) -> None:
         """Failure table, hub down: an unreachable hub refuses each lane verb with `hub_unavailable`."""
         import argparse

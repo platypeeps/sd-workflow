@@ -99,11 +99,11 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         raise LaneError(f"{worktree} is at {current}, not the head {head}, so the lane would skip the entry as "
                         "head_moved; nothing was queued or pushed. Enqueue again without --expected-head to "
                         "queue the worktree's head.", code=HEAD_MOVED)
-    if manual:
-        refuse_unowned_manual(worktree)
     queue = queue_for(worktree, environ)
     # Read first: a hub that does not answer, or an item already queued, refuses before anything is pushed.
     queued = read_queue(queue)
+    if manual:  # after that read: a database that is down says so, whoever owns the repository (sd:14073)
+        refuse_unowned_manual(worktree)
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
     refuse_live(queued, item, branch, closes)
     body = body_file.read_text(encoding="utf-8")
@@ -1581,18 +1581,25 @@ def refuse_unowned_manual(root: pathlib.Path) -> None:
     says `auto` lets a co-owned or push-only one merge (`merge_ownership` in `sd-ship`). That merge
     refused after a full prepare; the same answer refuses here, before anything is queued or pushed.
     A question the remote did not answer refuses nothing: merge asks again.
+    A hub that did not answer the row read keeps its `HUB_UNAVAILABLE`: the
+    row may say `auto`, so that is no ownership refusal (lane review of
+    sd:14073). Any other row that did not read as `auto`, a missing one or a
+    read that failed, grants nothing, and the refusal names why.
     """
     import sd_lane_train  # noqa: PLC0415 -- the row reader lives above this module; loaded by now
 
+    unread = ""
     try:
         if sd_lane_train.default_runner_merge(root) == "auto":
             return
-    except LaneError:
-        pass  # an unread row grants nothing; the ownership answer decides
+    except LaneError as error:
+        if error.code == HUB_UNAVAILABLE:
+            raise
+        unread = f" repo.runner_merge did not read as auto: {error}."
     answer = default_ownership(root)
     if answer is None or answer.full or not answer.answered:
         return
     raise LaneError(f"--manual merges only where this account alone owns the repository, and {answer.reason}; "
                     "the runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
                     "was queued or pushed. Set repo.runner_merge to auto with `sd-db repo runner-merge <path> "
-                    "auto` if the other pushers are expected, or merge by hand.", code="ownership_refused")
+                    f"auto` if the other pushers are expected, or merge by hand.{unread}", code="ownership_refused")
