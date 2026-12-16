@@ -705,10 +705,14 @@ def person_merged(connection, *, now: str) -> dict:
     """sd:12591: of the pull requests the shadow sync saw merged in the last `SHARE_DAYS` in a repository the lane
     serves, the share no merged lane entry names: a person merged it. A lane entry names one by its repository and
     branch, its train's pull request number, or the train branch it landed on, each matched exactly (repository
-    without case). `unread` counts the lane bodies that are not lane entries."""
+    without case). `unread` counts the lane bodies that are not lane entries. Both are read in one transaction."""
     since = (_stamp(now) - timedelta(days=SHARE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # One read transaction: a lane merge between the two reads would show its pull request merged and no entry
+    # naming it, a person's merge (review of build/sd-4171).
+    with usage._snapshot(connection):
+        entries, pulls = reads.lane_entries(connection), reads.merged_pulls(connection, since)
     lanes, laned, unread = set(), set(), 0
-    for row in reads.lane_entries(connection):
+    for row in entries:
         try:
             entry = json.loads(row["body"]) if isinstance(row["body"], str) else None
         except (ValueError, RecursionError):
@@ -726,7 +730,7 @@ def person_merged(connection, *, now: str) -> dict:
         if (named := _pull(entry)) and named[1] == "pull":
             laned.add((repo, "pull", named[2]))
     merged = by_person = 0
-    for row in reads.merged_pulls(connection, since):
+    for row in pulls:
         repo = (row["repo"] or "").lower()
         if repo not in lanes:
             continue

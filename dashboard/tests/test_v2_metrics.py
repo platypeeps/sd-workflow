@@ -1058,6 +1058,32 @@ class TheShares(Fixture):
         self.pull("example/alpha", 10, "build/sd-10", "2026-09-01T10:00:00Z")
         self.assertEqual(self.doc()["merges"]["by_person"], 1)
 
+    def test_a_lane_merge_between_the_two_reads_is_not_a_persons(self):
+        """Review of build/sd-4171, class two reads at two moments: the lane entries were read, then the pull
+        requests. A lane merge landing between them showed its pull request merged and no lane entry naming it, so a
+        person merged it. Both are read in one transaction now: the late merge is in neither."""
+        from sd_db import connect
+
+        self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
+        other = connect(self.path)
+        self.addCleanup(other.close)
+        real = reads.merged_pulls
+
+        def late(connection, since):
+            other.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)", (
+                "lane:v1:example/alpha:late", NOW, json.dumps({"repository": "example/alpha", "status": "merged",
+                                                              "branch": "build/sd-9"})))
+            other.execute(
+                "INSERT INTO shadow(tracker, repo, url, number, kind, title, state, author, first_seen, last_seen,"
+                " merged_at, branch) VALUES ('github', 'example/alpha', 'https://example.test/p/9', 9, 'pull', 't',"
+                " 'merged', 'operator', ?, ?, ?, 'build/sd-9')", (NOW, NOW, "2026-09-05T10:00:00Z"))
+            other.commit()
+            return real(connection, since)
+
+        with mock.patch.object(reads, "merged_pulls", side_effect=late):
+            found = metrics_screen.person_merged(self.connection, now=NOW)
+        self.assertEqual((found["merged"], found["by_person"]), (0, 0))
+
     def test_the_snapshot_names_nothing_of_a_personal_repository(self):
         from sd_db import writes
 
