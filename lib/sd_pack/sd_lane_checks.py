@@ -1568,10 +1568,26 @@ TRAIN_MERGING = "train_merging"
 
 
 def default_ownership(root: pathlib.Path) -> Any:
-    """The remote's answer when it lowered this account below `full`, else None (`sd_lib.mode_answer`).
+    """What the remote said of `origin`'s repository when merge's ownership check refuses it, else None.
 
+    Merge's own question (`GitHub.owned`), so the two cannot differ: it names
+    the repository `origin` names, reads every page of who may push, and asks
+    whatever `mode:` line the checkout holds. A placeholder left to `gh` is
+    filled from `GH_REPO`, `gh repo set-default` or another remote, and that
+    repository's rights are not this one's (review of sd:14073).
     Read at the call, so a suite can replace it, as `default_runner_merge` is."""
-    return sd_lib.mode_answer(root)[1]
+    import sd_ship_remote  # noqa: PLC0415 -- the GitHub client loads only for this read
+
+    try:
+        api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
+                                                              or ""))
+    except sd_ship_remote.Refusal:
+        return None  # an origin that names no GitHub repository has no lane: `queue_for` refused it
+    try:
+        api.owned()
+    except sd_ship_remote.Refusal:
+        return api.answer
+    return None
 
 
 def refuse_unowned_manual(root: pathlib.Path) -> None:

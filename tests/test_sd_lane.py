@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest import mock
 
@@ -39,6 +39,21 @@ from sd_db.testing.family import patch_family  # noqa: E402
 
 #: The real writer, before a fixture replaces it: the round trip below runs it.
 REAL_NOTE = sd_lane.default_note
+#: The real ownership question, before `Lane.setUp` replaces it: the tests of whom it asks run it.
+REAL_OWNERSHIP = sd_lane.default_ownership
+#: A `gh api` for that question, answering from the files beside it. The fixture's origin is `example/pack`;
+#: any other repository path, such as the placeholder `gh` fills from `GH_REPO` or another remote, is `ambient`.
+OWNERSHIP_GH = """#!/bin/sh
+here=$(dirname "$0")
+case "$2" in
+  user) echo '{"login": "operator"}' ;;
+  repos/example/pack/collaborators*page=2*) cat "$here/origin-later" ;;
+  repos/example/pack/collaborators*) cat "$here/origin-people" ;;
+  */collaborators*) cat "$here/ambient-people" ;;
+  repos/example/pack) cat "$here/origin" ;;
+  *) cat "$here/ambient" ;;
+esac
+"""
 real_scratch_git = sd_lane.scratch_git
 import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
@@ -244,6 +259,31 @@ class Lane(unittest.TestCase):
             patcher = mock.patch("sd_db.database.served_by", lambda target, home=None: None, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    @contextlib.contextmanager
+    def asked_gh(self, *, origin: tuple[str, ...] = (), ambient: tuple[str, ...] = (),
+                 later: tuple[str, ...] = ()) -> Iterator[None]:
+        """The real ownership question, put to `OWNERSHIP_GH` first on PATH. `operator` administers both
+        repositories; `origin` and `ambient` name who else may push to each, `later` who else may push to
+        origin on the second page of its list, behind a first page of 99 readers."""
+        def people(pushers: tuple[str, ...], readers: int = 0) -> str:
+            return json.dumps([{"login": name, "permissions": {"admin": name == "operator", "push": True}}
+                               for name in pushers]
+                              + [{"login": f"reader-{number}", "permissions": {"admin": False, "push": False}}
+                                 for number in range(readers)])
+        programs = self.tmp / "ownership-bin"
+        programs.mkdir(exist_ok=True)
+        for name, full_name in (("origin", "example/pack"), ("ambient", "other/project")):
+            (programs / name).write_text(json.dumps(
+                {"full_name": full_name, "fork": False, "permissions": {"admin": True, "push": True}}), encoding="utf-8")
+        (programs / "origin-people").write_text(people(("operator", *origin), 99 if later else 0), encoding="utf-8")
+        (programs / "origin-later").write_text(people(later), encoding="utf-8")
+        (programs / "ambient-people").write_text(people(("operator", *ambient)), encoding="utf-8")
+        (programs / "gh").write_text(OWNERSHIP_GH, encoding="utf-8")
+        (programs / "gh").chmod(0o755)
+        with patch_family(sd_lane, "default_ownership", REAL_OWNERSHIP), \
+                mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            yield
 
     def register_items(self, count: int, remote: str = "https://github.com/example/pack.git") -> list[int]:
         """This checkout as a repository with `remote`, and `count` items of it, as prepare reads them (sd:3473)."""
@@ -476,6 +516,35 @@ class Enqueue(Lane):
         with patch_family(sd_lane, "default_ownership", lambda root: unasked):
             sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
         self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_the_ownership_question_is_put_about_origin(self) -> None:
+        """Review of sd:14073. `gh` filled the repository placeholder from `GH_REPO` or another remote, so a
+        `--manual` entry on a repository this account alone owns refused on another repository's rights."""
+        with self.asked_gh(ambient=("operator-two",)):
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def manual_refused_for(self, **asked: tuple[str, ...]) -> str:
+        """The ownership refusal of `enqueue --manual` under `asked_gh(**asked)`, which queued nothing."""
+        with self.asked_gh(**asked), self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual((caught.exception.code, self.entries()), ("ownership_refused", []))
+        return str(caught.exception)
+
+    def test_origins_no_refuses_whatever_another_repository_grants(self) -> None:
+        """The same class, the other way: another repository's yes passed an entry origin's merge refuses."""
+        self.assertIn("example/pack lets operator-two push too", self.manual_refused_for(origin=("operator-two",)))
+
+    def test_every_page_of_who_may_push_to_origin_is_read(self) -> None:
+        """The same class: merge reads the whole list, and the question read its first page only."""
+        self.assertIn("example/pack lets operator-two push too", self.manual_refused_for(later=("operator-two",)))
+
+    def test_a_written_guest_mode_does_not_answer_for_the_remote(self) -> None:
+        """The same class: a `mode: guest` line put no question at all, and merge's check asks whatever it says."""
+        (self.repo / sd_lib.LOCAL_FILE_NAME).write_text(
+            f"{sd_lib.LOCAL_BLOCK_START}\nmode: guest\n{sd_lib.LOCAL_BLOCK_END}\n", encoding="utf-8")
+        self.assertEqual(sd_lib.written_mode(self.feature), "guest")
+        self.manual_refused_for(origin=("operator-two",))
 
     def manual_on_a_coowned_repository(self, row_read: sd_lane.LaneError) -> sd_lane.LaneError:
         """The refusal of `enqueue --manual` where another login may push and the row read raised `row_read`."""
@@ -1924,6 +1993,22 @@ class Runner(Lane):
                 sd_lane.retry(self.repo, 1, self.environ)
         self.assertEqual(caught.exception.code, "ownership_refused")
         self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
+    def test_a_retry_puts_the_ownership_question_about_origin(self) -> None:
+        """Review of sd:14073. A retry that kept its manual grant refused on the rights of the repository
+        `gh` filled the placeholder with, where this account alone owns origin."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        with self.asked_gh(ambient=("operator-two",)):
+            retried = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((retried["authority"], [row["status"] for row in self.entries()]),
+                         ("manual", ["failed", "pending"]))
+        sd_lane.cancel(self.repo, 1, self.environ)
+        with self.asked_gh(origin=("operator-two",)), self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 1, self.environ, expected_head=self.entries()[-1]["expected_head"])
+        self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertIn("example/pack lets operator-two push too", str(caught.exception))
 
     def test_a_retry_keeps_the_hub_error_its_row_read_met(self) -> None:
         """Lane review of sd:14073. A hub fault in the row read was dropped, so a retry that kept its
