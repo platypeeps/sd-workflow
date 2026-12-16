@@ -32,10 +32,12 @@ from .recurrence import (
 from .recurrence import parse as parse_rule
 from .writes import (
     PARKED,
+    STATUS_CHANGE,
     STATUSES,
     TransitionRefused,
     add_note,
     create_item,
+    now,
     park,
     park_record,
     read_settings,
@@ -226,7 +228,6 @@ def lane_stored(connection: sqlite3.Connection, repository: str) -> list[dict[st
 
 def lane_store(connection: sqlite3.Connection, repository: str, entry: dict[str, Any]) -> None:
     """A new row of a lane entry under its key (`sd_lane.store`)."""
-    from .writes import now  # noqa: PLC0415
 
     connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                        (f"{LANE_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
@@ -1484,6 +1485,13 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
         return [note for note in answered if resolve_note(connection, note)]
 
 
+def _block_reason(state: dict) -> str | None:
+    """The reason the latest status note gives, as `sd store items` reads it, or None."""
+    latest = [note["body"] for note in state["notes"] if note["kind"] == STATUS_CHANGE][-1:]
+    found = re.fullmatch(r"\S+ -> \S+ by [^:\n]*: (.*)", latest[0], re.DOTALL) if latest else None
+    return found[1] if found else None
+
+
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
@@ -1561,6 +1569,13 @@ def change_status(
         # map's answer to its stage, so no status write is its own (sd:3972).
         refuse_base_status(row)
         if row["status"] == target:
+            if target == "blocked" and reason and _block_reason(state) != reason:
+                # sd:13971: a new reason on a blocked item was dropped unsaid. It goes in a status note, which
+                # Today and `status_reason` read the latest of; the same reason again writes nothing.
+                connection.execute(
+                    "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+                    (item, now(), STATUS_CHANGE, f"blocked -> blocked by {who}: {reason}", session or who))
+                return item_state(connection, item)
             return state
         if target == "ready":
             # A ready item is always buildable: an open question a draft run
@@ -1602,7 +1617,6 @@ def change_status(
                     if cancel:
                         held.pop("completion")
                     if landed is not None:
-                        from .writes import now  # noqa: PLC0415
                         left_receipt = {"reopened": now()}
                         held["completion"] = {**landed, **left_receipt}
                     held.pop(KEPT_FOLLOWUPS, None)

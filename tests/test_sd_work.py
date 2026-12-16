@@ -334,6 +334,22 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(listed[moved]["status_reason"], "Parked: waits on example.test")
         self.assertIsNone(listed[plain]["status_reason"], "an opening note names no reason")
 
+    def test_a_new_reason_on_a_blocked_item_is_recorded_once(self):
+        """sd:13971: `blocked` again with a new --reason wrote nothing and said nothing; the reason now
+        lands as the item's status reason, and the same command run twice writes it once."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Held", "--json").stdout)["item"]["id"]
+        self.call("task", "status", item, "blocked", "--reason", "first: held")
+        for _ in range(2):
+            self.call("task", "status", item, "blocked", "--reason", "second: waits on example.test")
+        listed = {row["id"]: row for row in json.loads(self.call("store", "items", "--json").stdout)}
+        self.assertEqual(listed[item]["status_reason"], "second: waits on example.test")
+        notes = json.loads(self.call("task", "show", item, "--json").stdout)["notes"]
+        self.assertEqual(sum("second: waits" in note["body"] for note in notes), 1)
+        self.call("task", "status", item, "blocked")
+        listed = {row["id"]: row for row in json.loads(self.call("store", "items", "--json").stdout)}
+        self.assertEqual(listed[item]["status_reason"], "second: waits on example.test",
+                         "a bare repeat leaves the reason")
+
     def test_task_show_reads_what_store_item_reads(self):
         """sd:1112. `sd task show` is a read alias; `sd store item` stays canonical.
 
