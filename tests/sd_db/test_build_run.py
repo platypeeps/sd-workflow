@@ -947,25 +947,27 @@ class Supervise(Case):
         cost = self.db.execute("SELECT * FROM cost WHERE build = ?", (row["build"],)).fetchone()
         self.assertEqual((cost["source"], cost["usd"], cost["tokens_in"], cost["tokens_out"]), ("run", 0.42, 10, 20))
         self.assertEqual((cost["provider"], cost["bill"]), (None, None), "no registry: attribution stays unknown")
-        # sd:12593: the row names the model the run reported, the one that spent most.
-        self.assertEqual(cost["model"], "claude-fixture")
+        # sd:12593: the row names the models the run reported; a mixed run names both, not the costliest.
+        self.assertEqual(cost["model"], "claude-fixture + claude-small")
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%report%'", (self.items[0],))
         self.assertIn("built (pass)", note.fetchone()["body"])
         self.assertEqual(self.remote_branches(), "main", "the fake lane pushed nothing; the supervisor neither")
         self.assertIsNone(self.latest()["cancel_requested"])
 
-    def test_the_reported_model_is_the_one_that_spent_most_or_none(self):
-        """sd:12593: a model the run did not report is None, never guessed from the one it was asked for."""
+    def test_the_reported_model_is_the_one_the_run_used_or_none(self):
+        """sd:12593: a model the run did not report is None, never guessed from the one it was asked for. A run
+        that used several names them all, sorted, never only the costliest (review of sd:12593)."""
         reported = build_run.reported_model
-        self.assertEqual(reported({"modelUsage": {"b": {"costUSD": 1}, "a": {"costUSD": 1}}}), "a")
+        self.assertEqual(reported({"modelUsage": {"b": {"costUSD": 1}, "a": {"costUSD": 1}}}), "a + b")
+        self.assertEqual(reported({"modelUsage": {"b": {}, "a<b>": {}}}), None, "one name unread: not the rest")
+        self.assertIsNone(reported({"modelUsage": {f"m{n}": {} for n in range(build_run.MODELS_MAX + 1)}}))
         self.assertEqual(reported({"modelUsage": {"only": {}}}), "only")
         final: dict
         for final in ({}, {"modelUsage": None}, {"modelUsage": []}, {"modelUsage": {}}, {"modelUsage": {"": {}}},
                       {"modelUsage": {"x" * 201: {}}}, {"modelUsage": {"a\nb": {}}}, {"modelUsage": {"a<b>": {}}}):
             with self.subTest(final=final):
                 self.assertIsNone(reported(final))
-        self.assertEqual(reported({"modelUsage": {"a": {"costUSD": float("nan")}, "b": {"costUSD": 2}}}), "b")
-        self.assertEqual(reported({"modelUsage": {"a": {"costUSD": "9"}, "b": {"costUSD": 1e400}}}), "a")
+        self.assertEqual(reported({"modelUsage": {"m": {"costUSD": float("nan")}}}), "m")
 
     def test_a_builder_cost_row_names_its_provider_and_bill(self):
         """sd:10400: the builder is `claude -p`, so its row names the claude entry and the bill the registry gives it."""

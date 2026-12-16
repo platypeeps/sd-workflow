@@ -47,7 +47,6 @@ imports it.
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import shutil as shutil
@@ -156,26 +155,26 @@ from .writes import add_note, now, policy_base, record_cost
 
 #: A model name a cost row keeps: the vendor's id, `[1m]` suffix included; anything else is not recorded (sd:12593).
 MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
+#: The most models one row names; a run that reports more records none.
+MODELS_MAX = 8
+#: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
+MIXED = " + "
 
 
 def reported_model(final: dict) -> str | None:
-    """The model a `claude -p` result reports in `modelUsage`: the one that spent most, ties by name (sd:12593).
+    """The model a `claude -p` result reports in `modelUsage`; several, sorted and joined by `MIXED` (sd:12593).
 
-    A result with none, or only names that are not model ids, is None: a row never guesses from the model the run
-    was asked for. A cost that is not a finite number counts as 0.
+    A row holds the run's one cost, so a run that used several models names them all and is never charged to one
+    (review of sd:12593). None for a result with no `modelUsage`, an empty one, more than `MODELS_MAX` models, or
+    any name that is not a model id: a row never guesses from the model the run was asked for, nor drops a name.
     """
     usage = final.get("modelUsage")
-    if not isinstance(usage, dict):
+    if not isinstance(usage, dict) or not 1 <= len(usage) <= MODELS_MAX:
         return None
-
-    def spent(entry: Any) -> float:
-        cost = entry.get("costUSD") if isinstance(entry, dict) else None
-        return float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) \
-            else 0.0
-
-    named = [(-spent(entry), name) for name, entry in usage.items()
-             if isinstance(name, str) and MODEL_NAME.fullmatch(name)]
-    return min(named)[1] if named else None
+    names = list(usage)
+    if not all(isinstance(name, str) and MODEL_NAME.fullmatch(name) for name in names):
+        return None
+    return MIXED.join(sorted(names))
 
 
 class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
