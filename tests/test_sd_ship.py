@@ -5903,6 +5903,44 @@ roles:
         self.assertTrue(result["delivery_pending"], result)
         self.assertIn("without delivery evidence", result["delivery_error"])
 
+    def test_an_operator_copy_of_the_receipt_does_not_stop_sd_ship_writing_it(self):
+        """Lead review of build/sd-13732-split at 2d4bbfbd8: reconcile skipped its receipt when a comment with the
+        same text existed, while the lane takes only sd-ship's own; the close stayed owed however often it ran."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        commit = result["merge_commit"]
+        self.connection.execute("UPDATE note SET session = 'operator' WHERE item = ? AND kind = 'comment' "
+                                "AND body LIKE 'Delivered again at %'", (self.item,))
+        self.connection.commit()
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        mine = self.connection.execute(
+            "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment' AND session = 'sd-ship' AND body = ?",
+            (self.item, f"Delivered again at {commit} on origin/main: sd:{self.item} was already done")).fetchone()[0]
+        self.assertEqual(mine, 1)
+
+    def test_a_close_that_names_the_merge_inside_its_reason_is_not_that_delivery(self):
+        """Lead review of build/sd-13732-split at 2d4bbfbd8: `delivered_at` found `delivered at <sha> on ` anywhere,
+        so `duplicate, never delivered at <sha> on origin/main` read as that delivery while the lane's reader did
+        not: reconcile reported success and the lane kept the close owed."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        commit = result["merge_commit"]
+        self.assertEqual(self.status_of(self.item), "done")
+        change_status(self.connection, self.item, "ready", who="operator", reason="reopen")
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"duplicate, never delivered at {commit} on origin/main")
+        again = self.merge()
+        self.assertTrue(again["delivery_pending"], again)
+        self.assertIn("without delivery evidence", again["delivery_error"])
+
     def test_a_second_delivery_of_a_delivered_done_task_records_the_merge(self):
         """sd:13776: an item done at its first delivery takes a second PR's merge as more evidence, not
         delivery_pending; the item stays done and a replayed reconcile writes the record once."""

@@ -378,7 +378,8 @@ class CloseSteps(ShipState):
         last = self.connection.execute(
             "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC LIMIT 1",
             (number,)).fetchone()
-        return row["status"] == "done" and last is not None and f"delivered at {commit} on " in last["body"]
+        from sd_db.reads import done_delivered_at
+        return row["status"] == "done" and last is not None and done_delivered_at(last["body"]) == commit
 
     def record_delivery(self, commit: str, ref: str) -> None:
         self.close_task(commit, ref, waived=self.waived())
@@ -451,7 +452,8 @@ class CloseSteps(ShipState):
         row = item_state(self.connection, number)["item"]
         if self.delivered_at(commit, number):
             return
-        notes = list(self.connection.execute("SELECT kind, body FROM note WHERE item = ? ORDER BY id", (number,)))
+        notes = list(self.connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY id",
+                                             (number,)))
         # sd:13776: a done item whose close named a delivery takes a later PR as more evidence; a close by hand
         # that named none is still no delivery.
         again = row["status"] == "done" and bool(sd_lib.delivery_receipt(notes))
@@ -464,10 +466,11 @@ class CloseSteps(ShipState):
         if not any(line.partition(":")[0] == "Delivers" and line.partition(":")[2].strip() == wanted for line in block):
             raise ValueError(f"{commit} carries no `Delivers: {wanted}` trailer")
         if again:
+            from sd_db.reads import RECEIPT_SESSION, again_receipt, is_again_receipt
             from sd_db.writes import add_note
-            record = f"Delivered again at {commit} on {ref}: sd:{number} was already done"
-            if not any(note["kind"] == "comment" and note["body"] == record for note in notes):
-                add_note(self.connection, number, "comment", record, session="sd-ship")
+            # Written once, and only sd-ship's own copy counts, as the lane reads it (`teammate._paid`).
+            if not any(is_again_receipt(note["kind"], note["body"], note["session"], commit, number) for note in notes):
+                add_note(self.connection, number, "comment", again_receipt(commit, ref, number), session=RECEIPT_SESSION)
             return
         from sd_db.progress import waived_suffix
         change_status(self.connection, number, "done", who="sd-ship",
