@@ -1676,6 +1676,9 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.sat, self.gone, self.held = (str(root / name) for name in ("on-sat", "gone", "held"))
         for key in (self.here, self.sat, self.gone, self.held):
             upsert_repo(self.connection, key)
+        # Registered before every reading here: a later registration is one no reading can answer for.
+        self.connection.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00'")
+        self.connection.commit()
         create_item(self.connection, kind="task", title="open work", repo=self.held)
         create_item(self.connection, kind="task", title="old work", status="done", repo=self.gone)
         patcher = patch.object(health_screen, "this_host", lambda: "hub-a")
@@ -1744,6 +1747,17 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         rows = self.rows()
         self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
         self.assertIn("older than its interval", rows[0]["detail"])
+
+    def test_a_repo_registered_after_a_hosts_reading_is_not_missing(self):
+        """Review round 4: a satellite that registers and clones a repo after its newest reading has not listed it
+        yet; a reading older than the registration cannot say the checkout is missing, so no prune is offered."""
+        self.reading("sat-a", [self.sat])
+        self.connection.execute("UPDATE repo SET created_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_the_reading_lists_this_machines_registered_checkouts(self):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):

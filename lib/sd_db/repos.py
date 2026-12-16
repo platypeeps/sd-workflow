@@ -665,19 +665,39 @@ def present_here(connection: sqlite3.Connection) -> list[str]:
 READING_SECONDS = 3600
 
 
-def checkout_readings(connection: sqlite3.Connection, now: str) -> tuple[dict[str, list[str]], dict[str, str]]:
-    """`({host: [repo key, ...]}, {host: why})`: the checkouts each host's newest machine reading lists, at any age,
-    then the hosts that cannot answer for a checkout they leave out, and why. A reading that lists none (one from
-    before sd:13614, or one not parsed) cannot answer, nor can one older than its interval: the host may have cloned
-    since, so its silence proves no absence.
-    """
+def _when(stamp: Any) -> Any:
     from datetime import datetime
 
+    return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+
+
+def unlisted_since(connection: sqlite3.Connection, read_at: Any) -> set[str]:
+    """The registered repo keys a reading taken at `read_at` could not list: those registered after it, or whose
+    registration time does not read. A host that registered and cloned one since its reading has not listed it
+    yet, so its silence about one of these proves no absence (sd:13614 review round 4)."""
+    keys = set()
+    for row in connection.execute("SELECT path, created_at FROM repo"):
+        try:
+            if _when(row["created_at"]) <= _when(read_at):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            pass
+        keys.add(row["path"])
+    return keys
+
+
+def checkout_readings(connection: sqlite3.Connection, now: str
+                      ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]]:
+    """`({host: [repo key, ...]}, {host: why}, {host: stamp})`: the checkouts each host's newest machine reading
+    lists, at any age, then the hosts that cannot answer for a checkout they leave out, and why, then when each
+    listing host read. A reading that lists none (one from before sd:13614, or one not parsed) cannot answer, nor
+    can one older than its interval: the host may have cloned since, so its silence proves no absence. Nor can a
+    reading answer for a repo registered after it (`unlisted_since`).
+    """
     from .usage import newest_heartbeats
 
-    def when(stamp: str) -> datetime:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-
+    when = _when
+    read_at: dict[str, str] = {}
     listed: dict[str, list[str]] = {}
     unread: dict[str, str] = {}
     for host, (stamp, body) in sorted(newest_heartbeats(connection, MACHINE_PREFIX).items()):
@@ -687,6 +707,7 @@ def checkout_readings(connection: sqlite3.Connection, now: str) -> tuple[dict[st
             unread[host] = f"{host}'s machine reading lists no checkouts"
             continue
         listed[host] = keys
+        read_at[host] = stamp
         try:
             interval = int(reading.get("interval_seconds") or READING_SECONDS)
             age = (when(now) - when(stamp)).total_seconds()
@@ -695,23 +716,24 @@ def checkout_readings(connection: sqlite3.Connection, now: str) -> tuple[dict[st
             continue
         if age > interval:
             unread[host] = f"{host}'s machine reading of {stamp} is older than its interval of {interval} s"
-    return listed, unread
+    return listed, unread, read_at
 
 
 def checkout_hosts(connection: sqlite3.Connection, here: str, now: str) -> tuple[dict[str, list[str]], dict[str, str]]:
     """`({repo key: [host, ...]}, {host: why})`: the hosts holding each registered checkout, this one (`here`)
     read live and every other from its newest fresh machine reading; then the other hosts that cannot answer
-    (`checkout_readings`), whose stale list counts for nothing here.
+    (`checkout_readings`), whose stale list counts for nothing here. A host whose reading predates a repo's
+    registration counts as holding it: it may have cloned it since (`unlisted_since`).
     """
     held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
     for key in present_here(connection):
         held[key].append(here)
-    listed, unread = checkout_readings(connection, now)
+    listed, unread, read_at = checkout_readings(connection, now)
     unread.pop(here, None)
     for host, keys in listed.items():
         if host == here or host in unread:
             continue
-        for key in keys:
+        for key in {*keys, *unlisted_since(connection, read_at[host])}:
             if key in held:
                 held[key].append(host)
     return held, unread

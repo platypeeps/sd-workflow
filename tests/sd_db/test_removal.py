@@ -723,6 +723,16 @@ class RepoRefusals(Store):
         record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600, "checkouts": []})
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
+    def test_p8_a_reading_older_than_the_registration_keeps_the_repo(self):
+        """Review round 4: a host's fresh reading taken before the repo was registered has not had the chance to
+        list its checkout; its silence proves no absence, so the remove refuses until a later reading."""
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600, "checkouts": []})
+        later = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
+        self.db.execute("UPDATE repo SET created_at = ? WHERE path = ?", (later, self.source))
+        self.db.commit()
+        refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("predates the repo's registration", refusal["message"])
+
     def test_a_repo_with_no_items_lists_itself_and_its_protection(self):
         self.db.execute("INSERT INTO repo_protection (repo, observed_at, status) VALUES (?, ?, 'unknown')",
                         (self.source, STAMP))
