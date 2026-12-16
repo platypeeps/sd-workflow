@@ -18,7 +18,6 @@ import json
 import os
 import pathlib
 import re
-import secrets
 import shlex
 import shutil
 import stat
@@ -2130,6 +2129,23 @@ class Imported(NamedTuple):
     provisioned: str
 
 
+def outside_text(source: str, text: str) -> str:
+    """`text` from `source` as `sd_db.untrusted.wrap` marks it: data, not instructions (sd:12599).
+
+    The module is stdlib alone and read by path, so an `sd_db` that will not import (`import_sd_db`) cannot turn a
+    caller's refusal, which quotes review threads, into an ImportError.
+    """
+    import importlib.util  # noqa: PLC0415 - only this helper loads a file by path
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "sd_db" / "untrusted.py"
+    spec = importlib.util.spec_from_file_location("sd_pack_untrusted", path)
+    if spec is None or spec.loader is None:
+        raise OSError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.wrap(source, text)
+
+
 def import_sd_db() -> Imported:
     """`sd_db` for an entrypoint running under whatever `python3` is on PATH.
 
@@ -3846,57 +3862,6 @@ def display_value(value: Any) -> bool:
     return value is not None and value != [] and value != ""
 
 
-# --------------------------------------------------------------------------
-# The Jev stage switch, shared by every gate in this repository
-#
-# Last in the file rather than beside the other small helpers, because work
-# items cite this one by `path:line`: inserting thirty lines at the top moved
-# every citation below them, and `test_doc_citations` measured one falling out
-# of the symbol it named. Append here and nothing above can move.
-# --------------------------------------------------------------------------
-
-#: The words that switch a Jev stage off, in any case. Anything else leaves it
-#: on, including the ``1`` these gates used to require -- a typo is not an
-#: outage.
-#:
-#: This vocabulary is `jev.py`'s `FLAG_OFF`, copied rather than imported: `jev`
-#: ships in a private companion repository and this one is public, so there is
-#: nothing to import from. Two copies drift, so the words are pinned by
-#: `tests/test_sd_jev_shadow.py` and named here to be grepped for.
-JEV_FLAG_OFF = ("0", "off", "false", "no", "disabled")
-
-
-def jev_stage_off(value: str | None) -> bool:
-    """Whether a stage variable has been used to switch its Jev reading off.
-
-    Unset means on, and so does any word outside `JEV_FLAG_OFF`. The variable
-    only ever subtracts: setting it cannot make a reading happen that `jev`
-    itself would decline.
-
-    One definition, reached by both gates. Two of these lived in `bin/` for
-    the length of one rejected commit, and the dead-code check refused it:
-    a name defined twice is a name its evidence can no longer count.
-    """
-
-    return value is not None and value.strip().lower() in JEV_FLAG_OFF
-
-
-def jev_env(env: Mapping[str, str], caller: str) -> dict[str, str]:
-    """`env` with this run's `JEV_RUN`, the one id every `jev` call of a run inherits (sd:2954).
-
-    The ledger groups a run's calls by it. The run's own when `env` or this
-    process already has one, so a run started by another run stays one run;
-    else `<caller>-<UTC yyyymmddThhmmss>-<4 hex>`, made once and kept in this
-    process's environment for every later call and child.
-    """
-
-    run = env.get("JEV_RUN") or os.environ.get("JEV_RUN")
-    if not run:
-        run = f"{caller}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
-        os.environ["JEV_RUN"] = run
-    return {**env, "JEV_RUN": run}
-
-
 #: How long `run_group` waits for a killed group's leader to be reaped.
 GROUP_CLEANUP_SECONDS = 5
 
@@ -4626,6 +4591,58 @@ READER_PROMPTS: dict[str, str] = {
 def reader_prompt(prompt: str, reader: str | None) -> str:
     """The shared review prompt plus what this reader alone is asked."""
     return prompt + READER_PROMPTS.get(reader or "", "")
+
+
+#: sd:2998. Directories whose files run or steer an agent, prose included: a
+#: path under one is never docs-only, whatever a repository's `docs_skip` says.
+#: `skills/` is the pack's payload, so a `SKILL.md` is code here.
+CODE_DIRECTORIES = frozenset({"bin", "tests", "skills", "hooks", "scripts"})
+#: sd:2998. Agent-instruction files by name, compared case-folded, anywhere in
+#: the tree: they steer automation however Markdown-shaped they are.
+AGENT_INSTRUCTION_NAMES = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md",
+                                     "copilot-instructions.md"})
+AGENT_INSTRUCTION_SUFFIXES = (".mdc", ".instructions.md")
+#: sd:2998. A design record gets the planning review, not a skip here.
+DESIGN_RECORDS = "docs/work/"
+def steers_agents(path: str) -> bool:
+    """Whether `path` may run or steer an agent, so it is never docs-only (sd:2998).
+
+    Any dot-directory or dotfile counts (`.claude/`, `.github/`, `.cursorrules`,
+    and every tool's next one), as do the `CODE_DIRECTORIES` and the
+    agent-instruction names: docs-only is the allow-list, plain prose outside them.
+    """
+    parts = path.split("/")
+    name = parts[-1].casefold()
+    return (any(part.startswith(".") for part in parts) or bool(CODE_DIRECTORIES & set(parts[:-1]))
+            or name in AGENT_INSTRUCTION_NAMES or name.endswith(AGENT_INSTRUCTION_SUFFIXES))
+
+
+#: A skill, design or spec file by name, wherever it sits: never research prose (note #123040 on sd:13072; round 3
+#: of build/sd-3728). `steers_agents` knows them by directory alone. Compared case-folded.
+LENS_KEPT_NAMES = frozenset({"skill.md", "design.md", "spec.md"})
+
+
+def lens_covers(declared: Any, lens: str | None, paths: Any) -> bool:
+    """Whether a `lens` pass stands for the review of the changed `paths` (sd:13401).
+
+    Only where the repository's review declaration names that lens (`{"lens": ...}`), and only when every path
+    is research prose: a `.md` file the lane's docs-only tier would also call prose -- no design record
+    (`DESIGN_RECORDS`), nothing that steers agents (`steers_agents`, sd:2998), nothing under `docs/spec/` --
+    that is no skill, design or spec by name (`LENS_KEPT_NAMES`), with no relative step, backslash or control
+    character. A caller lists names unquoted (`git diff -z`): a quote is refused. No path: the code review.
+    """
+    if not (isinstance(lens, str) and lens in REVIEW_LENSES and isinstance(declared, dict)
+            and declared.get("lens") == lens and isinstance(paths, (list, tuple)) and paths):
+        return False
+    for path in paths:
+        if not isinstance(path, str) or any(ord(char) < 32 or char in '"\\' for char in path):
+            return False
+        parts = path.split("/")
+        if (not parts[-1].casefold().endswith(".md") or parts[-1].casefold() in LENS_KEPT_NAMES
+                or path.startswith((DESIGN_RECORDS, "docs/spec/"))
+                or steers_agents(path) or any(part in ("", ".", "..") for part in parts)):
+            return False
+    return True
 
 
 def review_lens(name: str | None) -> str:

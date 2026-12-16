@@ -47,6 +47,24 @@ from .writes import (
     unpark,
 )
 
+#: The question the dashboard's realm sweep asks about an answered wait (sd:13023), and its two options. Here, with
+#: the one function that records an answer, so every way of answering it (the dashboard's Answer, `sd task note
+#: --answers`) closes the wait the same way; `realm_sweep` writes the question from this template.
+SWEEP_CLOSE, SWEEP_KEEP = "Close it", "Keep waiting"
+SWEEP_WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
+                       "asked answered what you asked.\nOption: " + SWEEP_CLOSE + " (Recommended)\nOption: " + SWEEP_KEEP)
+_SWEEP_FIRST_LINE = re.compile(re.escape(SWEEP_WAIT_QUESTION.split("\n", 1)[0]).replace(r"\{realm\}", "[a-z]+") + r"\Z")
+_SWEEP_CLOSES = re.compile(re.escape(SWEEP_CLOSE) + r"(?: \(recommended\))?(?:: .*)?\Z", re.IGNORECASE | re.DOTALL)
+_RULING = re.compile(r"\ARuling on note #([0-9]+): (.*)\Z", re.DOTALL)
+
+
+def closes_sweep_wait(question: str | None, ruling: str) -> bool:
+    """Whether `ruling` answers the sweep's wait `question` with `Close it`: the label, its `(Recommended)` mark
+    and the CLI's `label: words` form, case aside. Any other question or answer closes nothing."""
+    first = (question or "").split("\n", 1)[0]
+    return bool(_SWEEP_FIRST_LINE.match(first) and _SWEEP_CLOSES.match(ruling.strip()))
+
+
 USER_FIELDS = frozenset({"title", "body", "priority", "due", "repo", "kind"})
 
 #: The recurrence columns migrations 012 (sd:1099) and 041 (pack sd:5648)
@@ -1819,20 +1837,76 @@ def add_item_note(
 
 
 def _whole_cap_ruling(connection: sqlite3.Connection, body: str) -> None:
-    """Refuse an answer to a build's round-cap question that leaves a blocker unruled (round 2 of pack
-    sd:13825), before the CLI or Decisions resolves the question: it stays open, and the refusal names the
-    blockers. Its ruling round carries out a whole ruling, so no blocker goes back to the lead as an `ask`."""
+    """Refuse an answer to a build's round-cap question that is not one `N: fix|file|reject - reason` line per
+    blocker (operator ruling, pack sd:13655), before the CLI or Decisions resolves the question: it stays
+    open, and the refusal says why, with an example. Its ruling round carries out a whole ruling, so no
+    blocker goes back to the lead as an `ask`."""
     from . import needs_sweep  # noqa: PLC0415 - needs_sweep imports this module
     ruled = needs_sweep.RULING.match(body)
     if ruled is None:
         return
     asked = connection.execute("SELECT body FROM note WHERE id = ? AND kind = 'question'",
                                (int(ruled[1]),)).fetchone()
-    missing = needs_sweep.cap_unruled(asked["body"] or "", body) if asked else []
-    if missing:
-        raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: rule every blocker FIX, FILE or "
-                            f"REJECT by number (`FIX 1; REJECT 2, <reason>`); this leaves blocker(s) "
-                            f"{', '.join(map(str, missing))} unruled")
+    why = needs_sweep.cap_refusal(asked["body"] or "", body) if asked else ""
+    if why:
+        raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: {why}")
+
+
+def rule_question(
+    connection: sqlite3.Connection, item: int, note: int, ruling: str, *, who: str,
+    expected_revision: str | None = None, session: str | None = None,
+) -> dict:
+    """Record `ruling` as the decision on question `note` of `item` and resolve the question: the one answer path of
+    the dashboard's Answer and `sd task note --answers` (sd:5014). The caller checks the question; this writes.
+
+    The sweep's wait question (`SWEEP_WAIT_QUESTION`, sd:13023) also acts on its followup: `Close it` moves the
+    followup to done in the same transaction, so a refusal (an open action on it) writes nothing; the next sweep
+    skips a wait it asked about, so the answer is the only close. The state carries the ruling as `ruling`.
+    """
+    with transaction(connection):
+        asked = connection.execute("SELECT body FROM note WHERE id = ?", (note,)).fetchone()
+        ruled = add_item_note(connection, item, kind="decision", who=who, session=session,
+                              body=f"Ruling on note #{note}: {ruling}", expected_revision=expected_revision)
+        state = resolve_item_note(connection, note, who=who, expected_revision=ruled["revision"])
+        held = state["item"]
+        if held["kind"] == "followup" and held["status"] != "done" and asked and closes_sweep_wait(asked["body"], ruling):
+            change_status(connection, item, "done", who=who, expected_revision=state["revision"],
+                          reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} "
+                                 f"to question #{note}")
+            state = item_state(connection, item)
+        state["ruling"] = ruled["note"]
+        return state
+
+
+def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expected_revision: str, who: str) -> dict:
+    """Reverse ruling `note` of `item`: note the reversal and reopen the question it answered (pack sd:6015).
+
+    The item's status stays as it is: a followup the sweep's `Close it` closed stays done, and the operator
+    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). The state carries the
+    reversal note as `reversal`.
+    """
+    from .writes import reopen_note
+
+    with transaction(connection):
+        state = item_state(connection, item)
+        if state["revision"] != expected_revision:
+            raise StaleItem(f"item {item} changed; reload it before applying this change")
+        row = next((found for found in state["notes"] if found["id"] == note), None)
+        if row is None:
+            raise MissingNote(f"item {item} has no note {note}")
+        ruled = _RULING.match(row["body"]) if row["kind"] == "decision" else None
+        asked = ruled and next((found for found in state["notes"] if found["id"] == int(ruled[1])), None)
+        if not asked or asked["kind"] != "question":
+            raise WorkflowError(f"note {note} answered no question on sd:{item}; note the item to reverse it")
+        if asked["resolved_at"] is None:
+            raise WorkflowError(f"question #{asked['id']} is open already: answer it there")
+        # A done item's reopened question lists in Decisions too (pack sd:6329), so a done item reverses (was sd:6281).
+        done = add_item_note(connection, item, kind="decision", who=who, expected_revision=expected_revision,
+                             body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
+        reopen_note(connection, asked["id"])
+        state = item_state(connection, item)
+        state["reversal"] = done["note"]
+        return state
 
 
 def resolve_item_note(
@@ -1850,6 +1924,10 @@ def resolve_item_note(
         if row["kind"] not in NOTE_KINDS:
             raise WorkflowError("status and execution history cannot be resolved as user notes")
         resolve_note(connection, note)
+        if row["kind"] == "action":
+            # The operator answering a contribution followup takes its event off them (sd:13740).
+            from . import contributions  # noqa: PLC0415 -- contributions imports this module
+            contributions.answer_note(connection, note, who=who)
         state = item_state(connection, row["item"])
         state["note"] = next(found for found in state["notes"] if found["id"] == note)
         return state

@@ -97,13 +97,15 @@ class TheBadge(ReportsCase):
         self.base_row("tip", "inbox", "A tip")
         self.base_row("market", "candidate", "Example Co")
         self.base_row("market", "active", "Watched Co")
+        self.base_row("lead", "inbox", "A lead")
         rows = [row for row in self.today()["needs"] if row["id"] == "triage"]
         self.assertEqual([(row["band"], row["what"], row["detail"]) for row in rows],
-                         [("queued", "4 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1")])
+                         [("queued", "5 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1 · News leads 1")])
         self.assertEqual(rows[0]["links"], [
             {"label": "Blog Ideas", "n": 2, "href": "/sdw/writing#ideas"},
             {"label": "Tips", "n": 1, "href": "/sdw/writing#tips"},
-            {"label": "Market Watch", "n": 1, "href": "/sdw/watches?stage=candidate"}])
+            {"label": "Market Watch", "n": 1, "href": "/sdw/watches?stage=candidate"},
+            {"label": "News leads", "n": 1, "href": "/decide#view=ideas"}])
 
     def test_today_links_no_page_the_sdw_plugin_took(self):
         """pack sd:11262: Writing, Watches and Studio serve under /sdw from the plugin; core has no /writing."""

@@ -38,6 +38,12 @@ Progress areas made:
   (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
 - `areas`: per local week (Monday first), the last `AREA_WEEKS`, the items delivered and the run and bound dollars
   spent in each of `AREAS`, by `_area`'s rule (`area_weeks`, sd:11194).
+- `repeats` and `merges`: over the last `SHARE_DAYS`, the share of blocking review rounds that repeated a prior
+  blocker (`repeat_blockers`) and of the lane repositories' merged pull requests a person merged, not the lane
+  (`person_merged`, sd:12591). `/api/metrics/snapshot` answers `snapshot`, the shareable file the page saves.
+- `usage.split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
+  unassigned, by `_area`'s rule (`bill_split`, sd:12604), read with `usage` in one transaction (`_month`) and kept
+  with it; None while it is off.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -79,7 +85,7 @@ from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "area_weeks", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
+           "AREAS", "AREA_WEEKS", "SHARE_DAYS", "SPLIT_KEY", "area_weeks", "bill_split", "person_merged", "repeat_blockers", "snapshot", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -625,8 +631,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     from sd_db import today
     from sd_db.workflow import item_area
 
-    from .hoa_screen import checkout
-    from .places import realms
+    from .places import checkout, realms
 
     local = _stamp(now).astimezone(zone)
     monday = local.date() - timedelta(days=local.weekday() + 7 * (AREA_WEEKS - 1))
@@ -678,6 +683,115 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
             cell["unknown"] += 1
     return {"error": "", "areas": list(AREAS), "weeks": list(weeks.values()), "rule": AREA_RULE,
             "realms": found["state"], "realms_problems": found["problems"]}
+
+
+#: sd:12591: the days the repeat-blocker share, the person-merged share and the snapshot read, ending now.
+SHARE_DAYS = 30
+
+
+def _share(part: int, whole: int) -> float | None:
+    return round(part / whole, 4) if whole else None
+
+
+def repeat_blockers(connection, *, now: str) -> dict:
+    """sd:12591: of the blocking review rounds in the last `SHARE_DAYS`, the share that raised a blocker an earlier
+    round of the same review stream raised (`reads.repeat_blockers`)."""
+    found = reads.repeat_blockers(connection, (_stamp(now) - timedelta(days=SHARE_DAYS)).isoformat(timespec="seconds"))
+    return {"error": "", "days": SHARE_DAYS, "rounds": found["rounds"], "repeated": found["repeated"],
+            "share": _share(found["repeated"], found["rounds"])}
+
+
+def person_merged(connection, *, now: str) -> dict:
+    """sd:12591: of the pull requests the shadow sync saw merged in the last `SHARE_DAYS` in a repository the lane
+    serves, the share no merged lane entry names: a person merged it. A lane entry names one by its repository and
+    branch, its train's pull request number, or the train branch it landed on, each matched exactly (repository
+    without case). `unread` counts the lane bodies that are not lane entries. Both are read in one transaction."""
+    since = (_stamp(now) - timedelta(days=SHARE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # One read transaction: a lane merge between the two reads would show its pull request merged and no entry
+    # naming it, a person's merge (review of build/sd-4171).
+    with usage._snapshot(connection):
+        entries, pulls = reads.lane_entries(connection), reads.merged_pulls(connection, since)
+    lanes, laned, unread = set(), set(), 0
+    for row in entries:
+        try:
+            entry = json.loads(row["body"]) if isinstance(row["body"], str) else None
+        except (ValueError, RecursionError):
+            entry = None
+        if not isinstance(entry, dict) or not isinstance(entry.get("repository"), str):
+            unread += 1
+            continue
+        repo = entry["repository"].lower()
+        lanes.add(repo)
+        if entry.get("status") != "merged":
+            continue
+        for branch in (entry.get("branch"), entry.get("train_landed")):
+            if isinstance(branch, str) and branch:
+                laned.add((repo, "branch", branch))
+        if (named := _pull(entry)) and named[1] == "pull":
+            laned.add((repo, "pull", named[2]))
+    merged = by_person = 0
+    for row in pulls:
+        repo = (row["repo"] or "").lower()
+        if repo not in lanes:
+            continue
+        merged += 1
+        by_person += not ((repo, "branch", row["branch"]) in laned or (repo, "pull", row["number"]) in laned)
+    return {"error": "", "days": SHARE_DAYS, "merged": merged, "by_person": by_person,
+            "share": _share(by_person, merged), "unread": unread}
+
+
+def snapshot(connection, *, now: str) -> dict:
+    """sd:12591: the shareable snapshot the page saves as a local file: the workflow's shares and counts and nothing
+    that names a repository, item, pull request, person or path, so a personal repository cannot leak through it.
+    Each part is guarded on its own. Nothing is posted or sent: the browser saves what this answers."""
+    reviews = _guard(lambda: _reviews(connection))
+    fixes = _guard(lambda: fix_rate(connection, now=now))
+    return {
+        "kind": "sd metrics snapshot", "read": now, "days": SHARE_DAYS,
+        "repeat_blockers": _guard(lambda: repeat_blockers(connection, now=now)),
+        "person_merged": _guard(lambda: person_merged(connection, now=now)),
+        "review_rounds": {key: reviews.get(key) for key in ("error", "total", "rounds", "usd")},
+        "fixed_after_merge": {key: fixes.get(key) for key in ("error", "landed", "fixed")},
+    }
+
+
+#: sd:12604: the setting row that splits each bill's month into work, personal and unassigned dollars, `on` or `off`;
+#: unset is off, and the page is as before. Settings' Dashboard section offers it (`Page.settings`).
+SPLIT_KEY = "dashboard.metrics_bill_split"
+SPLIT_RULE = ("Work is an item or repo AREA_RULE places in work; personal is every other place it finds (personal, home "
+              "and research); unassigned is a cost row with no item and no repo.")
+
+
+def bill_split(connection, *, month: str) -> dict | None:
+    """Each bill's month of `run` and `bound` dollars by `_area`'s rule, the one `area_weeks` uses (sd:12604):
+    `work`, `personal` (every other area) and `unassigned` (a row with no item and no repo), which add up to the bill's
+    `spent`; a row with no dollar figure adds nothing, as `spent` counts it. None while `SPLIT_KEY` is not `on`. A
+    realm list that did not read is an error: without it no row could be work."""
+    from sd_db import writes
+    from sd_db.workflow import item_area
+
+    from .places import checkout, realms
+
+    if (writes.read_settings(connection, [SPLIT_KEY]).get(SPLIT_KEY) or "").strip() != "on":
+        return None
+    found = realms(connection)
+    if found["state"] == "error":
+        return {"error": f"the realm list did not read: {'; '.join(found['problems'])}", "bills": {}}
+    rules, hoa = found["list"] if found["state"] in ("read", "partial") else None, checkout(connection)[0]
+    bills: dict[str, dict] = {}
+    for row in reads.bill_area_rows(connection, month):
+        cell = bills.setdefault(row["bill"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
+        usd = row["usd"]
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+            continue
+        if row["item"] is None and not row["cost_repo"]:
+            cell["unassigned"] += usd
+            continue
+        own = item_area(row) if row["item"] is not None else None
+        repo = row["repo"] if row["item"] is not None else row["cost_repo"]
+        cell["work" if _area(repo, row["kind"] or "task", own, rules, hoa) == "work" else "personal"] += usd
+    return {"error": "", "month": month, "rule": SPLIT_RULE, "realms": found["state"],
+            "bills": {name: {key: round(value, 6) for key, value in cell.items()} for name, cell in bills.items()}}
 
 
 #: The phases of a delivered bundle, in order (sd:11155): `review` holds `gate`, the lane prepares that failed in it.
@@ -1275,10 +1389,57 @@ def _ranged(connection, now, today):
             "ci": _guard(lambda: _ci(connection, now, since=since))}
 
 
+def _meter(connection, now: str) -> list[dict]:
+    """Budget used and the week lamps (sd:13866): each `usage:<provider>` heartbeat's windows, the newest row per
+    provider, in the shape a `meter` cost row had; claude's is its active cswap account's seven days. A reading not
+    ok, one over the Usage strip's age or with no time of its own, and a window whose length or share is not a
+    number, carry nothing (system sd:13554 retires the meter rows)."""
+    from .usage_screen import (
+        USAGE_PREFIX,
+        USAGE_STALE_MINUTES,
+        _age,
+        _number,
+        _stale,
+        _utc,
+        _when,
+    )
+
+    found = []
+    for name, (_, body) in usage.newest_heartbeats(connection, USAGE_PREFIX).items():
+        if not isinstance(body, dict) or body.get("status") != "ok":
+            continue
+        read_at = _utc(body.get("read_at"))
+        listed, accounts = (value if isinstance(value, list) else [] for value in (body.get("windows"), body.get("accounts")))
+        windows = [(window, read_at) for window in listed if isinstance(window, dict)]
+        windows += [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
+                     _utc(account.get("fetchedAt")))
+                    for account in accounts if isinstance(account, dict) and account.get("active") is True
+                    and _number(account.get("pct")) is not None][:1]
+        for window, at in windows:
+            minutes, used = window.get("window_minutes"), _number(window.get("used_percent"))
+            read, clock = _when(at), _when(now)
+            if read is None or clock is None or _stale(_age(read, clock), USAGE_STALE_MINUTES):
+                continue
+            if type(minutes) is int and minutes > 0 and used is not None:
+                found.append({"provider": name, "bill": None, "window_minutes": minutes, "used_percent": used,
+                              "timestamp": at})
+    return sorted(found, key=lambda row: (row["provider"], row["window_minutes"]))
+
+
+def _month(connection, month: str | None, now: str) -> dict:
+    """`month`'s usage read and its bill split (`bill_split`, sd:12604) in one read transaction, so the split is of
+    the very rows each bill's `spent` sums: a kept snapshot holds both from one moment, never a live split beside a
+    cached total (review of build/sd-4171). The split is guarded on its own: its failure is its `error` alone."""
+    with usage._snapshot(connection):
+        read = usage.read(connection, month=month, now=now).document()
+        split = _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now)))
+    return {"error": "", **read, "split": split}
+
+
 def slow(connection, name: str, *, now: str) -> dict:
-    """One part of `SLOW`, read now; it raises what its read raised."""
+    """One part of `SLOW`, read now; it raises what its read raised. `usage`'s `meter` is the heartbeats' (`_meter`)."""
     if name == "usage":
-        return {"error": "", **usage.read(connection, month=None, now=now).document()}
+        return {**_month(connection, None, now), "meter": _meter(connection, now)}
     if name == "numbers":
         return _numbers(connection, now)
     raise ValueError(f"{name!r} is not a slow Metrics part")
@@ -1288,7 +1449,7 @@ def _past(connection, month, now, current) -> dict:
     """`month`'s read for the history panels, with this month's `meter`: the week lamps and Budget used, now stay live.
     An unread live meter is `meter_error`, not an empty list that reads as no reading. A stale kept meter keeps its
     `observed` and `stale`, so metrics.js lights no lamp from it (pack sd:7556)."""
-    past = _guard(lambda: {"error": "", **usage.read(connection, month=month, now=now).document()})
+    past = _guard(lambda: _month(connection, month, now))
     if past["error"]:
         return past
     flags = {key: current[key] for key in ("observed", "stale") if key in current} if current.get("stale") else {}
@@ -1332,6 +1493,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
+        "repeats": _guard(lambda: repeat_blockers(connection, now=now)),
+        "merges": _guard(lambda: person_merged(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,

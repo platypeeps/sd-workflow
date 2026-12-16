@@ -33,7 +33,7 @@ BIN = sd_lib.BIN_ROOT
 # `sd_opencode.py` for longer (sd:1834).
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
-    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_jev.py", "sd_opencode.py",
+    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_opencode.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
@@ -46,6 +46,9 @@ GATE_FILES = (
     "sd_ship_cli_observe.py",
     # sd:13625: the workflow and acknowledgement reader merge decides with, split out of sd_lib.py.
     "sd_workflow_files.py",
+    # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
+    # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
+    "sd_repo_policy.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",
@@ -54,6 +57,8 @@ CHECK_FILES = (
     "sd_gate_run.py", "sd_gate_receipts.py", "sd_check_scope.py", "sd_gate_cache.py", "sd_tmpdisk.py",
     # sd:14153: sd_gate_run decides a test-only fix's scoped gate through it.
     "sd_gate_fix.py",
+    # sd:13645: the flock pool's mirror and re-exports; `sd_gate_slots` and `sd_review_slots` reach it.
+    "sd_slot_pool.py",
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,
@@ -68,7 +73,6 @@ IMPORT_EXEMPT = {
     "sd_install.py": "sd-ship imports it only after a verified merge, to re-provision sd_db (sd:2108)",
     "sd_ship_hotfix.py": "sd-ship runs it only for `hotfix pin`, which reads a review and a gate, never makes one",
     "sd_lane.py": "sd-ship's `lane` verbs queue and run prepare and merge; they decide no verdict or gate",
-    "sd_jev_shadow.py": "the Jev shadow stages record an answer and never read it back; they decide no verdict",
 }
 REVIEW_TOOL_FILES = VERDICT_FILES + GATE_FILES + CHECK_FILES
 ADJUDICATOR_POLICY_FILES = (

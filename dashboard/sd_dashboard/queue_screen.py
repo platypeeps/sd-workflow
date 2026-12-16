@@ -223,7 +223,8 @@ def in_process(connection, path: str, remote: str | None) -> dict | None:
         entries = lane.stored(connection, repository)
         order = lane.enqueue_order(connection, repository)
         rounds = lane.item_rounds(entries, order)
-        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]} for row in entries]
+        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
+                  for row in reads.undelivered_lane(connection, entries)]
     except READ_FAILURES as error:
         return {"ok": False, "error": f"the lane was not read: {type(error).__name__}: {error}"}
     return {"ok": True, "queue": str(queue), "revision": lane.queue_revision(entries), "entries": listed}
@@ -766,6 +767,29 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
 
 
 
+#: The lane row states whose entry is current: its pull request is the one its item's work is on.
+PULLED = ("merging", "next", "blocked")
+
+
+def entry_pulls(connection, repo: str, entries: list[dict], shown: list[dict]) -> None:
+    """sd:13216: each current lane row's `pull`, the pull request its branch's ship receipt names, as a build
+    run's (`build.pull_url`), or "": a lead in the lane with no open run and no PR wait folds its riders by it.
+    A receipt not read is "" for that row alone, which folds nothing."""
+    from sd_db import build
+
+    latest = newest(entries)
+    for row in shown:
+        entry = latest.get(row.get("item"))
+        if row.get("state") not in PULLED or type(row.get("item")) is not int or not isinstance(entry, dict):
+            continue
+        branch = entry.get("branch")
+        try:
+            row["pull"] = build.pull_url(connection, repo, branch if isinstance(branch, str) else None,
+                                         [row["item"], *row.get("closes", ())])
+        except READ_FAILURES:
+            row["pull"] = ""
+
+
 def rider_rows(connection) -> dict:
     """sd:12922: each lead item's riders, the blocked items riding its pull request (`today.riders`), `{"rows",
     "error"}`: rows maps the lead's id, as text, to `[{id, title, pr}]`. A failed read folds nothing and says so."""
@@ -815,8 +839,7 @@ def document(connection, *, now: str = "") -> dict:
     from sd_db import repos
 
     from .builds import lane_fix_state
-    from .hoa_screen import checkout
-    from .places import realm_of, realms
+    from .places import checkout, realm_of, realms
 
     found = realms(connection)
     rules = found["list"] if found["state"] in ("read", "partial") else None
@@ -851,6 +874,7 @@ def document(connection, *, now: str = "") -> dict:
         for row in shown:
             if row["state"] == "blocked" and row["status"] == "failed":
                 row["fix"] = lane_fix_state(connection, row["branch"])
+        entry_pulls(connection, managed[path]["path"], entries, shown)
         # The Hotfix control on a live or blocked entry: it marks the entry's item, a bundle's lead.
         from .builds import hotfix_marks  # noqa: PLC0415 -- builds reads the pack's lane modules
 

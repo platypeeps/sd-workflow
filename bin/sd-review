@@ -32,7 +32,6 @@ if _PACK not in sys.path:
     sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
-import sd_jev  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_opencode  # noqa: E402
 import sd_registry  # noqa: E402
@@ -41,9 +40,7 @@ import sd_review_readiness  # noqa: E402
 import sd_route  # noqa: E402
 
 # All that `lib/sd_pack/sd_setup_github.py` reaches through: the resolved policy, read
-# unchanged, to write a workflow file. Nothing in this file writes one. The
-# backend table used to be handed over with it; there is no table now, and the
-# lane names no provider at all -- it reports a plan and requests nobody.
+# unchanged, to write a workflow file. Nothing in this file writes one.
 SETUP_GITHUB_SEAM = "load_policy; consumed by lib/sd_pack/sd_setup_github.py"
 
 #: Where the routing policy lives: the repository row (sd:5109), named in every message about it.
@@ -59,7 +56,6 @@ FINDINGS = "findings"
 RATE_LIMITED = "rate_limited"
 UNAVAILABLE = "unavailable"
 REFUSED = "refused"
-DISABLED = "disabled"
 NOT_RUN = "not_run"
 
 EXIT_OK = 0
@@ -105,7 +101,10 @@ RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "rate_limit", "usage limit", "
 #: Where a finding's failing input comes from (sd:10288, note #77932): only `synthetic` posts as advisory; none blocks.
 TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repository history, logs or saved data",
             "untrusted": "outside the operator's control: a network reply, another person's file or text, user-typed text",
-            "loss_or_leak": "a data-loss or secret-leak path", "synthetic": "only input no caller or recorded data produces"}
+            "loss_or_leak": "a data-loss or secret-leak path", "synthetic": "only input no caller or recorded data produces",
+            # pack sd:14157: the threat model as a field the disposition reads; prose alone left 56% of blockers ruled away.
+            "out_of_model": "only an interrupt, a kill or crash between two steps, rare timing, a concurrent manual run, an odd "
+                            "setup or a hypothetical environment, and it loses no data and leaks no secret (one that does is loss_or_leak)"}
 #: Whether the merge base (origin/main) has the same defect (sd:10892): only `lacks` lets a finding block.
 BASES = {"lacks": "this change causes the failure, also when it only makes an old defect reachable, as a changed caller does",
          "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing",
@@ -138,6 +137,7 @@ TRIGGER_ASK = "trigger says where that input comes from: " + "; ".join(f"{name}:
 SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing input]"
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
 DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
+OUT_OF_MODEL_NOTE = "[advisory: outside the threat model: rare timing or an odd setup, no data loss, no secret leak]"
 
 
 def committed_text(path: str) -> str | None:
@@ -231,13 +231,8 @@ DEFAULT_POLICY: dict[str, Any] = {
     "severity_floor": "high", "copilot_review": {"automatic_deep": None},
 }
 
-POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema"}
+POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema", "lens"}  # `lens`: a research repo's (sd:13401)
 
-#: Keys this file used to carry, and what to do instead. Criterion 6 moves every
-#: provider name out of repository policy and into the registry, so a repository
-#: still carrying one of these is refused by name rather than by "unknown key":
-#: the file is not malformed, it is a version behind, and the remedy is a
-#: deletion rather than a correction.
 #: The readers this build can run an entry with. The chain marks an entry
 #: whose `reader` is not here ineligible, so a tier's depth counts providers
 #: that can actually answer rather than slots an unrunnable entry occupied.
@@ -311,6 +306,7 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
         f"{source}: large_change_lines must be a non-negative integer",
     )
 
+    _require(policy.get("lens") in (None, *sd_lib.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_lib.REVIEW_LENSES)}")
     floor = policy["severity_floor"]
     _require(isinstance(floor, str) and floor in BLOCKING_ORDER, f"{source}: severity_floor must be one of {', '.join(SEVERITIES)}")
 
@@ -785,7 +781,7 @@ def classify_failure(result: Completed) -> str:
 # Prompt
 
 #: The threat-model block key, the most of it a prompt carries (pack sd:9270), and the rule every prompt carries (sd:12660).
-THREAT_MODEL_KEY, THREAT_MODEL_CHARS, OUT_OF_MODEL_RULE = "threat-model", 1000, ("A finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, is outside the threat model: low severity at most, never high, and it blocks nothing.")
+THREAT_MODEL_KEY, THREAT_MODEL_CHARS, OUT_OF_MODEL_RULE = "threat-model", 1000, ("A finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, is outside the threat model: low severity at most, never high, and it blocks nothing: give it trigger out_of_model.")
 
 
 def local_conventions(root: pathlib.Path) -> str:
@@ -840,7 +836,7 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
         if not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or f"git cannot read the commit time of {subject.base}")
         window = [time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - back)) for back in (0, BLOCKER_DAYS * 86400)]
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if origin is None or not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return ""
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -859,6 +855,13 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
             if ranked else "")
 
 
+def review_database(module: Any, database: Any, env: Mapping[str, str]) -> pathlib.Path:
+    """`database`, or the default when it is none or names the default (sd:14057): the lane passes the default as
+    text, a plain path with no local file on a satellite, where only `default_path`'s `HubPath` asks the hub."""
+    default = module.default_path(env.get("HOME"))
+    return default if database is None or pathlib.Path(database) == default else pathlib.Path(database)
+
+
 def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
     """sd:13613: the readers sitting out a cooldown, name -> until (UTC ISO), after `PROVIDER_STREAK` unusable answers
     in a row in the ship receipts (`sd_db.reads.provider_health`). Read-only, as the blocker checklist reads: a machine
@@ -867,7 +870,7 @@ def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
         imported = sd_lib.import_sd_db()
         if imported.module is None:
             return {}
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return {}
         from sd_db import reads  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
@@ -986,7 +989,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
         if span is None or not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or "git cannot read the reviewed head, its base or their commits")
         since = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - BLOCKER_DAYS * 86400))
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if not target.exists():
             return []
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -1238,31 +1241,12 @@ def codex_argv(
         str(root),
         "-c",
         "project_doc_max_bytes=0",
-        # The other static instruction surface. `skills.include_instructions`
-        # false stops codex loading any `SKILL.md` body, so a committed skill
-        # stops writing into the reviewing model's context merely by existing:
-        # the control C-40 was parked waiting for, new in codex-cli 0.155.1.
-        # Measured there with a planted skill in each discovery root: 11,464
-        # prompt tokens fall to ~5,700, neither canary token is emitted, and
-        # the run reports no skills in its catalog. The roots are
-        # `.agents/skills` and `.codex/skills`, read repository-local and under
-        # `$HOME` alike, and `--ignore-user-config` covers neither `$HOME` one,
-        # so the operator's own skills load into every review without this key.
-        # `--enable`/`--disable` do not reach it: `codex features list` has no
-        # `skills` flag, and both its skill-adjacent entries were tried --
-        # `skip_host_skill_discovery` enabled and `skill_search` disabled each
-        # left the prompt byte-identical with both canaries still emitted.
-        # Two limits. It is a zero, not an allow-list: every skill goes,
-        # including one a reviewer was meant to have, because this build's
-        # `SkillConfig` serializes only `bundled`, `include_instructions` and
-        # `max_context_tokens`, none of which names a source. And it suppresses
-        # automatic injection, not reading -- under `--sandbox read-only` the
-        # model may still `cat` a `SKILL.md`. C-40 names the injection.
-        # Bundled skills go too, measured rather than assumed: with `CODEX_HOME`
-        # an empty directory, 0.155.1 materializes its own `skills/.system`
-        # root and lists `imagegen` from it, and the key removes that block as
-        # well (32,748 bytes to 10,388). A build can ignore this key in silence,
-        # so `codex_skill_state` asks it rather than trusting this argv.
+        # C-40: `skills.include_instructions` false stops codex injecting any
+        # `SKILL.md` body (repo-local, `$HOME` and bundled roots alike), which
+        # `--ignore-user-config` and `--enable`/`--disable` do not reach
+        # (measured on codex-cli 0.155.1). It is a zero, not an allow-list, and
+        # it stops injection, not a `cat` of the file. A build can ignore the
+        # key in silence, so `codex_skill_state` asks it rather than trusting this argv.
         "-c",
         "skills.include_instructions=false",
         "--output-schema",
@@ -1727,11 +1711,6 @@ def open_ledger(env: Mapping[str, str], database: pathlib.Path | None, registry:
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         return Ledger(None, None, capped, f"no library to hold the reservation: {imported.problem}")
-    try:
-        # A provisioned copy older than sd:234's 8b has neither name.
-        from sd_db import calls, ledger  # noqa: F401, PLC0415
-    except ImportError as error:
-        return Ledger(None, None, capped, f"no library to hold the reservation: {error}")
     target = database if database is not None else imported.module.default_path(env.get("HOME"))
     return Ledger(imported.module, pathlib.Path(target), capped, "")
 
@@ -1775,7 +1754,7 @@ def charged_call(
         connection = ledger.connection(write=True)
     except Refusal as error:
         return _outcome(provider.name, REFUSED, str(error)) if provider.bill in ledger.capped else None
-    calls = ledger.library.calls  # bound on the package by `open_ledger`'s import
+    calls = ledger.library.calls  # bound on the package by its own __init__, the checkout's only copy (sd:3280)
     with contextlib.closing(connection):
         try:
             result = calls.call(
@@ -2048,6 +2027,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
+        if repro and record.get("trigger") == "out_of_model" and str(record.get("path") or "").strip() not in LANE_PATHS:
+            return OUT_OF_MODEL_NOTE  # the threat model's corner: no data loss, no leak (pack sd:14157)
         if repro and design_doc_only(record) and record.get("trigger") != "loss_or_leak":  # a leak always blocks  # a plan's prose on a branch, not a planning review of it (sd:11514)
             return DESIGN_DOC_NOTE
         if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
@@ -2387,6 +2368,14 @@ def gate_seconds(args: argparse.Namespace, env: Mapping[str, str] | None = None)
     return getattr(args, "timeout", None) or sd_lib.gate_check_seconds(env)
 
 
+def gate_checks(report: Mapping[str, Any]) -> Any:
+    """`sd-check`'s check rows, led by a failed precheck's: the rows it stopped read skipped, naming nothing (sd:13853)."""
+    checks, precheck = report.get("checks"), report.get("precheck")
+    if isinstance(precheck, dict) and precheck.get("status") == "fail":
+        return [precheck, *(checks if isinstance(checks, list) else [])]
+    return checks
+
+
 def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, branch: str | None,
                    args: argparse.Namespace, head: str | None = None) -> dict[str, Any]:
     """The gate step in a clean worktree at `head`, HEAD by default, never the live checkout (sd:2041, sd:2077).
@@ -2417,7 +2406,7 @@ def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], t
                                              only=sd_lib.PRECHECK_NAME if getattr(args, "precheck_only", False) else None)  # a builder's gate (sd:11147)
     except sd_gate_run.GateError as error:
         gate = {"status": "failure", "exit_code": None, "stderr": str(error), "head": head}
-    checks = (gate.get("report") or {}).get("checks")
+    checks = gate_checks(gate.get("report") or {})
     report: dict[str, Any] = {
         "status": "pass" if (gate["status"] == "success" if branch else gate["exit_code"] == 0) else "fail",
         "exit_code": gate["exit_code"],
@@ -2550,9 +2539,6 @@ def metered_bills(
     except Refusal as error:
         return {name: str(error) for name in metered}, faults
     meter = ledger.library.meter
-    if not hasattr(meter, "latest"):
-        # A provisioned copy older than sd:788's 4a can write a row and not read one back.
-        return {name: "the provisioned sd_db has no meter.latest; provision the updated library" for name in metered}, faults
     with contextlib.closing(connection):
         for name, bill in metered.items():
             line = _meter_refusal(registry, name, bill, environ)
@@ -2567,12 +2553,26 @@ def metered_bills(
     return lines, faults
 
 
-def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
-    """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
-    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
+def branch_paths(subject: Subject, args: argparse.Namespace, root: pathlib.Path | None) -> tuple[str, ...]:
+    """The whole branch's paths: a full pass's own; a verify pass's from its fork, listed unquoted; none unread."""
+    if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
+        return subject.paths  # a full pass, of the branch or of base..head (sd:13935)
+    listed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", subject.main_base, subject.head], root) if root and subject.main_base else None
+    return tuple(sorted(set(filter(None, (listed or "").split("\0")))))
+
+
+def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any, policy: Any = None,
+                root: pathlib.Path | None = None) -> str | None:
+    """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding.
+    A lens pass stands for a prose branch where the review declaration names its lens (`sd_lib.lens_covers`, sd:13401),
+    judged on the whole branch, not a verify pass's delta; and a chain links only passes of one kind, plain or one
+    lens: a pass of another kind read the branch otherwise (round 5 of build/sd-3728)."""
+    lens, whole = getattr(args, "lens", None), branch_paths(subject, args, root) if getattr(args, "lens", None) else subject.paths
+    lensed = sd_lib.lens_covers(policy, lens, whole) and sd_route._first_match(whole, (policy or {}).get("never_skip")) is None
+    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:] if not (lensed and name == "lens")):  # an unread binding is none
         if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
             return subject.base  # a full pass, of the branch or of base..head (sd:13935), stands for its own base
-        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and (previous or {}).get("lens") == lens else None  # one kind per chain (sd:13072)
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
         return chained
@@ -2793,11 +2793,13 @@ def review(
     skills = skills_report(SKILLS_NOT_PROBED, "", "no codex-json entry is selected" if codex_entry is None
                            else "the codex auth preflight refused, so no codex process started" if not auth["ok"]
                            else "no codex process started here; see --explain on a ready lane")
+    # No server to ask with an injected client (sd:12654); a preflight and a dry run promise no call of their own.
+    probe = None if client is not None or preflight or args.dry_run else sd_registry.endpoint_issue
     def unready(provider: sd_registry.Provider) -> bool:  # an unready reader blocks no ready one (sd:12530)
-        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest))
+        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest, probe=probe))
     local_ready = sd_review_readiness.review_readiness(
         {"requested_reviews": sd_route.reader_depth(asked, sum(not unready(provider) for provider in meter_candidates)), "codex_preflight": auth, "input_manifest": input_manifest, "repo": str(root)},
-        meter_candidates, env)["status"] == "ready"
+        meter_candidates, env, probe)["status"] == "ready"
     capped = capped_bills(registry, ledger, read_only=args.explain or args.dry_run or not local_ready)
     meter_candidates, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
@@ -2828,7 +2830,7 @@ def review(
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
                              for provider in chosen]}
     timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + timing["check_seconds"] + phase * len(chosen)
-    cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root))
+    cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root), policy, root)
     branch_plan = plan
     if verify and cover:  # the pass stands for the whole branch, so Copilot routes it, not the delta (sd:9769)
         whole = resolve_subject(root, "branch", base=cover)
@@ -2909,7 +2911,7 @@ def review(
     expected_timing = getattr(args, "expected_timing", None)
     if expected_timing is not None and expected_timing != hashlib.sha256(json.dumps(timing, sort_keys=True).encode()).hexdigest():
         raise Refusal("review timing inputs changed; explain again before dispatch")
-    result["readiness"] = sd_review_readiness.review_readiness(result, chosen, env)
+    result["readiness"] = sd_review_readiness.review_readiness(result, chosen, env, probe)
     if args.explain:
         # A blocked lane starts nothing, so the probe waits for a ready one.
         if codex_entry is not None and auth["ok"] and result["readiness"]["status"] == "ready":
@@ -2923,9 +2925,11 @@ def review(
         result["status"] = "dry_run"
         return result
     if result["readiness"]["status"] == "blocked":
-        result["status"] = "refused" if chosen else "unavailable"
+        # A stopped local server is an outage, not a refusal: every blocker must say so (sd:12654).
+        down = all(row["code"] == "endpoint_unavailable" for row in result["readiness"]["blockers"])
+        result["status"] = REFUSED if chosen and not down else UNAVAILABLE
         result["outcomes"] = [
-            _outcome(row["provider"], REFUSED, row["next_action"]).outcome_report()
+            _outcome(row["provider"], UNAVAILABLE if row["code"] == "endpoint_unavailable" else REFUSED, row["next_action"]).outcome_report()
             for row in result["readiness"]["blockers"] if row["provider"] is not None
         ]
         return result
@@ -2949,7 +2953,8 @@ def review(
             looks = (held,) if reads_checkout(provider) and subject.scope != "planning" else ()
             return measured, _attempts(provider, lambda: partial(unlocated(run_provider(provider, root, subject, prompt, runner, env, phase,
                 codex_auth_home, client, ledger, measured or skills), cited, result["severity_floor"], *looks), unread))
-        answers = sd_lib.fill_slots(chosen, depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
+        # A reader the model probe refused is no fallback either: its server may answer with another model (sd:12654).
+        answers = sd_lib.fill_slots([provider for provider in chosen if not (probe and probe(provider, sd_registry.provider_environment(provider, env)))], depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
         # The result key carries the first binary that ignored the key, else the last measured; each outcome its own.
         measures = [measured for measured, _attempts_made in answers if measured is not None]
         result["codex_skill_suppression"] = next((row for row in measures if row["state"] != SKILLS_SUPPRESSED), measures[-1]) if measures else skills
@@ -2966,9 +2971,6 @@ def review(
             result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
         slot.give_back()  # sd:2523: on every exit; the gate below queues in its own pool
-    # Shadow only (sd:2092): Jev's kind for each finding goes to its ledger and
-    # is never read back, for a public repository only. `lib/sd_pack/sd_jev_shadow.py` says what is sent.
-    sd_jev.jev_triage(result["findings"], env, root)
     if reused is not None or result["status"] not in GATED_STATUSES or unmanaged:
         result["check"] = reused or {"status": NOT_RUN_CHECK, "exit_code": None, "reason": f"{unmanaged}; review only" if unmanaged
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
@@ -3152,6 +3154,15 @@ def partial(outcome: Outcome, unread: Sequence[str]) -> Outcome:
                             diagnostic=dict(outcome.diagnostic or {}, coverage="partial", omitted_paths=list(unread)))
 
 
+def downgraded(found: Sequence[Mapping[str, Any]], disposed: Sequence[Mapping[str, Any]], floor: str) -> dict[str, int]:
+    """pack sd:14157: of `found`, the findings at the floor `dispose` posted as advisory (`total`), and how many
+    `OUT_OF_MODEL_NOTE` moved (`out_of_model`); `disposed` is `dispose`'s answer for `found`, row for row."""
+    threshold = BLOCKING_ORDER[floor]
+    total = sum(kept["disposition"] == "advisory" and 0 < BLOCKING_ORDER.get(str(row.get("severity", "unspecified")), 0) >= threshold
+                for row, kept in zip(found, disposed, strict=True))
+    return {"total": total, "out_of_model": sum(str(kept.get("summary") or "").endswith(OUT_OF_MODEL_NOTE) for kept in disposed)}
+
+
 def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed: list[str],
                   rebutted: Sequence[Rebuttal] = (), repro: bool = False,
                   prior: Sequence[Mapping[str, Any]] = (),
@@ -3163,6 +3174,7 @@ def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed:
     def _every_copy(row: Mapping[str, Any]) -> bool:  # a merged row keeps one backend: each copy's reader must hold (sd:10892 round 4)
         return on_base is not None and on_base(row) and all(on_base(c) for c in copies if sd_lib.finding_key(c) == sd_lib.finding_key(row))
     fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy)
+    result["downgraded"] = downgraded(collected, fresh, result["severity_floor"])
     disposed = fresh + carried(prior, outcomes, rebutted)
     if reviewed:  # depth is best effort: whoever answered is the review (sd:12530)
         result["requested_reviews"] = min(result["requested_reviews"], len(reviewed))
@@ -3324,15 +3336,15 @@ def render(result: Mapping[str, Any], stream: TextIO) -> None:
             evidence = str(finding.get("evidence") or "").rstrip("\r\n") if finding["disposition"] == "blocking" else ""
             for index, line in enumerate(re.split(r"\r?\n", evidence) if evidence else ()):
                 write(f"      {'evidence:' if index == 0 else ' ' * 9} {for_note(line, EVIDENCE_CHARS, spaced=True)}\n")
+    moved = result.get("downgraded") or {}
+    if moved.get("total"):  # pack sd:14157
+        write(f"  downgraded  {moved['total']} finding(s) at the floor to advisory, "
+              f"{moved.get('out_of_model', 0)} outside the threat model\n")
     remaining = result.get("remaining") or []
     if remaining:
         write(f"\nreview incomplete; unavailable entries: {', '.join(remaining)}\n")
     if result["status"] == "unavailable":
-        # The reasons were computed either way and printed only under
-        # `--explain`, so an ordinary run wanting a reviewer and finding none
-        # said the single word "unavailable" and exited 5. The operator whose
-        # repository has no 'reviewers' line is exactly the one who will not
-        # think to re-run with a flag to find that out.
+        # The reasons, not only under `--explain`: a repo with no 'reviewers' line needs them most.
         write("\nnot enough reviewers were available:\n")
         for refusal in (result["registry_refusal"], result["consent_refusal"]):
             if refusal:
@@ -3451,10 +3463,13 @@ def lead_branch_review(args: argparse.Namespace) -> bool:
 
 
 def plain_lead_pass(record: dict, since: str) -> str:
-    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it rests on a ruling, a rebuttal or a held
-    repeat, which judged its head alone, or the lane recorded for the branch since (`sd_lib.lane_since`)."""
+    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it read the branch through a lens, not as
+    code (sd:13401), it rests on a ruling, a rebuttal or a held repeat, which judged its head alone, or the lane
+    recorded for the branch since (`sd_lib.lane_since`)."""
     if record.get("status") not in ("clean", "advisory", "blocking") or not isinstance(record.get("head"), str):
         return "no earlier lead pass to verify a fix against"
+    if record.get("lens"):  # only a plain run narrows (`lead_branch_review`), so any lens is another kind
+        return f"the lead pass read the branch through the {record['lens']} lens, not as code"
     if record.get("head_only") or record.get("rebuttals") != 0 or record["status"] != "blocking" and record.get("held") != []:
         return "the lead pass rests on a ruling, a rebuttal or a held repeat, which judged its head alone"
     return since
@@ -3495,7 +3510,7 @@ def lead_fix_verification(root: pathlib.Path, args: argparse.Namespace, env: Map
         return
     args.lead_fix = {
         "scope": "branch", "status": record["status"], "subject": {"head": record["head"], "base": record["base"]},
-        "covers_from": record["base"], "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
+        "covers_from": record["base"], "lens": record.get("lens"), "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
         "findings": [row for row in record.get("findings") or record.get("held") or [] if isinstance(row, dict) and isinstance(row.get("path"), str)],
         "remote_reviews": {"copilot": {"automatic": record.get("copilot_automatic")}}}
     args.base, args.verify_report = record["head"], f"the lead pass of {record['head']}"
@@ -3535,6 +3550,14 @@ def _blockers(result: dict[str, Any]) -> dict[str, Any]:
     return {"findings" if result.get("status") == "blocking" else "held": rows}  # `held` always: no list reads as unknown
 
 
+def _recordable_options(args: argparse.Namespace, result: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
+    """The `UNRECORDED_OPTIONS` this pass may carry and still be recorded, and whether it is a lens pass that
+    stands for a declared research repo's prose (`covers_from`, sd:13401)."""
+    verified = ("base", "verify_report") if getattr(args, "verify_report", None) and getattr(args, "base", None) else ()
+    lensed = bool(getattr(args, "lens", None) and result.get("covers_from"))
+    return verified + (("lens",) if lensed else ()), lensed
+
+
 def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dict[str, Any],
                        env: Mapping[str, str]) -> None:
     """Record a plain `--scope branch` review of HEAD, so lane prepare can skip its own (sd:5988).
@@ -3544,14 +3567,14 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
     A record that cannot be written is said on stderr; the exit code stands.
     """
     status = result.get("status")
-    verified = bool(getattr(args, "verify_report", None) and getattr(args, "base", None))
-    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory"):
+    verified, lensed = _recordable_options(args, result)
+    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory") and not lensed:
         # sd:13072: a lens reads the change as an argument, so no reader of the lead record may take it as a code review.
         print(f"sd-review: the {args.lens} lens pass is not recorded for lane prepare, which reviews the branch "
               "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
               file=sys.stderr)
     if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
-            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))
+            getattr(args, name, None) for name in UNRECORDED_OPTIONS if name not in verified)
             or getattr(args, "branch", None)):  # a named branch's rebuttals judged it, not the checkout's (sd:13935)
         return
     try:
@@ -3562,13 +3585,14 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
         library = imported.module
         if reason := unrecorded_reason(result, head, current, branch, imported, binding):
             raise Refusal(reason)
-        base = recorded_base(root, result, head, verified)
+        base = recorded_base(root, result, head, "verify_report" in verified)
         copilot = (result.get("remote_reviews") or {}).get("copilot") or {}
         with contextlib.closing(library.connect(args.database or library.default_path(env.get("HOME")))) as connection:
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result)})  # sd:13110
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result),  # sd:13110
+                **({"lens": args.lens} if lensed else {})})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)

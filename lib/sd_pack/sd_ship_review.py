@@ -459,6 +459,59 @@ def settled_lead(record: dict) -> dict:
     return record
 
 
+def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any]:
+    """The lens the review declaration names, its policy and `sd-review`'s router, read through `sd-review`'s
+    validated loader as the docs-only tier reads it (sd:13401). A policy that does not read names none."""
+    review = sd_lib.sibling("sd_review_policy_ship_gate", "sd-review")
+    try:
+        policy, _source = review.load_policy(root)
+    except Exception:  # noqa: BLE001 - unknown is the code review
+        return None, {}, review.sd_route
+    return policy.get("lens"), policy, review.sd_route
+
+
+def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> str | None:
+    """The lens the review declaration names, when it stands for this branch's review (sd:13401), else None.
+
+    Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
+    (`sd_lib.lens_covers`: no design record, nothing that steers agents) and outside the policy's
+    `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
+    list (round 3 of build/sd-3728). A policy or a git that does not read is no lens: the code review runs.
+    """
+    return branch_lens(root, base, head)[1]
+
+
+def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> tuple[bool, str | None]:
+    """`(known, lens)`: `research_lens`, and whether it read. A declared lens whose branch diff did not list is
+    unknown, so no receipt of either kind stands for it (review of build/sd-3728, round 5)."""
+    lens, policy, route = declared_lens(root)
+    if not lens:
+        return True, None
+    fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root) if base else None
+    changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", fork, head], root) if fork else None
+    if changed is None:
+        return False, None
+    paths = sorted(set(filter(None, changed.split("\0"))))
+    return True, (lens if (sd_lib.lens_covers(policy, lens, paths)
+                           and route._first_match(paths, policy.get("never_skip")) is None) else None)
+
+
+def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> str | None:
+    """Why a receipt of review kind `lens` (None, a plain pass) does not stand for `head`, or None when it does.
+
+    Round 5 of build/sd-3728: the kind must be the review the branch asks for, both ways: a lens pass stands only
+    for the prose its declared lens covers, and a plain pass never for a branch that lens reads. A branch git
+    cannot list is unknown, and no kind stands for it."""
+    known, wanted = branch_lens(root, base, head)
+    if not known:
+        return "git could not list the branch to tell which review it asks for"
+    if lens == wanted:
+        return None
+    return (f"its {lens} lens pass stands only for research prose in a repository whose review declaration "
+            "names that lens" if lens is not None else
+            f"it is a plain pass, and this branch's review is the declared {wanted} lens")
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """The branch's lead pass that covers `head` (`branch_lead_review`), else the lane's early pass (`early_review`).
@@ -534,7 +587,9 @@ def early_review(connection: Any, root: pathlib.Path, repository: str, branch: s
         return None, "the early review selects an automatic Copilot review"
     if not record.get("covers_from") or record.get("covers_from") != record.get("base"):  # ruling #129933
         return None, "no early reader read the whole files"
-    fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root)
+    if other := other_review_kind(root, base, head, record.get("lens")):  # one review kind (sd:13401)
+        return None, other
+    fork =sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root)
     trees = (tree_of(root, head), tree_of(root, fork) if fork else None)
     if None in trees or not isinstance(record.get("head"), str) \
             or trees != (record.get("tree"), record.get("base_tree")):
@@ -586,6 +641,8 @@ def branch_lead_review(connection: Any, root: pathlib.Path, repository: str, bra
         return None, f"git could not compare {reviewed[:12]} with origin/{base}", True
     if record.get("base") != fork:
         return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}", True
+    if other := other_review_kind(root, base, head, record.get("lens")):
+        return None, other, True
     if reviewed == head:
         return record, f"the {record['status']} pass of {head[:12]} covers it", True
     # Its rulings judged that tree alone (sd:10919): main's merge may add the caller one said was missing,
@@ -886,7 +943,20 @@ class SharedReview:
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
         if not passes:
-            raise Refusal("no completed local review receipt for this head")
+            # The verb that reviews (sd:13137): an item's prepare, with its whole closing set, or a prepare run
+            # as printed closes fewer items; no `--deliver`, which rebuilds the claim and drops the receipt's
+            # evidence and waivers; a no-item record's `review`, which publishes nothing.
+            item = getattr(self.args, "item", None)
+            if item is not None:
+                items = " ".join(f"--item {number}" for number in dict.fromkeys((item, *self.co_delivered())))
+                command = f"sd-ship prepare {items}"
+            else:
+                command = f"sd-ship review --no-item --review-id {getattr(self.args, 'review_id', None) or '<review_id>'}"
+            raise Refusal(f"no completed local review receipt for this head; run `{command}`, which reviews it",
+                          next_action=f"Run `{command}` at this head, then run `sd-ship {self.args.command}` again.")
+        if self.other_kind(head):
+            raise Refusal(f"the last review pass is of another review kind than {head[:12]} asks for "
+                          "(plain or a declared lens); prepare reviews it again")
         if not self.binding_holds():
             raise self.binding_refusal()
         subject = self.carried_from(head, passes[-1])
@@ -939,7 +1009,10 @@ class SharedReview:
     def lead_skip_holds(self, skipped: dict, head: str) -> bool:
         """Review of sd:11501. A gate pass a lead review stood for holds only while that lead review, read again,
         still covers `head` as it did: a newer review of the head, or a ruling replaced since, voids it. Any
-        other tier holds; a read that cannot answer voids it."""
+        other tier holds; a read that cannot answer voids it. A docs-only skip holds only while the repository
+        declares no lens: one declared since asks for the prose to be read (sd:13401, round 4 of build/sd-3728)."""
+        if skipped.get("tier") == "docs-only":
+            return (read := declared_lens(self.root))[0] is None and bool(read[1])  # an unread policy is unknown
         if skipped.get("tier") != "lead-review":
             return True
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
@@ -1423,7 +1496,8 @@ class SharedReview:
         """The request digest `--explain` gives now for the last pass; None when it cannot be rebuilt."""
         last = passes[-1]
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database,
-                                             SimpleNamespace(provider=last.get("requested_provider")), last.get("base"))
+                                             SimpleNamespace(provider=last.get("requested_provider")), last.get("base"),
+                                             lens=research_lens(self.root, self.state.get("base")))
         wanted = request.get("verify") or request.get("resume")
         through = request.get("rebutted_through")
         if type(through) is int:  # the receipts the pass read, not those recorded since (pack sd:9973)
@@ -1451,9 +1525,15 @@ class SharedReview:
                 return None
 
     def reusable_review(self, head: str, prior: dict, retry: bool, additional: bool) -> bool:
+        """Whether a recorded pass stands for `head`: never for a request, nor for a head that asks for another
+        review kind than that pass ran (`other_kind`), checked before any reuse or carry."""
         self.drop_lapsed_hotfix_carry()
-        if additional:
+        if additional or self.other_kind(head):
             return False
+        return self.reused_review(head, prior, retry)
+
+    def reused_review(self, head: str, prior: dict, retry: bool) -> bool:
+        """`reusable_review` past its request and kind checks: a same-head receipt, a kept gate, or a carry."""
         requested = getattr(self.args, "provider", None)
         # A carried head is covered by the receipt of the head it came from (sd:1485).
         passes = self.history.native(self.state)
@@ -1698,6 +1778,35 @@ class SharedReview:
                 and completed_depth(prior) and passes[-1].get("head") != head
                 and self.tools_only_change() is not None)
 
+    def other_kind(self, head: str) -> bool:
+        """Whether `head` asks for another review kind, plain or a declared lens, than the last pass ran: then no
+        reuse, carry or merge read of that pass stands for it (review of build/sd-3728 at 25710d813)."""
+        return self.switches_kind(self.history.native(self.state), False,
+                                  research_lens(self.root, self.state.get("base"), head))
+
+    def mark_full(self, passes: list[dict], caught_up: dict | None, switched: bool, additional: bool,
+                  lens: str | None) -> None:
+        """Mark the reserved last pass full for the history: a catch-up merge (sd:2023), or a switch of review kind
+        that `switches_kind` found (review of build/sd-3728 at dc9ec1cb2)."""
+        if caught_up is not None:
+            passes[-1]["catch_up"] = caught_up
+        if switched:
+            verified = self.verified_pass(passes[:-1], additional).get("report")
+            passes[-1]["review_kind_switch"] = {
+                "head": passes[-1]["head"], "recorded_at": self.runtime.clock(), "to": lens,
+                "from": verified.get("lens") if isinstance(verified, dict) else None}
+
+    @classmethod
+    def switches_kind(cls, passes: list[dict], additional: bool, lens: str | None, retry: bool = False) -> bool:
+        """Round 5 of build/sd-3728: whether this pass reviews as another kind, plain or a lens, than the pass it
+        would verify. A fix range then reads only the delta through a reading the branch never had, so the pass
+        is full, resuming every earlier finding (`dispatch_prior`). A pass whose report names no kind is plain.
+        A retry resumes its own pass, of that pass's kind, so it switches nothing."""
+        if retry:
+            return False
+        report = cls.verified_pass(passes, additional).get("report") if passes else None
+        return bool(passes) and (report.get("lens") if isinstance(report, dict) else None) != lens
+
     @staticmethod
     def verified_pass(passes: list[dict], additional: bool) -> dict:
         """The pass a fix verification continues: for a request, the one `request_verifies_fix` read."""
@@ -1846,10 +1955,15 @@ class SharedReview:
         # (`verified_index`). sd:10222: at a moved head after a completed
         # pass, the fix delta is verified under the new tools instead.
         moved, caught_up, fix_only = self.dispatch_scope(passes, prior, head, whole, retry, additional)
-        full = whole or (moved and not fix_only) or caught_up is not None
+        lens = research_lens(self.root, self.state.get("base"))
+        # A retry resumes its own pass's kind; any other switch of kind is a full pass, marked so the history
+        # checks it as one (`review_kind_switch`, review of build/sd-3728 at dc9ec1cb2).
+        switched = self.switches_kind(passes, additional, lens, retry)
+        full = whole or (moved and not fix_only) or caught_up is not None or switched
         prior = self.dispatch_prior(passes, prior, full, additional)
         base = self.verified_pass(passes, additional)["head"] if passes and not (retry or full) else None
-        argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base())
+        argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base(),
+                                             lens=lens)
         requested = getattr(self.args, "provider", None)
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),
@@ -1859,8 +1973,7 @@ class SharedReview:
                        "automatic_cap": self.history.cap(self.state)})
         if request:
             passes[-1]["additional_review_request"] = request
-        if caught_up is not None:
-            passes[-1]["catch_up"] = caught_up
+        self.mark_full(passes, caught_up, switched, additional, lens)
         if moved:
             # `review_binding_change` marks a full-branch pass (`full_branch_coverage`); a fix verification is not one.
             passes[-1]["review_binding_fix" if fix_only else "review_binding_change"] = {

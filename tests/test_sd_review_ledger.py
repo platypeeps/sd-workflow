@@ -455,23 +455,6 @@ class TheBoundaries(LedgerFixture):
                 self.assertIn("database is locked", charged.detail)
         self.assertEqual(client.sent, [])
 
-    def test_a_library_older_than_calls_is_a_fault_not_a_crash(self) -> None:
-        """The pack's provisioned copy may predate sd:234's 8b: a library
-        without `sd_db.calls` names itself and the capped bill is refused."""
-        client = FakeClient(default=usage_answer())
-        real = __import__("builtins").__import__
-
-        def without_calls(name: str, *args: Any, **kwargs: Any) -> Any:
-            if name == "sd_db" and args and args[2] and "calls" in args[2]:
-                raise ImportError("cannot import name 'calls' from 'sd_db'")
-            return real(name, *args, **kwargs)
-
-        with mock.patch("builtins.__import__", side_effect=without_calls):
-            result = self.review(client)
-        self.assertIn("no library to hold the reservation: cannot import name 'calls'", result["ledger_fault"])
-        self.assertEqual(result["reviewed_by"], ["free"])
-        self.assertEqual(result["capped_bills"], {"paid": result["ledger_fault"]})
-
 
 class OverTheWire(LedgerFixture):
     """sd:2679. On a satellite the ledger refuses every reservation, naming the

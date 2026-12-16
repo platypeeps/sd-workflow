@@ -21,6 +21,8 @@
   /api/review/<item>/export, the lines sd db review export writes. Nothing here is sample data.
   Ideas and Followups (sd:11216): the queues Tasks no longer lists, from /api/tasks (decide-queue.js). Ideas shows one
   card at a time, the oldest first, drawn by item-view.js, the item page's renderer; Followups splits I owe from Others owe me.
+  News leads (sd:14362), under Ideas: /api/triage/leads, the newsroom leads in their inbox with score and age; its Decline
+  asks first, names the rows and posts /api/triage/decline.
   Each tab counts what waits there; the rail badge is the Decisions and Scoring sum (pages/decide.py).
 -->
 <html lang="en">
@@ -128,6 +130,14 @@
       </div>
       <div id="stale-list"></div>
     </section>
+    <section aria-labelledby="leads-h" id="leads-sec" hidden>
+      <div class="sec-head">
+        <h2 id="leads-h">News leads <button class="help" type="button" aria-label="Help: News leads" data-help="&lt;b&gt;Newsroom leads that wait in the inbox, oldest first.&lt;/b&gt; Decline asks for a score and an age, names the leads it moves, and moves only those. A lead you accepted stays.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="leads-tally"></p>
+      </div>
+      <div id="leads-list"></div>
+    </section>
   </div>
   <div id="view-followups" aria-label="Followups" hidden>
     <section aria-labelledby="owe-h">
@@ -154,6 +164,7 @@
 <script src="/ui/review.js"></script>
 <script src="/ui/decisions.js"></script>
 <script src="/ui/item-view.js"></script>
+<script src="/ui/commands.js"></script>
 <script src="/ui/decide-queue.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

@@ -690,7 +690,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
             raise ValueError("Choose a valid item for the followup to follow up.")
         return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
-    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
+    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
     if not match:
         raise NotFound(path)
     entity, number, suffix = match.groups()
@@ -726,6 +726,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         return lambda connection: workflow.add_item_note(connection, number, **values, **options)
     if entity == "notes" and suffix == "/resolve" and not values:
         return lambda connection: workflow.resolve_item_note(connection, number, **options)
+    if entity == "notes" and suffix == "/answer" and not values:
+        from sd_db import contributions
+
+        return lambda connection: contributions.answer_item_note(connection, number, **options)
     if entity == "items" and suffix in ("/park", "/revive"):
         from sd_db import writing
 
@@ -1335,12 +1339,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not session or not re.fullmatch(r"[a-f0-9]{64}", csrf)
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
-        if urlsplit(self.path).path in ("/api/research/intake/file", "/api/hoa/attach/file", "/api/home/attach/file") and not urlsplit(self.path).query:
-            from . import hoa_attach, source_intake
+        from . import v2
 
-            # sd:6690, sd:8112: HOA's and Home's Upload stage the same way, with their own suffixes and cap.
-            bounds = ({"suffixes": hoa_attach.SUFFIXES, "limit": hoa_attach.UPLOAD_BYTES}
-                      if urlsplit(self.path).path != "/api/research/intake/file" else {})
+        split = urlsplit(self.path)
+        upload = v2.upload(split.path) if not split.query else None
+        if upload is not None:
+            from . import source_intake
 
             # sd:5112: a dropped file's raw bytes, past the JSON bound; the intake request names it by its hash.
             if self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
@@ -1348,7 +1352,8 @@ class Dashboard(BaseHTTPRequestHandler):
             try:
                 self.connection.settimeout(source_intake.STAGE_READ_SECONDS)  # one wait; stage bounds the whole upload
                 return self._json(*source_intake.stage(self.headers.get("X-SD-File-Name", ""),
-                                                        self.headers.get("Content-Length", ""), self.rfile, **bounds))
+                                                        self.headers.get("Content-Length", ""), self.rfile,
+                                                        suffixes=upload.suffixes, limit=upload.limit))
             except OSError as problem:
                 return self._json(503, {"error": f"The file was not staged: {problem}"})
         if self.headers.get_content_type() != "application/json":

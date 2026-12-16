@@ -247,7 +247,8 @@ def run(args: argparse.Namespace) -> int:
                     print(f"{entry['name']}  {entry['state']}")
                 else:
                     lead = f"in #{entry['parent']}  " if entry.get("parent") else ""
-                    print(f"#{entry['id']}  {entry['status']}  {entry['role']}  {lead}{entry['title']}")
+                    print(f"#{entry['id']}  {entry.get('listed', entry['status'])}  {entry['role']}  "
+                          f"{lead}{entry['title']}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("request", {}).get("status") in {"failed", "unknown"} else 0
@@ -279,6 +280,11 @@ def queue_builds(args: argparse.Namespace) -> int:
         if args.drop:
             queued = sd_bundle_drop.drop_item(connection, build, args.items[0], who=getpass.getuser())
         else:
+            import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
+
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404).
+            build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
             queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
                                        expected_branch=args.expected_branch)
     except (sd_db.SdDbError, ValueError) as error:
@@ -367,12 +373,16 @@ def pickup_reason(args: argparse.Namespace) -> str:
     return reason
 
 
-def print_pickup(state: dict, paused: dict) -> None:
-    """Auto-pickup's line, with who and why when a row set it, then each paused repository's."""
+def print_pickup(state: dict, paused: dict, lifted: list | None = None) -> None:
+    """Auto-pickup's line, with who and why when a row set it, each paused repository's, then each pause lifted
+    lately with who lifted it (sd:13732)."""
     print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else "")
           + (f" by {state['who'] or 'unrecorded'}: {state['reason'] or 'no reason recorded'}" if state["since"] else ""))
     for repo, held in sorted(paused.items()):
         print(f"paused {repo} since {held.get('since')} by {held.get('by')}: {held.get('reason') or 'no reason recorded'}")
+    for gone in lifted or []:
+        print(f"resumed {gone['repo']} at {gone['at']} by {gone['who'] or 'unrecorded'}: "
+              f"{gone['reason'] or 'no reason recorded'}")
 
 
 def pickup_control(args: argparse.Namespace) -> int:
@@ -396,6 +406,7 @@ def pickup_control(args: argparse.Namespace) -> int:
             state = build.set_pickup(connection, args.state == "on", who=getpass.getuser(), reason=reason,
                                      before=state["value"])
         paused = build.paused_repos(connection)["paused"]
+        lifted = build.lifted_pauses(connection)
     except build.BuildRefused as refused:
         raise WorkRefusal(str(refused)) from None
     except SettingStale as stale:
@@ -406,12 +417,12 @@ def pickup_control(args: argparse.Namespace) -> int:
     finally:
         connection.close()
     result = {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
-              "reason": state["reason"], "paused": paused,
+              "reason": state["reason"], "paused": paused, "lifted": lifted,
               "kickstart": kickstart_dispatch() if args.state == "on" and state["on"] else None}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    print_pickup(state, paused)
+    print_pickup(state, paused, lifted)
     if result["kickstart"] and not result["kickstart"]["ok"]:
         print(f"the dispatcher starts at its next slot: {result['kickstart']['why']}", file=sys.stderr)
     return 0
@@ -931,11 +942,16 @@ def supervise_build(args: argparse.Namespace) -> int:
             scope = connection.execute("SELECT build.scope FROM runner_run JOIN build "
                                        "ON build.id = runner_run.build WHERE runner_run.id = ?",
                                        (args.run,)).fetchone()
+            # The heartbeat thread's own connection (pack sd:13599): an sqlite3 one serves one thread only.
+            def beating() -> Any:
+                return sd_db.connect(write=True)
             if scope is not None and scope[0] == build_run.draft.SCOPE:
-                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local)
+                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local,
+                                                    connect=beating)
                 return connection, drafter
             return connection, build_run.Supervisor(connection, args.run, tools=tools(build_run), log_root=local,
-                                                    cited=cited, checked=enqueue_refusals, checks=own_checks)
+                                                    cited=cited, checked=enqueue_refusals, checks=own_checks,
+                                                    connect=beating)
         except BaseException:
             connection.close()
             raise

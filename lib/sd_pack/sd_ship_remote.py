@@ -12,10 +12,10 @@ from urllib.parse import quote
 import sd_lib
 import sd_protection
 import sd_workflow_files
+from sd_repo_policy import COPILOT_LOGINS
 from sd_ship_workflow import TRANSIENT_GITHUB, blocked
 
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
-COPILOT_LOGINS = frozenset({COPILOT_REVIEWER, "copilot-pull-request-reviewer", "copilot"})
 
 #: One page of a pull request's review threads, each with its first comment (sd:3098).
 REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!, $after: String) {

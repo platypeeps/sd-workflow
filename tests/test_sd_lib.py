@@ -1308,6 +1308,8 @@ class SetupStaysLocalTests(unittest.TestCase):
         self.git("init", "-q", "-b", "main", cwd=self.main)
         (self.main / "Makefile").write_text(
             self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        # The setup and hooks recipes run helpers beside the Makefile (sd:13616).
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", self.main / ".github" / "scripts")
         # A real executable, because the fallback tests for one.
         venv_python = self.main / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
@@ -1380,6 +1382,7 @@ class SetupStaysLocalTests(unittest.TestCase):
         loose = self.tmp / "loose"
         loose.mkdir()
         (loose / "Makefile").write_text(self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", loose / ".github" / "scripts")
         env = child_make_env(GIT_CEILING_DIRECTORIES=str(self.tmp))
         env.pop("SERVE", None)
         done = subprocess.run(["make", "-s", "-n", "setup"], cwd=loose, capture_output=True, text=True, env=env)
@@ -1456,6 +1459,8 @@ class BorrowedEnvironmentTests(unittest.TestCase):
         self.git("init", "-q", "-b", "main", cwd=self.main)
         (self.main / "Makefile").write_text(
             self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        # The setup and hooks recipes run helpers beside the Makefile (sd:13616).
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", self.main / ".github" / "scripts")
         for name in self.REQUIREMENTS:
             (self.main / name).write_text(f"# {name}\n", encoding="utf-8")
         self.git("add", "-A", cwd=self.main)
@@ -1765,6 +1770,8 @@ exit 0
         self.git("init", "-q", "-b", "main", cwd=self.main)
         (self.main / "Makefile").write_text(
             self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        # The setup and hooks recipes run helpers beside the Makefile (sd:13616).
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", self.main / ".github" / "scripts")
         for name in self.REQUIREMENTS:
             (self.main / name).write_text(f"# {name}\n", encoding="utf-8")
         self.git("add", "-A", cwd=self.main)

@@ -80,6 +80,8 @@ from .build_base import (
     _route,
     _strays,
     _work_repo,
+    _worked,
+    asked,
     beside,
     branch,
     design_waits,
@@ -258,6 +260,37 @@ def paused_repos(connection) -> dict:
                                               for key, entry in found.items()):
         raise SdDbError(f"the {PAUSED} setting does not read; set it again with `sd builds pickup`")
     return {"paused": found, "value": value}
+
+
+def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
+    """The newest `limit` pauses lifted, newest first, read from the paused setting's history (sd:13732).
+
+    A resume removes its entry, so the entry no longer says who held it; the row that removed it names who
+    lifted it and why. Each: `repo`, `at`, `who`, `reason`, and the lifted entry's `paused_since` and `paused_by`.
+    Only the last `rows` writes are read; a row that does not read breaks the comparison, never invents a lift.
+    """
+    found: list[dict] = []
+    newer = None  # (row, held) of the row after this one
+    for row in connection.execute("SELECT timestamp, body FROM state WHERE kind = 'setting' AND key = ? "
+                                  "ORDER BY id DESC LIMIT ?", (PAUSED, rows)):
+        try:
+            body = json.loads(row["body"] or "")
+            held = json.loads(body["value"]) if body.get("value") else {}
+            if not isinstance(held, dict) or not all(isinstance(entry, dict) for entry in held.values()):
+                raise ValueError(PAUSED)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            newer = None
+            continue
+        if newer is not None:
+            later, after = newer
+            for repo in sorted(set(held) - set(after)):
+                found.append({"repo": repo, "at": later["timestamp"], "who": later["body"].get("who"),
+                              "reason": later["body"].get("reason"), "paused_since": held[repo].get("since"),
+                              "paused_by": held[repo].get("by")})
+        if len(found) >= limit:
+            break
+        newer = ({"timestamp": row["timestamp"], "body": body}, held)
+    return found[:limit]
 
 
 def is_paused(paused: dict, repo: str | None) -> bool:
@@ -1261,13 +1294,17 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # Fresh or retried: a retried design row is no ride, and it is aboard all the same (class pass).
         # A paused design is aboard but no ride: a member that waits on it waits (`riders`, sd:11231).
         riding = riders(connection, [row["item"] for row in bundle])
-        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
-                                                    or design_waits(connection, row["item"]))]
         # Ran before means work to resume: a run, a drop's kept work, or members on the lead's branch. A drop's
         # solo row counts a run with no run row (`drop_writes`); held as a retry it would park with nothing for
         # Retry to resume, so it holds as a fresh build does (review of build/sd-1306).
         resumable = (queue_state(connection, bundle[0]["id"])["run"] is not None
                      or _kept_host(connection, bundle[0]) is not None)
+        # A question asked since the press holds a fresh member before its worktree, as the press reads it; a
+        # Retry reads only its run's questions (sd:13626, sd:10819).
+        fresh = not resumable and all(row["parent"] is None for row in bundle)
+        waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
+                                                    or design_waits(connection, row["item"])
+                                                    or (fresh and asked(connection, row["item"])))]
         retried = bool(waiting) and (resumable or any(row["parent"] is not None for row in bundle))
         held = "; ".join(f"item {row['item']} {why}" for row, why in waiting)
         stamp = clock()
@@ -1442,7 +1479,7 @@ def _stranded(connection, row) -> bool:
     lead = _lead(row)
     if lead is None:
         return False
-    if connection.execute("SELECT 1 FROM runner_run WHERE build = ?", (lead,)).fetchone() is not None:
+    if _worked(connection, lead) is not None:
         held = _ran_on(connection, lead)
     else:
         lead_row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()

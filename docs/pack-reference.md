@@ -155,6 +155,8 @@ A task a commit delivered closes with that commit named:
 reachable from the checkout's default branch and carrying a
 `Delivers: sd:42` trailer in the block `git interpret-trailers` reads — and
 is recorded on the transition, so the history answers "what delivered this".
+A `Closes: sd:42` trailer counts the same on the branch's first-parent line,
+unless the merge was held for a moved base.
 A fix that landed in another registered checkout adds
 `--delivered-in <path>`: the commit is verified there, the transition names
 that checkout, and the task keeps the checkout it was filed in.
@@ -313,7 +315,7 @@ rest safe:
 
 ## Commands in detail
 
-There are six named surfaces, all commands.
+There are five named surfaces, all commands.
 All platforms preserve Markdown bodies.
 Codex invocation metadata uses the [adapter](#codex-invocation-metadata).
 Each surface has one `SKILL.md` file under `skills/` or `contrib/`.
@@ -324,10 +326,10 @@ knowledge and procedure with no standing side-effect authority, loaded when
 relevant rather than invoked. They are not listed here: `sd skill list`
 reads both roots, which are the only two inventories that cannot go stale.
 
-`sd-skill-adopt` is the named surface in `contrib/`.
+`sd-handoff` is the named surface in `contrib/`.
 It installs with `sd skill try` instead of the default installer.
 It remains a command because it authorizes side effects.
-Each of the six commands sets `disable-model-invocation`.
+Each of the five commands sets `disable-model-invocation`.
 Every other surface omits that marker.
 
 **Runs as** identifies the execution form.
