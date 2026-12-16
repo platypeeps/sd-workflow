@@ -182,12 +182,6 @@ class NeverPostsTests(unittest.TestCase):
             "sd_check_receipts",
             "sd_review_material",
             "sd_review_readiness",
-            # The `opencode-json` reader (sd:1329): an argv builder, the inline
-            # agent config, and an NDJSON read-back. It spawns nothing itself
-            # and imports only the standard library, so it widens the allow-list
-            # by a reader and not by a way out; the never-posts assertions
-            # below cover it like the rest of the lane.
-            "sd_opencode",
             # The installer, imported inside the one dispatch branch. It is in
             # this repository and is itself held to the never-posts assertions
             # below, so it widens the allow-list without widening the boundary.
