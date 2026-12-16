@@ -681,6 +681,82 @@ class LoadRule(unittest.TestCase):
                 slot.release()
         self.assertEqual(seen, [False, True])
 
+    def give_up(self, key: str, *, speculative: bool = False):
+        """A lane gate with `key` that waits at place 1 behind a held slot until its budget ends."""
+        ticks = iter(range(0, 10_000, 30))
+        return sd_gate_slots.wait_for_slot(
+            [self.lock.fileno()], self.where, poll=0.001, stream=io.StringIO(), deadline=60,
+            clock=lambda: float(next(ticks)), wall=self.wall, lane=True, key=key, speculative=speculative,
+            rule=sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test"))
+
+    def held_slot(self):
+        holder = open(self.where / "slot.1.lock", "a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        return holder
+
+    def test_a_lane_gate_that_ran_out_at_place_1_resumes_first(self):
+        """sd:14043: a lane gate gave up at place 1 after 1133 s; the next runner queued at the back."""
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        holder = self.held_slot()
+        self.assertIsNone(self.give_up("/lane/entry-a"))
+        later = self.queue.enter("builder", "/", wall=self.wall)
+        self.wall.now += 300
+        resumed = self.queue.enter("sd-check tree", "/", wall=self.wall, lane=True, key="/lane/entry-a")
+        self.assertLess(resumed.seq, later.seq, "the next runner's gate takes the kept place")
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        self.assertIsNone(self.admit(later, rule)[0])
+        self.assertEqual(self.admit(resumed, rule)[0], 0)
+        again = self.queue.enter("sd-check tree", "/", wall=self.wall, lane=True, key="/lane/entry-a")
+        self.assertGreater(again.seq, later.seq, "a kept place serves one gate only")
+
+    def test_a_kept_place_serves_only_its_key_and_only_for_a_while(self):
+        self.held_slot()
+        self.assertIsNone(self.give_up("/lane/entry-a"))
+        later = self.queue.enter("builder", "/", wall=self.wall)
+        other = self.queue.enter("sd-check tree", "/", wall=self.wall, lane=True, key="/lane/entry-b")
+        self.assertGreater(other.seq, later.seq, "another entry's gate does not take it")
+        self.wall.now += sd_gate_slots.KEEP_PLACE_SECONDS + 1
+        stale = self.queue.enter("sd-check tree", "/", wall=self.wall, lane=True, key="/lane/entry-a")
+        self.assertGreater(stale.seq, later.seq, "an expired place is gone")
+
+    def test_a_kept_place_needs_a_key_and_a_waiter_that_queues_in_turn(self):
+        """No key, a speculative gate, or a clock that went back keeps nothing."""
+        self.held_slot()
+        for key, speculative in (("", False), ("/lane/entry-s", True)):
+            self.assertIsNone(self.give_up(key, speculative=speculative))
+        later = self.queue.enter("builder", "/", wall=self.wall)
+        for key in ("", "/lane/entry-s"):
+            self.assertGreater(self.queue.enter("g", "/", wall=self.wall, lane=True, key=key).seq, later.seq, key)
+        self.assertIsNone(self.give_up("/lane/entry-c"))
+        self.wall.now -= 10
+        self.assertGreater(self.queue.enter("g", "/", wall=self.wall, lane=True, key="/lane/entry-c").seq,
+                           later.seq, "a place kept in the future is not trusted")
+
+    def test_a_damaged_kept_record_is_ignored(self):
+        cases = ('"x"', '{"k": "x"}', '{"k": {"seq": "1", "at": 1e6}}', '{"k": {"seq": -1, "at": 1e6}}',
+                 '{"k": {"seq": 1, "at": "inf"}}', '{"k": {"seq": true, "at": 1e6}}',
+                 '{"k": {"seq": 9999, "at": 1e6}}', '{"k": {"seq": 1, "at": 1e400}}')
+        for number, kept in enumerate(cases):
+            with self.subTest(kept=kept):
+                start = 50 + 10 * number
+                (self.where / sd_gate_slots.QUEUE_STATE).write_text(f'{{"next": {start}, "kept": {kept}}}')
+                self.assertEqual(self.queue.enter("g", "/", wall=self.wall, key="k").seq, start)
+
+    def test_acquire_passes_the_place_key_from_the_environment(self):
+        seen = []
+        def wait(*_args, **kwargs):
+            seen.append(kwargs["key"])
+            return 0
+        with mock.patch.object(sd_gate_slots, "wait_for_slot", wait):
+            for environ in ({}, {sd_gate_slots.PLACE_VARIABLE: "/lane/entry-a"}):
+                slot = sd_gate_slots.acquire(1, {sd_gate_slots.DIRECTORY_VARIABLE: str(self.where), **environ},
+                                             stream=io.StringIO())
+                slot.release()
+        self.assertEqual(seen, ["", "/lane/entry-a"])
+        self.assertNotIn(sd_gate_slots.PLACE_VARIABLE,
+                         sd_gate_slots.holder_environment({sd_gate_slots.PLACE_VARIABLE: "x"}, 1))
+
     def test_a_damaged_state_file_does_not_stop_the_queue(self):
         first = self.queue.enter("first", "/", wall=self.wall)
         (self.where / sd_gate_slots.QUEUE_STATE).write_text('{"next": "x"}')
