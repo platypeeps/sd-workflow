@@ -214,5 +214,46 @@ class TheDirectoryAsTyped(unittest.TestCase):
         self.assertIn("-C: expected a directory", done.stderr)
 
 
+class TheNoteReads(unittest.TestCase):
+    """Ruling #136189 on build/sd-3780: folded into `sd`, `sd note list` and `sd note resolve`
+    ran `sd_lib.repo_root`, which the `sd note` group on main never did, so a slow git refused
+    a database read. Only `add` needs the checkout; the reads need no git and no repository."""
+
+    def test_a_read_needs_no_git_and_no_repository(self) -> None:
+        sd_main = _sd_main()
+        import subprocess as process
+
+        import sd_lib
+        import sd_notes
+
+        stalled = process.TimeoutExpired(["git"], sd_lib.GIT_TIMEOUT_SECONDS)
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as outside:
+            for verb, tail in (("cmd_list", ["list", "1"]), ("cmd_resolve", ["resolve", "1"])):
+                for where, git in ((str(REPO_ROOT), stalled), (outside, AssertionError("a read ran git"))):
+                    os.chdir(where)
+                    seen = {}
+                    with self.subTest(verb=tail[0], where=where), \
+                            mock.patch.object(sd_notes, verb, lambda *_a, seen=seen: seen.update(ran=True) or 0), \
+                            mock.patch.object(sd_lib.subprocess, "run", side_effect=git), \
+                            mock.patch.object(sd_lib, "on_mismatch", None), \
+                            mock.patch.object(sys, "argv", ["sd", "note", *tail]):
+                        self.assertEqual(sd_main.main(), 0)
+                        self.assertTrue(seen.get("ran"))
+
+    def test_add_still_refuses_outside_a_repository(self) -> None:
+        import io
+
+        _sd_main()
+        import sd_note_cli
+
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as outside:
+            os.chdir(outside)
+            err = io.StringIO()
+            self.assertEqual(sd_note_cli.main(["add", "x", "--item", "y"], io.StringIO(), err), 1)
+            self.assertIn("not inside a git repository", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
