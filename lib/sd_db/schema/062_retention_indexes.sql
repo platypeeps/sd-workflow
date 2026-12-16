@@ -13,9 +13,8 @@
 -- Indexes only: no row and no column moves, so a restore's row counts and
 -- column order compare as before. `IF NOT EXISTS`, so a replay is a no-op.
 --
--- `auto_vacuum` is not set here: SQLite changes it only through a VACUUM,
--- and a VACUUM cannot run inside the transaction `migrate` wraps this file
--- in. `retention.vacuum` sets it before its next VACUUM.
+-- `auto_vacuum` is not set, here or anywhere: the hub write fence refuses
+-- it, and the nightly full VACUUM shrinks the file (ruling #134760).
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
 -- stopped, after `bin/sd-db backup`:

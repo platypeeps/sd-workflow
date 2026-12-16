@@ -56,8 +56,9 @@ its snapshot restored and compared, and never before. What the table says:
                      ancestors, `request_outcome`, a closed or merged
                      `shadow` row the sync no longer sees, and a released
                      `runner_run` and its lease once its whole build was
-                     released that long ago. Cost, exec notes, builds and
-                     items stay (`age_rows`).
+                     released that long ago and every item it built is
+                     done; an item's newest design run stays. Cost, exec
+                     notes, builds and items stay (`age_rows`).
     clean reports    seven days in `planning`, then `done`.  `reporting.ingest`
                      opens every report as `planning`; an attention report
                      carries a followup and waits for a person, a clean one
@@ -993,7 +994,8 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     `shadow`: a closed or merged row the sync has not seen since, unless any item names its url; one the
     sync still sees would only come back.
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
-    and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones. An
+    and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
+    once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
     unreleased lease keeps its run. A labelled `judgment` row and its pair stay too. The build, its cost and its item
     stay, and the run's journal file stays: the backup checks a file for each row, not a row for each file.
     One transaction: a stop leaves every table as it was, and the next night takes them.
@@ -1006,7 +1008,18 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                " WHERE run.released_at IS NOT NULL AND run.released_at < ? AND lead.status = 'done'"
                " AND NOT EXISTS (SELECT 1 FROM build AS member WHERE member.parent = lead.id AND member.status != 'done')"
                " AND NOT EXISTS (SELECT 1 FROM runner_run AS other WHERE other.build = run.build"
-               "  AND (other.released_at IS NULL OR other.released_at >= ?))")
+               "  AND (other.released_at IS NULL OR other.released_at >= ?))"
+               # Fix, Drop and the claim check read a bundle's latest run while an item in it is open (ruling
+               # #134761); every item done, none does, and a reopened one builds as one never built.
+               # ponytail: an item reopened with a kept older bundle reads that one as its last
+               # (`_last_builds`); whole-history-per-item pruning if that is ever seen.
+               " AND NOT EXISTS (SELECT 1 FROM build AS rider JOIN item AS work ON work.id = rider.item"
+               "  WHERE (rider.id = lead.id OR rider.parent = lead.id) AND work.status != 'done')"
+               # `draft.design` reads the repository of each item's newest design run.
+               " AND run.id NOT IN (SELECT (SELECT newest.id FROM runner_run AS newest WHERE newest.build ="
+               "  (SELECT max(drafted.id) FROM build AS drafted WHERE drafted.item = work.item"
+               "   AND drafted.scope = 'draft') ORDER BY newest.run DESC LIMIT 1)"
+               "  FROM (SELECT DISTINCT item FROM build WHERE scope = 'draft') AS work)")
     # An item names a shadow row by `external_id` or its contribution url; readers match it lowered, less a
     # trailing slash (`contributions._shadow_times`), so the keep set is spelled the same way, for any status.
     named = ("SELECT lower(rtrim(value, '/')) FROM (SELECT external_id AS value FROM item"

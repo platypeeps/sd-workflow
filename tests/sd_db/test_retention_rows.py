@@ -106,6 +106,7 @@ class TheRunnerRows(RowsCase):
         return sorted(row[0] for row in self.db.execute("SELECT id FROM runner_run"))
 
     def test_a_run_released_past_ninety_days_goes_with_its_lease(self):
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
         old = self.seed_run(self.build(), released_days=91)
         young = self.seed_run(self.build(), released_days=89)
         live = self.seed_run(self.build(), released_days=None)
@@ -360,6 +361,81 @@ class TheEvidenceKept(RowsCase):
         kept = self.seed_run(lead)
         self.assertEqual(self.age()["runner_run"], 0)
         self.assertEqual(self.runs(), [kept])
+
+
+class TheReadersOfOldRuns(RowsCase):
+    """Lead ruling #134761: an aged run of a done build stays while Fix, Drop, the claim check or
+    `draft.design` still reads it: a bundle with an open item, and an item's newest design run."""
+
+    def bundle(self, *, outcome="lane_failed"):
+        """A done lead on a done item, its in_progress member, and one run released 200 days ago."""
+        lead_item = create_item(self.db, kind="task", title="Lead", repo=str(self.repo), status="ready")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (lead_item,))
+        self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (self.item,))
+        lead = create_build(self.db, role="author", status="done", item=lead_item)
+        member = create_build(self.db, role="author", status="done", item=self.item, parent=lead)
+        self.db.execute("UPDATE build SET scope = 'build', run_count = 1 WHERE id IN (?, ?)", (lead, member))
+        run = self.seed_run(lead, outcome=outcome)
+        self.db.commit()
+        return lead, run
+
+    def seed_run(self, build, *, outcome="done", repo=None, branch="build/sd-1"):
+        ident = uuid.uuid4().hex
+        stamp = ago(days=200)
+        self.db.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, outcome,"
+            " detail, created_at, updated_at, released_at)"
+            " VALUES (?, ?, 1, ?, ?, 'fixture', '/work', '/retained', ?, 'lane entry e1 failed: x', ?, ?, ?)",
+            (ident, build, repo, branch, outcome, stamp, stamp, stamp))
+        return ident
+
+    def test_fix_still_reads_the_lane_failed_run_of_a_bundle_with_an_open_item(self):
+        from sd_db.build_base import BuildRefused
+        from sd_db.build_lane import lane_fix_check
+        _, run = self.bundle()
+        self.age()
+        with self.assertRaises(BuildRefused) as refused:
+            lane_fix_check(self.db, run)
+        self.assertNotIn(f"no build run {run}", str(refused.exception))
+
+    def test_drop_still_reads_the_lane_failed_run_of_a_bundle_with_an_open_item(self):
+        from sd_db.build_base import BuildRefused
+        from sd_db.build_queue import drop_plan
+        self.bundle()
+        self.age()
+        try:
+            drop_plan(self.db, self.item)
+        except BuildRefused as refused:
+            self.assertNotIn("it never ran", str(refused))
+
+    def test_the_claim_check_still_holds_an_item_its_bundle_s_lane_entry_failed(self):
+        from sd_db.build_claim import _claim_held
+        self.bundle()
+        self.age()
+        # A cutoff after every note, so no note holds it: only the run can.
+        self.assertTrue(_claim_held(self.db, self.item, "9999-01-01T00:00:00+00:00"))
+
+    def test_draft_design_still_reads_the_repository_its_newest_design_run_read(self):
+        from sd_db import draft
+        other = self.root / "other"
+        other.mkdir()
+        upsert = __import__("sd_db.writes", fromlist=["upsert_repo"]).upsert_repo
+        upsert(self.db, str(other), remote="https://example.invalid/other.git")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        drafted = create_build(self.db, role="author", status="done", item=self.item)
+        self.db.execute("UPDATE build SET scope = 'draft' WHERE id = ?", (drafted,))
+        run = self.seed_run(drafted, repo=str(other), branch=draft.branch(self.item))
+        self.db.execute("INSERT INTO note (item, kind, body, session, timestamp) VALUES (?, 'comment', ?, ?, ?)",
+                        (self.item, f"{draft.DESIGN}\n\nThe plan.", draft.session(run), ago(days=200)))
+        self.db.commit()
+        self.age()
+        self.assertIsNone(draft.design(self.db, self.item))
+
+    def test_a_done_bundle_whose_items_are_all_done_still_goes(self):
+        lead, run = self.bundle()
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        self.assertEqual(self.age()["runner_run"], 1)
+        self.assertEqual(self.count("runner_run", "id = ?", (run,)), 0)
 
 
 @hub_only
