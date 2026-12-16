@@ -16,6 +16,9 @@ The order is the design:
    Compare every table's count against the source.
 5. Write the completed backup's ownership manifest. Prune only when requested:
    by count (`keep`) or by age (`keep_days`), never both.
+6. Compress every other verified snapshot in the root with zstd, read back
+   byte-identical before the raw file goes (`compress_older`, sd:13607): the
+   newest stays raw for an instant restore; a failure leaves a file raw.
 
 Step 1 before step 2 is what makes step 4 mean something. A checkpoint
 written afterwards would be in the source and not in the copy, and its
@@ -54,10 +57,12 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 from . import pack
 from .database import (
@@ -706,6 +711,11 @@ class Snapshot:
     #: rowid; reading it as one produces a confident wrong claim about which
     #: row is orphaned, which is how sd:744 was misread the first time.
     violations: list[tuple] = field(default_factory=list)
+    #: Older snapshots this run compressed, and each left raw by a fault with
+    #: its reason (`compress_older`): a failure keeps the raw file, and the
+    #: job's summary names it rather than failing a backup that passed.
+    compressed: list[Path] = field(default_factory=list)
+    kept_raw: list[str] = field(default_factory=list)
 
 
 def _dated_directory(root: Path, when: datetime) -> Path:
@@ -915,6 +925,215 @@ def _retention_inventory(directory: Path, *, moved: bool = False, hashed: bool =
     return inventory
 
 
+#: A verified snapshot's database once compressed (sd:13607): `sd.db` becomes
+#: `sd.db.zst`, and the manifest says `"compressed": "zstd"`, with the
+#: `.zst`'s size and the raw database's digest for `_unpack` to prove it by.
+#: Its date is still its own checkpoint row, unpacked to read: a manifest
+#: field proves no time (review round 1).
+PACKED_SUFFIX = ".zst"
+#: What `_compress` stages beside a snapshot, in the root: no dated name, so
+#: nothing reads it as a backup. Each name is new to its run, so a run never
+#: deletes a file it did not write; a stopped run's stage is named in the
+#: summary and left for a person (review round 1).
+STAGING_NAME = re.compile(r"\.(\d{4}-\d{2}-\d{2}(?:\.[1-9]\d*)?)\.[0-9a-f]{32}\.(?:compressing|manifest)")
+
+
+@contextmanager
+def _readable(directory: Path, value: dict) -> Iterator[Path]:
+    """The database the manifest `value` names; a compressed one is proven and unpacked while open (`_unpack`)."""
+    if "compressed" not in value:
+        yield directory / value["database"]
+        return
+    with tempfile.TemporaryDirectory(prefix="sd-unpack-") as stage:
+        target = Path(stage) / "sd.db"
+        _unpack(directory, value, target)
+        yield target
+
+
+def _unpack(directory: Path, value: object, target: Path) -> None:
+    """Write the compressed database the manifest `value` names to `target`, or raise `BackupError`.
+
+    The one door to a compressed database (ruling #136139): the `.zst` has the
+    size and digest the manifest records, and what it unpacks to has the
+    recorded digest of the raw database, before any caller reads `target`. The
+    second digest is taken from the bytes written, so a `.zst` swapped after
+    the first is refused too. `target` is the caller's private file: a refused
+    one is never read, and goes with its stage.
+    """
+    if not isinstance(value, dict):
+        raise BackupError("no readable manifest names its compressed database")
+    database, entries = value.get("database"), value.get("entries")
+    if (value.get("compressed") != "zstd" or not isinstance(database, str) or Path(database).name != database
+            or not isinstance(entries, dict)):
+        raise BackupError("its manifest names no compressed database")
+    packed = directory / (database + PACKED_SUFFIX)
+    recorded, size, raw = entries.get(packed.name), value.get("packed_size"), value.get("raw_sha256")
+    if not isinstance(recorded, str) or type(size) is not int or not isinstance(raw, str):
+        raise BackupError(f"its manifest does not record what {packed.name} holds")
+    if packed.lstat().st_size != size or _file_hash(packed) != recorded:
+        raise BackupError(f"{packed.name} differs from its manifest")
+    with target.open("xb") as sink:
+        if _unpacked_hash(packed, sink) != raw:
+            raise BackupError(f"{packed.name} unpacks to another database than its manifest records")
+
+
+def _unpacked_hash(packed: Path, sink: BinaryIO | None = None) -> str:
+    """The digest of what `packed` decompresses to, each byte also written to `sink`."""
+    # EOFError is a file cut short: with ZstdError alone it left this function
+    # as no BackupError, and one damaged copy stopped a prune or a restore
+    # walk over every other one (review round 3). So did ImportError on a
+    # Python before 3.14, which still restores a raw snapshot.
+    try:
+        from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+    except ImportError:
+        raise BackupError(f"{packed.name} needs Python 3.14 or later: this one has no compression.zstd") from None
+    digest = hashlib.sha256()
+    try:
+        with zstd.open(packed, "rb") as source:
+            while chunk := source.read(1 << 20):
+                digest.update(chunk)
+                if sink is not None:
+                    sink.write(chunk)
+    except (zstd.ZstdError, EOFError) as error:
+        raise BackupError(f"{packed.name} did not decompress: {error}") from None
+    return digest.hexdigest()
+
+
+def _file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _stopped_extra(directory: Path, value: dict) -> Path | None:
+    """The file a stopped `_compress` left beside the one the manifest names; None when only one is there."""
+    raw, packed = directory / value["database"], directory / (value["database"] + PACKED_SUFFIX)
+    if not (raw.is_file() and packed.is_file()):
+        return None
+    return raw if value.get("compressed") == "zstd" else packed
+
+
+def _check_copies(directory: Path, database: str) -> None:
+    """Raise `BackupError` unless the directory's `.zst` unpacks byte-identical to its raw file."""
+    raw, packed = directory / database, directory / (database + PACKED_SUFFIX)
+    if _unpacked_hash(packed) != _file_hash(raw):
+        raise BackupError(f"it holds {raw.name} and {packed.name}, and one is no copy of the other")
+
+
+def _settle_compression(directory: Path, value: dict) -> None:
+    """Finish or undo what a `_compress` stopped between its rename and its unlink left.
+
+    Nothing goes until the directory, read without the one file to remove,
+    passes the full check (`_check_backup` with `ignore`): every other entry
+    hashes to the manifest and the database the manifest names verifies.
+    Both files present and the manifest still raw: the raw backup is proven,
+    so the `.zst` it never named goes. Both present and the manifest
+    compressed: the unpacked `.zst` is proven, so the raw file goes. Either
+    goes only when the `.zst` unpacks byte-identical to the raw file.
+    A directory that fails keeps both files and is reported.
+    """
+    extra = _stopped_extra(directory, value)
+    if extra is None:
+        return
+    # `read_only`: a snapshot taken before `migrate` has no checkpoint row
+    # by design; only a real integrity failure keeps both files (sd:13607).
+    identity = _check_backup(directory, read_only=True, ignore=extra.name)
+    # The check proves the file the manifest names. The other one goes only
+    # as its byte-identical twin: a `.zst` that unpacks to something else, or
+    # a raw file written since, is not this backup's to delete (round 3).
+    _check_copies(directory, value["database"])
+    if _manifest_identity(directory) != identity:
+        raise BackupError("it changed while its stopped compression was checked")
+    extra.unlink()
+    _sync_directory(directory)
+
+
+def _compress(directory: Path) -> bool:
+    """Replace a verified snapshot's database by its zstd copy; True when it did (sd:13607).
+
+    The order keeps a valid backup at every stop: the `.zst` is written and
+    read back byte-identical outside the directory, renamed in, the manifest
+    replaced to name it, and only then the raw file removed
+    (`_settle_compression` finishes a stop between the last two, and
+    `_walk_newest` reads a snapshot stopped there without waiting for it).
+    """
+    from compression import zstd  # type: ignore[import-untyped,unused-ignore]
+
+    value = json.loads((directory / BACKUP_MANIFEST).read_bytes())
+    if (not isinstance(value, dict) or not isinstance(value.get("database"), str)
+            or Path(value["database"]).name != value["database"] or value["database"] in ("", ".", "..")
+            or not isinstance(value.get("entries"), dict)):
+        raise BackupError("its manifest is not a backup manifest")
+    _settle_compression(directory, value)
+    if value.get("compressed") == "zstd":
+        return False
+    if value.get("checkpoint") is False:
+        # Taken before `migrate`: it stays raw and ages out by retention;
+        # the check still reports a damaged one (lead ruling, sd:13607).
+        _check_backup(directory, read_only=True)
+        return False
+    _check_backup(directory)
+    database = value["database"]
+    raw = directory / database
+    entries = dict(value["entries"])
+    token = uuid.uuid4().hex
+    stage = directory.parent / f".{directory.name}.{token}.compressing"
+    staged_manifest = directory.parent / f".{directory.name}.{token}.manifest"
+    ours = False
+    try:
+        with raw.open("rb") as source, zstd.open(stage, "xb") as sink:
+            ours = True
+            shutil.copyfileobj(source, sink, 1 << 20)
+        with stage.open("rb") as written:
+            os.fsync(written.fileno())
+        if _unpacked_hash(stage) != entries[database]:
+            raise BackupError(f"{database}{PACKED_SUFFIX} does not restore byte-identical")
+        packed_hash, packed_size = _file_hash(stage), stage.stat().st_size
+        os.replace(stage, directory / (database + PACKED_SUFFIX))
+        _sync_directory(directory)
+    except (zstd.ZstdError, EOFError) as error:
+        raise BackupError(f"{database} did not compress: {error}") from None
+    finally:
+        if ours:
+            stage.unlink(missing_ok=True)
+    # What `_unpack` proves a copy by: the `.zst`'s digest and size, and the raw database's digest.
+    raw_hash = entries.pop(database)
+    entries[database + PACKED_SUFFIX] = packed_hash
+    value.update(entries=entries, compressed="zstd", packed_size=packed_size, raw_sha256=raw_hash)
+    _write_recovery_record(staged_manifest, (json.dumps(value, sort_keys=True) + "\n").encode())
+    os.replace(staged_manifest, directory / BACKUP_MANIFEST)
+    _sync_directory(directory.parent)
+    _sync_directory(directory)
+    raw.unlink()
+    _sync_directory(directory)
+    return True
+
+
+def compress_older(root: Path, newest: Path) -> tuple[list[Path], list[str]]:
+    """Compress every snapshot under `root` but `newest`, which stays raw for an instant restore.
+
+    Returns the directories compressed and, for each one left raw by a fault,
+    its name and why: a failure keeps the raw file and is reported, never fatal.
+    A directory with no manifest is no complete backup and is not touched.
+    """
+    compressed: list[Path] = []
+    kept: list[str] = [f"{path.name}: a stopped compression's stage; nothing removes it, remove it by hand"
+                       for path in sorted(root.iterdir()) if STAGING_NAME.fullmatch(path.name)]
+    for path in sorted((path for path in root.iterdir() if DATED_NAME.fullmatch(path.name)), key=_directory_order):
+        if path == newest or path.is_symlink() or not (path / BACKUP_MANIFEST).is_file():
+            continue
+        try:
+            if _compress(path):
+                compressed.append(path)
+        except ImportError:
+            kept.append(f"{path.name}: this Python has no compression.zstd")
+        except (BackupError, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+            kept.append(f"{path.name}: {error}")
+    return compressed, kept
+
+
 def _record_backup(directory: Path, source: Path, run_id: str, counts: dict[str, int], *,
                    checkpointed: bool = True, store: dict[str, list[int] | None] | None = None,
                    forensic: bool = False) -> None:
@@ -935,7 +1154,8 @@ def _record_backup(directory: Path, source: Path, run_id: str, counts: dict[str,
 
 
 def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = False,
-                  read_only: bool = False, owned_only: bool = False) -> tuple[int, int, str]:
+                  read_only: bool = False, owned_only: bool = False,
+                  ignore: str | None = None) -> tuple[int, int, str]:
     """The directory's identity when it is a verified backup; else `BackupError` saying why.
 
     `moved` accepts a copy away from where it was written, such as the hourly
@@ -954,6 +1174,9 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
     (`_checkpoint`, one row; a read-only snapshot is `Retained`). No file is
     hashed and the database is not verified, so a copy over SMB costs a
     listing and one read, not minutes.
+
+    `ignore` leaves one top-level name out of the listing: the file a stopped
+    compression left beside the one its manifest names (`_settle_compression`).
     """
     try:
         if directory.is_symlink() or not directory.is_dir() or directory.parent.is_symlink():
@@ -975,6 +1198,8 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
         if run_id is not None and stored != run_id:
             raise BackupError("its manifest names another run")
         run_id = stored
+        packed = "compressed" in value
+        stored_file = f"{database}{PACKED_SUFFIX}" if packed and isinstance(database, str) else database
         if (value.get("format") != "sd-db-backup" or type(value.get("version")) is not int
                 or value["version"] != 1
                 or not isinstance(database, str) or Path(database).name != database or database in ("", ".", "..")
@@ -982,7 +1207,8 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
                 or not isinstance(counts, dict) or "state" not in counts
                 or any(type(count) is not int or count < 0 for count in counts.values())
                 or not isinstance(value.get("entries"), dict)
-                or database not in value["entries"] or value["entries"][database] is None):
+                or value.get("compressed", "zstd") != "zstd"
+                or stored_file not in value["entries"] or value["entries"][stored_file] is None):
             raise BackupError("its manifest is not a backup manifest")
         if not moved and value.get("directory") != str(directory.resolve()):
             raise BackupError("its manifest records another directory")
@@ -990,15 +1216,20 @@ def _check_backup(directory: Path, *, run_id: str | None = None, moved: bool = F
             listed = {name: digest is None
                       for name, digest in _manifest_entries(value["entries"], moved=moved).items()}
             if listed != {name: digest is None
-                          for name, digest in _retention_inventory(directory, moved=moved, hashed=False).items()}:
+                          for name, digest in _retention_inventory(directory, moved=moved, hashed=False).items()
+                          if name != ignore}:
                 raise BackupError("its files differ from its manifest")
-        elif _manifest_entries(value["entries"], moved=moved) != _retention_inventory(directory, moved=moved):
+        elif _manifest_entries(value["entries"], moved=moved) != {
+                name: digest for name, digest in _retention_inventory(directory, moved=moved).items()
+                if name != ignore}:
             raise BackupError("its files differ from its manifest")
         checkpointed = not (read_only and value.get("checkpoint") is False)
         if owned_only:
             _checkpoint(directory)
-        elif verify(directory / database, run_id=run_id, expected=counts, checkpointed=checkpointed) != counts:
-            raise BackupError("its database holds other counts than its manifest")
+        else:
+            with _readable(directory, value) as readable:
+                if verify(readable, run_id=run_id, expected=counts, checkpointed=checkpointed) != counts:
+                    raise BackupError("its database holds other counts than its manifest")
         details = directory.stat()
         if (details.st_dev, details.st_ino) != (before.st_dev, before.st_ino):
             raise BackupError("it was replaced while it was read")
@@ -1280,12 +1511,16 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
         database = value["database"]
         if not isinstance(database, str) or Path(database).name != database:
             raise ValueError("the manifest names no database file")
-        connection = sqlite3.connect(f"file:{directory / database}?mode=ro", uri=True)
-        try:
-            row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
-                                     (value["run_id"],)).fetchone()
-        finally:
-            connection.close()
+        # A compressed copy is unpacked to read its row: the manifest's word is
+        # no date, and an age prune deletes by it (review round 1). It must
+        # first match the manifest (`_unpack`), so the row read is this backup's own.
+        with _readable(directory, value) as readable:
+            connection = sqlite3.connect(f"file:{readable}?mode=ro", uri=True)
+            try:
+                row = connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
+                                         (value["run_id"],)).fetchone()
+            finally:
+                connection.close()
         if row is None:
             # A snapshot taken read-only before `migrate` never had a row (sd:4700); it is
             # never owned, so it is never dated or pruned either.
@@ -1295,7 +1530,7 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
         taken, current = _checkpoint_time(row[0])
     except BackupError:
         raise
-    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as error:
         raise BackupError(f"its checkpoint time could not be read: {error}") from None
     if taken.tzinfo is None:
         raise BackupError("its checkpoint time names no zone")
@@ -1756,6 +1991,10 @@ def run(
             removed = prune(root, keep) if keep is not None else []
     except OSError as error:
         raise BackupError(f"old snapshots were not removed: {error}") from None
+    try:
+        compressed, kept_raw = compress_older(root, directory)
+    except OSError as error:
+        compressed, kept_raw = [], [f"{root}: {error}"]
 
     return Snapshot(
         directory=directory,
@@ -1765,6 +2004,8 @@ def run(
         configuration=copied,
         checkpointed=checkpointed,
         violations=violations,
+        compressed=compressed,
+        kept_raw=kept_raw,
     )
 
 
@@ -2003,7 +2244,8 @@ def restore(directory: Path | str, *, home: Path | str, origin: Path | None = No
     home = Path(home)
     refuse_hub_only(local_path(home), "the restore", home)
     snapshot = directory / "sd.db"
-    if not snapshot.exists():
+    packed = directory / ("sd.db" + PACKED_SUFFIX)
+    if not snapshot.exists() and not packed.exists():
         raise BackupError(f"{directory} holds no sd.db")
     # Backups produced by run() are closed single-file snapshots. A
     # nonempty WAL means somebody handed us a live/copy-in-progress database,
@@ -2017,7 +2259,20 @@ def restore(directory: Path | str, *, home: Path | str, origin: Path | None = No
     keep_stage = False
     try:
         candidate = stage / "sd.db"
-        shutil.copy2(snapshot, candidate)
+        try:
+            value = json.loads((directory / BACKUP_MANIFEST).read_bytes())
+        except (FileNotFoundError, ValueError):
+            value = None
+        # A compressed snapshot is restored only as the manifest proves it. Its
+        # raw file, left by a stopped compression, is one no entry names. A raw
+        # snapshot restores without a manifest, as a hand-made copy has none.
+        if snapshot.exists() and not (isinstance(value, dict) and "compressed" in value):
+            shutil.copy2(snapshot, candidate)
+        else:
+            try:
+                _unpack(directory, value, candidate)
+            except BackupError as error:
+                raise BackupError(f"restore refuses {packed}: {error}") from None
         _upgrade_restore_candidate(candidate)
         publications = _prepare_publications(directory, state, stage)
         runner_journal = _prepare_runner_journal(directory, state)
@@ -2203,13 +2458,31 @@ def _walk_newest(roots: Sequence[Path | str], *, report=None,
             try:
                 shutil.copytree(path, local, symlinks=True)
                 # The hashes first: every later decision, the schema stop included, reads these bytes.
-                if _manifest_entries(json.loads((local / BACKUP_MANIFEST).read_bytes()).get("entries"),
-                                     moved=True) != _retention_inventory(local, moved=True):
+                value = json.loads((local / BACKUP_MANIFEST).read_bytes())
+                inventory = _retention_inventory(local, moved=True)
+                # A compression stopped between two writes leaves both files, and
+                # the next backup that would settle it may never run: drop the
+                # second one from this private copy once it is proven a copy.
+                # Not `_settle_compression`: its full check cannot count a newer
+                # schema, which must stop the walk below.
+                extra = _stopped_extra(local, value)
+                if extra is not None:
+                    inventory.pop(extra.name, None)
+                if _manifest_entries(value.get("entries"), moved=True) != inventory:
                     raise BackupError("its files differ from its manifest")
-            except (BackupError, OSError, ValueError, AttributeError) as error:
+                if extra is not None:
+                    _check_copies(local, value["database"])
+                    extra.unlink()
+                # A compressed snapshot is unpacked beside the copy, not into it,
+                # so the copy still lists what its manifest names (sd:13607).
+                database = local / "sd.db"
+                if "compressed" in value:
+                    database = Path(stage) / "sd.db"
+                    _unpack(local, value, database)
+            except (BackupError, OSError, ValueError, AttributeError, KeyError, TypeError) as error:
                 refuse(path, str(error))
                 continue
-            check = check_restorable(local / "sd.db")
+            check = check_restorable(database)
             # Before the full manifest check: this library cannot count a newer schema's tables.
             if check.version is not None and check.version > SCHEMA_VERSION:
                 return Restorable(None, None, refused, [], newer=(path, check.version)), None
@@ -2218,7 +2491,7 @@ def _walk_newest(roots: Sequence[Path | str], *, report=None,
                 if not check.accepted:
                     # Such as a forensic snapshot of a source with broken references.
                     raise BackupError(f"restore refuses it: {check.refusal}")
-                raw = sqlite3.connect(f"file:{local / 'sd.db'}?mode=ro", uri=True)
+                raw = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
                 try:
                     released = [row[0] for row in raw.execute(
                         "SELECT run FROM runner_lease WHERE released_at IS NULL ORDER BY run")]
