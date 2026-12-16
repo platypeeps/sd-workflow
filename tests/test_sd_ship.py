@@ -8680,9 +8680,31 @@ roles:
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
             head = _git(self.root, "rev-parse", "HEAD")
             self.operation("merge", "--manual", "--expected-head", head).check_review(head)
-        command = f"sd-ship prepare --item {self.item} --item {first} --item {second} --deliver"
+        command = f"sd-ship prepare --item {self.item} --item {first} --item {second}"
         self.assertIn(f"run `{command}`", str(caught.exception))
         self.assertIn(command, caught.exception.workflow["next_action"])
+
+    def test_the_missing_receipt_command_keeps_the_stored_waiver(self):
+        """Review of sd:13137: the refusal's prepare added `--deliver`, which rebuilds the claim from no
+        acceptance file, so a waiver the receipt held was gone at merge. The receipt supplies the claim."""
+        self.tiered_branch({".sd-pack-rev": "0" * 40 + "\n"})
+        note = self.decision("Waive: runs offline")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--deliver", "--acceptance-file",
+                         str(self.waiver_file(self.waived_row("runs offline", note))))
+        claim = self.operation().state["acceptance"]["claim"]
+        self.assertIsNotNone(claim)
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", "moved\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
+            self.operation("merge", "--manual", "--expected-head", head).check_review(head)
+        command = shlex.split(re.search(r"run `(sd-ship [^`]*)`", str(caught.exception))[1])
+        self.assertNotIn("--deliver", command)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare(*command[2:])
+        state = self.operation().state
+        self.assertTrue(state["deliver"])
+        self.assertEqual(state["acceptance"]["claim"], claim)
 
     LEAD_KEY = "review:v1:fixture/repo:tiered"
 

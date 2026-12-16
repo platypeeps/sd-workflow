@@ -943,12 +943,13 @@ class SharedReview:
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
         if not passes:
-            # The verb that reviews (sd:13137): an item's prepare, with its whole closing set and claim, or a
-            # prepare run as printed closes fewer items; a no-item record's `review`, which publishes nothing.
+            # The verb that reviews (sd:13137): an item's prepare, with its whole closing set, or a prepare run
+            # as printed closes fewer items; no `--deliver`, which rebuilds the claim and drops the receipt's
+            # evidence and waivers; a no-item record's `review`, which publishes nothing.
             item = getattr(self.args, "item", None)
             if item is not None:
                 items = " ".join(f"--item {number}" for number in dict.fromkeys((item, *self.co_delivered())))
-                command = f"sd-ship prepare {items}" + (" --deliver" if self.claimed("deliver") else "")
+                command = f"sd-ship prepare {items}"
             else:
                 command = f"sd-ship review --no-item --review-id {getattr(self.args, 'review_id', None) or '<review_id>'}"
             raise Refusal(f"no completed local review receipt for this head; run `{command}`, which reviews it",
