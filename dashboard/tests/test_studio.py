@@ -3,7 +3,7 @@ stage moves on a project's item and the pins and hides on its files. The page an
 pack sd:11262; the files, the stage moves and this module stay core, and the plugin's page reads them.
 
 The data comes later (fun-ai-stuff sd:6923), so every case builds its own `REPO_ROOT` with a registered repository and
-its `project.json` files. The cases are the design's failure table rows for slice 2 (docs/work/2026-10-31-studio):
+its `project.json` files. The cases are the design's failure table rows for slice 2 (its design, now in git history):
 a bad file and an escaping root each list as a problem, the resolve cases run against a studio root, and each Range
 header shape answers its status and bytes.
 """

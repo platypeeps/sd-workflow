@@ -224,7 +224,7 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 
 `repo.channels` names the publish channels a repository uses, and the folder each one writes to (sd:3462).
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
-The design is `docs/work/2026-10-13-channels/design.md`.
+The design was `docs/work/2026-10-13-channels/design.md`; git history keeps it.
 
     bin/sd db repo channels PATH                          # print: canonical JSON or none; no row exits 1
     bin/sd db repo channels PATH notion=Example drive=    # set; prints before -> after
@@ -239,7 +239,7 @@ A value stored before still reads, and publishes nothing to it: a setting that n
 The feed is inbound, not a channel: a setting naming only a feed publishes as no setting, and `channels.outbound` drops it for every publisher.
 `jira=KEY` and `github=OWNER/NAME` name the repo's issue sources (sd:3461), inbound like the feed: the `repo` value that tracker's `shadow` rows carry, a Jira project key or a GitHub `owner/name`.
 `repos.issue_sources` reads them for Today and Tasks; a managed repo refuses `github` and reads one set before as none, since managed repos use no GitHub issues.
-`email=LABEL,LABEL` names the mail aliases the repo owns (sd:4191), inbound too: one to eight labels of `alias|<label>|<address>` lines in `local-mail-intake`'s conf, lower-case names, stored sorted. The address stays in that file, so an `@` refuses. `repos.mail_aliases` reads them for Today. Before rolling the pack back past this key, or running `sd db` from an older checkout, clear it from each repo that names it: a build from before it refuses the whole setting, and its next set replaces the whole setting, every other key with it. This build refuses such a set instead: over a stored value it cannot read, a set with no `before` exits 1, and `none` then a set is the way through. Design: `docs/work/2026-10-14-email-slack-channels/design.md`.
+`email=LABEL,LABEL` names the mail aliases the repo owns (sd:4191), inbound too: one to eight labels of `alias|<label>|<address>` lines in `local-mail-intake`'s conf, lower-case names, stored sorted. The address stays in that file, so an `@` refuses. `repos.mail_aliases` reads them for Today. Before rolling the pack back past this key, or running `sd db` from an older checkout, clear it from each repo that names it: a build from before it refuses the whole setting, and its next set replaces the whole setting, every other key with it. This build refuses such a set instead: over a stored value it cannot read, a set with no `before` exits 1, and `none` then a set is the way through. Design: `docs/work/2026-10-14-email-slack-channels/design.md`, in git history.
 `repos.mine_issues` reads each repo's open issues whose `shadow.reason` is `assigned` or `filed` (sd:4636); both collectors write the reason, `watched` rows stay synced and hidden, and a row synced before migration 34 reads unknown until a collect sees it again.
 A set naming any channel replaces the channels; one naming none keeps them, so the dashboard form never drops a source. Each inbound key (feed, jira, github, email) is set on its own: a set that leaves one out keeps it. `none` clears all of it; to drop one source, clear and set the rest again. The verb prints `before -> after`, as stored.
 A folder is a name, never an id or a URL: no leading `/`, no `.` or `..` segment, no control character.

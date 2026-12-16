@@ -1358,17 +1358,15 @@ class LineBudgetTests(unittest.TestCase):
     # `bin/` ceiling outright, so there is no governing number to drift from and
     # nothing here to re-add. **The lane ceiling above is a different number
     # with a different record and is NOT retired** -- do not read R11-D48 as
-    # covering it. `test_the_migration_tools_stay_under_theirs` below is still
-    # a duplicate of `test_loc_caps.py`, currently in agreement, which is
-    # exactly the state the bin ceiling was in before it drifted.
+    # covering it. `test_the_migration_tools_stay_under_theirs` below is the
+    # one migration ceiling since sd:13587 deleted `test_loc_caps.py`.
     #
     # What replaced the `bin/` ceiling is `tests/test_code_health.py`, and it
     # is deliberately not a number this file could hold a second copy of: its
     # ceilings are per function, so nothing here aggregates to a total that
     # could drift from one. The three line-count ceilings left in the
-    # repository are the lane total above, the migration ceiling checked by
-    # `test_the_migration_tools_stay_under_theirs` below, and the caps
-    # `tests/test_loc_caps.py` still keeps.
+    # repository are the lane total above and the migration ceiling checked by
+    # `test_the_migration_tools_stay_under_theirs` below.
 
     def test_the_shared_core_exemption_names_files_that_exist(self) -> None:
         # The one hand-written name in the lane's derivation. A rename that
