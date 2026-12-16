@@ -19,9 +19,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-from sd_db import connect, initialise, records, workflow
+from sd_db import connect, initialise, reads, records, workflow
 from sd_db.database import local_path, transaction
-from sd_db.writes import add_note, create_item
+from sd_db.writes import (
+    add_note,
+    create_item,
+    reopen_note,
+    resolve_note,
+    set_item_fields,
+    set_note_body,
+)
 
 from tests.clean_env import clean_environment
 from tests.test_sd_store import sd_module
@@ -120,8 +127,6 @@ class AnApprovedMove(DbStoreFixture):
         self.ids = [self.add(title)["id"] for title in ("Old one", "Old two", "Old three")]
         with self.store() as connection:
             self.host = create_item(connection, kind="task", title="Clear the inbox", status="planning")
-            # The rows settled before the question: `updated_at` has one-second precision.
-            connection.execute("UPDATE item SET updated_at = '2026-01-01T00:00:00+00:00'")
 
     @contextlib.contextmanager
     def store(self):
@@ -137,7 +142,9 @@ class AnApprovedMove(DbStoreFixture):
             return add_note(connection, self.host, "question", body, session="agent-1")
 
     def listing(self, *ids: int, stage: str = "declined") -> str:
-        return f"Move to {stage}: {', '.join(map(str, ids or self.ids))}"
+        with self.store() as connection:
+            read = reads.revisions(connection, ids or self.ids)
+        return f"Move to {stage}: {', '.join(f'{item}@{revision[:16]}' for item, revision in read.items())}"
 
     def answer(self, question: int, option: str = "Approve (Recommended)", *, who: str = "dashboard",
                harness: str | None = None) -> int:
@@ -239,27 +246,55 @@ class AnApprovedMove(DbStoreFixture):
         self.ok("store", "set", "pp.tip", "Old two", "score", "9")
         self.refused(*self.move(question), says=f"sd:{self.ids[1]} changed since")
         self.ok(*self.move(question, self.ids[0], self.ids[2]))
-        question = self.approved(self.listing(self.ids[1]))
-        with self.store() as connection:  # an edit that writes no note
-            connection.execute("UPDATE item SET priority = 1, updated_at = '2999-01-01T00:00:00+00:00' WHERE id = ?",
-                               (self.ids[1],))
-        self.refused(*self.move(question, self.ids[1]), says=f"sd:{self.ids[1]} changed since")
+
+    def test_a_question_on_a_row_it_lists_refuses_that_row(self) -> None:
+        self.host = self.ids[0]
+        question = self.approved()
+        self.refused(*self.move(question), says=f"sd:{self.host} changed since")
+
+    def test_every_change_to_a_listed_row_voids_its_approval(self) -> None:
+        """A row's revision covers its columns and every note, so a change that leaves no new note and no new
+        `updated_at` counts too: an earlier note resolved, reopened or rewritten."""
+        changes = {
+            "an earlier note resolved": lambda db, row, notes: resolve_note(db, notes[0]),
+            "an earlier note reopened": lambda db, row, notes: reopen_note(db, notes[1]),
+            "an earlier note rewritten": lambda db, row, notes: set_note_body(db, notes[2], "Other words"),
+            "a later note": lambda db, row, notes: add_note(db, row, "comment", "Keep this one"),
+            "fields set with updated_at kept": lambda db, row, notes: db.execute(
+                "UPDATE item SET fields = json_set(fields, '$.score', '9') WHERE id = ?", (row,)),
+            "a new title": lambda db, row, notes: set_item_fields(db, row, title="Another title"),
+        }
+        for name, change in changes.items():
+            with self.subTest(change=name):
+                row = self.add(f"Row with {name}")["id"]
+                with self.store() as connection:
+                    notes = [add_note(connection, row, kind, "An earlier note") for kind in ("action", "action", "comment")]
+                    resolve_note(connection, notes[1])
+                question = self.approved(self.listing(row))
+                with self.store() as connection:
+                    change(connection, row, notes)
+                self.refused(*self.move(question, row), says=f"sd:{row} changed since")
+                self.ok(*self.move(self.approved(self.listing(row)), row))
 
     def test_a_list_that_does_not_read_whole_approves_nothing(self) -> None:
         first = self.ids[0]
+        row = f"{first}@{'0' * 16}"
         for lines, says in (
                 (("Decline the old ones.",), "lists no"),
-                ((f"Move to declined: {first} and the rest",), "does not read"),
-                ((f"Move to declined: {first}", f"Move to accepted: {first}"), "twice"),
+                ((f"Move to declined: {row} and the rest",), "does not read"),
+                ((f"Move to declined: {first}",), "does not read"),
+                ((f"Move to declined: {first}@",), "does not read"),
+                ((f"Move to declined: {row[:-1]}",), "does not read"),
+                ((f"Move to declined: {row}0",), "does not read"),
+                ((f"Move to declined: {row[:-1]}F",), "does not read"),
+                ((f"Move to declined: {row}", f"Move to accepted: {row}"), "twice"),
                 ((f"  Move to declined: {first}-{self.ids[2]}",), "does not read"),
-                ((f"Move to declined: {9 * 10 ** 30}",), "does not read")):
+                ((f"Move to declined: {9 * 10 ** 30}@{'0' * 16}",), "does not read")):
             with self.subTest(lines=lines):
                 self.refused(*self.move(self.approved(*lines), first), says=says)
 
     def test_a_row_refused_halfway_undoes_the_rows_before_it(self) -> None:
         self.ok("store", "set", "pp.tip", "Old one", "status", "accepted")
-        with self.store() as connection:
-            connection.execute("UPDATE item SET updated_at = '2026-01-01T00:00:00+00:00'")
         question = self.approved(self.listing(stage="published"))
         self.refused(*self.move(question, stage="published"), says="'published' is not among them")
         self.ok(*self.move(question, self.ids[0], stage="published"))
@@ -271,7 +306,9 @@ class AnApprovedMove(DbStoreFixture):
         self.refused("store", "set", "pp.tip", str(self.ids[0]), "my-rating", "4", "--approval", str(question),
                      says="`protected-fields` declares 'my-rating'")
         self.refused(*self.move(question, self.host), says="is not in its list")
-        self.refused(*self.move(self.approved(self.listing(self.host)), self.host), says="not a")
+        with self.store() as connection:
+            task = create_item(connection, kind="task", title="No tip at all", status="planning")
+        self.refused(*self.move(self.approved(self.listing(task)), task), says="is not a")
 
     def test_the_command_takes_ids_and_the_stage_alone(self) -> None:
         question = self.approved()

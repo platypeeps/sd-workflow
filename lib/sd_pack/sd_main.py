@@ -288,7 +288,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the question note the operator answered `Approve` on the"
                            " dashboard, for a `human-only` status; TITLE is then the"
                            " item ids, as `4591,4592`. The question lists them, one"
-                           " `Move to STAGE: ID, ID` line per stage")
+                           " `Move to STAGE: ID@REV, ID@REV` line per stage, REV the"
+                           " first 16 digits of the revision `get --json` reports")
     edit.set_defaults(handler=store_set)
 
     # Still a sibling verb, though `set` now takes `--section` too. The two

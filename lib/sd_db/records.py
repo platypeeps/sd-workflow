@@ -284,36 +284,39 @@ def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revisio
 
 #: The session the dashboard writes an answer under; no `sd` verb may write as it (`sd_work.run`).
 DASHBOARD = "dashboard"
-#: One line of an approval question: `Move to <stage>: <id>, <id>`. A line that only starts so refuses the list.
-MOVE_LINE = re.compile(r"Move to ([^:]+): *((?:sd:)?[0-9]{1,18}(?: *, *(?:sd:)?[0-9]{1,18})*)", re.ASCII)
+#: A listed row: its id and the first 16 digits of the revision it was read at, as `4591@0123456789abcdef`.
+_LISTED = r"(?:sd:)?[0-9]{1,18}@[0-9a-f]{16}"
+#: One line of an approval question: `Move to <stage>: <row>, <row>`. A line that only starts so refuses the list.
+MOVE_LINE = re.compile(rf"Move to ([^:]+): *({_LISTED}(?: *, *{_LISTED})*)", re.ASCII)
+MOVE_SHAPE = "`Move to <stage>: <id>@<first 16 digits of its revision>, ...`"
 
 
 def move_approved(connection: sqlite3.Connection, items: Iterable[int], rules: Rules, *, approval: int, stage: str,
                   who: str, session: str) -> list[int]:
     """Move each of `items` to `stage` under approval question `approval`; the ids that moved (pack sd:14364).
 
-    The approval is a `question` note that lists the rows and their stage, one `Move to <stage>: <ids>` line per
-    stage, and that the operator answered `Approve` on the dashboard. A row moves only when the list names it for
-    `stage`, nothing changed it since the question, and this approval has not moved it before. One transaction:
-    one refused row, and no row moves. The caller still refuses protected fields; `edit_row` keeps the stage graph.
+    The approval is a `question` note that lists the rows and their stage (`MOVE_SHAPE`, one line per stage), and
+    that the operator answered `Approve` on the dashboard. A row moves only when the list names it for `stage`, it
+    is still at the revision the list names, and this approval has not moved it before. The revision covers the row
+    and every note on it, so no change needs a trace of its own. One transaction: one refused row, and no row moves.
+    The caller still refuses protected fields; `edit_row` keeps the stage graph.
     """
     with transaction(connection):
         host, asked, ruling = _approval(connection, approval)
-        listed = _listed_moves(asked["body"])
+        listed = _listed_moves(asked)
         marker = f"Moved under approval note #{approval} "
         revisions, refused = {}, []
         for item in dict.fromkeys(items):
-            if listed.get(item) != stage:
-                refused.append(f"sd:{item} is approved for {listed[item]!r}, not {stage!r}" if item in listed
+            approved, read_at = listed.get(item, (None, ""))
+            if approved != stage:
+                refused.append(f"sd:{item} is approved for {approved!r}, not {stage!r}" if approved
                                else f"sd:{item} is not in its list")
                 continue
             state = item_state(connection, item)
-            later = [note for note in state["notes"] if note["id"] > approval and not _rules_on(note, approval)]
-            if any(note["body"].startswith(marker) for note in later):
+            if any(note["body"].startswith(marker) for note in state["notes"]):
                 refused.append(f"approval note #{approval} already moved it: sd:{item}")
-            # Notes order by id; `updated_at` has one-second precision, so a tie counts as a change.
-            elif later or state["item"]["updated_at"] >= asked["timestamp"]:
-                refused.append(f"sd:{item} changed since the question")
+            elif not state["revision"].startswith(read_at):
+                refused.append(f"sd:{item} changed since the question read it")
             revisions[item] = state["revision"]
         if refused:
             raise RecordRefused(f"approval note #{approval} moves nothing: {'; '.join(refused)}")
@@ -327,8 +330,8 @@ def move_approved(connection: sqlite3.Connection, items: Iterable[int], rules: R
         return moved
 
 
-def _approval(connection: sqlite3.Connection, approval: int) -> tuple[int, dict[str, Any], int]:
-    """The item, the question and the ruling's id of an approval the operator gave, or a refusal."""
+def _approval(connection: sqlite3.Connection, approval: int) -> tuple[int, str, int]:
+    """The item, the question's text and the ruling's id of an approval the operator gave, or a refusal."""
     from .needs_sweep import UNDONE  # noqa: PLC0415 - as workflow reads it
     asked = None
     if 0 < approval < 2 ** 63:
@@ -349,7 +352,7 @@ def _approval(connection: sqlite3.Connection, approval: int) -> tuple[int, dict[
     option = ruling["body"].split(": ", 1)[1]
     if option not in parse(asked["body"])[1] or MARKED.sub("", option).strip().casefold() != "approve":
         raise RecordRefused(f"the operator answered {option!r} to note #{approval}, not its option 'Approve'")
-    return asked["item"], dict(asked), ruling["id"]
+    return asked["item"], asked["body"], ruling["id"]
 
 
 def _rules_on(note: Any, question: int) -> bool:
@@ -357,21 +360,23 @@ def _rules_on(note: Any, question: int) -> bool:
     return note["kind"] == "decision" and note["body"].startswith(f"Ruling on note #{question}: ")
 
 
-def _listed_moves(body: str) -> dict[int, str]:
-    """Each row an approval question lists, with its stage. A line that does not read whole refuses the list."""
-    listed: dict[int, str] = {}
+def _listed_moves(body: str) -> dict[int, tuple[str, str]]:
+    """Each row an approval question lists, with its stage and revision. A line that does not read whole refuses
+    the list."""
+    listed: dict[int, tuple[str, str]] = {}
     for line in map(str.strip, parse(body)[0].splitlines()):
         if not line.casefold().startswith("move to "):
             continue
         found = MOVE_LINE.fullmatch(line)
         if found is None:
-            raise RecordRefused(f"the approval line {line!r} does not read as `Move to <stage>: <id>, <id>`")
-        for item in (int(part.strip().removeprefix("sd:")) for part in found[2].split(",")):
-            if item in listed:
-                raise RecordRefused(f"the approval lists sd:{item} twice")
-            listed[item] = found[1].strip()
+            raise RecordRefused(f"the approval line {line!r} does not read as {MOVE_SHAPE}")
+        for part in found[2].split(","):
+            name, read_at = part.strip().removeprefix("sd:").split("@")
+            if int(name) in listed:
+                raise RecordRefused(f"the approval lists sd:{int(name)} twice")
+            listed[int(name)] = (found[1].strip(), read_at)
     if not listed:
-        raise RecordRefused("the approval lists no rows: give it one `Move to <stage>: <id>, <id>` line per stage")
+        raise RecordRefused(f"the approval lists no rows: give it one line per stage, {MOVE_SHAPE}")
     return listed
 
 

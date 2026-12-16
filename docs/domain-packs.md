@@ -123,16 +123,21 @@ one question note with `sd task note N "<question>" --kind question`:
 
 ```text
 Decline these old tips? They scored under 7.
-Move to declined: 4591, 4592, 4593
+Move to declined: 4591@0f3a9c5d7e1b2468, 4592@8c1d2e3f4a5b6978
 Option: Approve (Recommended)
 Option: Leave them
 ```
 
+After each id comes `@` and the first 16 digits of the `revision` that
+`sd store get <kind> <title> --json` or `sd task show <id> --json` reports. File
+the question on an item that is not in the list: a note changes its item.
+
 Once the operator picks `Approve` on the dashboard, run
-`sd store set <prefix>.<kind> 4591,4592,4593 status declined --approval <note>`.
+`sd store set <prefix>.<kind> 4591,4592 status declined --approval <note>`.
 Every row moves, or none does. It refuses an answer that is not the operator's
-dashboard answer, a row or a stage outside the list, a row with any edit or
-note since the question, and a row this approval already moved.
+dashboard answer, a row or a stage outside the list, a row no longer at its
+listed revision (any edit, note or resolved note), and a row this approval
+already moved.
 
 ### `config`
 

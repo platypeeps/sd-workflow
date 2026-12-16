@@ -464,9 +464,9 @@ class TheApproval(ScreenCase):
         super().setUp()
         self.host = workflow.capture_task(self.connection, title="Clear the tips", who="agent-1")["item"]["id"]
         self.row = records.add_row(self.connection, self.RULES, title="Old tip", who="agent-1")["id"]
+        read = workflow.item_state(self.connection, self.row)["revision"]
         self.asked = writes.add_note(self.connection, self.host, "question", "Decline it?\n"
-                                     f"Move to declined: {self.row}\nOption: Approve (Recommended)\nOption: Leave it")
-        self.connection.execute("UPDATE item SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (self.row,))
+                                     f"Move to declined: {self.row}@{read[:16]}\nOption: Approve (Recommended)\nOption: Leave it")
 
     def move(self):
         return records.move_approved(self.connection, [self.row], self.RULES, approval=self.asked, stage="declined",
