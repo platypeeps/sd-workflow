@@ -304,12 +304,36 @@ class QueueOutlivesTheProcess(Lane):
         patcher = mock.patch.dict(os.environ, {"SYSTEM_TOOLS_CONFIG": str(self.config)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Nor does `default_ownership`'s patch reach the child: its `gh` is this stub, first on its PATH. It knows
+        # no login, so the ownership question goes unanswered and refuses nothing (lane review of sd:14073).
+        self.programs = self.tmp / "stub-bin"
+        self.programs.mkdir()
+        (self.programs / "gh").write_text("#!/bin/sh\necho 'gh stub: not logged in' >&2\nexit 1\n", encoding="utf-8")
+        (self.programs / "gh").chmod(0o755)
 
     def sd_ship(self, cwd: pathlib.Path, *args: str, chdir: str | None = None) -> subprocess.CompletedProcess:
         env = {**os.environ, **self.environ, "XDG_CONFIG_HOME": str(self.tmp / "xdg"),
-               "SYSTEM_TOOLS_CONFIG": str(self.config), "JEV_SD_DOCS_LINT": "0"}
+               "SYSTEM_TOOLS_CONFIG": str(self.config), "JEV_SD_DOCS_LINT": "0",
+               "PATH": f"{self.programs}{os.pathsep}{os.environ.get('PATH', '')}"}
         return subprocess.run([sys.executable, str(REPO_ROOT / "bin/sd-ship"), *(["-C", chdir] if chdir else []),
                                "lane", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+
+    def test_a_child_asks_no_gh_but_the_fixtures(self) -> None:
+        """Lane review of sd:14073. No patch of this process reaches a child `sd-ship`, so `retry --manual`
+        asked the caller's `gh` who owns the fixture's origin, and refused where it answered push-only."""
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        callers, ran = self.tmp / "callers-bin", self.tmp / "callers-gh-ran"
+        callers.mkdir()
+        (callers / "gh").write_text(
+            f"#!/bin/sh\ntouch '{ran}'\n[ \"$2\" = user ] && echo '{{\"login\": \"operator\"}}' && exit 0\n"
+            "echo '{\"full_name\": \"example/pack\", \"fork\": false, "
+            "\"permissions\": {\"admin\": false, \"push\": true}}'\n", encoding="utf-8")
+        (callers / "gh").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{callers}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            done = self.sd_ship(self.repo, "retry", "7", "--manual")
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertFalse(ran.exists(), "a child sd-ship ran the caller's gh")
 
     def test_a_c_that_names_a_file_refuses_each_lane_verb_without_a_traceback(self) -> None:
         """sd:5773. `sd-ship -C <file> lane list` raised AttributeError: lane verbs take no --json."""
