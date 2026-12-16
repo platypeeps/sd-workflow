@@ -397,6 +397,8 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
                 state = snapshot(connection, prefix + value[name]) if value.get(name) else {}
                 if state.pop("moved_to", None):
                     _save(connection, state)
+                if old.get(name) and old[name] != value.get(name):
+                    _release(connection, item, prefix + old[name])
             # The url a change links is named, so `link_shipped` reads when, and by whom, the link was set (sd:7939).
             linked = value.get("pull_url") if value.get("pull_url") != old.get("pull_url") else None
             add_note(connection, item, "comment", f"Updated contribution metadata by {who}"
@@ -414,6 +416,24 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
                         _save(connection, snapshot(connection, prefix + value[name]))
             _note_lane(connection, item)
         return item_state(connection, item)
+
+
+def _release(connection, item, key) -> None:
+    """Close each of `item`'s open followups on `key`, a url the item no longer tracks, so none holds the merge
+    close of the url it tracks now. The observer never reopens them: it reopens a note only on the item that
+    tracks the url it reads. Each such notice says its note is not seen open, so `_take_answers` reads no answer.
+    """
+    state = snapshot(connection, key)
+    closed = False
+    for notice in state["notifications"].values():
+        note = notice.get("note_id") if isinstance(notice, dict) else None
+        if isinstance(note, int) and connection.execute(
+                "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone() \
+                and resolve_note(connection, note):
+            notice["seen_open"] = False
+            closed = True
+    if closed:
+        _save(connection, state)
 
 
 def snapshot(connection, key, latest=None) -> dict:

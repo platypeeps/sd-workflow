@@ -1974,6 +1974,48 @@ class ResolvedFollowupAnswers(ContributionCase):
         self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
         self.assertFalse(self.open_note(note))
 
+    def merge_replacement(self, item):
+        """Merge the pull the item tracks now, its commit closing the item; the item's status after."""
+        url = URL + "9"
+        c.observe_pull(self.db, url, self.observation(observed_at="2026-09-10T00:05:00+00:00", state="merged",
+                                                      merge_commit="c" * 40, closes=[item], opened_at=T0),
+                       expected_revision=c.snapshot(self.db, "github:" + url)["revision"])
+        return item_state(self.db, item)["item"]["status"]
+
+    def test_a_pull_reopened_then_replaced_leaves_no_followup_open(self):
+        """Lead review of build/sd-13732-split: the reopen reopened the old pull's followup, the replacement left
+        it open, and that open followup refused the new pull's one-time merge close."""
+        item, reviews, _, note = self.changes_requested()
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.observe(observed_at=T2, reviews=reviews)
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.assertFalse(self.open_note(note))
+        self.observe(observed_at=T3, reviews=reviews)
+        self.assertFalse(self.open_note(note), "the old pull's next read reopens nothing")
+        self.assertEqual(self.merge_replacement(item), "done")
+
+    def test_a_pull_replaced_while_open_leaves_no_followup_open(self):
+        item, reviews, _, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(self.merge_replacement(item), "done")
+
+    def test_a_pull_replaced_then_closed_and_reopened_leaves_no_followup_open(self):
+        item, reviews, _, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.observe(observed_at=T2, reviews=reviews)
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(self.merge_replacement(item), "done")
+
+    def test_an_issue_the_item_stops_tracking_leaves_no_followup_open(self):
+        item = c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")["item"]["id"]
+        first = c.observe_issue(self.db, ISSUE, self.issue_observation(events=[self.event(id="comment:1")]),
+                                expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        note = next(iter(first["notifications"].values()))["note_id"]
+        c.configure(self.db, item, {"issue_url": ISSUE.replace("56", "57")}, who="operator")
+        self.assertFalse(self.open_note(note))
+
     def before_upgrade(self, state, *, resolved=None):
         """Store `state` as the version before this branch left it: no notice says its note was seen open, and
         the checkpoint and the note's resolve at their own past times."""
