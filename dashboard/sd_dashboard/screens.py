@@ -145,6 +145,9 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
 
         writing_state = writing.piece_state(connection, item_id)
     notes = reads.item_notes(connection, item_id)
+    from sd_db import contributions
+
+    answerable = contributions.answerable_notes(connection, item_id)
     changes = reads.status_changes(connection, item_id)
     builds = reads.item_builds(connection, item_id)
     shadow = reads.item_shadow(connection, item_id)
@@ -170,7 +173,7 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
             Column("kind", "Kind", lambda note: note["kind"].replace("_", " ")),
             Column("body", "Note", note_body, text=lambda note: note_body(note, text=True)),
             Column("state", "State",
-                   lambda note: controls.note_resolution(note, revision),
+                   lambda note: controls.note_resolution(note, revision, answerable),
                    text=lambda note: "resolved" if note["resolved_at"] else "open"),
             Column("session", "Session", lambda note: (note["session"] or "—"), hidden=True),
         ],
