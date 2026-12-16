@@ -539,6 +539,13 @@ class Enqueue(Lane):
         """The same class: merge reads the whole list, and the question read its first page only."""
         self.assertIn("example/pack lets operator-two push too", self.manual_refused_for(later=("operator-two",)))
 
+    def test_an_origin_that_is_no_github_repository_puts_no_question(self) -> None:
+        """The same class at its edge: with no GitHub repository to name, `gh` answered for one of its own.
+        No caller gets here, since such an origin has no lane; the question still names nothing but origin."""
+        git(self.feature, "remote", "set-url", "origin", "https://example.test/pack.git")
+        with self.asked_gh(ambient=("operator-two",)):
+            self.assertIsNone(sd_lane.default_ownership(self.feature))
+
     def test_a_written_guest_mode_does_not_answer_for_the_remote(self) -> None:
         """The same class: a `mode: guest` line put no question at all, and merge's check asks whatever it says."""
         (self.repo / sd_lib.LOCAL_FILE_NAME).write_text(
