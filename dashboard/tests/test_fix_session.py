@@ -113,7 +113,8 @@ class TheLaunch(FixCase):
         self.assertEqual(self.calls()[1][:4], ["workspace", "create", "--cwd", str(fix_session.CHECKOUT)])
         sent = self.calls()[3]
         self.assertEqual(sent[:3], ["agent", "prompt", "sd-w9-p1"])
-        self.assertIn(f"sd-debug skill on report sd:{item}", sent[3])
+        self.assertIn(f"Debug report sd:{item}:", sent[3])
+        self.assertNotIn("sd-debug", sent[3])  # sd:13598: the skill is gone
         self.assertIn(f"`sd reports acknowledge {item}`) only after a clean run", sent[3])
         self.assertEqual(state["fix"]["session"], "debug")
 
