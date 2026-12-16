@@ -121,6 +121,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
   To set it, print the current declaration with `sd db repo declare PATH review`, add `"lens": "research-brief"` to that object, and declare the whole object back: the command replaces the declaration, so a key you leave out, such as `never_skip`, is dropped.
 - The lead's next `sd-review` checks only the fix when the fix changes only the files the blockers name, or tests. Any other change, a merge of main, or a lane review since gets the full review again.
 - A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
+- Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
 - A reviewer can be a model server on this machine that speaks the OpenAI API: llama.cpp, oMLX or Ollama. Add it to the registry as a `url` entry on a loopback address, with its `model`. Before each review, `sd-review` asks the server for its models: a server that does not answer is unavailable, and a model it does not list is refused by name. Neither blocks another ready reviewer.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
