@@ -157,10 +157,22 @@ class Mirror(Case):
             with self.subTest(problem=problem), mock.patch.object(pool, "MIRROR_SECONDS", 0.5), \
                     mock.patch.object(pool, "_write", _stub), mock.patch.object(pool, "_default_mirror", lambda _environ: True):
                 started = time.monotonic()
-                slot = sd_review_slots.take_review_slot(environ, lambda: None, stream=io.StringIO(), label="t")
+                slot = sd_gate_slots.acquire(1, environ, stream=io.StringIO(), label="t",
+                                              rule=sd_gate_slots.LoadRule(0, 0, "test"))
                 self.assertIsNotNone(slot)
-                slot.give_back()
+                slot.release()
                 self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_review_slot_writes_no_mirror(self):
+        """Lane gate on build/sd-3793: a review resolves its providers read-only, so its slot writes no database
+        row; the gate's mirror carries the review pool (test_sd_review_fallbacks)."""
+        written = []
+        with mock.patch.object(pool, "_write", lambda *args, **kwargs: written.append(args)), \
+                mock.patch.object(pool, "_default_mirror", lambda _environ: True):
+            slot = sd_review_slots.take_review_slot(self.environ, lambda: None, stream=io.StringIO(), label="t")
+            self.assertIsNotNone(slot)
+            slot.give_back()
+        self.assertEqual(written, [])
 
     def test_a_satellite_mirror_never_fires_the_build_mismatch_hook(self):
         """Review of build/sd-3793: `hub.on_mismatch` re-execs the process; a mirror thread must not run it."""

@@ -9,6 +9,8 @@ A slot is a kernel `flock` on `<dir>/slot.N.lock`, taken through `sd_slot_pool`,
 the helper `sd_gate_slots` takes its slots through too (sd:13645), in its own
 directory: a holder that dies frees its slot, and no waiter judges a holder
 dead. The lock file and `slot.N.info` name the holder for the waiting line.
+A review writes no slot mirror: it resolves its providers read-only, and the
+gate's mirror carries this pool too (sd:13645).
 
 The cap is `SD_REVIEW_SLOTS`, then `sd.review_slots`, then 2; `0` is no cap.
 Flat, not a share of the cores as the gate's is: a reviewer spends one model
@@ -29,7 +31,6 @@ from sd_gate_slots import parse_count
 from sd_slot_pool import (
     claim_slot,
     keep_taken_slot,
-    mirror_slots,
     open_slot_files,
     try_lock,
     utc_stamp,
@@ -74,21 +75,18 @@ def holder(where: pathlib.Path, number: int) -> str:
 class Slot:
     """A slot held until `give_back`; `report` is what the review result records."""
 
-    def __init__(self, handle: TextIO | None, report: dict, environ: Mapping[str, str] | None = None) -> None:
-        self.handle, self.report, self.environ = handle, report, environ
+    def __init__(self, handle: TextIO | None, report: dict) -> None:
+        self.handle, self.report = handle, report
 
-    def give_back(self, *, mirrored: bool = True) -> None:
+    def give_back(self) -> None:
         if self.handle is not None:
             self.handle.close()
             self.handle = None
-            if mirrored and self.environ is not None:
-                mirror_slots(self.environ)  # best effort, bounded (sd:13645)
 
     def __del__(self) -> None:
         # A backstop: `sd-review` gives the slot back in a `finally`. A holder
-        # that forgets to frees it when the last reference goes; no mirror
-        # thread is started from a finalizer.
-        self.give_back(mirrored=False)
+        # that forgets to frees it when the last reference goes.
+        self.give_back()
 
 
 def take_review_slot(environ: Mapping[str, str], setting: Callable[[], str | None], *, stream: TextIO, label: str,
@@ -129,8 +127,7 @@ def take_review_slot(environ: Mapping[str, str], setting: Callable[[], str | Non
     assert held is not None  # the loop above ends only with a slot taken
     claim_slot(held, where / f"slot.{taken + 1}.lock", label)
     report.update(slot=taken + 1, waited_seconds=round(clock() - started))
-    mirror_slots(environ)
-    return Slot(held, report, environ)
+    return Slot(held, report)
 
 
 def hold_review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathlib.Path,

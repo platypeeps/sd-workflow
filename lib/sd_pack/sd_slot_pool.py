@@ -7,7 +7,8 @@ waiting line, never evidence. `sd_gate_slots` adds its queue, load rule and
 lane markers on top; `sd_review_slots` takes the first free slot.
 
 The kernel lock stays the local truth. `mirror_slots` copies who holds each pool
-into one overwriting `heartbeat` row per host, `slots:<host>`, so Health sees
+into one overwriting `heartbeat` row per host, `slots:<host>`, when a gate slot
+is taken or given back (a review writes none), so Health sees
 the fleet; it is best effort and bounded, and a hub outage never blocks a
 slot taken or given back.
 """
