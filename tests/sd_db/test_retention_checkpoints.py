@@ -313,7 +313,7 @@ class TheJob(CheckpointCase):
         self.db.commit()
         stubs = Stubs(self.root / "stubs", names=("local-notify",))
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
-        environment = stubs.environment(base=dict(os.environ))
+        environment = support.isolated_lanes(stubs.environment(base=dict(os.environ)), self.root)
         environment.update({"PYTHON": sys.executable, **self.env()})
         completed = subprocess.run([sys.executable, str(support.SD), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
