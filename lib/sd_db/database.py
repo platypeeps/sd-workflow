@@ -346,6 +346,7 @@ def connect(
     home: Path | str | None = None,
     create: bool = False,
     busy_timeout: int = BUSY_TIMEOUT,
+    check_build: bool = False,
 ) -> sqlite3.Connection:
     """Open the database, configured and version-checked.
 
@@ -361,6 +362,9 @@ def connect(
     skipping the older-version refusal. It never changes journal mode.
     SQLite may maintain WAL/SHM locking sidecars for a live WAL reader;
     `immutable` would avoid that but silently ignore outstanding WAL data.
+    `check_build=True` holds a read-only session on a satellite to the hub's
+    build, as a write session always is: a lane read that acts on a
+    `BuildMismatch` asks for it (sd:13608). A local open ignores it.
     `create=True` is for `init` and `migrate` alone: every other caller
     expects the file to exist, and creating it silently is how a typo becomes
     an empty database nobody notices.
@@ -383,7 +387,8 @@ def connect(
     if own and hub.configured(home):
         satellite = hub.read(home)
         if satellite is not None:
-            return satellite.open(local, write=write, create=create, busy_timeout=busy_timeout)
+            return satellite.open(local, write=write, create=create, busy_timeout=busy_timeout,
+                                  check_build=check_build)
     target = Path(path) if path is not None else local
     if _opener is not None:
         return _opener(target, write=write, create=create, busy_timeout=busy_timeout)

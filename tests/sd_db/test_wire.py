@@ -584,14 +584,58 @@ class TheHandshake(ServedCase):
             self.addCleanup(own.close)
             self.assertEqual(remote.sessions_opened(), 1)
 
+    def test_the_lane_build_checks_see_a_hub_of_another_build(self):
+        """Ruling #136189 on build/sd-3780: relaxed read-only opens hid the hub's build from the lane.
+
+        `build_refused` (sd:12064) and `run_hosted` open read-only sessions to learn of a mismatch
+        before a gate runs. Each asks for the build check, so a hub of another build at the same
+        schema still refuses them; an open that does not ask stays relaxed."""
+        import importlib
+        import json
+
+        pack = SD.parents[1] / "lib" / "sd_pack"
+        with mock.patch("sys.path", [str(pack), *sys.path]):
+            # By name: the pack's modules are not on mypy's path for this folder.
+            sd_lane_process = importlib.import_module("sd_lane_process")
+            sd_lane_run = importlib.import_module("sd_lane_run")
+
+        build = other_build(self.root)
+        hub = Served(self.root, "lanes.db", build=build)
+        self.addCleanup(hub.stop)
+        home = self.root / "satellite"
+        config = home / ".config" / "sd" / "hub.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"hub": "127.0.0.1", "port": hub.port, "token_file": str(hub.token_file)}))
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            refused = sd_lane_process.build_refused()
+            self.assertIsNotNone(refused)
+            self.assertIn("BuildMismatch", refused)
+            ran = sd_lane_run.run_hosted({"HOME": str(home)})
+            self.assertEqual(ran["lanes"], [])
+            self.assertIn("Nothing ran; the run after the follow runs the lanes", ran.get("skipped", ""))
+            # An open that does not ask is still relaxed (sd:13608).
+            relaxed = database.connect(database.default_path(), write=False)
+            relaxed.close()
+
+    def test_check_build_holds_a_read_to_the_build_and_old_frames_stay_held(self):
+        """A frame that asks, or one from a satellite older than the argument, is held to the build."""
+        frame = {"v": remote.PROTOCOL_VERSION, **remote.handshake(), "write": False}
+        frame["build"] = "1" * 16 if remote.build_digest() == "0" * 16 else "0" * 16
+        remote.check_handshake({**frame, "check_build": False})
+        for asked in (True, None, "false", 0):
+            with self.subTest(check_build=asked), self.assertRaises(remote.BuildMismatch):
+                remote.check_handshake({**frame, "check_build": asked})
+        with self.assertRaises(remote.BuildMismatch):
+            remote.check_handshake(frame)
+
     def test_only_a_boolean_false_relaxes_the_handshake(self):
         """A `write` that is not exactly False is a write session: a string "false" is truthy input."""
         frame = {"v": remote.PROTOCOL_VERSION, **remote.handshake(), "build": "0" * 16}
         frame["build"] = "1" * 16 if remote.build_digest() == "0" * 16 else "0" * 16
-        remote.check_handshake({**frame, "write": False})
+        remote.check_handshake({**frame, "write": False, "check_build": False})
         for write in (True, "false", 0, None):
             with self.assertRaises(remote.BuildMismatch):
-                remote.check_handshake({**frame, "write": write})
+                remote.check_handshake({**frame, "write": write, "check_build": False})
         with self.assertRaises(remote.BuildMismatch):
             remote.check_handshake({key: value for key, value in frame.items()})
 

@@ -878,7 +878,7 @@ def lane_host_reason(root: pathlib.Path, environ: dict[str, str] | None = None) 
         raise LaneError(f"Cannot read the lane host for {root}: {error}. Nothing was changed; "
                         "retry when the database answers.", code="lane_unknown") from None
     try:
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
     except Exception as error:  # noqa: BLE001 -- the hub is down: every lane verb refuses the same way
         raise LaneError(f"The hub database did not answer: {type(error).__name__}: {error}. Nothing was changed; "
                         "retry when the hub answers.", code=HUB_UNAVAILABLE) from None

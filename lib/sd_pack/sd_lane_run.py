@@ -237,7 +237,7 @@ def older_waiting(queue: Queue, environ: dict[str, str]) -> str | None:
     from sd_db.writes import freeze_window  # noqa: PLC0415
     try:
         database = hub_database(environ)
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
         try:
             hosted, _, _ = split_hosted(connection, database, sd_lib.managed_rows(registered(connection)))
         finally:
@@ -646,7 +646,7 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
 
     database = hub_database(environ)
     try:
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
         rows = sd_lib.managed_rows(registered(connection))
     except Exception as error:  # noqa: BLE001 -- no list of lanes is no lane to run
         fault = hub_fault_of(error)

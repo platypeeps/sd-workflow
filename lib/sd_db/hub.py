@@ -129,7 +129,8 @@ class Hub:
                 f"{error.strerror or error}"
             ) from error
 
-    def open(self, local: Path, *, write: bool, create: bool, busy_timeout: int) -> remote.Connection:
+    def open(self, local: Path, *, write: bool, create: bool, busy_timeout: int,
+             check_build: bool = False) -> remote.Connection:
         """A session on the hub's own database, in place of `local`."""
         if local.exists():
             raise HubConflict(self.config, local, self.host)
@@ -141,7 +142,7 @@ class Hub:
             return remote.connect(self.host, self.port, None, token=self.token, write=write,
                                   busy_timeout=busy_timeout, timeout=CONNECT_TIMEOUT,
                                   answer_timeout=ANSWER_TIMEOUT + busy_timeout / 1000,
-                                  address=self.address)
+                                  address=self.address, check_build=check_build)
         except remote.HubUnreachable as error:
             raise remote.HubUnreachable(
                 self.host, self.port, f"{error.reason} (named in {self.config})"
