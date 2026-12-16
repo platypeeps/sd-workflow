@@ -812,7 +812,8 @@ class NodeLintTests(CheckFixture):
         declared = policy if policy is not None else {"ci": {"provider": "github"}}
         with unittest.mock.patch.object(SD_CHECK_MODULE, "node_policy", lambda root: declared), \
                 unittest.mock.patch.object(SD_CHECK_MODULE, "install_node_packages", install), \
-                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", **(environ or {})}), \
+                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", "SD_LOCAL_GATE": "0",
+                                                      **(environ or {})}), \
                 unittest.mock.patch.object(SD_CHECK_MODULE, "render",
                                            lambda result, stream: rendered.append(result)), \
                 contextlib.redirect_stdout(out):
@@ -831,6 +832,14 @@ class NodeLintTests(CheckFixture):
                                       "@example/commitlint-config@^1.0.0"]])
         self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the run")
         self.assertIn(SD_CHECK_MODULE.NODE_LINT_WARNING, result["warnings"])
+
+    def test_the_lint_tests_run_the_lint_inside_the_local_gate(self) -> None:
+        """sd:14024. The gate exports SD_LOCAL_GATE=1, which turns the scratch lint off; `check` read it from
+        the suite's own environment, so every lint test failed, or tested nothing, where the gate passed it on."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        with unittest.mock.patch.dict(os.environ, {"SD_LOCAL_GATE": "1"}):
+            result, installed = self.check(root)
+        self.assertEqual((len(installed), linted(result)), (1, True), result)
 
     def test_the_local_gate_and_a_receipt_never_take_the_scratch_lint(self) -> None:
         """Review of sd:13223: the gate's clean worktree has no node_modules, so the lint replaced the
