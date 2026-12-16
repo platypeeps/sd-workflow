@@ -41,8 +41,9 @@ Progress areas made:
 - `repeats` and `merges`: over the last `SHARE_DAYS`, the share of blocking review rounds that repeated a prior
   blocker (`repeat_blockers`) and of the lane repositories' merged pull requests a person merged, not the lane
   (`person_merged`, sd:12591). `/api/metrics/snapshot` answers `snapshot`, the shareable file the page saves.
-- `split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
-  unassigned, by `_area`'s rule (`bill_split`, sd:12604); None while it is off.
+- `usage.split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
+  unassigned, by `_area`'s rule (`bill_split`, sd:12604), read with `usage` in one transaction (`_month`) and kept
+  with it; None while it is off.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -1421,10 +1422,20 @@ def _meter(connection, now: str) -> list[dict]:
     return sorted(found, key=lambda row: (row["provider"], row["window_minutes"]))
 
 
+def _month(connection, month: str | None, now: str) -> dict:
+    """`month`'s usage read and its bill split (`bill_split`, sd:12604) in one read transaction, so the split is of
+    the very rows each bill's `spent` sums: a kept snapshot holds both from one moment, never a live split beside a
+    cached total (review of build/sd-4171). The split is guarded on its own: its failure is its `error` alone."""
+    with usage._snapshot(connection):
+        read = usage.read(connection, month=month, now=now).document()
+        split = _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now)))
+    return {"error": "", **read, "split": split}
+
+
 def slow(connection, name: str, *, now: str) -> dict:
     """One part of `SLOW`, read now; it raises what its read raised. `usage`'s `meter` is the heartbeats' (`_meter`)."""
     if name == "usage":
-        return {"error": "", **usage.read(connection, month=None, now=now).document(), "meter": _meter(connection, now)}
+        return {**_month(connection, None, now), "meter": _meter(connection, now)}
     if name == "numbers":
         return _numbers(connection, now)
     raise ValueError(f"{name!r} is not a slow Metrics part")
@@ -1434,7 +1445,7 @@ def _past(connection, month, now, current) -> dict:
     """`month`'s read for the history panels, with this month's `meter`: the week lamps and Budget used, now stay live.
     An unread live meter is `meter_error`, not an empty list that reads as no reading. A stale kept meter keeps its
     `observed` and `stale`, so metrics.js lights no lamp from it (pack sd:7556)."""
-    past = _guard(lambda: {"error": "", **usage.read(connection, month=month, now=now).document()})
+    past = _guard(lambda: _month(connection, month, now))
     if past["error"]:
         return past
     flags = {key: current[key] for key in ("observed", "stale") if key in current} if current.get("stale") else {}
@@ -1480,7 +1491,6 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "repeats": _guard(lambda: repeat_blockers(connection, now=now)),
         "merges": _guard(lambda: person_merged(connection, now=now)),
-        "split": _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now))),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         "unread": list(UNREAD),
         **ranged,

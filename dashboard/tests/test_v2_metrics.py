@@ -122,8 +122,9 @@ class Controlled(Fixture):
 class TheDocument(Fixture):
     def test_the_month_is_sd_usage_s_own_document(self):
         doc = self.doc()["usage"]
+        # sd:12604: the month carries its bill split, None while dashboard.metrics_bill_split is off.
         self.assertEqual(doc, {"error": "", **usage.read(self.connection, month=None, now=NOW).document(),
-                               "meter": metrics_screen._meter(self.connection, NOW)})
+                               "split": None, "meter": metrics_screen._meter(self.connection, NOW)})
         self.assertEqual({b["name"]: (b["spent"], b["cap"]) for b in doc["bills"]}, {"capped": (80.0, 100.0), "plan": (0.0, None)})
 
     def test_the_meter_panels_read_the_usage_heartbeats_not_meter_cost_rows(self):
@@ -176,7 +177,7 @@ class TheDocument(Fixture):
         doc = metrics_screen.document(self.connection, now=NOW, month="2026-08")
         past = usage.read(self.connection, month="2026-08", now=NOW).document()
         self.assertEqual({k: v for k, v in doc["usage"].items() if k != "meter"},
-                         {"error": "", **{k: v for k, v in past.items() if k != "meter"}})
+                         {"error": "", **{k: v for k, v in past.items() if k != "meter"}, "split": None})
         self.assertEqual(({b["name"]: b["spent"] for b in doc["usage"]["bills"]}, doc["usage"]["today"]),
                          ({"capped": 120.0, "plan": 0.0}, None))
         self.assertEqual(doc["attention"], self.doc()["attention"])
@@ -1123,11 +1124,11 @@ class TheBillSplit(Fixture):
 
     def test_off_by_default_the_page_reads_no_split(self):
         self.seed()
-        self.assertIsNone(self.doc()["split"])
+        self.assertIsNone(self.doc()["usage"]["split"])
         from sd_db import writes
 
         writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "off")
-        self.assertIsNone(self.doc()["split"])
+        self.assertIsNone(self.doc()["usage"]["split"])
 
     def test_on_each_bill_splits_by_the_area_rule_and_adds_up_to_its_spend(self):
         from sd_db import writes
@@ -1135,7 +1136,7 @@ class TheBillSplit(Fixture):
         self.seed()
         writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
         doc = self.doc()
-        split = doc["split"]
+        split = doc["usage"]["split"]
         self.assertEqual((split["error"], split["month"], split["realms"]), ("", "2026-09", "read"))
         # The fixture's $80 kimi row names no build and no repo: unassigned.
         self.assertEqual(split["bills"]["capped"], {"work": 8.5, "personal": 1.75, "unassigned": 80.0})
@@ -1149,7 +1150,7 @@ class TheBillSplit(Fixture):
 
         self.seed()
         writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
-        split = metrics_screen.document(self.connection, now=NOW, month="2026-08")["split"]
+        split = metrics_screen.document(self.connection, now=NOW, month="2026-08")["usage"]["split"]
         self.assertEqual(split["bills"], {"capped": {"work": 40.0, "personal": 0.0, "unassigned": 0.0}})
 
     def test_a_realm_list_that_did_not_read_is_the_splits_error(self):
@@ -1159,8 +1160,40 @@ class TheBillSplit(Fixture):
         self.seed()
         writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
         with mock.patch.object(places, "realms", return_value={"state": "error", "problems": ["locked"], "list": []}):
-            split = self.doc()["split"]
+            split = self.doc()["usage"]["split"]
         self.assertEqual(split, {"error": "the realm list did not read: locked", "bills": {}})
+
+    def test_a_kept_usage_snapshot_keeps_its_own_split_so_the_two_add_up(self):
+        """Review of build/sd-4171: the split was read live beside a kept, older usage month, so a cost row written
+        after the snapshot showed in the split and not in the bill's total. Both come from one read now."""
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        kept = {name: metrics_screen.slow(self.connection, name, now=NOW) for name in metrics_screen.SLOW}
+        self.spent("After the snapshot", 50, repo="/srv/client/example")  # a row the kept month has not read
+        doc = metrics_screen.document(self.connection, now=NOW, kept=kept.__getitem__)
+        for bill in doc["usage"]["bills"]:
+            with self.subTest(bill=bill["name"]):
+                self.assertAlmostEqual(sum(doc["usage"]["split"]["bills"][bill["name"]].values()), bill["spent"],
+                                       places=6)
+        self.assertNotIn("split", doc, "no live split beside the kept month")
+        self.assertEqual(doc["usage"]["split"]["bills"]["capped"]["work"], 8.5)
+
+    def test_a_failed_split_leaves_the_month_read(self):
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        with mock.patch.object(reads, "bill_area_rows", side_effect=sqlite3.OperationalError("database is locked")):
+            found = self.doc()["usage"]
+        self.assertEqual(found["error"], "")
+        self.assertEqual(found["split"], {"error": "OperationalError: database is locked"})
+
+    def test_the_page_draws_the_split_of_the_month_it_shows(self):
+        self.assertIn("DOC?.usage?.split", METRICS_JS)
+        self.assertNotRegex(METRICS_JS, r"DOC\??\.split")
+        self.assertIn("u.split?.error", METRICS_JS)
 
     def test_the_setting_is_the_pages_own_and_the_bars_draw_the_split(self):
         from sd_dashboard.v2.pages import metrics

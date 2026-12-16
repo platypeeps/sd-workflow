@@ -59,5 +59,6 @@ PAGE = Page(
     count="/api/metrics",
     # sd:12604: Spend's per-bill work and personal split, off unless the operator turns it on.
     settings=(Setting("dashboard.metrics_bill_split", "Metrics' Spend splits each bill's month into work, personal and "
-                      "unassigned dollars, by the realm rule its area split uses: on or off. Unset is off.", "on|off"),),
+                      "unassigned dollars, by the realm rule its area split uses: on or off. Unset is off. The split is read with "
+                      "the month it splits, so a change shows when the page next reads that month.", "on|off"),),
 )
