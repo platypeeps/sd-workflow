@@ -43,8 +43,9 @@ its snapshot restored and compared, and never before. What the table says:
                      reads the rows between only inside its 7-day window.
                      `KEPT_CHECKPOINTS` names every
                      other checkpoint key a writer uses, and why it stays.
-                     `CLOSED_CHECKPOINTS` (sd:13584): a lane entry or pull
-                     request closed and idle `CLOSED_KEY_AGE` goes whole,
+                     `CLOSED_CHECKPOINTS` (sd:13584): a pull request or
+                     issue closed and idle `CLOSED_KEY_AGE` goes whole, a
+                     lane entry idle `LANE_KEY_AGE` (Metrics' 6mo range),
                      with a pull request's observe heartbeat, once no
                      reader needs it: a lane entry when every item it
                      delivers is done, no kept entry names one, and it
@@ -58,7 +59,8 @@ its snapshot restored and compared, and never before. What the table says:
                      `shadow` row the sync no longer sees, and a released
                      `runner_run` and its lease once its whole build was
                      released that long ago and every item it built is
-                     done; an item's newest design run stays. Cost, exec
+                     done; an item's newest design run, a `build`-scope
+                     run, and one a cost row or open note cites stay. Cost, exec
                      notes, builds and items stay (`age_rows`).
     clean reports    seven days in `planning`, then `done`.  `reporting.ingest`
                      opens every report as `planning`; an attention report
@@ -253,6 +255,10 @@ RETIRED_CHECKPOINTS = ("review-ack:", "lane-request:", "sd-lane-pack:", "sd-gate
 #: How long a closed key of `CLOSED_CHECKPOINTS` goes unwritten before it goes whole (sd:13584).
 CLOSED_KEY_AGE = timedelta(days=30)
 
+#: How long a closed lane key goes unwritten before it goes whole: Metrics' 6mo range reads lane entries over
+#: six calendar months, this one to date (`metrics_screen._ranged`, at most 184 days), ruling #138311.
+LANE_KEY_AGE = timedelta(days=190)
+
 #: A registered item's contribution url as `contributions._key` spells it: lowered, less a trailing slash.
 _REGISTERED = ("lower(rtrim(json_extract(item.fields, '$.contribution.{name}'), '/'))")
 #: A `depends_on` entry's url, spelled the same way.
@@ -265,28 +271,28 @@ _DEPENDENCY = "lower(rtrim(json_extract(dep.value, '$.{name}'), '/'))"
 #: work finished (ruling #137011): open attention, a notification not `sent`, or an item's `depends_on`
 #: naming the url (`contributions._unmet` reads that checkpoint) keeps the key. A no-item review
 #: record is never here: its index rows name it, and a head it owns refuses every allocation once it is gone.
-#: Lane keys have their own rule (`_closed_lanes`).
-CLOSED_CHECKPOINTS = (
-    ("contribution:", "json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"
-                      " AND coalesce(json_array_length(newest.body, '$.acknowledged'), 0) = 0"
-                      " AND coalesce(json_type(newest.body, '$.dismissed'), 'null') = 'null'"
-                      " AND (coalesce(json_type(newest.body, '$.attention'), 'null') = 'null'"
-                      "  OR (json_type(newest.body, '$.attention') = 'array'"
-                      "   AND json_array_length(newest.body, '$.attention') = 0))"
-                      " AND NOT EXISTS (SELECT 1 FROM json_each(newest.body, '$.notifications') AS notice"
-                      "  WHERE CASE WHEN notice.type = 'object'"
-                      "   THEN coalesce(json_extract(notice.value, '$.status'), '') <> 'sent' ELSE 1 END)"
-                      " AND NOT EXISTS (SELECT 1 FROM item AS dependent, json_each(CASE WHEN"
-                      "  json_valid(dependent.fields) THEN dependent.fields END, '$.contribution.depends_on') AS dep"
-                      "  WHERE dependent.kind IN ('task', 'followup') AND CASE WHEN dep.type = 'object' THEN"
-                      "   newest.key IN ('contribution:github:' || " + _DEPENDENCY.format(name="url") + ","
-                      "    'contribution:issue:' || " + _DEPENDENCY.format(name="url") + ","
-                      "    'contribution:github:' || " + _DEPENDENCY.format(name="contains_pull") + ") ELSE 0 END)"
-                      " AND NOT EXISTS (SELECT 1 FROM item WHERE item.kind IN ('task', 'followup')"
-                      "  AND item.fields IS NOT NULL AND CASE WHEN json_valid(item.fields) THEN newest.key IN ("
-                      "   'contribution:github:' || " + _REGISTERED.format(name="pull_url") + ","
-                      "   'contribution:issue:' || " + _REGISTERED.format(name="issue_url") + ") ELSE 1 END)"),
-)
+#: Lane keys have their own rule (`_closed_lanes`). Only url keys close: `contributions._unmet` reads an
+#: `item:N` key's dependency observation for as long as the item lives (ruling #138311).
+_CONTRIBUTION_CLOSED = ("json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"
+                        " AND coalesce(json_array_length(newest.body, '$.acknowledged'), 0) = 0"
+                        " AND coalesce(json_type(newest.body, '$.dismissed'), 'null') = 'null'"
+                        " AND (coalesce(json_type(newest.body, '$.attention'), 'null') = 'null'"
+                        "  OR (json_type(newest.body, '$.attention') = 'array'"
+                        "   AND json_array_length(newest.body, '$.attention') = 0))"
+                        " AND NOT EXISTS (SELECT 1 FROM json_each(newest.body, '$.notifications') AS notice"
+                        "  WHERE CASE WHEN notice.type = 'object'"
+                        "   THEN coalesce(json_extract(notice.value, '$.status'), '') <> 'sent' ELSE 1 END)"
+                        " AND NOT EXISTS (SELECT 1 FROM item AS dependent, json_each(CASE WHEN"
+                        "  json_valid(dependent.fields) THEN dependent.fields END, '$.contribution.depends_on') AS dep"
+                        "  WHERE dependent.kind IN ('task', 'followup') AND CASE WHEN dep.type = 'object' THEN"
+                        "   newest.key IN ('contribution:github:' || " + _DEPENDENCY.format(name="url") + ","
+                        "    'contribution:issue:' || " + _DEPENDENCY.format(name="url") + ","
+                        "    'contribution:github:' || " + _DEPENDENCY.format(name="contains_pull") + ") ELSE 0 END)"
+                        " AND NOT EXISTS (SELECT 1 FROM item WHERE item.kind IN ('task', 'followup')"
+                        "  AND item.fields IS NOT NULL AND CASE WHEN json_valid(item.fields) THEN newest.key IN ("
+                        "   'contribution:github:' || " + _REGISTERED.format(name="pull_url") + ","
+                        "   'contribution:issue:' || " + _REGISTERED.format(name="issue_url") + ") ELSE 1 END)")
+CLOSED_CHECKPOINTS = (("contribution:github:", _CONTRIBUTION_CLOSED), ("contribution:issue:", _CONTRIBUTION_CLOSED))
 
 #: The release steps that end a merged lane entry's release chain (`sd_release.FINAL`).
 LANE_DONE_RELEASE = ("done", "stopped")
@@ -995,7 +1001,7 @@ def drop_closed_keys(connection, *, now: datetime) -> int:
                 "  GROUP BY key)"
                 f" AND newest.timestamp < ? AND CASE WHEN json_valid(newest.body) THEN ({closed}) ELSE 0 END)",
                 (*_key_range(prefix), cutoff)).rowcount
-        for chunk in _chunks(_closed_lanes(connection, cutoff)):
+        for chunk in _chunks(_closed_lanes(connection, _cutoff(now, LANE_KEY_AGE))):
             deleted += connection.execute(
                 f"DELETE FROM state WHERE kind = 'checkpoint' AND key IN ({','.join('?' * len(chunk))})",
                 chunk).rowcount
@@ -1018,12 +1024,15 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
 
     `judgment`: by `timestamp`, but for the ancestors of a kept row, which its `parent` key names.
     `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
-    `shadow`: a closed or merged row the sync has not seen since, unless any item names its url; one the
-    sync still sees would only come back.
+    `shadow`: a closed or merged row the sync has not seen since, unless any item names its url, a task-ref
+    item names its issue (Tasks' `_issue_people`), a contribution key names its url (`_shadow_facts`), or it
+    is a `filed` row (`repos` reads the operator's login from those); one the sync still sees would come back.
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
     and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
     once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
-    unreleased lease keeps its run. A labelled `judgment` row and its pair stay too. The build, its cost and its item
+    unreleased lease keeps its run. A `build`-scope run stays (`reads.review_costs`, Metrics' all-time reviews),
+    as does one a cost row cites (`cost.pass`) or whose stem an open note or lane entry cites (`_cited`, the
+    build logs `expire_build_logs` keeps); a lane entry that does not read keeps every run. A labelled `judgment` row and its pair stay too. The build, its cost and its item
     stay, and the run's journal file stays: the backup checks a file for each row, not a row for each file.
     One transaction: a stop leaves every table as it was, and the next night takes them.
     """
@@ -1033,6 +1042,8 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     # builds the drop cancelled (sd:13584 class pass).
     old_run = ("SELECT run.id FROM runner_run AS run JOIN build AS lead ON lead.id = run.build"
                " WHERE run.released_at IS NOT NULL AND run.released_at < ? AND lead.status = 'done'"
+               # `reads.review_costs` reads every `build`-scope run, all time; cost rows name their run.
+               " AND lead.scope != 'build' AND NOT EXISTS (SELECT 1 FROM cost WHERE cost.pass = run.id)"
                " AND NOT EXISTS (SELECT 1 FROM build AS member WHERE member.parent = lead.id AND member.status != 'done')"
                " AND NOT EXISTS (SELECT 1 FROM runner_run AS other WHERE other.build = run.build"
                "  AND (other.released_at IS NULL OR other.released_at >= ?))"
@@ -1055,6 +1066,9 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
              " UNION ALL SELECT json_extract(fields, '$.contribution.issue_url') FROM item WHERE json_valid(fields))"
              " WHERE value IS NOT NULL")
     with transaction(connection):
+        cited, unread = _cited(connection)
+        runs = [] if unread else [ident for (ident,) in connection.execute(old_run, (cutoff, cutoff))
+                                  if str(ident).casefold() not in cited]
         return {
             "judgment": connection.execute(
                 # The CTE sits in the subquery: Python's `rowcount` reads -1 for a statement opening with WITH.
@@ -1074,15 +1088,26 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                 "DELETE FROM request_outcome WHERE committed_at < ?", (cutoff,)).rowcount,
             "shadow": connection.execute(
                 "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ?"
-                f" AND lower(rtrim(url, '/')) NOT IN ({named})",
+                f" AND lower(rtrim(url, '/')) NOT IN ({named}) AND reason IS NOT 'filed'"
+                " AND NOT EXISTS (SELECT 1 FROM state WHERE kind = 'checkpoint' AND key IN ("
+                "  'contribution:github:' || lower(rtrim(shadow.url, '/')),"
+                "  'contribution:issue:' || lower(rtrim(shadow.url, '/'))))"
+                # `issue_filing.ref_of`: `github:owner/repo#N` by repository and number, `jira:KEY-N` by the
+                # url's `/browse/KEY-N`, matched whole.
+                " AND NOT EXISTS (SELECT 1 FROM item WHERE item.source = 'task-ref' AND (("
+                "  shadow.tracker = 'github' AND lower(item.external_id)"
+                "   = 'github:' || lower(shadow.repo) || '#' || shadow.number)"
+                "  OR (shadow.tracker = 'jira' AND substr(item.external_id, 1, 5) = 'jira:'"
+                "   AND substr(rtrim(shadow.url, '/'), -(length(item.external_id) + 3))"
+                "    = '/browse/' || substr(item.external_id, 6))))",
                 (cutoff,)).rowcount,
-            "runner_lease": connection.execute(
-                f"DELETE FROM runner_lease WHERE released_at IS NOT NULL AND run IN ({old_run})",
-                (cutoff, cutoff)).rowcount,
-            "runner_run": connection.execute(
-                f"DELETE FROM runner_run WHERE id IN ({old_run})"
+            "runner_lease": sum(connection.execute(
+                f"DELETE FROM runner_lease WHERE released_at IS NOT NULL AND run IN ({','.join('?' * len(chunk))})",
+                chunk).rowcount for chunk in _chunks(runs)),
+            "runner_run": sum(connection.execute(
+                f"DELETE FROM runner_run WHERE id IN ({','.join('?' * len(chunk))})"
                 " AND NOT EXISTS (SELECT 1 FROM runner_lease WHERE runner_lease.run = runner_run.id)",
-                (cutoff, cutoff)).rowcount,
+                chunk).rowcount for chunk in _chunks(runs)),
         }
 
 

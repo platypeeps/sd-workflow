@@ -1,7 +1,7 @@
 """The aged-row and closed-key rules (sd:13584) and the indexes 062 adds.
 
 Ninety days for judgment, request outcomes, closed shadow rows and released
-runner runs; thirty days for a closed lane or contribution key; any age
+runner runs; thirty days for a closed contribution key, 190 for a lane key; any age
 for a retired prefix. A row a live reader still reads as evidence stays. Ages are seeded by backdating the rows
 and handing the prune its `now`; nothing sleeps.
 """
@@ -146,15 +146,15 @@ class TheClosedKeys(RowsCase):
     def close(self):
         return retention.drop_closed_keys(self.db, now=NOW)
 
-    def test_a_closed_lane_entry_idle_thirty_days_goes_whole(self):
-        merged = self.key("lane:example/repo:merged", {"status": "merged"}, days=31)
-        owed = self.key("lane:example/repo:owed", {"status": "merged", "release": "owed"}, days=31)
-        cancelled = self.key("lane:example/repo:cancelled", {"status": "cancelled"}, days=60)
-        recent = self.key("lane:example/repo:recent", {"status": "merged"}, days=29)
-        failed = self.key("lane:example/repo:failed", {"status": "failed"}, days=60)
-        pending = self.key("lane:example/repo:pending", {"status": "merged", "delivery_pending": True}, days=60)
-        chain = self.key("lane:example/repo:chain", {"status": "merged", "release": {"step": "version"}}, days=60)
-        done = self.key("lane:example/repo:done", {"status": "merged", "release": {"step": "done"}}, days=60)
+    def test_a_closed_lane_entry_idle_190_days_goes_whole(self):
+        merged = self.key("lane:example/repo:merged", {"status": "merged"}, days=191)
+        owed = self.key("lane:example/repo:owed", {"status": "merged", "release": "owed"}, days=191)
+        cancelled = self.key("lane:example/repo:cancelled", {"status": "cancelled"}, days=200)
+        recent = self.key("lane:example/repo:recent", {"status": "merged"}, days=189)
+        failed = self.key("lane:example/repo:failed", {"status": "failed"}, days=200)
+        pending = self.key("lane:example/repo:pending", {"status": "merged", "delivery_pending": True}, days=200)
+        chain = self.key("lane:example/repo:chain", {"status": "merged", "release": {"step": "version"}}, days=200)
+        done = self.key("lane:example/repo:done", {"status": "merged", "release": {"step": "done"}}, days=200)
         self.assertEqual(self.close(), len(merged + cancelled + done))
         for each in ("merged", "cancelled", "done"):
             self.assertEqual(self.ids(f"lane:example/repo:{each}"), [])
@@ -166,8 +166,8 @@ class TheClosedKeys(RowsCase):
 
     def test_a_body_that_does_not_read_is_kept_and_the_rest_still_goes(self):
         broken = [record_state(self.db, "checkpoint", key="lane:example/repo:broken", body="{not json",
-                               timestamp=ago(days=60))]
-        self.key("lane:example/repo:merged", {"status": "merged"}, days=31)
+                               timestamp=ago(days=200))]
+        self.key("lane:example/repo:merged", {"status": "merged"}, days=191)
         self.assertEqual(self.close(), 2)
         self.assertEqual(self.ids("lane:example/repo:broken"), broken)
 
@@ -223,8 +223,8 @@ class TheClosedKeys(RowsCase):
         self.assertEqual(self.ids(key), rows)
 
 
-class TheEvidenceKept(RowsCase):
-    """sd:13584 class pass: a row a live reader reads as evidence stays; only rows no reader needs go."""
+class KeysCase(RowsCase):
+    """Seeds and reads checkpoint keys for the evidence tests."""
 
     def key(self, key, body, *, days):
         return [record_state(self.db, "checkpoint", key=key, body=body, timestamp=ago(days=days))]
@@ -239,6 +239,10 @@ class TheEvidenceKept(RowsCase):
         item = create_item(self.db, kind="task", title="Evidence", repo=str(self.repo), status="ready")
         self.db.execute("UPDATE item SET status = ?, fields = ? WHERE id = ?", (status, json.dumps(fields), item))
         return item
+
+
+class TheEvidenceKept(KeysCase):
+    """sd:13584 class pass: a row a live reader reads as evidence stays; only rows no reader needs go."""
 
     # -- contribution keys --------------------------------------------------
 
@@ -329,24 +333,24 @@ class TheEvidenceKept(RowsCase):
         marks = {"owed": "owed", "claimed": {"host": "example.test", "pid": 1, "token": "t", "at": "x"},
                  "unsettled": {"ran": "ok", "at": "x", "settle": "a" * 40}}
         kept = {name: self.key(f"lane:example/repo:{name}", {"id": name, "item": done, "status": "merged",
-                                                              "post_merge": mark}, days=60)
+                                                              "post_merge": mark}, days=200)
                 for name, mark in marks.items()}
         self.assertEqual(self.close(), 0)
         for name, ids in kept.items():
             self.assertEqual(self.ids(f"lane:example/repo:{name}"), ids)
         settled = self.new_item(status="done")
         self.key("lane:example/repo:settled", {"id": "s", "item": settled, "status": "merged",
-                                               "post_merge": {"ran": "ok", "at": "x"}}, days=60)
+                                               "post_merge": {"ran": "ok", "at": "x"}}, days=200)
         self.assertEqual(self.close(), 1)
 
     def test_a_merged_entry_of_an_open_item_stays(self):
         open_item, done = self.new_item(), self.new_item(status="done")
-        kept = self.key(f"lane:example/repo:{open_item}", {"id": "a", "item": open_item, "status": "merged"}, days=60)
+        kept = self.key(f"lane:example/repo:{open_item}", {"id": "a", "item": open_item, "status": "merged"}, days=200)
         closes = self.key("lane:example/repo:closes",
-                          {"id": "b", "item": done, "closes": [open_item], "status": "merged"}, days=60)
+                          {"id": "b", "item": done, "closes": [open_item], "status": "merged"}, days=200)
         gone = self.key("lane:example/repo:gone", {"id": "c", "item": self.new_item(status="done"),
-                                                   "status": "merged"}, days=60)
-        shared = self.key("lane:example/repo:shared", {"id": "d", "item": done, "status": "merged"}, days=60)
+                                                   "status": "merged"}, days=200)
+        shared = self.key("lane:example/repo:shared", {"id": "d", "item": done, "status": "merged"}, days=200)
         self.assertEqual(self.close(), len(gone))
         self.assertEqual(self.ids(f"lane:example/repo:{open_item}"), kept)
         self.assertEqual(self.ids("lane:example/repo:closes"), closes)
@@ -357,16 +361,16 @@ class TheEvidenceKept(RowsCase):
         """A member's failed bundle entry reads its lead's merges (`build_base._bundle_ended`): both stay."""
         lead, member = self.new_item(status="done"), self.new_item(status="done")
         failed = self.key("lane:example/repo:failed", {"id": "f", "item": lead, "closes": [member], "status": "failed"},
-                          days=60)
-        merged = self.key("lane:example/repo:merged", {"id": "m", "item": lead, "status": "merged"}, days=60)
+                          days=200)
+        merged = self.key("lane:example/repo:merged", {"id": "m", "item": lead, "status": "merged"}, days=200)
         chained = self.key("lane:example/repo:chained", {"id": "c", "item": self.new_item(status="done"),
-                                                         "closes": [lead], "status": "merged"}, days=60)
+                                                         "closes": [lead], "status": "merged"}, days=200)
         self.assertEqual(self.close(), 0)
         self.assertEqual(self.ids("lane:example/repo:failed") + self.ids("lane:example/repo:merged")
                          + self.ids("lane:example/repo:chained"), failed + merged + chained)
 
     def test_an_entry_naming_an_item_with_no_row_stays(self):
-        kept = self.key("lane:example/repo:ghost", {"id": "g", "item": 999999, "status": "merged"}, days=60)
+        kept = self.key("lane:example/repo:ghost", {"id": "g", "item": 999999, "status": "merged"}, days=200)
         self.assertEqual(self.close(), 0)
         self.assertEqual(self.ids("lane:example/repo:ghost"), kept)
 
@@ -519,10 +523,124 @@ class TheReadersOfOldRuns(RowsCase):
         self.assertEqual((aged["runner_run"], aged["runner_lease"]), (1, 1))
 
     def test_a_done_bundle_whose_items_are_all_done_still_goes(self):
+        """A `build`-scope run stays for `reads.review_costs` (TheNamedReaders); another scope goes."""
         lead, run = self.bundle()
+        self.db.execute("UPDATE build SET scope = 'item' WHERE id = ?", (lead,))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
         self.assertEqual(self.age()["runner_run"], 1)
         self.assertEqual(self.count("runner_run", "id = ?", (run,)), 0)
+
+
+
+class TheNamedReaders(KeysCase):
+    """Ruling #138311: each prune kind keeps the rows a named reader still reads (failure table, sd:13584)."""
+
+    def aged_run(self, scope, *, days=200, outcome="done"):
+        build = create_build(self.db, role="author", status="done", item=self.item)
+        self.db.execute("UPDATE build SET scope = ?, run_count = 1 WHERE id = ?", (scope, build))
+        ident = uuid.uuid4().hex
+        self.db.execute(
+            "INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, outcome,"
+            " review_round, created_at, updated_at, released_at)"
+            " VALUES (?, ?, 1, 'build/sd-1', 'fixture', '/work', '/retained', ?, 2, ?, ?, ?)",
+            (ident, build, outcome, ago(days=days), ago(days=days), ago(days=days)))
+        return ident
+
+    def runs(self):
+        return sorted(row[0] for row in self.db.execute("SELECT id FROM runner_run"))
+
+    def closed_shadow(self, url, **columns):
+        names = ", ".join(columns)
+        self.db.execute(
+            f"INSERT INTO shadow (tracker, url, kind, state, first_seen, last_seen{', ' if names else ''}{names})"
+            f" VALUES (?, ?, ?, 'closed', ?, ?{', ?' * len(columns)})",
+            ("github", url, "issue", ago(days=200), ago(days=200), *columns.values()))
+
+    def urls(self):
+        return sorted(row[0] for row in self.db.execute("SELECT url FROM shadow"))
+
+    def test_the_metrics_six_month_ci_range_still_reads_a_45_day_old_lane_entry(self):
+        """`metrics_screen._ranged` reads lane entries over six calendar months (`_ci`)."""
+        done = self.new_item(status="done")
+        kept = self.key("lane:example/repo:recent", {"id": "r", "item": done, "status": "merged"}, days=45)
+        self.key("lane:example/repo:old", {"id": "o", "item": self.new_item(status="done"), "status": "merged"},
+                 days=191)
+        self.assertEqual(self.close(), 1)
+        self.assertEqual(self.ids("lane:example/repo:recent"), kept)
+        self.assertEqual(self.ids("lane:example/repo:old"), [])
+
+    def test_review_costs_still_counts_an_aged_build_run(self):
+        """`reads.review_costs`, Metrics' all-time reviews panel, reads every `build`-scope run."""
+        from sd_db import reads
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        run = self.aged_run("build")
+        self.db.execute("INSERT INTO cost (timestamp, source, pass, tokens_in, tokens_out, usd)"
+                        " VALUES (?, 'run', ?, 10, 5, 1.5)", (ago(days=200), run))
+        before = reads.review_costs(self.db)[self.item]
+        self.assertEqual(self.age()["runner_run"], 0)
+        self.assertEqual(reads.review_costs(self.db)[self.item], before)
+
+    def test_a_run_a_cost_row_cites_stays(self):
+        """`build.run_spent` and the delivery costs sum cost rows by their run (`cost.pass`)."""
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        cited, bare = self.aged_run("teammate"), self.aged_run("teammate")
+        self.db.execute("INSERT INTO cost (timestamp, source, pass, usd) VALUES (?, 'run', ?, 1)",
+                        (ago(days=200), cited))
+        self.assertEqual(self.age()["runner_run"], 1)
+        self.assertEqual(self.runs(), [cited])
+        self.assertNotIn(bare, self.runs())
+
+    def test_a_run_whose_log_an_open_note_cites_stays(self):
+        """`expire_build_logs` keeps a log an open item cites; `build_run._released` reads its run."""
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        cited, bare = self.aged_run("teammate"), self.aged_run("teammate")
+        other = self.new_item()
+        self.db.execute("INSERT INTO note (item, kind, body, session, timestamp) VALUES (?, 'action', ?, 'x', ?)",
+                        (other, f"see /logs/build/{cited}.jsonl", ago(days=1)))
+        self.assertEqual(self.age()["runner_run"], 1)
+        self.assertEqual(self.runs(), [cited])
+        self.assertNotIn(bare, self.runs())
+
+    def test_a_filed_shadow_row_stays(self):
+        """`repos` reads the operator's own login from any `filed` row to leave their issues out."""
+        self.closed_shadow("https://example.test/a/issues/1", reason="filed", author="operator")
+        self.closed_shadow("https://example.test/a/issues/2")
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://example.test/a/issues/1"])
+
+    def test_a_shadow_row_an_item_ref_names_stays(self):
+        """Tasks' `_issue_people` reads a task-ref item's creator from its shadow row by repo and number."""
+        self.closed_shadow("https://example.test/Owner/Repo/issues/3", repo="Owner/Repo", number=3)
+        self.closed_shadow("https://example.test/owner/repo/issues/4", repo="owner/repo", number=4)
+        create_item(self.db, kind="task", title="Ref", repo=str(self.repo), status="done",
+                    source="task-ref", external_id="github:owner/repo#3")
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://example.test/Owner/Repo/issues/3"])
+
+    def test_a_shadow_row_a_jira_ref_names_stays(self):
+        self.closed_shadow("https://jira.example.test/browse/LOG-7")
+        self.closed_shadow("https://jira.example.test/browse/LOG-70")
+        self.db.execute("UPDATE shadow SET tracker = 'jira'")
+        create_item(self.db, kind="task", title="Ref", repo=str(self.repo), status="done",
+                    source="task-ref", external_id="jira:LOG-7")
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://jira.example.test/browse/LOG-7"])
+
+    def test_a_shadow_row_a_kept_contribution_names_stays(self):
+        """`contributions._shadow_facts` reads the title and dates of each contribution key's url."""
+        url = "https://example.test/a/pull/11"
+        self.key(f"contribution:github:{url}", {"observation": {"state": "open"}}, days=1)
+        self.closed_shadow(url)
+        self.closed_shadow("https://example.test/a/pull/12")
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), [url])
+
+    def test_an_item_contribution_key_stays_whatever_it_holds(self):
+        """`contributions._unmet` reads `item:N`'s dependency observation: only url keys close."""
+        done = self.new_item(status="done")
+        kept = self.key(f"contribution:item:{done}", {"observation": {"state": "merged"}}, days=60)
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(self.ids(f"contribution:item:{done}"), kept)
 
 
 @hub_only
@@ -530,7 +648,7 @@ class ThePrune(RowsCase):
     def test_the_prune_ages_rows_and_closed_keys_and_its_report_counts_them(self):
         self.db.execute("INSERT INTO request_outcome (id, committed_at) VALUES ('old', ?)", (ago(days=91),))
         record_state(self.db, "checkpoint", key="lane:example/repo:merged", body={"status": "merged"},
-                     timestamp=ago(days=31))
+                     timestamp=ago(days=191))
         pruned = retention.prune(self.db, self.backup(), now=NOW)
         self.assertEqual((pruned.counts["rows"], pruned.counts["checkpoints"]), (1, 1))
         report = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
@@ -552,3 +670,4 @@ class TheAges(RowsCase):
     def test_the_ages_are_the_ruling_s(self):
         self.assertEqual(retention.ROW_AGE, timedelta(days=90))
         self.assertEqual(retention.CLOSED_KEY_AGE, timedelta(days=30))
+        self.assertEqual(retention.LANE_KEY_AGE, timedelta(days=190))
