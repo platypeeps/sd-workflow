@@ -2362,6 +2362,14 @@ def gate_seconds(args: argparse.Namespace, env: Mapping[str, str] | None = None)
     return getattr(args, "timeout", None) or sd_lib.gate_check_seconds(env)
 
 
+def gate_checks(report: Mapping[str, Any]) -> Any:
+    """`sd-check`'s check rows, led by a failed precheck's: the rows it stopped read skipped, naming nothing (sd:13853)."""
+    checks, precheck = report.get("checks"), report.get("precheck")
+    if isinstance(precheck, dict) and precheck.get("status") == "fail":
+        return [precheck, *(checks if isinstance(checks, list) else [])]
+    return checks
+
+
 def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, branch: str | None,
                    args: argparse.Namespace, head: str | None = None) -> dict[str, Any]:
     """The gate step in a clean worktree at `head`, HEAD by default, never the live checkout (sd:2041, sd:2077).
@@ -2392,7 +2400,7 @@ def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], t
                                              only=sd_lib.PRECHECK_NAME if getattr(args, "precheck_only", False) else None)  # a builder's gate (sd:11147)
     except sd_gate_run.GateError as error:
         gate = {"status": "failure", "exit_code": None, "stderr": str(error), "head": head}
-    checks = (gate.get("report") or {}).get("checks")
+    checks = gate_checks(gate.get("report") or {})
     report: dict[str, Any] = {
         "status": "pass" if (gate["status"] == "success" if branch else gate["exit_code"] == 0) else "fail",
         "exit_code": gate["exit_code"],
