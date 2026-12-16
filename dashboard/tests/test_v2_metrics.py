@@ -122,8 +122,9 @@ class Controlled(Fixture):
 class TheDocument(Fixture):
     def test_the_month_is_sd_usage_s_own_document(self):
         doc = self.doc()["usage"]
+        # sd:12604: the month carries its bill split, None while dashboard.metrics_bill_split is off.
         self.assertEqual(doc, {"error": "", **usage.read(self.connection, month=None, now=NOW).document(),
-                               "meter": metrics_screen._meter(self.connection, NOW)})
+                               "split": None, "meter": metrics_screen._meter(self.connection, NOW)})
         self.assertEqual({b["name"]: (b["spent"], b["cap"]) for b in doc["bills"]}, {"capped": (80.0, 100.0), "plan": (0.0, None)})
 
     def test_the_meter_panels_read_the_usage_heartbeats_not_meter_cost_rows(self):
@@ -176,7 +177,7 @@ class TheDocument(Fixture):
         doc = metrics_screen.document(self.connection, now=NOW, month="2026-08")
         past = usage.read(self.connection, month="2026-08", now=NOW).document()
         self.assertEqual({k: v for k, v in doc["usage"].items() if k != "meter"},
-                         {"error": "", **{k: v for k, v in past.items() if k != "meter"}})
+                         {"error": "", **{k: v for k, v in past.items() if k != "meter"}, "split": None})
         self.assertEqual(({b["name"]: b["spent"] for b in doc["usage"]["bills"]}, doc["usage"]["today"]),
                          ({"capped": 120.0, "plan": 0.0}, None))
         self.assertEqual(doc["attention"], self.doc()["attention"])
@@ -986,6 +987,246 @@ class TheReviewerAccuracy(Fixture):
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
+
+
+class TheShares(Fixture):
+    """sd:12591: repeat blockers, the person-merged share and the shareable snapshot, each from fixture rows with a
+    known answer. NOW is 2026-09-06, so the 30 days start 2026-08-07."""
+
+    def blocker(self, summary, backend="codex", path="src.py"):
+        return {"path": path, "line": 3, "severity": "high", "summary": summary, "backend": backend,
+                "disposition": "blocking"}
+
+    def receipt(self, key, passes, *, day="2026-09-05T10:00:00+00:00", repository="example/alpha", item=7):
+        from sd_db.writes import record_state
+
+        record_state(self.connection, "checkpoint", key=key, timestamp=day, body={
+            "item": item, "repository": repository, "branch": f"build/sd-{item}", "passes": [
+                {"started_at": at, "report": report} for at, report in passes]})
+
+    def pull(self, repo, number, branch, merged_at, title="A pull"):
+        self.connection.execute(
+            "INSERT INTO shadow(tracker, repo, url, number, kind, title, state, author, first_seen, last_seen, merged_at,"
+            " branch) VALUES ('github', ?, ?, ?, 'pull', ?, 'merged', 'operator', ?, ?, ?, ?)",
+            (repo, f"https://example.test/{repo}/pull/{number}", number, title, merged_at, merged_at, merged_at, branch))
+        self.connection.commit()
+
+    def entry(self, key, **body):
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:{body['repository']}:{key}", NOW, json.dumps(body)))
+        self.connection.commit()
+
+    def test_one_of_three_blocking_rounds_repeats_an_earlier_blocker(self):
+        self.receipt("ship:one", [
+            ("2026-09-05T09:00:00+00:00", {"status": "blocking", "findings": [self.blocker("Empty input crashes")]}),
+            # the same blocker, raised by another provider, beside a new one: a repeat
+            ("2026-09-05T09:10:00+00:00", {"status": "blocking", "reviewed_by": ["codex", "claude"], "findings": [
+                self.blocker("Empty input crashes", backend="claude"), self.blocker("Stale head")]}),
+            ("2026-09-05T09:20:00+00:00", {"status": "blocking", "findings": [self.blocker("Timeout", path="b.py")]}),
+            ("2026-09-05T09:30:00+00:00", {"status": "clean", "reviewed_by": ["codex"], "findings": []})])
+        found = self.doc()["repeats"]
+        self.assertEqual((found["error"], found["rounds"], found["repeated"], found["share"]), ("", 3, 1, 0.3333))
+
+    def test_a_repeat_of_a_blocker_before_the_window_counts_but_the_old_round_does_not(self):
+        self.receipt("ship:two", [
+            ("2026-07-01T09:00:00+00:00", {"status": "blocking", "findings": [self.blocker("Old crash")]}),
+            ("2026-09-01T09:00:00+00:00", {"status": "blocking", "findings": [self.blocker("Old crash")]})])
+        found = self.doc()["repeats"]
+        self.assertEqual((found["rounds"], found["repeated"], found["share"]), (1, 1, 1.0))
+
+    def test_no_blocking_round_has_no_share(self):
+        self.assertEqual(self.doc()["repeats"], {"error": "", "days": 30, "rounds": 0, "repeated": 0, "share": None})
+
+    def test_one_of_three_lane_repository_pulls_was_merged_by_a_person(self):
+        self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
+        self.entry("b", repository="example/alpha", status="merged", branch="build/sd-2",
+                   train_landing={"status": "merged", "pull": 12})
+        self.entry("c", repository="example/alpha", status="failed", branch="fix/hand")
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                ("lane:v1:example/alpha:bad", NOW, "not json"))
+        self.pull("Example/Alpha", 10, "build/sd-1", "2026-09-01T10:00:00Z")
+        self.pull("example/alpha", 12, "train/2026-09-02", "2026-09-02T10:00:00Z")
+        self.pull("example/alpha", 13, "fix/hand", "2026-09-03T10:00:00Z")      # a person merged it
+        self.pull("example/alpha", 14, "fix/old", "2026-07-03T10:00:00Z")       # before the window
+        self.pull("other/repo", 5, "fix/elsewhere", "2026-09-03T10:00:00Z")     # no lane serves it
+        found = self.doc()["merges"]
+        self.assertEqual((found["error"], found["merged"], found["by_person"], found["share"], found["unread"]),
+                         ("", 3, 1, 0.3333, 1))
+
+    def test_a_branch_named_by_substring_is_no_lane_merge(self):
+        self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
+        self.pull("example/alpha", 10, "build/sd-10", "2026-09-01T10:00:00Z")
+        self.assertEqual(self.doc()["merges"]["by_person"], 1)
+
+    def test_a_lane_merge_between_the_two_reads_is_not_a_persons(self):
+        """Review of build/sd-4171, class two reads at two moments: the lane entries were read, then the pull
+        requests. A lane merge landing between them showed its pull request merged and no lane entry naming it, so a
+        person merged it. Both are read in one transaction now: the late merge is in neither."""
+        from sd_db import connect
+
+        self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
+        other = connect(self.path)
+        self.addCleanup(other.close)
+        real = reads.merged_pulls
+
+        def late(connection, since):
+            other.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)", (
+                "lane:v1:example/alpha:late", NOW, json.dumps({"repository": "example/alpha", "status": "merged",
+                                                              "branch": "build/sd-9"})))
+            other.execute(
+                "INSERT INTO shadow(tracker, repo, url, number, kind, title, state, author, first_seen, last_seen,"
+                " merged_at, branch) VALUES ('github', 'example/alpha', 'https://example.test/p/9', 9, 'pull', 't',"
+                " 'merged', 'operator', ?, ?, ?, 'build/sd-9')", (NOW, NOW, "2026-09-05T10:00:00Z"))
+            other.commit()
+            return real(connection, since)
+
+        with mock.patch.object(reads, "merged_pulls", side_effect=late):
+            found = metrics_screen.person_merged(self.connection, now=NOW)
+        self.assertEqual((found["merged"], found["by_person"]), (0, 0))
+
+    def test_the_snapshot_names_nothing_of_a_personal_repository(self):
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        work = self.item("Work item title", repo=self.repo("/srv/client/example"))
+        own = self.item("Secret plan title", repo=self.repo("/home/operator/secret-plans"))
+        for item, repository, number, title in ((work, "client/example", 31, "Work pull"),
+                                                (own, "operator/secret-plans", 4242, "Secret pull title")):
+            self.entry(f"e{item}", repository=repository, status="merged", branch=f"build/sd-{item}", item=item,
+                       title=f"Item {item}")
+            self.pull(repository, number, f"build/sd-{item}", "2026-09-02T10:00:00Z", title=title)
+            self.receipt(f"ship:{repository}", [
+                ("2026-09-05T09:00:00+00:00", {"status": "blocking", "findings": [
+                    self.blocker(f"Crash in {repository}", path=f"{repository}/x.py")]})],
+                repository=repository, item=item)
+        from types import SimpleNamespace
+
+        from sd_dashboard.v2.pages import metrics
+
+        read = next(each for each in metrics.PAGE.api if each.path == "/api/metrics/snapshot").read
+        assert read is not None
+        snap = read(SimpleNamespace(parameters={}, connection=self.connection, now=NOW))
+        text = json.dumps(snap)
+        for leak in ("secret-plans", "Secret plan title", "Secret pull title", "4242", f"sd:{own}", "operator/",
+                     "/home/"):
+            self.assertNotIn(leak, text)
+        self.assertEqual((snap["repeat_blockers"]["rounds"], snap["person_merged"]["merged"]), (2, 2))
+        self.assertEqual(snap["kind"], "sd metrics snapshot")
+        self.assertEqual(read(SimpleNamespace(parameters={"x": ["1"]}, connection=self.connection, now=NOW))[0], 400)
+
+    def test_the_page_draws_both_lines_and_saves_the_snapshot_locally(self):
+        html = (V2 / "metrics.html").read_text(encoding="utf-8")
+        for name in ("share-line", "snapshot-save"):
+            self.assertIn(f'id="{name}"', html)
+        self.assertIn("getJSON('/api/metrics/snapshot')", METRICS_JS)
+        self.assertIn("a.download = name", METRICS_JS)
+        self.assertNotIn("post('/api/metrics/snapshot'", METRICS_JS)
+
+
+class TheBillSplit(Fixture):
+    """sd:12604: with dashboard.metrics_bill_split on, each bill's month as work, personal and unassigned dollars."""
+
+    def spent(self, title, usd, *, bill="capped", repo=None, area=None, at="2026-09-03T10:00:00Z"):
+        from sd_db.writes import create_build
+
+        made = self.item(title, kind="task", repo=repo)
+        if area:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"area": area}), made))
+        lead = create_build(self.connection, item=made, role="author", status="done", lane="parallel")
+        self.cost("run", at, provider="kimi", bill=bill, role="author", build=lead, usd=usd)
+
+    def seed(self):
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        self.spent("Work change", 6.5, repo=self.repo("/srv/client/example"))
+        self.spent("Vault chore", 1.25, area="home")
+        self.spent("Notes", 0.5, area="research")
+        self.spent("Unknown cost", None, repo="/srv/client/example")
+        self.spent("Last month", 40, repo="/srv/client/example", at="2026-08-20T10:00:00Z")
+        # No build: the row's own repo places it.
+        self.cost("bound", "2026-09-04T10:00:00Z", provider="kimi", bill="capped", role="reviewer",
+                  repo="/srv/client/other", usd=2)
+
+    def test_off_by_default_the_page_reads_no_split(self):
+        self.seed()
+        self.assertIsNone(self.doc()["usage"]["split"])
+        from sd_db import writes
+
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "off")
+        self.assertIsNone(self.doc()["usage"]["split"])
+
+    def test_on_each_bill_splits_by_the_area_rule_and_adds_up_to_its_spend(self):
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        doc = self.doc()
+        split = doc["usage"]["split"]
+        self.assertEqual((split["error"], split["month"], split["realms"]), ("", "2026-09", "read"))
+        # The fixture's $80 kimi row names no build and no repo: unassigned.
+        self.assertEqual(split["bills"]["capped"], {"work": 8.5, "personal": 1.75, "unassigned": 80.0})
+        self.assertEqual(split["bills"]["plan"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
+        for bill in doc["usage"]["bills"]:
+            with self.subTest(bill=bill["name"]):
+                self.assertAlmostEqual(sum(split["bills"][bill["name"]].values()), bill["spent"], places=6)
+
+    def test_a_past_month_splits_that_month(self):
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        split = metrics_screen.document(self.connection, now=NOW, month="2026-08")["usage"]["split"]
+        self.assertEqual(split["bills"], {"capped": {"work": 40.0, "personal": 0.0, "unassigned": 0.0}})
+
+    def test_a_realm_list_that_did_not_read_is_the_splits_error(self):
+        from sd_dashboard import places
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        with mock.patch.object(places, "realms", return_value={"state": "error", "problems": ["locked"], "list": []}):
+            split = self.doc()["usage"]["split"]
+        self.assertEqual(split, {"error": "the realm list did not read: locked", "bills": {}})
+
+    def test_a_kept_usage_snapshot_keeps_its_own_split_so_the_two_add_up(self):
+        """Review of build/sd-4171: the split was read live beside a kept, older usage month, so a cost row written
+        after the snapshot showed in the split and not in the bill's total. Both come from one read now."""
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        kept = {name: metrics_screen.slow(self.connection, name, now=NOW) for name in metrics_screen.SLOW}
+        self.spent("After the snapshot", 50, repo="/srv/client/example")  # a row the kept month has not read
+        doc = metrics_screen.document(self.connection, now=NOW, kept=kept.__getitem__)
+        for bill in doc["usage"]["bills"]:
+            with self.subTest(bill=bill["name"]):
+                self.assertAlmostEqual(sum(doc["usage"]["split"]["bills"][bill["name"]].values()), bill["spent"],
+                                       places=6)
+        self.assertNotIn("split", doc, "no live split beside the kept month")
+        self.assertEqual(doc["usage"]["split"]["bills"]["capped"]["work"], 8.5)
+
+    def test_a_failed_split_leaves_the_month_read(self):
+        from sd_db import writes
+
+        self.seed()
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        with mock.patch.object(reads, "bill_area_rows", side_effect=sqlite3.OperationalError("database is locked")):
+            found = self.doc()["usage"]
+        self.assertEqual(found["error"], "")
+        self.assertEqual(found["split"], {"error": "OperationalError: database is locked"})
+
+    def test_the_page_draws_the_split_of_the_month_it_shows(self):
+        self.assertIn("DOC?.usage?.split", METRICS_JS)
+        self.assertNotRegex(METRICS_JS, r"DOC\??\.split")
+        self.assertIn("u.split?.error", METRICS_JS)
+
+    def test_the_setting_is_the_pages_own_and_the_bars_draw_the_split(self):
+        from sd_dashboard.v2.pages import metrics
+
+        self.assertEqual([(row.key, row.pattern) for row in metrics.PAGE.settings], [(metrics_screen.SPLIT_KEY, "on|off")])
+        self.assertIn("splitLine(b.name)", METRICS_JS)
+        self.assertIn("Work and personal split not read", METRICS_JS)
 
 
 class TheAreaWeeks(Fixture):
@@ -3169,7 +3410,7 @@ class TheLaneTimes(RealLane):
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics", "/api/metrics/lane-runs")
+    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics", "/api/metrics/lane-runs", "/api/metrics/snapshot")
 
 
 if __name__ == "__main__":

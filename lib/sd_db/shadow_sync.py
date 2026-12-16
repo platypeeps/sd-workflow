@@ -1224,7 +1224,7 @@ def _sync(
     client = contribution_client or Client(budget, runner=runner)
     client.budget = budget
     # Details run until the budget runs out, stopping short of what the
-    # protection collector below needs to reach every registered repository:
+    # protection collector below needs to reach every managed repository:
     # its requests and its time. The time is the limit that ran out first
     # (sd:1663): with the requests reserved alone, a detail backlog spent
     # the deadline and the sweep filed every row on zero requests.

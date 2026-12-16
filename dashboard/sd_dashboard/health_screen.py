@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import re
 import shlex
@@ -104,7 +105,8 @@ AREAS = (
     ("aws", "AWS", "sd db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
     ("stat", "Service status", "agent-meter.py services (every 5 min) → state heartbeat service-status:<name> per "
-     "dashboard.status_services line · ship receipts → each review provider's answers (sd:13613)", ()),
+     "dashboard.status_services line · ship receipts → each review provider's answers (sd:13613) · "
+     "heartbeat slots:<host> → each host's gate and review slots (sd:13645)", ()),
 )
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
@@ -930,9 +932,42 @@ def _provider_rows(connection: sqlite3.Connection, *, now: str) -> list[dict]:
     return rows
 
 
+def _slot_rows(connection: sqlite3.Connection) -> list[dict]:
+    """sd:13645: a row per host naming who holds its gate and review slots, as its last slot taken or given back
+    left them; a summary that does not parse is unknown, never idle."""
+    rows = []
+    for key, stamp, body in reads.slot_heartbeats(connection):
+        host = key.removeprefix("slots:")
+        try:
+            summary = json.loads(body) if isinstance(body, str) else None
+        except ValueError:
+            summary = None
+        summary = summary if isinstance(summary, dict) else {}
+        pools = summary.get("pools")
+        if not isinstance(pools, dict) or not all(isinstance(pools.get(name), dict) for name in ("gate", "review")):
+            rows.append({"id": f"stat:slots:{host}", "state": "unknown", "type": "slot mirror",
+                         "what": f"{host}: slot summary not read", "detail": "the row does not parse",
+                         "kind": "Slots", "facts": {"Host": host, "Written": stamp or "never"}, "problem": [host, "unread"]})
+            continue
+        at = str(summary.get("at") or stamp)
+        held = {name: [one for one in pools[name].get("held") or [] if isinstance(one, dict)] for name in ("gate", "review")}
+        more = {name: pools[name].get("more") for name in held}
+        counts = {name: len(held[name]) + (value if isinstance(value, int) else 0) for name, value in more.items()}
+        lines = [f"{name} slot {one.get('slot')}: {one.get('label') or 'unlabelled'} (pid {one.get('pid') or '?'}) "
+                 f"since {one.get('since') or '?'}" for name in held for one in held[name]]
+        rows.append({
+            "id": f"stat:slots:{host}", "state": "ok", "type": "slot mirror",
+            "what": f"{host}: {counts['gate']} gate {_plural(counts['gate'], 'slot', 'slots')} held, {counts['review']} review",
+            "detail": "; ".join(lines) + f" (as of {at})" if lines else f"no slot held as of {at}",
+            "kind": "Slots", "cli": "sd gate status",
+            "facts": {"Host": host, "Gate held": str(counts["gate"]), "Review held": str(counts["review"]), "As of": at},
+            "problem": [host, str(counts["gate"]), str(counts["review"])]})
+    return rows
+
+
 def _with_providers(found: tuple[list[dict], dict], connection: sqlite3.Connection, *, now: str) -> tuple[list[dict], dict]:
-    """Service status's rows, then the review providers' (sd:13613)."""
-    return [*found[0], *_provider_rows(connection, now=now)], found[1]
+    """Service status's rows, then the review providers' (sd:13613), then each host's slots (sd:13645)."""
+    return [*found[0], *_provider_rows(connection, now=now), *_slot_rows(connection)], found[1]
 
 
 DOCTOR_CLI = "local-machine-setup/machine-setup.sh doctor"
