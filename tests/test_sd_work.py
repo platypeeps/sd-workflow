@@ -2273,6 +2273,24 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         self.assertIn("--here", refused)
         self.assertIn("not a registered repository", refused)
 
+    def test_today_here_shows_this_machines_operations_findings(self):
+        """sd:14039: a job report is fleet-wide, so --here's repository filter hid every finding naming this host."""
+        import socket
+
+        root = self._checkout("app")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, remote="https://github.com/example/app.git", home=self.home)
+        host = socket.gethostname().split(".")[0].lower()
+        log = self.home / "run.log"
+        log.write_text(f"SD_REPORT_ATTENTION: fixture on {host}: two stale rows\n")
+        report = json.loads(self.call(
+            "reports", "ingest", "fixture", "--run-id", "r1", "--started", "2026-09-08T00:00:00Z",
+            "--ended", "2026-09-08T00:01:00Z", "--exit-code", "0", "--log", log, "--json").stdout)["item"]["id"]
+
+        lines = self.call("today", "--here", cwd=root, env={**self.environment, "COLUMNS": "120"}).stdout.splitlines()
+        self.assertIn("Operations, this machine (1)", lines)
+        self.assertTrue(any(line.startswith(f"#{report} ") and "two stale rows" in line for line in lines), lines)
+
     def test_today_here_never_folds_an_issue_into_a_row_the_view_cuts(self):
         """Review of sd:12224: the default view prints five rows a capped section; an issue folded into the sixth
         showed nowhere. It stays an Issues row unless a printed row names it; `--all` prints the item's row."""

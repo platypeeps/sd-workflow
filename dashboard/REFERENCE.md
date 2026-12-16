@@ -213,6 +213,8 @@ back to the active writing list.
 The Writing page is the sdw plugin's, at `/sdw/writing` (pack sd:11262):
 its Stage, Correct, Park and Revive post the item routes above, and its bulk
 Decline posts the core's `/api/triage/decline`, which Today's page declares.
+Decide's Ideas shows the newsroom's inbox leads under News leads, from
+`/api/triage/leads`, with the same Decline at score 10 and 14 days.
 
 **Skills** is `/skills`, the v2 Skills page: the command pack's skill
 catalog with each skill's use in the last three weeks, read from

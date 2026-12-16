@@ -90,9 +90,10 @@ without the prune, so no row is ever deleted:
   saves and restores. The client does not check any of this itself: a
   text `remote.statement` misses goes as a plain statement, and the
   refusal answers it.
-- A session silent for `IDLE_TIMEOUT` inside an open transaction is closed,
-  which rolls it back: below `database.BUSY_TIMEOUT`, so a hub writer
-  waiting behind an abandoned satellite gets the lock (gap (g)).
+- A session silent for `IDLE_TIMEOUT` inside an open transaction, or one
+  that takes no byte of an answer for as long, is closed, which rolls it
+  back: below `database.BUSY_TIMEOUT`, so a hub writer waiting behind an
+  abandoned satellite gets the lock (gap (g)).
 
 Step 7 keeps a session's SQL inside the served file, in the same
 authorizer. Besides ATTACH it refuses every VACUUM (SQLite authorizes one as
@@ -835,9 +836,11 @@ class Session(socketserver.BaseRequestHandler):
                     server.log.transaction(self.number, frames, gap, time.monotonic() - opened_at, gap_before)
                     first_sql = ""
                 # A peer that stops reading the answer is as silent as one
-                # that stops sending: bounded inside a transaction (sd:8819).
+                # that stops sending: bounded inside a transaction (sd:8819),
+                # each time it takes bytes and not once for the answer (sd:14318).
                 held = connection is not None and connection.in_transaction
                 sock.settimeout(server.idle_timeout if held else None)
+                sending = time.monotonic()
                 try:
                     remote.send_frame(sock, answer)
                 except remote.RemoteError as error:
@@ -851,7 +854,12 @@ class Session(socketserver.BaseRequestHandler):
                         remote.send_frame(sock, refused)
                     except OSError:
                         return
-                except OSError:
+                except OSError as error:
+                    if held:
+                        server.log.line(
+                            f"session {self.number} {type(error).__name__}: {error}; sending an answer inside a "
+                            f"transaction: {'; '.join(error.__notes__)} in {time.monotonic() - sending:.1f} s; "
+                            f"closed and rolled back")
                     return
                 if hang_up:
                     # A refused peer gets one answer, not a second try.
