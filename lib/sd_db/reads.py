@@ -1337,6 +1337,11 @@ def item_shadow(
 __all__ += ["BillUsage", "Usage", "month_of", "usage_month"]
 
 
+#: The cost bases whose dollars are a list-price equivalent, not spend a call adds (sd:12595); Metrics
+#: draws the same two as a vendor window (`metrics.js` `windowed`).
+FIXED_BASES = frozenset({"subscription", "plan"})
+
+
 @dataclass(frozen=True)
 class BillUsage:
     """One bill's four numbers for the month, and the points its burn is drawn from.
@@ -1387,6 +1392,11 @@ class Usage:
     held: float
     unbilled: float | None = None
     areas: tuple[dict, ...] = ()
+    #: sd:12595: `spent` split in two. `subscription` is the spend on a bill whose basis is in
+    #: `FIXED_BASES`: its list-price equivalent, a fixed cost paid whatever the use. `marginal` is the
+    #: rest, the dollars a call adds, a row on no bill included.
+    subscription: float = 0.0
+    marginal: float = 0.0
 
     def document(self) -> dict:
         """The plain shape both faces serialise; the JSON is the same bytes."""
@@ -1396,6 +1406,7 @@ class Usage:
             "roles": list(self.roles), "bound": list(self.bound),
             "meter": list(self.meter), "spent": self.spent, "held": self.held,
             "unbilled": self.unbilled, "areas": list(self.areas),
+            "subscription": self.subscription, "marginal": self.marginal,
         }
 
 
@@ -1545,12 +1556,15 @@ def _usage_reads(
         total = areas.setdefault(row["area"], dict.fromkeys(("calls", "spent", "held", "tokens_in", "tokens_out"), 0))
         for key in total:
             total[key] += row[key]
+    fixed = sum(bill.spent for bill in bills if bill.cost_basis in FIXED_BASES)
     return Usage(
         month=month, days=days, today=today, bills=tuple(bills),
         roles=tuple(dict(row) for row in roles), areas=tuple({"area": name, **areas[name]} for name in sorted(areas)), bound=tuple(dict(row) for row in bound),
         meter=tuple(dict(row) for row in meter),
         spent=round(sum(bill.spent for bill in bills) + (unbilled or 0.0), 6),
         held=round(sum(bill.held for bill in bills), 6), unbilled=unbilled,
+        subscription=round(fixed, 6),
+        marginal=round(sum(bill.spent for bill in bills if bill.cost_basis not in FIXED_BASES) + (unbilled or 0.0), 6),
     )
 
 

@@ -910,13 +910,14 @@ def one_migration_back(database):
     """
     raw = sqlite3.connect(database, isolation_level=None)
     try:
-        # The reverse of 062_done_hygiene.sql, which its header carries as `--   ` lines: a data
-        # rewrite, so only the version goes back, to 61. The helper is rewritten with every
-        # migration: a migration that adds a table or a column would be refused if left in place.
-        text = (SCHEMA_DIR / "062_done_hygiene.sql").read_text()
+        # The reverse of 063_cost_backfill_anthropic.sql, which its header carries as `--   ` lines:
+        # a data rewrite, so the tagged rows lose their bill and the version goes back to 62. The
+        # helper is rewritten with every migration: a migration that adds a table or a column would
+        # be refused if left in place.
+        text = (SCHEMA_DIR / "063_cost_backfill_anthropic.sql").read_text()
         script = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
-        assert "PRAGMA user_version = 61" in script, \
-            "062's reverse is not where this helper expects it"
+        assert "PRAGMA user_version = 62" in script, \
+            "063's reverse is not where this helper expects it"
         raw.executescript(script)
         assert raw.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION - 1
     finally:

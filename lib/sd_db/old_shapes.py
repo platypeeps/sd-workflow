@@ -46,6 +46,8 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
      "SELECT COUNT(*) FROM item WHERE status != 'done' AND json_valid(fields)"
      " AND json_type(fields, '$.blocked_by') = 'array' AND EXISTS (SELECT 1 FROM json_each(item.fields,"
      " '$.blocked_by') AS named JOIN item AS done ON done.id = named.value WHERE done.status = 'done')"),
+    ("cost run row with no provider or bill (sd:12595, 063)", "rewritten",
+     "SELECT COUNT(*) FROM cost WHERE provider IS NULL AND bill IS NULL AND source = 'run'"),
     ("unmerged ship receipt bound before manifest schema 2", "counted",
      "SELECT COUNT(*) " + _NEWEST_RECEIPT
      + " AND json_extract(receipt.body, '$.phase') IS NOT 'merged'"
