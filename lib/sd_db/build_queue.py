@@ -306,6 +306,9 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
     elif not held and split(connection, run["build"]) == "held":
         reason = ("its branch holds work from before a subset Retry; Build its items to build them fresh on a "
                   "new branch")
+    elif not held and latest["outcome"] == "lane_failed" and (away := _split_away(connection, latest)):
+        # A hand split left the branch with a member's commits: its items build fresh (lead review at 82a75cedd).
+        reason = left_with_commits([member["item"] for member in away], latest["branch"])
     return {"build": run["build"], "revision": current["revision"], "allowed": not reason, "reason": reason,
             "bundle": current["status"]}
 
@@ -314,8 +317,9 @@ def lane_failed_beside(connection, last: dict | None) -> list[dict]:
     """The members of a lane-failed bundle `last` ran that were delivered beside a lead the run blocked or skipped:
     each `done`, its item still `in_progress` in the run's repository, left for no lane entry of its own elsewhere.
     Their commits are on the lead's branch and Fix needs the lead, so Retry of the lead sends them back (lane review
-    of build/sd-3798). One moved away, or marked design since, the claim would drop: it stays as it is."""
-    if not last or last["outcome"] != "lane_failed" or last["repo"] is None:
+    of build/sd-3798). One moved away, or marked design since, the claim would drop: it stays as it is. None after
+    a hand split (`_split_away`): the branch holds the split member's commits, so each item builds fresh."""
+    if not last or last["outcome"] != "lane_failed" or last["repo"] is None or _split_away(connection, last):
         return []
     lane = reads.lane_entries_by_item(connection)
     found = [member for member in _send_back_candidates(connection, last) if member["id"] != last["build"]
@@ -324,6 +328,16 @@ def lane_failed_beside(connection, last: dict | None) -> list[dict]:
     items = reads.items_by_ids(connection, [member["item"] for member in found])
     return [member for member in found
             if (repo := items[member["item"]]["repo"]) is not None and paths.same(last["repo"], repo)]
+
+
+def _split_away(connection, read: dict) -> list[dict]:
+    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`left_bundle`): their
+    commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
+    sd:12374). One whose own entry merged counts, its item done or not, as `split_left` counts it: else Fix
+    resent the lead on the branch that still holds its commits (lane review at d19efe89)."""
+    lane = reads.lane_entries_by_item(connection)
+    return [member for member in _members(connection, read["build"], "done")
+            if _current(connection, member) and left_bundle(connection, member["item"], read["branch"], lane)]
 
 
 def _sent_beside(connection, last: dict | None) -> tuple[list[dict], tuple[str, dict] | None]:

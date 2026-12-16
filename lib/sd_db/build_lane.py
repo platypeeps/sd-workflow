@@ -88,13 +88,13 @@ from .build_queue import (
     _pressed_rides,
     _retry_row,
     _send_back,
+    _split_away,
     _split_holds,
     _unbuilt,
     _under_parks,
     held_elsewhere,
     lane_failed_beside,
     lead_asks,
-    left_bundle,
     left_with_commits,
     queue,
     retry,
@@ -214,7 +214,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 held.add(item)  # `queue` takes it blocked as it stands: no question holds it (lane review)
                 continue
             # A drop's kept lead never ran, and its Retry resumes the split branch (`retry`, review of build/sd-1306).
-            if (state and state["status"] in AGAIN and not alone
+            if (state and state["status"] in AGAIN and not alone and item not in split_off
                     and (row["status"] == state["status"]
                          or item in {member["item"] for member in lane_failed_beside(connection, state["run"])})
                     and (state["run"] is not None
@@ -913,16 +913,6 @@ def _sent_back(connection, read: dict) -> list[dict]:
     return members if members and members[0]["id"] == lead else []
 
 
-def _split_away(connection, read: dict) -> list[dict]:
-    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`left_bundle`): their
-    commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
-    sd:12374). One whose own entry merged counts, its item done or not, as `split_left` counts it: else Fix
-    resent the lead on the branch that still holds its commits (lane review at d19efe89)."""
-    lane = reads.lane_entries_by_item(connection)
-    return [member for member in _members(connection, read["build"], "done")
-            if _current(connection, member) and left_bundle(connection, member["item"], read["branch"], lane)]
-
-
 def _last_builds(connection, ids: Collection[int], items: Collection[int]) -> dict[int, dict]:
     """Each of `items`' newest build run outside the builds `ids`, by the bundle it rode in, keyed by item: an
     build that never ran (a press cancelled before its claim) hides no earlier build (lane review of
@@ -1031,7 +1021,10 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
                            "back only a bundle whose lane entry failed")
     if status is None or status[0] != "done":
         # A lead the run blocked on an operator question names it, and Retry once it is answered (sd:13711).
+        # After a hand split its items build fresh, and the refusal says so (lead review at 82a75cedd).
+        away = _split_away(connection, dict(read)) if status is not None else []
         raise BuildRefused((status is not None and lead_asks(connection, read["build"]))
+                           or (away and left_with_commits([member["item"] for member in away], read["branch"]))
                            or f"the bundle is {status[0] if status else 'gone'} again")
     members, behind = _sendable(connection, dict(read))
     if not members:
