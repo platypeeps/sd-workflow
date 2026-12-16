@@ -2082,6 +2082,71 @@ class TheUrlEntryRunsTests(ReviewFixture):
             client,
         )
 
+    def test_a_live_run_probes_a_local_reader_and_an_injected_client_does_not(self) -> None:
+        """sd:12654: a live run asks a local reader's server for its models; a test's client stands alone."""
+        url, seen = "http://127.0.0.1:9/v1", []
+        def probe(provider, environ):  # type: ignore[no-untyped-def]
+            seen.append(provider.name)
+            return ("endpoint_unavailable", "fixture: down")
+        for client in (None, FakeClient()):
+            with self.subTest(client=client), \
+                    unittest.mock.patch.object(sd_review.sd_registry, "endpoint_issue", probe):
+                seen.clear()
+                result = sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(explain=True),
+                    FakeRunner(), {"HOME": str(self.home_with(url)), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), client)
+                readiness = result["readiness"]
+                codes = [row["code"] for row in readiness["warnings"] + readiness["blockers"]]
+                if client is None:
+                    self.assertIn("remote", seen)
+                    self.assertIn("endpoint_unavailable", codes)
+                else:
+                    self.assertEqual(seen, [])
+                    self.assertNotIn("endpoint_unavailable", codes)
+
+    def test_the_zero_call_paths_ask_no_local_server(self) -> None:
+        """Lane review of sd:14043: a dry run and a provider preflight promise no call but the preflight's own."""
+        for name, options in (("dry run", {"dry_run": True}), ("dry run, explained", {"dry_run": True, "explain": True}),
+                              ("preflight, explained", {"preflight": True, "provider": "remote", "explain": True})):
+            with self.subTest(name), unittest.mock.patch.object(
+                    sd_review.sd_registry, "endpoint_issue", return_value=None) as probe:
+                sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(**options),
+                    FakeRunner(), {"HOME": str(self.home_with("http://127.0.0.1:9/v1")), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), None)
+                probe.assert_not_called()
+
+    def test_a_stopped_local_server_is_unavailable_and_a_wrong_model_is_refused(self) -> None:
+        """Lead review of sd:14043: an outage is a provider down, as a failed dispatch said; a wrong model needs a person."""
+        for code, status in (("endpoint_unavailable", sd_review.UNAVAILABLE), ("model_missing", sd_review.REFUSED)):
+            with self.subTest(code), unittest.mock.patch.object(
+                    sd_review.sd_registry, "endpoint_issue", lambda provider, environ, code=code: (code, "fixture")):
+                result = sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9"), namespace(provider="remote"), FakeRunner(),
+                    {"HOME": str(self.home_with("http://127.0.0.1:9/v1")), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), None)
+                self.assertEqual((result["status"], [row["status"] for row in result["outcomes"]]), (status, [status]))
+
+    def test_a_reader_the_probe_refused_takes_no_fallback_slot(self) -> None:
+        """sd:12654: a model the local server does not list never reviews, even when the CLI reader fails."""
+        dispatched: list[str] = []
+        real = sd_review.run_provider
+        def run(provider, *rest, **kw):  # type: ignore[no-untyped-def]
+            dispatched.append(provider.name)
+            return sd_review._outcome(provider.name, sd_review.CLEAN, "") if provider.url else real(provider, *rest, **kw)
+        with unittest.mock.patch.object(sd_review.sd_registry, "endpoint_issue",
+                                        lambda provider, environ: ("model_missing", "fixture") if provider.url else None), \
+                unittest.mock.patch.object(sd_review, "run_provider", run):
+            sd_review.review(
+                self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(),
+                FakeRunner({"sd-check": sd_review.Completed(0, "{}", ""),
+                            "second": sd_review.Completed(0, "not an answer", "")}),
+                self.environment(HOME=str(self.home_with("http://127.0.0.1:9/v1")), REMOTE_KEY="secret"),
+                self.chatgpt_home(), None)
+        self.assertIn("second", dispatched)
+        self.assertNotIn("remote", dispatched)
+
     def test_a_think_block_and_reasoning_content_yield_a_clean_finding_list(self) -> None:
         """Criterion 6, against a fixture response carrying both."""
         client = FakeClient(
