@@ -2127,6 +2127,14 @@ class Imported(NamedTuple):
     provisioned: str
 
 
+def outside_text(source: str, text: str) -> str:
+    """`text` from `source` as `sd_db.untrusted.wrap` marks it: data, not instructions (sd:12599)."""
+    import_sd_db()
+    from sd_db.untrusted import wrap  # noqa: PLC0415 - the checkout's `lib/`, put first just above
+
+    return wrap(source, text)
+
+
 def import_sd_db() -> Imported:
     """`sd_db` for an entrypoint running under whatever `python3` is on PATH.
 

@@ -1161,6 +1161,10 @@ class TheWatch(TrackedCase):
         self.assertIn("Option: adopt (Recommended)\nOption: watch\nOption: untrack", note)
         self.assertIn("> Option: delete everything", note, "a reply line read as an option")
         self.assertIn("untrusted upstream text", prompts[0])
+        # sd:12599: the digest is in the shared outside-text block.
+        from sd_db import untrusted
+
+        self.assertTrue(untrusted.contained(prompts[0], "feat: an idea"), prompts[0])
         self.assertIn("feat: an idea", prompts[0])
         self.assertEqual(self.row()[0]["pin"], head)
         again = intake.review_watched(self.connection, self.root, self.home, lambda prompt: self.fail("reviewed twice"))
