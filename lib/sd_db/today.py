@@ -797,10 +797,11 @@ def _wait_reason(row: Any, after: Any = None) -> str | None:
     return _first_line(because.group(1) if because and because.group(1).strip() else waiting)
 
 
-def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
+def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
+            landing: bool = False) -> list[dict]:
     """Open work items (`reads.WORK_KIND`) that are blocked or whose newest comment says they wait on someone:
     `status`, `why` (the reason on the newest move to blocked, else that comment), `since`. One a live lane
-    entry holds is no row: it is landing (sd:11085)."""
+    entry holds is no row: it is landing (sd:11085); with `landing`, it is one too."""
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
@@ -814,7 +815,7 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         """,
         values,
     ).fetchall()
-    laned = _laned(connection) if rows else set()
+    laned = _laned(connection) if rows and not landing else set()
     found = []
     for row in rows:
         why = None if row["id"] in laned else _wait_reason(row)
@@ -833,9 +834,12 @@ _RIDES = re.compile(r"rides (?:draft )?(?:PR )?#(\d+) \(sd:(\d+)\b")
 
 def riders(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> dict[int, list[dict]]:
     """Each lead item and the `blocked` items that ride its pull request, `{lead: [{id, title, pr}]}` (sd:12922):
-    the Queue folds the riders under the lead's row. An item that names itself rides nothing."""
+    the Queue folds the riders under the lead's row. An item that names itself rides nothing.
+
+    sd:13216: a rider a lane entry holds rides too: an old prepared entry of its own, left when its work moved
+    to the lead's draft, still holds it, and `blocked` alone leaves it out."""
     found: dict[int, list[dict]] = {}
-    for row in blocked(connection, repos=repos):
+    for row in blocked(connection, repos=repos, landing=True):
         match = _RIDES.match(row["why"] or "")
         if match and int(match.group(2)) != row["id"]:
             found.setdefault(int(match.group(2)), []).append(
