@@ -428,9 +428,9 @@
       const again = () => Promise.resolve(host.reread()).catch(() => {}).then(() => { redrawDet(t.id); });
       return Promise.resolve().then(post).then(out => again().then(() => out), err => again().then(() => { throw err; }));
     }
-    // Apply proposals' list, from the Details read; `picked` is the notes a choice names ('all', or one note id).
+    // Apply proposals' list, from the Details read; `picked` is the listed notes the checked boxes name, in list order.
     const PROPOSALS = t => (t && detOf(t)?.proposals) || [];
-    const picked = (t, v = {}) => { const P = PROPOSALS(t).map(p => p.note); return !v.notes || v.notes === 'all' ? P : P.filter(n => String(n) === v.notes); };
+    const picked = (t, v = {}) => { const on = new Set((v.notes || []).map(String)); return PROPOSALS(t).map(p => p.note).filter(n => on.has(String(n))); };
     // The palette's flow (sd:13654 review): read the inventory for the item, pick a command, fill its other placeholders, then
     // prepare under the read's revisions and run it. A mutating worktree command queues a build; the rest run now, and
     // Activity holds the output. A failed run says to inspect it there first: an unfinished execution is reconciled, not retried.
@@ -461,14 +461,23 @@
           target = { build: b.id, revision: b.revision, run: b.run ? b.run.id : null };
         }
       }
+      // Only a prepare the server answered with a refusal ran nothing (sd:13654 ruling #138198). Past it the execution
+      // note exists and execute may have dispatched before it failed (a timeout, runner_exec) or its answer was lost,
+      // so the outcome is unknown, as v1 said.
+      let refused = false;
       try {
         toast(await elsewhere(t, async () => {
-          const p = await S.post('/api/palette/prepare', { item: inv.item, command: e.name, values, revision: inv.revision, catalog: inv.sha256, screen: 'item', target });
+          const p = await S.post('/api/palette/prepare', { item: inv.item, command: e.name, values, revision: inv.revision, catalog: inv.sha256, screen: 'item', target })
+            .catch(err => { refused = !!err.status; throw err; });
           const n = p.execution.note;
           if (p.builds.length) return `${e.label}: queued build #${p.builds[0].id}`;
           const out = await S.post(`/api/palette/${n}/execute`, {});
+          if (typeof out.exit_code !== 'number') throw new Error('the answer named no exit code');
           return `${e.label} ended with exit ${out.exit_code} · output in Activity`; }));
-      } catch (err) { toast(`${e.label} not run: ${err.message}. Inspect it in Activity before running it again.`); }
+      } catch (err) {
+        toast(refused ? `${e.label} not run: ${err.message}. Inspect it in Activity before running it again.`
+          : `${e.label} outcome unknown: ${err.message}. Inspect it in Activity before running it again.`);
+      }
     }
     C.register(
       ...Object.values(STATUS_CMD), COMPLETE, DONE_RESOLVE,
@@ -534,16 +543,18 @@
         cli: o => rowOr(o, t => `sd task note ${t.id} "…" --kind comment`),
         run: o => { window.shell.capture(o); const r = document.querySelector('dialog.capture input[value="note"]'); if (r && !r.disabled) { r.checked = true; r.form.dispatchEvent(new Event('input')); } return 'Write the note'; } },
       // Apply proposals (sd:13654 review): the skill review's open proposals, read as Details' `proposals`, posted to the
-      // route the item page's form posted. One build applies the pick: all of them, or one. No Undo: the build is queued.
+      // route the item page's form posted. One build applies the checked subset, as v1's checkboxes did (ruling #138198).
+      // No Undo: the build is queued.
       { id: 'item.apply', on: 'item', label: 'Apply proposals', risk: 'confirm', executes: true, icon: 'check-check',
         does: 'Queues one build that applies the review proposals you pick.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : PROPOSALS(t).length ? true : 'it has no open review proposals'; },
-        fields: o => { const P = PROPOSALS(T(o)); return [{ name: 'notes', label: 'Apply', options: [
-          { value: 'all', label: `All ${P.length} proposal${P.length === 1 ? '' : 's'}` }, ...P.map(p => ({ value: String(p.note), label: `${p.path}:${p.lines} · ${p.body}` }))] }]; },
-        cli: (o, v = {}) => rowOr(o, t => `sd skill apply ${t.id} ${picked(t, v).join(' ')}`),
+        fields: o => [{ name: 'notes', label: 'Apply', multiple: true, required: true,
+          options: PROPOSALS(T(o)).map(p => ({ value: String(p.note), label: `${p.path}:${p.lines} · ${p.body}` })) }],
+        cli: (o, v = {}) => rowOr(o, t => `sd skill apply ${t.id} ${picked(t, v).join(' ') || 'NOTE_IDS'}`),
         sends: o => `POST /api/skill-reviews/${T(o).id}/apply {revision, notes}`,
         consequence: (o, v = {}) => `Queues one build that applies ${picked(T(o), v).length} proposal(s); their notes are resolved when it lands.`,
         run: (o, v) => { const t = must(o), notes = picked(t, v);
+          if (!notes.length) return Promise.reject(new Error('no listed proposal is checked'));
           return landing(elsewhere(t, () => window.shell.post(`/api/skill-reviews/${t.id}/apply`, { notes, revision: t.revision })),
             () => `${label(t)}: ${notes.length} proposal(s) queued to apply · sd skill apply ${t.id} ${notes.join(' ')}`); } },
       // Run registered command (sd:13654 review): the item page's palette, the commands commands.yaml registers for an item.

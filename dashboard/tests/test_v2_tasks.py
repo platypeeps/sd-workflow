@@ -848,6 +848,23 @@ type('done elsewhere'); key('Enter'); OUT.second = await q;""")
         self.assertFalse(out["result"]["yes"], "OK ran with the required field empty")
         self.assertEqual((out["second"]["yes"], out["second"]["values"]), (True, {"reason": "done elsewhere"}))
 
+    def test_a_multiple_field_is_checkboxes_and_answers_every_checked_value(self):
+        """sd:13654 lead ruling #138198: Apply proposals picks any subset, as the v1 page's checkboxes did; a select
+        named one proposal or all, so two of three took two builds. OK stays off until one box is checked."""
+        out = self.confirm("""const boxes = [{ value: '71', checked: false }, { value: '72', checked: false }, { value: '73', checked: false }];
+inputs.notes = boxes;
+const p = confirmAction({ title: 'Apply proposals?', ok: 'Apply', fields: [{ name: 'notes', label: 'Apply', multiple: true, required: true,
+  options: [{ value: '71', label: 'a:1 · <b>One</b>' }, { value: '72', label: 'a:2 · Two' }, { value: '73', label: 'a:3 · Three' }] }] });
+OUT.form = confirmDlg.html; OUT.off = yes.disabled;
+boxes[0].checked = true; boxes[2].checked = true; (L.input || []).forEach(f => f({})); OUT.on = !yes.disabled;
+close('yes'); OUT.result = await p;""")
+        self.assertIn('<input type="checkbox" name="notes" value="71">', out["form"])
+        self.assertIn('&lt;b&gt;One&lt;/b&gt;', out["form"], "a proposal's text was drawn as markup")
+        self.assertNotIn("<select", out["form"])
+        self.assertTrue(out["off"], "OK was on with no proposal checked")
+        self.assertTrue(out["on"])
+        self.assertEqual((out["result"]["yes"], out["result"]["values"]), (True, {"notes": ["71", "73"]}))
+
     def test_a_field_with_options_is_a_select_and_answers_the_choice(self):
         """sd:3450: Snooze asks which time in one dialog: a field with options is a select, its first option the default."""
         out = self.confirm("""inputs.until = { value: 'snooze-hour', tagName: 'SELECT' };
@@ -3437,7 +3454,7 @@ R.reads = OUT.gets.filter(g => g === '/api/tasks/{port}').length;""", answer)
   : [200, {{ item: {{ id: {plan}, status: 'ready', priority: null, due: null, recurrence: null }}, revision: '{"e" * 64}' }}]"""
         # The rows read fails after the apply, so nothing but the write itself can have changed the row.
         out = self.applied(f"""FAIL_TASKS = 'the store is locked'; const reads = OUT.gets.length;
-R.msg = await cmd('item.apply').run(O, {{ notes: 'all' }}).then(v => v.text); await flush();
+R.msg = await cmd('item.apply').run(O, {{ notes: ['71', '72'] }}).then(v => v.text); await flush();
 R.reads = OUT.gets.slice(reads);
 cmd('item.park').run(C.get('{plan}')); await flush();""", answer)
         self.assertEqual(out["posts"][0][:2], [f"/api/skill-reviews/{plan}/apply", {"notes": [71, 72], "revision": revision}])
@@ -3451,12 +3468,30 @@ cmd('item.park').run(C.get('{plan}')); await flush();""", answer)
         plan = self.ids["plan"]
         answer = "(path) => [409, { error: 'The item changed. Reload it.', reload: true }]"
         out = self.applied("""const reads = OUT.gets.length;
-try { await cmd('item.apply').run(O, { notes: '72' }); } catch (e) { R.err = e.message; } await flush();
-R.reads = OUT.gets.slice(reads); R.cli = cmd('item.apply').cli(O, { notes: '72' });""", answer)
+try { await cmd('item.apply').run(O, { notes: ['72'] }); } catch (e) { R.err = e.message; } await flush();
+R.reads = OUT.gets.slice(reads); R.cli = cmd('item.apply').cli(O, { notes: ['72'] });""", answer)
         self.assertEqual(out["posts"][0][1]["notes"], [72])
         self.assertEqual(out["R"]["err"], "The item changed. Reload it.")
         self.assertIn("/api/tasks", out["R"]["reads"], "a refused apply did not read the rows again")
         self.assertEqual(out["R"]["cli"], f"sd skill apply {plan} 72")
+
+    def test_apply_proposals_sends_any_subset_in_one_request(self):
+        """sd:13654 lead ruling #138198: of three proposals, 71 and 73 go to one build in one post; the dialog's field
+        takes several, none checked at first, as the v1 page's checkboxes did."""
+        plan = self.ids["plan"]
+        self.PROPOSALS = [*type(self).PROPOSALS, {"note": 73, "path": "contrib/x/SKILL.md", "lines": "9–9", "body": "Drop it"}]
+        answer = "(path) => [200, { item: { id: 99999, status: 'ready' }, revision: 'f'.repeat(64), builds: [{ id: 5 }] }]"
+        out = self.applied("""const F = cmd('item.apply').fields(O)[0];
+R.field = { multiple: !!F.multiple, required: !!F.required, values: F.options.map(x => x.value), value: F.value || null };
+R.cli = cmd('item.apply').cli(O, { notes: ['71', '73'] });
+R.said = cmd('item.apply').consequence(O, { notes: ['71', '73'] });
+R.msg = await cmd('item.apply').run(O, { notes: ['71', '73'] }).then(v => v.text); await flush();""", answer)
+        self.assertEqual(out["R"]["field"], {"multiple": True, "required": True, "values": ["71", "72", "73"], "value": None})
+        applies = [p for p in out["posts"] if p[0] == f"/api/skill-reviews/{plan}/apply"]
+        self.assertEqual([p[1]["notes"] for p in applies], [[71, 73]])
+        self.assertEqual(out["R"]["cli"], f"sd skill apply {plan} 71 73")
+        self.assertIn("2 proposal(s)", out["R"]["said"])
+        self.assertIn("2 proposal(s) queued to apply", out["R"]["msg"])
 
     INVENTORY = {"configured": True, "sha256": "c" * 64, "rejected": [], "items": [], "builds": [], "providers": [],
                  "entries": [{"name": "inspect", "label": "Inspect", "argv": ["/bin/x"], "screens": ["item"], "mutates": False,
@@ -3495,7 +3530,20 @@ cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.s
         # The prepare landed its note before the execute failed: the revision moved all the same.
         out = self.registered("[500, { error: 'the command could not start' }]")
         self.reread(out, "after the failed execute")
-        self.assertIn("Inspect not run: the command could not start.", out["toasts"][-1][0])
+
+    def test_a_failed_execute_says_the_outcome_is_unknown(self):
+        """sd:13654 lead ruling #138198: execute dispatches before it can fail (a timeout, runner_exec), and a 2xx
+        whose body cannot be read may have run it, so neither is 'not run'; v1 said to inspect it."""
+        for execute in ("[504, { error: 'the command timed out' }]", "[200, new Error('cut off')]", "[200, {}]"):
+            with self.subTest(execute=execute):
+                last = self.registered(execute)["toasts"][-1][0]
+                self.assertNotIn("not run", last)
+                self.assertIn("outcome unknown", last)
+                self.assertIn("Inspect it in Activity", last)
+
+    def test_a_refused_prepare_says_not_run(self):
+        out = self.registered("[200, {}]", prepare="[409, { error: 'The item changed. Reload it.', reload: true }]")
+        self.assertIn("Inspect not run: The item changed. Reload it.", out["toasts"][-1][0])
 
     def test_a_registered_command_reads_the_rows_again_after_a_refused_prepare(self):
         out = self.registered("[200, {}]", prepare="[409, { error: 'The item changed. Reload it.', reload: true }]")
