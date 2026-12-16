@@ -262,37 +262,6 @@ def paused_repos(connection) -> dict:
     return {"paused": found, "value": value}
 
 
-def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
-    """The newest `limit` pauses lifted, newest first, read from the paused setting's history (sd:13732).
-
-    A resume removes its entry, so the entry no longer says who held it; the row that removed it names who
-    lifted it and why. Each: `repo`, `at`, `who`, `reason`, and the lifted entry's `paused_since` and `paused_by`.
-    Only the last `rows` writes are read; a row that does not read breaks the comparison, never invents a lift.
-    """
-    found: list[dict] = []
-    newer = None  # (row, held) of the row after this one
-    for row in connection.execute("SELECT timestamp, body FROM state WHERE kind = 'setting' AND key = ? "
-                                  "ORDER BY id DESC LIMIT ?", (PAUSED, rows)):
-        try:
-            body = json.loads(row["body"] or "")
-            held = json.loads(body["value"]) if body.get("value") else {}
-            if not isinstance(held, dict) or not all(isinstance(entry, dict) for entry in held.values()):
-                raise ValueError(PAUSED)
-        except (ValueError, TypeError, KeyError, AttributeError):
-            newer = None
-            continue
-        if newer is not None:
-            later, after = newer
-            for repo in sorted(set(held) - set(after)):
-                found.append({"repo": repo, "at": later["timestamp"], "who": later["body"].get("who"),
-                              "reason": later["body"].get("reason"), "paused_since": held[repo].get("since"),
-                              "paused_by": held[repo].get("by")})
-        if len(found) >= limit:
-            break
-        newer = ({"timestamp": row["timestamp"], "body": body}, held)
-    return found[:limit]
-
-
 def is_paused(paused: dict, repo: str | None) -> bool:
     """Whether `repo` is a key of `paused` (`paused_repos`), compared as one repository, not by text."""
     return repo is not None and any(paths.same(repo, key) for key in paused)

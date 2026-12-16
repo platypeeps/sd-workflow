@@ -600,19 +600,6 @@ class TodayDraws(ScreenCase):
                 self.assertIn("Auto-pickup is off. Set ", out["R"]["line"])
                 self.assertIn(wanted, out["R"]["line"])
 
-    def test_auto_pickup_names_who_lifted_the_newest_pause(self):
-        """sd:13732: a resume removes the pause entry; the banner still says who lifted it, when and why."""
-        self.grouped()
-        pickup = {"on": True, "value": "on", "since": NOW, "who": "operator", "reason": "back", "paused": {},
-                  "lifted": [{"repo": "/repos/gamma", "at": NOW, "who": "dashboard", "reason": "<i>hold</i> over",
-                              "paused_since": NOW, "paused_by": "operator"}], "error": ""}
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
-        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
-                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-        out = self.run_page(answer + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
-        self.assertIn("Builds of gamma resumed ", out["R"]["line"])
-        self.assertIn("by dashboard: &lt;i&gt;hold&lt;/i&gt; over.", out["R"]["line"])
-
     def test_ready_items_that_could_not_be_read_say_so(self):
         self.grouped()
         self.doc["queues"] = {"rows": [], "suggested": [], "error": "database is locked"}

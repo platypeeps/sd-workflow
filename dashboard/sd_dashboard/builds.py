@@ -524,12 +524,10 @@ def _pickup(connection, now: str) -> dict:
     try:
         state = build.pickup_state(connection, now=now)
         held = build.paused_repos(connection)
-        lifted = build.lifted_pauses(connection)  # who lifted a pause, and why (sd:13732)
     except (SdDbError, sqlite3.Error) as failure:
-        return {"on": None, "value": None, "paused": {}, "paused_value": None, "lifted": [], "error": str(failure)}
+        return {"on": None, "value": None, "paused": {}, "paused_value": None, "error": str(failure)}
     return {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
-            "reason": state["reason"], "paused": held["paused"], "paused_value": held["value"], "lifted": lifted,
-            "error": ""}
+            "reason": state["reason"], "paused": held["paused"], "paused_value": held["value"], "error": ""}
 
 
 def pickup(payload: dict):
