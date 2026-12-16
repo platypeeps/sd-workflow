@@ -6,8 +6,10 @@ those addresses, and no `hoa_screen`, `hoa_download`, `hoa_attach`, `home_map` o
 
 from __future__ import annotations
 
+import ast
 import io
 import json
+import re
 import sys
 import tempfile
 import time
@@ -18,7 +20,14 @@ from pathlib import Path
 from unittest import mock
 
 import sd_dashboard
-from sd_dashboard import command_journal, places, settings_screen, source_intake, v2
+from sd_dashboard import (
+    command_journal,
+    places,
+    setting_rows,
+    settings_screen,
+    source_intake,
+    v2,
+)
 from sd_dashboard.v2 import plugins
 from sd_db import runner_exec, votes, writes
 
@@ -102,14 +111,14 @@ class Hooks(BrowserSession):
         self.install()
         self.assertEqual(plugins.SKIPPED, [])
 
-    def install(self, hoa=HOA, home=HOME):
+    def install(self, hoa=HOA, home=HOME, entries=None):
         for prefix, text in (("hoa", hoa), ("home", home)):
             folder = self.tmp / prefix / "pages"
             folder.mkdir(parents=True, exist_ok=True)
             (folder / f"{prefix}.py").write_text(text, encoding="utf-8")
             (folder / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title>", encoding="utf-8")
         plugins.install([{"prefix": prefix, "root": str(self.tmp / prefix), "readable": True, "head": None,
-                          "pages": str(self.tmp / prefix / "pages")} for prefix in ("hoa", "home")])
+                          "pages": str(self.tmp / prefix / "pages"), **(entries or {}).get(prefix, {})} for prefix in ("hoa", "home")])
 
     def raw(self, path, data, name):
         request = urllib.request.Request(self.base + path, data=data, method="POST", headers={
@@ -280,3 +289,47 @@ class ThePluginHooks(Hooks):
         self.assertEqual([(row["prefix"], row["why"]) for row in plugins.SKIPPED], [("home", "setting dashboard.hoa_thresholds is another page's")])
         self.install()
         self.assertEqual(plugins.SKIPPED, [], "a second read does not meet its own keys")
+
+    def skipped(self, **files):
+        self.install(**files)
+        return [(row["prefix"], row["why"]) for row in plugins.SKIPPED]
+
+    def test_a_setting_takes_no_row_the_core_holds_off_the_settings_page(self):
+        """Review of build/sd-3953: only the rows Settings itself lists were held, so a page's setting could save over
+        Home's tiles, or the shared upload link's hash, past the checks of the code that owns the row."""
+        for key in ("dashboard.home_tiles", "dashboard.shared_upload_link"):
+            with self.subTest(key=key):
+                writes.set_setting(self.connection, key, "the owner's")
+                self.assertEqual(self.skipped(hoa=HOA.replace("dashboard.hoa_thresholds", key)), [("hoa", f"setting {key} is another page's")])
+                self.post("/api/settings/list", {"key": key, "text": "a|b|c", "before": setting_rows.digest("database", "the owner's")})
+                self.assertEqual(writes.read_settings(self.connection, [key]), {key: "the owner's"})
+
+    def test_every_dashboard_row_the_core_names_is_held(self):
+        """From the code, so a row the core adds later is held or fails here."""
+        pack = Path(sd_dashboard.__file__).resolve().parents[2]
+        named = set()
+        for folder in ("dashboard/sd_dashboard", "lib/sd_db", "lib/sd_pack"):
+            for path in (pack / folder).rglob("*.py"):
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r"dashboard\.(?!(?:sh|js|css|html|py)$)[a-z][a-z0-9_]*", node.value):
+                        named.add(node.value)
+        self.assertIn("dashboard.realms", named)
+        declared = {entry.key for page in v2.registry.collect(v2.registry.__path__, v2.registry.__name__) for entry in page.settings}
+        self.assertEqual(sorted(named - settings_screen.core_keys() - declared), [])
+
+    def test_a_setting_takes_no_key_a_manifest_declares(self):
+        """`sd config set` holds a manifest's key to its `pattern`; the Dashboard section's save would pass it by."""
+        why = "setting home.drive_folder is a key of the manifest's config: Settings lists it under Plugins"
+        self.assertEqual(self.skipped(home=HOME), [])
+        self.assertEqual(self.skipped(entries={"home": {"config": ["drive_folder"]}}), [("home", why)])
+        self.assertEqual(self.post("/api/settings/row", {"key": "home.drive_folder", "value": "ABCDE", "before": None})[0], 400)
+
+    def test_an_upload_takes_no_address_another_post_answers(self):
+        """The server stages an upload before it looks for an action, so one at a POST's address would end that POST."""
+        upload = '"/api/hoa/attach/file"'
+        self.assertEqual(self.skipped(hoa=HOA.replace(upload, '"/api/hoa/vote"')), [("hoa", "upload /api/hoa/vote is another POST's address")])
+        core = (*v2.CORE, v2.registry.Page("Core", ("/core",), "today.html", "sd:13737", api=(v2.registry.Api("/api/hoa/core", write=print),)))
+        with mock.patch.object(v2, "CORE", core):
+            self.assertEqual(self.skipped(hoa=HOA.replace(upload, '"/api/hoa/core"')), [("hoa", "upload /api/hoa/core is another POST's address")])
+        twice = HOA.replace("uploads=(", 'uploads=(Upload("/api/hoa/attach/file", (".pdf",), 1), ')
+        self.assertEqual(self.skipped(hoa=twice), [("hoa", "upload /api/hoa/attach/file is another POST's address")])

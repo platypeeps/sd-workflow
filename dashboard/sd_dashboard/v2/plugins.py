@@ -9,9 +9,11 @@ A plugin whose pages cannot serve is skipped whole, and Health names why (`SKIPP
 carries an error, a module raises on import, a route or API path sits outside `/<prefix>` and `/api/<prefix>/`, a
 route, section or static name collides with a core one, its HTML is not a file inside the folder, a file does not
 read, or what `PAGE` declares beyond its routes does not check (`_undeclarable`, sd:13737): a journal command or an
-upload outside `/api/<prefix>/`, or a setting row another page or the core holds. Core pages and the other plugins keep serving. A plugin's HTML and static bytes are read here, with its routes,
-so all three change together, on the next start (lane review of sd:12211). `LOADED` names each plugin read and the commit its checkout was at, for Health's row
-beside the served commit: a lifecycle verb needs a restart, and a stale load shows there.
+upload outside `/api/<prefix>/`, an upload at another POST's address, or a setting row another page, the core or a
+manifest's `config` holds. Core pages and the other plugins keep serving. A plugin's HTML and static bytes are read
+here, with its routes, so all three change together, on the next start (lane review of sd:12211). `LOADED` names each
+plugin read and the commit its checkout was at, for Health's row beside the served commit: a lifecycle verb needs a
+restart, and a stale load shows there.
 """
 
 from __future__ import annotations
@@ -102,10 +104,13 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
     return ""
 
 
-def _undeclarable(page, prefix: str, held: set[str]) -> str:
-    """Why the core cannot take the page's commands, uploads and settings (sd:13737), or ""; its setting keys join `held`."""
+def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: set[str]) -> str:
+    """Why the core cannot take the page's commands, uploads and settings (sd:13737), or "".
+
+    What another owner holds is refused: `held` is the setting keys taken so far, `configured` the keys a manifest's
+    `config` declares, and `posts` the routes that answer a POST. The page's own keys and uploads join them."""
     from ..command_journal import SETTLE, Command, Settle
-    from .pages import Setting, Upload
+    from .pages import Api, Setting, Upload
 
     under = f"/api/{prefix}/"
     for entry in page.commands:
@@ -130,6 +135,9 @@ def _undeclarable(page, prefix: str, held: set[str]) -> str:
             return f"upload {entry.path} takes a tuple of lower-case suffixes, each with its dot"
         if type(entry.limit) is not int or entry.limit <= 0:
             return f"upload {entry.path} takes a limit in bytes"
+        if any(api.matches(entry.path) for api in posts):
+            return f"upload {entry.path} is another POST's address"
+        posts.append(Api(entry.path))
     for entry in page.settings:
         if not isinstance(entry, Setting):
             return f"a setting is a {type(entry).__name__}, not a Setting"
@@ -137,6 +145,8 @@ def _undeclarable(page, prefix: str, held: set[str]) -> str:
             return f"setting {entry.key} is not a {prefix}.<name> or dashboard.<name> key"
         if entry.key in held:
             return f"setting {entry.key} is another page's"
+        if entry.key in configured:
+            return f"setting {entry.key} is a key of the manifest's config: Settings lists it under Plugins"
         if not isinstance(entry.text, str) or type(entry.lines) is not bool or not (
                 entry.problems is None or callable(entry.problems)):
             return f"setting {entry.key} takes a text, lines true or false, and a function for problems"
@@ -177,11 +187,14 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
     Static files map a published name to its bytes and type, HTML an absolute path to its text. Nothing global moves.
     """
     from ..settings_screen import core_keys
-    from .pages import Page, collect
+    from .pages import Api, Page, collect
 
     core_routes = {route for page in core for route in page.routes}
     core_sections = {page.section for page in core}
     held = core_keys() | {entry.key for page in core for entry in page.settings}
+    # `sd config set` holds these to the manifest's pattern, which a page's own row would pass by.
+    configured = {f"{entry.get('prefix')}.{key}" for entry in entries for key in entry.get("config") or ()}
+    core_posts = [api for page in core for api in page.api if api.write] + [Api(up.path) for page in core for up in page.uploads]
     pages: list[Page] = []
     assets: dict[str, tuple[bytes, str]] = {}
     html: dict[str, str] = {}
@@ -213,9 +226,10 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             # Review of sd:12087: a check that raises (a bad API regex, a page field of the wrong type) skips this
             # plugin alone, as an import failure does; it must not stop the dashboard's start.
             try:
+                posts = core_posts + [api for page in found for api in page.api if api.write]
                 for page in found:
                     problem = (problem or _problem(page, prefix, folder, core_routes, core_sections)
-                               or _undeclarable(page, prefix, keys))
+                               or _undeclarable(page, prefix, keys, posts, configured))
                 if not problem:
                     files, problem = _static(prefix, folder, types, core_assets)
             except Exception as error:  # noqa: BLE001 - named on Health with the plugin
