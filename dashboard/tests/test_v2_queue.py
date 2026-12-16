@@ -3472,6 +3472,26 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("owner owner-a", out["R"]["before"])
         self.assertIn("owner owner-b", out["R"]["after"])
 
+    def test_a_details_read_newer_than_the_tasks_read_keeps_its_owner(self):
+        """sd:13977 review, class: a kept Details row dropped against an older tasks read. The list read says
+        owner-a; a sync, then the Details read says owner-b. A filter press (qAdopt) or a Today read whose
+        tasks read has not answered (adopt) compared the old list with it and drew owner-a again."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n = made["Jira one"]
+        self.connection.execute("UPDATE shadow SET assignee = 'owner-b' WHERE url LIKE '%/ABC-1'")
+        answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        # The tasks read, and a second Details read that would draw the owner again, wait: only adopt runs.
+        hang = ("const getJSON = window.shell.getJSON; window.shell.getJSON = (p, ...a) => p.startsWith('/api/tasks')"
+                " ? new Promise(() => {}) : getJSON.call(window.shell, p, ...a);")
+        for name, step in (("filter press", "press('suggested'); await flush(); await flush();"),
+                           ("today read", hang + " refresh(); await flush(); await flush(); await flush();")):
+            with self.subTest(path=name):
+                out = self.run_view(self.PICK.replace("ID", str(n)) + f" {step} R.after = ELS.details.html;",
+                                    search="?show=open,external", answers=answers)
+                self.assertIn("owner owner-b", out["R"]["details"])
+                self.assertIn("owner owner-b", out["R"]["after"])
+
     def test_a_pull_request_task_is_no_external_issue_row(self):
         """sd:13784 re-review: GitHub Merge files a pull request's task under github:owner/repo#N, the form an
         issue's ref has (pr_merge.py); a failed enqueue leaves it open. Its shadow row is kind pull, so it is no

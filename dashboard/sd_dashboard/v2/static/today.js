@@ -65,7 +65,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // fleet-wide row; the row holds otherwise.
   const advOff = () => qOnly ? qOnly !== 'advisory' : advRowOff();
   const advTask = t => ADV.has(Number(t.id)) || (!!t.advisory && advOff());
-  const SROW = new Map();
+  // sd:13977 review: SAT holds, per SROW row, the count of tasks reads answered (QV.tasksAt) when its Details
+  // answered; only a tasks read that answers after it may replace it, not the same one compared again.
+  const SROW = new Map(), SAT = new Map();
   const listedTask = k => OPENI.get(k) || PARKI.get(k) || ADVI.get(k) || (SUGG.has(k) ? TASKS.get(k) : undefined);
   const isItem = id => SUGG.has(id) || OPENI.has(id) || PARKI.has(id) || ADVI.has(id), taskOf = k => SROW.get(k) || listedTask(k);
   const OPEN = new Set(), FULL = new Set(); // the groups opened, and the ones showing every member
@@ -675,8 +677,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // sd:13977: a tracker sync writes the shadow row, not the item, so `external` moves at the same revision; the
   // selected row's Details draw again then, as no Details read follows (TD.adopt reads again on a revision alone).
   const rowMoved = (a, b) => a.revision !== b.revision || JSON.stringify(a.external ?? null) !== JSON.stringify(b.external ?? null);
-  const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && rowMoved(listedTask(k), t))).forEach(([k]) => {
-    SROW.delete(k); if (k === row() && isItem(k) && TD) TD.renderDetails(); });
+  // sd:13977 review: a filter press or a Today read compares the same, older tasks read again; only a newer one moves it.
+  const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && (QV.tasksAt || 0) > (SAT.get(k) || 0)
+    && rowMoved(listedTask(k), t))).forEach(([k]) => { SROW.delete(k); SAT.delete(k); if (k === row() && isItem(k) && TD) TD.renderDetails(); });
   // sd:9078: the items with a lane entry not yet ended.
   const lanedItems = () => new Set((QV.lanes ? QV.lanes.lanes : []).flatMap(l => l.rows)
     .filter(r => r.item != null && !['cancelled', 'landed'].includes(r.state)).map(r => Number(r.item)));
@@ -951,7 +954,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const get = path => shell.getJSON(path).then(doc => [doc, ''], err => [null, err.message]);
     // The Tasks page's rows feed All items' rows and count (pack sd:8127), and Suggested's rows' tasks (pack sd:7334).
     const [[l, le], [b, be], [r, re], [t, te]] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks'].map(get));
-    Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te });
+    Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te, tasksAt: (QV.tasksAt || 0) + 1 });
     qAdopt();
     QV.read = true; restore();
   }
@@ -1330,7 +1333,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
                        { id: 'needs', type: 'needs list', label: 'Needs you' }],
              state: doc.snooze_error ? window.snooze.unread(doc.snooze_error, '/api/now') : null };
   }
-  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
+  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
   function draw() {
     if (DOC) return render();
     // Nothing from the last read stays on screen: rows, counts, lamps, the observed time, the selection and the badge.
@@ -1440,7 +1443,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     TD = window.taskDetails.attach({ details: $('details'), rows: () => [...new Map([...ADVI, ...OPENI, ...PARKI, ...SROW]).values()], byKey: taskOf, selected: sel,
       read: () => DOC && DOC.now, view: () => 'list', render: () => { if (sel()) TD.renderDetails(); }, reread: () => reading.reread(),
       load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open), lead: () => !!QV.tasks?.lead,
-      got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); C.put(TD.objectOf(t)); } return false; },
+      got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); SAT.set(t.key, QV.tasksAt || 0); C.put(TD.objectOf(t)); } return false; },
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
       more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
