@@ -166,45 +166,13 @@ python3 tests/test_doc_citations.py --repoint --apply
 The repair tool matches anchored text. It refuses ambiguous or missing matches.
 Do not replace line numbers without checking their targets.
 
-#### The shadow readings: finding triage and duplicate hints
-
-Two stages ask Jev with `--shadow`: `jev` prints the answer handed to it
-and records its own judgment beside it in the ledger. Nothing reads the
-judgment back, so neither changes an output, an exit code or a status.
-
-- `JEV_SD_REVIEW_TRIAGE` (sd:2092): after a review with findings, `sd-review`
-  asks for each of the first ten whether it is correctness, robustness, style
-  or likely wrong. Sent per finding: severity, disposition, family,
-  repository-relative path and summary.
-- `JEV_SD_TASK_DEDUPE` (sd:2093): after `sd task add` files a row in a
-  checkout, it asks which open item of that repository, if any, tracks the
-  same work. Sent: the new title, and the ids and titles of up to forty open
-  items.
-
-**The local Kev by default.** Both call `jev --local-only`: a public origin does not make a review summary or
-a tracker title public. Hosted Jev needs `SD_JEV_SHADOW_HOSTED=1` in the
-machine's environment, which no commit can set. A failed local call sends
-nothing, and nothing retries it hosted.
-
-**Public repositories only**, on either path. Each asks GitHub whether
-`origin` is a public github.com repository, after `jev enabled` says a reading
-could be taken, and sends nothing unless the answer is `private: false`. No
-`gh`, a failing `gh` and a private answer all read as private.
-
-```bash
-JEV_SD_REVIEW_TRIAGE=0 JEV_SD_TASK_DEDUPE=0    # either, for a run or a shell
-```
-
 #### Subject and run in the ledger
 
 Every `jev` call names what it judged with `--subject`, so a later outcome can
 join the judgment, and inherits one `JEV_RUN` per run (sd:2954).
-`sd_lib.jev_env` keeps an inherited `JEV_RUN` or sets
-`<caller>-<UTC yyyymmddThhmmss>-<4 hex>` once per process.
 A subject holds no content: it is an existing id, or the first 16 hex of the
 SHA-256 of a stable identifier.
 
-- `sd-review` triage and `sd task add`: unchanged subjects.
 - `sd-docs-lint`: `sd-docs-lint:<16 hex>` over the batch's sorted origins
   (`<item>/<file> `<citation>``), one per line; the weak-reading note names
   each origin, so an outcome recomputes the key from it.

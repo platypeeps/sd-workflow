@@ -69,7 +69,7 @@ LOCAL_BLOCK = "CLAUDE.local.md"
 #: (only `speculative` sets it, in the child, sd:13046), and the operator's Rust build folder, which
 #: `sd_gate_cache.cargo_target` replaces with the gate's own (sd:2493).
 DROPPED_ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX", "__PYVENV_LAUNCHER__", "FORCE_COLOR",
-                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE)
+                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE, sd_gate_slots.PLACE_VARIABLE)
 #: Session variables, by name or prefix: dropped so two sessions' passes at one head bind equal (sd:1912, D1; fnm's per-shell folder, sd:2602; `jev`'s per-run id, sd:3013).
 SESSION_ENVIRONMENT = ("CLAUDECODE", "TERM_SESSION_ID", "PWD", "OLDPWD", "SHLVL", "_", "FNM_MULTISHELL_PATH", "JEV_RUN")
 SESSION_PREFIXES = ("CLAUDE_", "HERDR_", "ITERM_")

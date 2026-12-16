@@ -37,7 +37,7 @@ from html import unescape
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import hoa_screen, now_screen, pack_bin, queue_screen, v2
+from sd_dashboard import now_screen, pack_bin, places, queue_screen, v2
 from sd_db import ship, upsert_repo
 from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, set_setting
@@ -305,7 +305,7 @@ class TheRows(Lane, ScreenCase):
 
     def test_the_hoa_checkouts_lane_is_realm_hoa_before_a_glob_that_claims_it(self):
         """pack sd:7687: the hoa checkout's lane is HOA's, as its items are on Tasks, with or without a realm list."""
-        hoa = mock.patch.object(hoa_screen, "checkout", return_value=(str(self.checkout), self.checkout, []))
+        hoa = mock.patch.object(places, "checkout", return_value=(str(self.checkout), self.checkout, []))
         for text in (f"realm|work|Work|{self.checkout.parent}/*\n", None):
             set_setting(self.connection, "dashboard.realms", text)
             with self.subTest(text=text), hoa:
@@ -319,6 +319,22 @@ class TheRows(Lane, ScreenCase):
             {"name": "home-light-375", "url": "/lane-shots/system/lane/logs/shots-5-20260906T090000/home-light-375.png"}])
         self.assertEqual((rows[4]["shots_warning"], "shots" in rows[4], "shots" in rows[7]),
                          ("shots: no Chrome found", False, False))
+
+    def test_a_current_lane_row_carries_its_branchs_pull_request(self):
+        """sd:13216: a merging, next or blocked row names the pull request its branch's ship receipt holds, as a
+        build run's row does; an entry with no branch, or no receipt, names none."""
+        upsert_repo(self.connection, str(self.checkout), remote="https://github.com/example/system.git", managed=1)
+        url = "https://github.com/example/system/pull/60"
+        ship.save(self.connection, ship.receipt_key("example/system", "build/sd-12", 12), 0, {
+            "repository": "example/system", "branch": "build/sd-12", "item": 12,
+            "pull_request": {"number": 60, "repository": "example/system", "base": "main", "url": url}})
+        self.list([{**e, "branch": "build/sd-12"} if e["item"] == 12 else e for e in self.entries()])
+        # A GitHub remote reads the store's lane in process; this lane is the fixture's.
+        with mock.patch.object(queue_screen, "in_process", return_value=None):
+            rows = self.doc()["lanes"][0]["rows"]
+        pulls = {(r["state"], r.get("item")): r["pull"] for r in rows if "pull" in r}
+        self.assertEqual(pulls, {("merging", 3): "", ("next", 9): "", ("next", 12): url,
+                                 ("blocked", 5): "", ("blocked", 4): ""})
 
     def test_each_of_the_six_states_has_its_row(self):
         rows = self.doc()["lanes"][0]["rows"]
@@ -4095,6 +4111,79 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         for rider in riders:
             self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
         self.assertNotIn("riders on #60", out["R"]["html"])
+
+    def test_riders_fold_under_a_lead_whose_one_row_is_its_lane_entry(self):
+        """sd:13216: a lead in the lane has no PR wait (the lane row stands for it) and, once its run ends, no
+        run: its riders kept their rows. Its entry's `pull`, the branch's receipt, names the draft they ride."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        nxt = next(r for r in doc["lanes"][0]["rows"] if r["state"] == "next")
+        for pull, folds in (("https://github.com/example/system/pull/60", True),
+                            ("https://github.com/example/system/pull/61", False), ("", False)):
+            with self.subTest(pull=pull):
+                doc["lanes"][0]["rows"] = [{**nxt, "item": lead, "title": "Lead of the PR", "pull": pull}]
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                rows = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (pull, rider))
+                self.assertEqual("2 riders on #60" in out["R"]["html"], folds, pull)
+
+    # sd:13216 review, class: a superseded source of the lead's pull request joined the current one in leadPulls.
+    # Instances: an open run beside an old blocked entry, a live entry beside an old blocked one, and two blocked
+    # entries (the lead's own and an old bundle's that closes it) that name different pull requests.
+    def test_an_old_blocked_entry_never_joins_the_leads_newer_pull_request(self):
+        """sd:13216 review: an old blocked bundle entry that closes the lead still names replaced draft #60. The
+        newer source answers alone: an open run, else a live entry, else blocked entries that agree."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        rows = doc["lanes"][0]["rows"]
+        nxt = next(r for r in rows if r["state"] == "next")
+        stop = next(r for r in rows if r["state"] == "blocked" and r["status"] != "prepared")
+        old = {**stop, "item": 50, "closes": [lead], "pull": "https://github.com/example/system/pull/60"}
+        mine = lambda state, n: {**(nxt if state == "next" else stop), "item": lead, "title": "Lead of the PR",  # noqa: E731
+                                 "closes": [], "pull": f"https://github.com/example/system/pull/{n}"}
+        run = {**self.BUILDS["runs"][0], "repo": str(self.checkout), "pull": "https://github.com/example/system/pull/61",
+               "items": [{"item": lead, "build": 7, "status": "running", "title": "Lead of the PR"}]}
+        cases: tuple[tuple[str, list, list, bool], ...] = (  # (name, lane rows, runs, folds)
+            ("run on #61", [old], [run], False),
+            ("run with no pull yet", [old], [{**run, "pull": ""}], False),
+            ("live entry on #61", [mine("next", 61), old], [], False),
+            ("blocked entries disagree", [mine("blocked", 61), old], [], False),
+            ("live entry on #60 outranks a blocked #61", [mine("next", 60), {**old, "pull": mine("next", 61)["pull"]}], [], True),
+            ("blocked entries agree", [mine("blocked", 60), old], [], True),
+        )
+        for name, lane, runs, folds in cases:
+            with self.subTest(name):
+                doc["lanes"][0]["rows"] = lane
+                answers["/api/queue/builds?show=all"] = [200, {**self.BUILDS, "runs": runs}]
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                drawn = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in drawn if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (name, rider))
+                self.assertEqual("2 riders on #60" in out["R"]["html"], folds, name)
+
+    def test_a_failed_read_folds_no_rider_by_an_older_source(self):
+        """sd:13216 lane review: with the builds or PR waits unread, a replaced draft's old lane entry answered for the
+        lead and hid its riders. A source that outranks the entry and was not read leaves every rider its own row."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        stop = next(r for r in doc["lanes"][0]["rows"] if r["state"] == "blocked" and r["status"] != "prepared")
+        doc["lanes"][0]["rows"] = [{**stop, "item": lead, "title": "Lead of the PR", "closes": [],
+                                    "pull": "https://github.com/example/system/pull/60"}]
+        read, waits = [200, {**self.BUILDS, "runs": []}], doc["prs"]
+        for name, builds, prs, folds in (("both read", read, waits, True),
+                                         ("builds failed", [500, {"error": "busy"}], waits, False),
+                                         ("builds answered an error", [200, {"error": "busy"}], waits, False),
+                                         ("PR waits failed", read, {"rows": [], "error": "busy"}, False)):
+            with self.subTest(name):
+                answers["/api/queue/builds?show=all"], doc["prs"] = builds, prs
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                drawn = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in drawn if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (name, rider))
 
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in

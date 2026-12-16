@@ -145,10 +145,6 @@ export JEV_ENABLED=0
 # `sd-docs-lint` probes `jev` in every repository since sd:2762, and a probe
 # records its decline in the judgment ledger; its stage off skips the probe.
 export JEV_SD_DOCS_LINT=0
-# The shadow stages (sd:2092, sd:2093) record a `jev enabled` decline the same
-# way, so they are off too; a stray real call writes no meter, corpus or trace.
-export JEV_SD_REVIEW_TRIAGE=0
-export JEV_SD_TASK_DEDUPE=0
 export JEV_METER=0
 export JEV_CORPUS=0
 export JEV_TRACES_URL=0
@@ -639,6 +635,11 @@ acquire_gate_slot() {
   close_slot_fds
   if [ "$waited" -eq 3 ]; then
     printf '%s\n' "$launcher_exited_message" >&2
+    exit 1
+  fi
+  # sd:13887: the helper waits HAND_RUN_WAIT_SECONDS at most, so a foreground run refuses, not hangs.
+  if [ "$waited" -eq 4 ]; then
+    printf '%s\n' "error: no gate slot came free in time, so no test ran; run again when \`sd gate status --json\` shows a free slot" >&2
     exit 1
   fi
   if [ -z "$gate_slot" ]; then

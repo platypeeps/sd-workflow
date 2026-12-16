@@ -22,7 +22,7 @@ def select_ready_candidates(registry: sd_registry.Registry, name: str | None, *,
         return [], str(error)
 
 
-def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Provider], env: Mapping[str, str]) -> dict[str, Any]:
+def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Provider], env: Mapping[str, str], probe: sd_registry.Probe | None = None) -> dict[str, Any]:
     blockers, warnings = [], []
     for key, code in (("registry_refusal", "registry_unavailable"), ("consent_refusal", "consent_missing"),
                       ("selection_refusal", "reviewer_unavailable")):
@@ -30,7 +30,7 @@ def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Pro
             blockers.append(blocker(code, "policy", str(result[key])))
     runnable, material = 0, result.get("input_manifest", {})
     for provider in chosen:
-        issues = provider_issues(provider, result["codex_preflight"], env, result.get("repo", ""), material)
+        issues = provider_issues(provider, result["codex_preflight"], env, result.get("repo", ""), material, probe=probe)
         warnings.extend(issues)
         runnable += not issues
     if runnable < result["requested_reviews"]:
@@ -53,7 +53,7 @@ def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Pro
             "runtime_approval": "not_observable"}
 
 
-def provider_issues(provider: sd_registry.Provider, auth: Mapping[str, Any], env: Mapping[str, str], root: str, material: Mapping[str, Any]) -> list[dict[str, Any]]:
+def provider_issues(provider: sd_registry.Provider, auth: Mapping[str, Any], env: Mapping[str, str], root: str, material: Mapping[str, Any], *, probe: sd_registry.Probe | None = None) -> list[dict[str, Any]]:
     issues = [blocker("input_oversized", "input", "Split the branch using input_manifest; no review partition was executed.", provider.name)
               ] if material.get("transport_bytes", {}).get(provider.name, 0) > material.get("limit_bytes", 0) else []  # depth counts the clear ones (sd:12530)
     child = sd_registry.provider_environment(provider, env)
@@ -64,6 +64,8 @@ def provider_issues(provider: sd_registry.Provider, auth: Mapping[str, Any], env
         missing = [name for name in provider.env if not child.get(name)]
         if missing:
             issues.append(blocker("authentication_missing", "authentication", "Provide declared credentials: " + ", ".join(missing), provider.name))
+        elif probe is not None and (down := probe(provider, child)) is not None:
+            issues.append(blocker(down[0], "runtime", f"{provider.name}: {down[1]}", provider.name))
     else:
         executable = sd_registry.executable(provider.start or "")
         if executable and os.sep in executable and not os.path.isabs(executable):

@@ -32,7 +32,6 @@ if _PACK not in sys.path:
     sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
-import sd_jev  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_opencode  # noqa: E402
 import sd_registry  # noqa: E402
@@ -837,7 +836,7 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
         if not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or f"git cannot read the commit time of {subject.base}")
         window = [time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - back)) for back in (0, BLOCKER_DAYS * 86400)]
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if origin is None or not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return ""
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -856,6 +855,13 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
             if ranked else "")
 
 
+def review_database(module: Any, database: Any, env: Mapping[str, str]) -> pathlib.Path:
+    """`database`, or the default when it is none or names the default (sd:14057): the lane passes the default as
+    text, a plain path with no local file on a satellite, where only `default_path`'s `HubPath` asks the hub."""
+    default = module.default_path(env.get("HOME"))
+    return default if database is None or pathlib.Path(database) == default else pathlib.Path(database)
+
+
 def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
     """sd:13613: the readers sitting out a cooldown, name -> until (UTC ISO), after `PROVIDER_STREAK` unusable answers
     in a row in the ship receipts (`sd_db.reads.provider_health`). Read-only, as the blocker checklist reads: a machine
@@ -864,7 +870,7 @@ def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
         imported = sd_lib.import_sd_db()
         if imported.module is None:
             return {}
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return {}
         from sd_db import reads  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
@@ -983,7 +989,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
         if span is None or not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or "git cannot read the reviewed head, its base or their commits")
         since = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - BLOCKER_DAYS * 86400))
-        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        target = review_database(imported.module, database, env)
         if not target.exists():
             return []
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -2362,6 +2368,14 @@ def gate_seconds(args: argparse.Namespace, env: Mapping[str, str] | None = None)
     return getattr(args, "timeout", None) or sd_lib.gate_check_seconds(env)
 
 
+def gate_checks(report: Mapping[str, Any]) -> Any:
+    """`sd-check`'s check rows, led by a failed precheck's: the rows it stopped read skipped, naming nothing (sd:13853)."""
+    checks, precheck = report.get("checks"), report.get("precheck")
+    if isinstance(precheck, dict) and precheck.get("status") == "fail":
+        return [precheck, *(checks if isinstance(checks, list) else [])]
+    return checks
+
+
 def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, branch: str | None,
                    args: argparse.Namespace, head: str | None = None) -> dict[str, Any]:
     """The gate step in a clean worktree at `head`, HEAD by default, never the live checkout (sd:2041, sd:2077).
@@ -2392,7 +2406,7 @@ def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], t
                                              only=sd_lib.PRECHECK_NAME if getattr(args, "precheck_only", False) else None)  # a builder's gate (sd:11147)
     except sd_gate_run.GateError as error:
         gate = {"status": "failure", "exit_code": None, "stderr": str(error), "head": head}
-    checks = (gate.get("report") or {}).get("checks")
+    checks = gate_checks(gate.get("report") or {})
     report: dict[str, Any] = {
         "status": "pass" if (gate["status"] == "success" if branch else gate["exit_code"] == 0) else "fail",
         "exit_code": gate["exit_code"],
@@ -2779,11 +2793,13 @@ def review(
     skills = skills_report(SKILLS_NOT_PROBED, "", "no codex-json entry is selected" if codex_entry is None
                            else "the codex auth preflight refused, so no codex process started" if not auth["ok"]
                            else "no codex process started here; see --explain on a ready lane")
+    # No server to ask with an injected client (sd:12654); a preflight and a dry run promise no call of their own.
+    probe = None if client is not None or preflight or args.dry_run else sd_registry.endpoint_issue
     def unready(provider: sd_registry.Provider) -> bool:  # an unready reader blocks no ready one (sd:12530)
-        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest))
+        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest, probe=probe))
     local_ready = sd_review_readiness.review_readiness(
         {"requested_reviews": sd_route.reader_depth(asked, sum(not unready(provider) for provider in meter_candidates)), "codex_preflight": auth, "input_manifest": input_manifest, "repo": str(root)},
-        meter_candidates, env)["status"] == "ready"
+        meter_candidates, env, probe)["status"] == "ready"
     capped = capped_bills(registry, ledger, read_only=args.explain or args.dry_run or not local_ready)
     meter_candidates, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
@@ -2895,7 +2911,7 @@ def review(
     expected_timing = getattr(args, "expected_timing", None)
     if expected_timing is not None and expected_timing != hashlib.sha256(json.dumps(timing, sort_keys=True).encode()).hexdigest():
         raise Refusal("review timing inputs changed; explain again before dispatch")
-    result["readiness"] = sd_review_readiness.review_readiness(result, chosen, env)
+    result["readiness"] = sd_review_readiness.review_readiness(result, chosen, env, probe)
     if args.explain:
         # A blocked lane starts nothing, so the probe waits for a ready one.
         if codex_entry is not None and auth["ok"] and result["readiness"]["status"] == "ready":
@@ -2909,9 +2925,11 @@ def review(
         result["status"] = "dry_run"
         return result
     if result["readiness"]["status"] == "blocked":
-        result["status"] = "refused" if chosen else "unavailable"
+        # A stopped local server is an outage, not a refusal: every blocker must say so (sd:12654).
+        down = all(row["code"] == "endpoint_unavailable" for row in result["readiness"]["blockers"])
+        result["status"] = REFUSED if chosen and not down else UNAVAILABLE
         result["outcomes"] = [
-            _outcome(row["provider"], REFUSED, row["next_action"]).outcome_report()
+            _outcome(row["provider"], UNAVAILABLE if row["code"] == "endpoint_unavailable" else REFUSED, row["next_action"]).outcome_report()
             for row in result["readiness"]["blockers"] if row["provider"] is not None
         ]
         return result
@@ -2935,7 +2953,8 @@ def review(
             looks = (held,) if reads_checkout(provider) and subject.scope != "planning" else ()
             return measured, _attempts(provider, lambda: partial(unlocated(run_provider(provider, root, subject, prompt, runner, env, phase,
                 codex_auth_home, client, ledger, measured or skills), cited, result["severity_floor"], *looks), unread))
-        answers = sd_lib.fill_slots(chosen, depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
+        # A reader the model probe refused is no fallback either: its server may answer with another model (sd:12654).
+        answers = sd_lib.fill_slots([provider for provider in chosen if not (probe and probe(provider, sd_registry.provider_environment(provider, env)))], depth, read_one, lambda answer: any(row.status in (CLEAN, FINDINGS) for row in answer[1]), READER_GROUPS)
         # The result key carries the first binary that ignored the key, else the last measured; each outcome its own.
         measures = [measured for measured, _attempts_made in answers if measured is not None]
         result["codex_skill_suppression"] = next((row for row in measures if row["state"] != SKILLS_SUPPRESSED), measures[-1]) if measures else skills
@@ -2952,9 +2971,6 @@ def review(
             result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
         slot.give_back()  # sd:2523: on every exit; the gate below queues in its own pool
-    # Shadow only (sd:2092): Jev's kind for each finding goes to its ledger and
-    # is never read back, for a public repository only. `lib/sd_pack/sd_jev_shadow.py` says what is sent.
-    sd_jev.jev_triage(result["findings"], env, root)
     if reused is not None or result["status"] not in GATED_STATUSES or unmanaged:
         result["check"] = reused or {"status": NOT_RUN_CHECK, "exit_code": None, "reason": f"{unmanaged}; review only" if unmanaged
                                      else f"the review is {result['status']}; the gate runs on a head it does not block"}
