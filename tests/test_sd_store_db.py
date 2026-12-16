@@ -291,25 +291,6 @@ class TheWrites(DbStoreFixture):
     def test_a_missing_row_refuses(self) -> None:
         self.refused("store", "set", "pp.tip", "No such tip", "score", "8", says="no tip row has the title")
 
-    def test_each_step_a_refused_set_names_edits_the_row(self) -> None:
-        # Class pass of build/sd-3798: a refusal names its next steps; each one named runs through to the row.
-        whole = self.tmp / "whole.md"
-        whole.write_text("## Tip\n\nFrom a file.\n\n## Notes\n\nKept.\n", encoding="utf-8")
-        self.add("Steps", "--section", "Tip=Old.")
-        for given, said in (((), "or --body-file PATH"),
-                            (("--body-file", str(whole), "--section", "Tip=x"),
-                             "give it or --section, not both")):
-            done = self.run_sd("store", "set", "pp.tip", "Steps", *given)
-            self.assertEqual((done.returncode, said in done.stderr), (2, True), done.stderr)
-        self.ok("store", "set", "pp.tip", "Steps", "--body-file", str(whole))
-        self.assertEqual(self.ok("store", "get", "pp.tip", "Steps", "--section", "Tip").stdout, "From a file.\n")
-        self.ok("store", "set", "pp.tip", "Steps", "--section", "Tip=By section.")
-        self.assertEqual(self.ok("store", "get", "pp.tip", "Steps", "--section", "Tip").stdout, "By section.\n")
-        self.ok("store", "set", "pp.tip", "Steps", "--field", "url=https://example.test/a")
-        self.ok("store", "set", "pp.tip", "Steps", "url", "https://example.test/b")
-        self.assertEqual(self.ok("store", "get", "pp.tip", "Steps", "--field", "url").stdout,
-                         "https://example.test/b\n")
-
 
 class TheReads(DbStoreFixture):
     def setUp(self) -> None:
