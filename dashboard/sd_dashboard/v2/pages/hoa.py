@@ -14,7 +14,9 @@ Votes view's Add and Edit post /api/hoa/vote (`places.write_vote`, pack sd:8058)
 
 from __future__ import annotations
 
-from . import Api, Page, place_views
+from ...command_journal import UNKNOWN, Command, Settle, _key, _moment, _tail
+from ...hoa_attach import SUFFIXES, UPLOAD_BYTES
+from . import Api, Page, Setting, Upload, place_views
 
 
 def _read(read):
@@ -113,6 +115,32 @@ def _ack_many(payload, principal):
     return hoa_screen.acknowledge_many(payload)
 
 
+def _download_end(handle):
+    """A portal download (sd:5626): its record's end once its lock is free; a record of another start is unknown."""
+    from ... import hoa_download
+
+    out = hoa_download.status(handle["source"])
+    if out["error"]:
+        raise OSError(out["error"])
+    if out["running"]:
+        return None
+    if _moment(out["started"]) != _moment(handle["started"]):
+        return UNKNOWN, f"the {handle['source']} download's last record is not the run started at {handle['started']}\n" + _tail(out["log"])
+    reason = f": {out['reason']}" if out["reason"] else ""
+    code = {"done": 0, "unavailable": 3}.get(out["state"], 1)
+    return code, f"{handle['source']} download {out['state']}{reason}\n" + _tail(out["log"])
+
+
+DOWNLOAD = Settle(lambda answer, record: {"started": answer["started"], "source": record.get("target")}
+                  if isinstance(answer.get("started"), str) and record.get("target") else None, _download_end)
+
+
+def _thresholds(text):
+    from ... import hoa_screen
+
+    return hoa_screen.parse_thresholds(text)
+
+
 PAGE = Page(
     section="HOA",
     routes=("/hoa",),
@@ -128,4 +156,13 @@ PAGE = Page(
          Api("/api/hoa/phone/plan", write=_plan), Api("/api/hoa/phone/redeploy", write=_redeploy),
          *place_views("hoa", ("briefs", "reports", "votes"))),
     count="/api/hoa",
+    commands=(Command(r"/api/hoa/sweep", "Run sweep", lambda match, payload: "hoa", run="sweep"),
+              Command(r"/api/hoa/download", "Download", _key("source"), run=DOWNLOAD),
+              Command(r"/api/hoa/phone/plan", "Plan phone line redeploy"),
+              Command(r"/api/hoa/phone/redeploy", "Redeploy phone line"),
+              Command(r"/api/hoa/attach", "Attach", _key("asset", "name"))),
+    uploads=(Upload("/api/hoa/attach/file", SUFFIXES, UPLOAD_BYTES),),
+    settings=(Setting("dashboard.hoa_thresholds", "The problem lines on HOA's trend charts. One "
+                      "<series>|below|<number> or <series>|above|<number> line each; series is tank, runtime "
+                      "or aquifer.", lines=True, problems=_thresholds),),
 )

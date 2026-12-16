@@ -41,7 +41,7 @@ from .. import caching
 from . import pages as registry
 
 __all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "extend", "listing",
-           "page", "sections"]
+           "page", "sections", "settings", "upload"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -281,6 +281,16 @@ def action(path: str):
             if route.write and route.matches(path):
                 return route
     return None
+
+
+def upload(path: str):
+    """The raw upload route a page declares at `path` (sd:13737), or None."""
+    return next((entry for page in registry.PAGES for entry in page.uploads if entry.path == path), None)
+
+
+def settings() -> dict:
+    """Each setting row a page declares, `pages.Setting` by key, in page order (sd:13737)."""
+    return {entry.key: entry for page in registry.PAGES for entry in page.settings}
 
 
 def listing() -> list[str]:

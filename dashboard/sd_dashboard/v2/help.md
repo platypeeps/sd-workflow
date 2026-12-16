@@ -77,6 +77,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
 - `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
 - `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
+- A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. With the plugin gone, its rows leave Settings but keep their values.
 - Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
 
 # Configuration

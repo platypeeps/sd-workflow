@@ -15,9 +15,9 @@ names the prefixes that declare `config`, `sd config list <prefix> --json` reads
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
 The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, and the Dashboard
-section the adversarial review's model and effort (`adversarial.SETTINGS`), Home's Drive keys (`hoa_attach.HOME_SETTINGS`), the contribution automation logins
+section the adversarial review's model and effort (`adversarial.SETTINGS`), the rows each page declares (`Page.settings`, sd:13737), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
-sub-agent cap (`adversarial.DEEP`, sd:5784), the display zone (sd:11406), the dashboard lists (`setting_rows.LISTS`) and Issues' categories (sd:11204,
+sub-agent cap (`adversarial.DEEP`, sd:5784), the display zone (sd:11406), the dashboard lists (`setting_rows.LISTS`, then the pages' own) and Issues' categories (sd:11204,
 `issues.settings_row`, kept in the view store Issues reads):
 setting rows read and written on the page's own connection (`sd_db.writes`), as no `sd config` prefix declares them.
 
@@ -187,13 +187,11 @@ def _set(prefix: str, key: str, value: str):
 
 
 def _scalars() -> dict:
-    """Every single-value row the page edits, by key: `(description, pattern or None)`."""
+    """Every core single-value row the page edits, by key: `(description, pattern or None)`."""
     from sd_db.contribution_github import AUTOMATION_SETTINGS
 
     from .adversarial import DEEP, PATTERNS
     from .adversarial import SETTINGS as REVIEW
-    from .hoa_attach import HOME_SETTINGS
-    from .home_map import EXTENT_KEY
     from .now_screen import (
         ADVISORY_KEY,
         ADVISORY_TEXT,
@@ -203,25 +201,33 @@ def _scalars() -> dict:
     from .realm_sweep import SETTINGS as SWEEP
 
     return {DISPLAY_ZONE_KEY: (DISPLAY_ZONE_TEXT, None), **{key: (text, None) for key, text in SWEEP.items()}, **{key: (text, PATTERNS[key]) for key, text in REVIEW.items()},
-            EXTENT_KEY: (EXTENT_TEXT, None), ADVISORY_KEY: (ADVISORY_TEXT, "on"), **HOME_SETTINGS, **AUTOMATION_SETTINGS,
+            ADVISORY_KEY: (ADVISORY_TEXT, "on"), **AUTOMATION_SETTINGS,
             **{key: (f"The deep review's {DEEP_NAMES.get(key.rsplit('.', 1)[1], key.rsplit('.', 1)[1])}: {wants}. Unset is {default}.", pattern)
                for key, (default, pattern, wants) in DEEP.items()}}
 
 
-#: What Settings says about Home's map area (sd:8110); the Map view's Area control writes the same row.
-EXTENT_TEXT = ("The area Home's Map covers around the address (pack sd:8110): west,east,south,north in feet, each "
-               "50 to 2000. Unset is 200,800,200,200. The Map view's Area control edits it too.")
+def core_keys() -> set[str]:
+    """Every key the core's own rows hold: a page's setting may take none of them (`v2.plugins`, sd:13737).
+
+    Two are rows Settings does not list, each saved by its own code: Home's tiles and the shared upload link's hash."""
+    from . import home_screen, issues, setting_rows, upload_link
+
+    return {*setting_rows.LISTS, *_scalars(), issues.CATEGORIES_SETTING, home_screen.KEY, upload_link.KEY}
+
+
+def _declared(lines: bool) -> dict:
+    """The pages' own rows (`Page.settings`, sd:13737) by key: their lists, or their single values."""
+    from . import v2
+
+    return {key: entry for key, entry in v2.settings().items() if entry.lines is lines}
 
 
 def _list(key: str):
-    """A list's parser: text to problems."""
+    """A core list's parser: text to problems."""
     from sd_db import messages
 
     from . import (
         health_collectors,
-        hoa_screen,
-        home_koi,
-        home_map,
         places,
         reports_screen,
         usage_screen,
@@ -229,9 +235,6 @@ def _list(key: str):
 
     return {"dashboard.realms": lambda text: places.parse_realms(text)[1],
             "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
-            "dashboard.hoa_thresholds": hoa_screen.parse_thresholds,
-            "dashboard.home_map": lambda text: home_map.parse(text)[1],
-            "dashboard.koi_water": lambda text: home_koi.parse(text)[1],
             "dashboard.disk_storage": lambda text: health_collectors.parse_storage(text)[1],
             # pack sd:9257, sd:9260: system's agent-meter reads these two.
             "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
@@ -251,8 +254,6 @@ def rows(connection) -> dict:
     from . import issues, setting_rows
     from .adversarial import DEEP
     from .adversarial import SETTINGS as REVIEW
-    from .hoa_attach import HOME_SETTINGS
-    from .home_map import EXTENT_KEY
     from .now_screen import (
         ADVISORY_KEY,
         ADVISORY_TEXT,
@@ -273,10 +274,11 @@ def rows(connection) -> dict:
         out.update(sweeps=None, sweeps_reason=f"the workflow database did not answer: {failed}")
     else:
         out.update(sweeps=[scalar(key, text, held) for key, text in SWEEP.items()], sweeps_reason="")
+    singles = _declared(lines=False)
     try:
-        held = writes.read_settings(connection, [*REVIEW, *DEEP, EXTENT_KEY, ADVISORY_KEY, DISPLAY_ZONE_KEY, *HOME_SETTINGS, *AUTOMATION_SETTINGS])
+        held = writes.read_settings(connection, [*REVIEW, *DEEP, ADVISORY_KEY, DISPLAY_ZONE_KEY, *singles, *AUTOMATION_SETTINGS])
         lists = []
-        for key, text in setting_rows.LISTS.items():
+        for key, text in (*setting_rows.LISTS.items(), *((key, entry.text) for key, entry in _declared(lines=True).items())):
             origin, found = setting_rows.current(connection, key)
             lists.append({"key": key, "value": found, "lines": True,
                           "source": "database" if found is not None else "unset",
@@ -287,9 +289,8 @@ def rows(connection) -> dict:
         out.update(dashboard=None, dashboard_reason=f"the workflow database did not answer: {failed}")
     else:
         known = _scalars()
-        out.update(dashboard=lists + [scalar(DISPLAY_ZONE_KEY, DISPLAY_ZONE_TEXT, held), scalar(EXTENT_KEY, EXTENT_TEXT, held),
-                                     scalar(ADVISORY_KEY, ADVISORY_TEXT, held)]
-                   + [scalar(key, text, held) for key, (text, _) in HOME_SETTINGS.items()]
+        out.update(dashboard=lists + [scalar(DISPLAY_ZONE_KEY, DISPLAY_ZONE_TEXT, held), scalar(ADVISORY_KEY, ADVISORY_TEXT, held)]
+                   + [scalar(key, entry.text, held, entry.pattern) for key, entry in singles.items()]
                    + [scalar(key, text, held) for key, (text, _) in AUTOMATION_SETTINGS.items()] + [scalar(key, text, held) for key, text in REVIEW.items()]
                    + [scalar(key, known[key][0], held, known[key][1]) for key in DEEP] + owner_rows(connection),
                    dashboard_reason="")
@@ -339,10 +340,10 @@ def display_zone_problem(value: str) -> str:
 
 def request_row(payload) -> object:
     """`POST /api/settings/row {key, value, before}`: one setting row, `before` the value shown; an empty value unsets."""
-    from . import home_map
     from .now_screen import DISPLAY_ZONE_KEY
 
-    known = _scalars()
+    own = _declared(lines=False)
+    known = {**_scalars(), **{key: (entry.text, entry.pattern) for key, entry in own.items()}}
     key, value, before = payload.get("key"), payload.get("value"), payload.get("before")
     if isinstance(key, str) and OWNER_KEY.fullmatch(key) and set(payload) == {"key", "value", "before"} \
             and isinstance(value, str) and (before is None or isinstance(before, str)):
@@ -358,8 +359,10 @@ def request_row(payload) -> object:
         raise ValueError(f"{key} does not take {value!r}: {known[key][0]}")
     if value is not None and key == DISPLAY_ZONE_KEY and display_zone_problem(value):
         raise ValueError(f"{key} does not take {value!r}: {display_zone_problem(value)}.")
-    if value is not None and key == home_map.EXTENT_KEY and home_map.parse_extent(value)[1]:
-        raise ValueError(f"{key} does not take {value!r}: {'; '.join(home_map.parse_extent(value)[1])}.")
+    parse = own[key].problems if key in own else None
+    problems = parse(value) if value is not None and parse is not None else []
+    if problems:
+        raise ValueError(f"{key} does not take {value!r}: {'; '.join(problems)}.")
     return lambda connection: _set_row(connection, key, value, before)
 
 
@@ -381,12 +384,14 @@ def request_list(payload) -> object:
 
     if set(payload) == {"key", "text", "before"} and payload["key"] == issues.CATEGORIES_SETTING:
         return issues.save_lines(payload)
-    if (set(payload) != {"key", "text", "before"} or payload["key"] not in setting_rows.LISTS
+    own = _declared(lines=True)
+    known = (*setting_rows.LISTS, *own)
+    if (set(payload) != {"key", "text", "before"} or payload["key"] not in known
             or not isinstance(payload["text"], str) or not isinstance(payload["before"], str)):
-        raise ValueError(f"Expected {{key, text, before}}, the key one of {', '.join(setting_rows.LISTS)}.")
+        raise ValueError(f"Expected {{key, text, before}}, the key one of {', '.join(known)}.")
     key, text = payload["key"], payload["text"].strip()
-    parse = _list(key)
-    problems = parse(text) if text else []
+    parse = own[key].problems if key in own else _list(key)
+    problems = parse(text) if text and parse is not None else []
     if problems:
         raise ValueError(f"{key} was not saved: {'; '.join(problems)}.")
     if len(text) > writes.SETTING_VALUE_LENGTH:

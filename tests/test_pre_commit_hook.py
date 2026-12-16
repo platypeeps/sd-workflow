@@ -142,6 +142,30 @@ class TheHookRun(unittest.TestCase):
         self.assertIn("bad.py", output)
         self.assertIn("pre-commit: failed", output)
 
+    def test_a_staged_bin_tool_mypy_rejects_fails_the_commit_by_name(self):
+        """sd:13617: 50 lane entries in 14 days failed the gate's mypy after review."""
+        (self.root / "bin").mkdir()
+        (self.root / "bin" / "tool").write_text("#!/usr/bin/env python3\nvalue: int = 'text'\n", encoding="utf-8")
+        (self.root / "bin" / "tool").chmod(0o755)
+        git("add", "--", "bin/tool", cwd=self.root)
+        result = self.run_hook()
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("bin/tool:2: error", output)
+        self.assertIn("pre-commit: mypy failed on 1 staged bin/ file(s)", output)
+
+    def test_mypy_reads_only_bin_and_keeps_its_cache_in_the_git_directory(self):
+        (self.root / "bin").mkdir()
+        (self.root / "bin" / "tool").write_text("#!/usr/bin/env python3\nvalue: int = 1\n", encoding="utf-8")
+        (self.root / "bin" / "tool").chmod(0o755)
+        git("add", "--", "bin/tool", cwd=self.root)
+        self.stage("elsewhere.py", "value: int = 'text'\n")
+        result = self.run_hook()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertTrue((self.root / ".git" / "sd-mypy-cache").is_dir(), output)
+        self.assertFalse((self.root / ".mypy_cache").exists())
+
     def test_the_named_escape_hatch_skips_the_hook_with_a_notice(self):
         self.stage("bad.py", "import os\n")
         result = self.run_hook(**{SKIP_VARIABLE: "1"})
@@ -378,6 +402,7 @@ class TheLayout(unittest.TestCase):
         self.root = scratch_checkout("sd-431-layout-")
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)], check=False)
         shutil.copy2(REPO_ROOT / "Makefile", self.root / "Makefile")
+        shutil.copytree(REPO_ROOT / ".github" / "scripts", self.root / ".github" / "scripts")
 
     def make_hooks(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -397,7 +422,7 @@ class TheLayout(unittest.TestCase):
 
     def test_make_hooks_from_a_linked_worktree_installs_the_clone_wide_link(self):
         """One hook per clone: the link sits in the common `.git/hooks` and reads the main checkout's file."""
-        git("add", "--", "Makefile", cwd=self.root)
+        git("add", "--", "Makefile", ".github", cwd=self.root)
         git("commit", "-q", "-m", "layout", cwd=self.root)
         worktree = self.root.parent / (self.root.name + "-wt")
         self.addCleanup(subprocess.run, ["rm", "-rf", str(worktree)], check=False)
@@ -540,6 +565,7 @@ class TheLayout(unittest.TestCase):
         outside = pathlib.Path(tempfile.mkdtemp(prefix="sd-1000-nogit-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(outside)], check=False)
         shutil.copy2(REPO_ROOT / "Makefile", outside / "Makefile")
+        shutil.copytree(REPO_ROOT / ".github" / "scripts", outside / ".github" / "scripts")
         env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(outside.parent))
         result = subprocess.run(
             ["make", "hooks"], cwd=outside, capture_output=True, text=True, check=False, env=env
@@ -559,6 +585,7 @@ class TheLayout(unittest.TestCase):
         git("init", "-q", f"--separate-git-dir={store}", ".", cwd=root / "work")
         shutil.copytree(self.root / "hooks", root / "work" / "hooks")
         shutil.copy2(REPO_ROOT / "Makefile", root / "work" / "Makefile")
+        shutil.copytree(REPO_ROOT / ".github" / "scripts", root / "work" / ".github" / "scripts")
         result = subprocess.run(["make", "hooks"], cwd=root / "work", capture_output=True, text=True, check=False,
                                 env=clean_environment())
         self.assertNotEqual(result.returncode, 0, result.stdout)
