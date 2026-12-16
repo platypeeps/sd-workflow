@@ -89,6 +89,19 @@ class HubUnreachable(RemoteError):
         super().__init__(f"the sd hub at {host}:{port} is unreachable: {reason}")
 
 
+class HubBusy(RemoteError):
+    """The hub holds its cap of sessions (sd:13656). Refused at `open`, before anything opened: a retry is safe."""
+
+
+#: How a client retries a hub at its session cap: attempts after the first, and the first wait in seconds, doubled
+#: each time up to `BUSY_WAIT_MAX`. About 4 s in all, so a caller's own bound still decides.
+BUSY_RETRIES = 4
+BUSY_WAIT = 0.25
+BUSY_WAIT_MAX = 2.0
+#: A test seam: the wait between busy retries.
+_sleep = time.sleep
+
+
 class UnknownOutcome(RemoteError):
     """The answer to `COMMIT` was lost, and the hub has not said what happened.
 
@@ -878,6 +891,19 @@ class Connection:
         self._open()
 
     def _open(self) -> None:
+        """Dial the hub and send `open`, retrying a hub at its session cap (`HubBusy`, sd:13656)."""
+        wait = BUSY_WAIT
+        for attempt in range(BUSY_RETRIES + 1):
+            try:
+                self._open_once()
+                return
+            except HubBusy:
+                if attempt == BUSY_RETRIES:
+                    raise
+            _sleep(wait)
+            wait = min(wait * 2, BUSY_WAIT_MAX)
+
+    def _open_once(self) -> None:
         """Dial the hub and send `open`, for a new connection or a reopened session."""
         token = self._token
         try:
