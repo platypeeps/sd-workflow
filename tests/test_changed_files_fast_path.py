@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import unittest
 import unittest.mock
 
@@ -361,6 +362,65 @@ class TheSelection(TreeCase):
         for path in ("pyproject.toml", "requirements-dev.txt", "requirements-security.txt"):
             with self.subTest(path=path):
                 self.assertIn("the full suite answers for", self.selector.select(self.root, [path])[1])
+
+    def test_a_git_ignored_file_is_no_source(self) -> None:
+        """sd:13982: a stale mypy cache under `dashboard/` ran the full suite.
+
+        The cache ignores itself with a `.gitignore` of its own, which has no
+        suffix and so read as Python that does not parse. A name with a
+        newline and one that is not ASCII are ignored files like any other,
+        and an ignored entry nobody may read must not stop the selector."""
+        expected = self.select("bin/sd_beta.py")
+        self.assertIsNotNone(expected)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        cache = self.root / "dashboard/.mypy_cache"
+        (cache / "3.14").mkdir(parents=True)
+        (cache / ".gitignore").write_text("# Automatically created by mypy\n*\n")
+        (cache / "3.14/stale").write_bytes(b"\xff\x00 no python here")
+        locked = cache / "3.14/locked"
+        locked.write_text("no python here")
+        locked.chmod(0)
+        (self.root / ".gitignore").write_text("*.local\nodd*\n")
+        (self.root / "bin/odd\nn\u00e4me").write_text("no python here")
+
+        selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+        self.assertEqual(selection, expected, reason)
+
+    def test_an_ignored_name_matches_in_either_unicode_form(self) -> None:
+        """git on a Mac prints a composed name for a file the disk lists
+        decomposed, as HFS+ lists every one; the two name one file. Both as
+        the ignored file itself and as an ignored folder above one."""
+        expected = self.select("bin/sd_beta.py")
+        self.assertIsNotNone(expected)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        (self.root / ".gitignore").write_text("odd*\n")
+        for form in ("NFC", "NFD"):
+            name = unicodedata.normalize(form, "odd-n\u00e4me")
+            folder = self.root / "dashboard" / name
+            folder.mkdir()
+            for path in (self.root / "bin" / name, folder / "entry"):
+                with self.subTest(form=form, path=ascii(path.relative_to(self.root).as_posix())):
+                    path.write_text("no python here")
+                    selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+                    path.unlink()
+                    self.assertEqual(selection, expected, reason)
+            folder.rmdir()
+
+    def test_an_untracked_or_tracked_source_still_counts(self) -> None:
+        """Only an ignored file is left out: a new file nobody added yet, and
+        a tracked one an ignore pattern matches, are read as before."""
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        broken = self.root / "bin/broken"
+        broken.write_text("no python here")
+        self.assertIsNone(self.select("bin/sd_beta.py"))
+
+        subprocess.run(["git", "add", "bin/broken"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        (self.root / ".gitignore").write_text("broken\n")
+        self.assertIsNone(self.select("bin/sd_beta.py"))
 
     def test_an_empty_change_selects_the_full_run(self) -> None:
         """No path is what a failed or empty `git diff` produces; it must not narrow."""

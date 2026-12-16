@@ -490,10 +490,21 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const pullNo = url => { const m = /\/pull\/(\d+)\/?$/.exec(String(url || '')); return m ? Number(m[1]) : null; };
   // Round 4: the lead's PR wait is its current pull request and the link its row offers, so it alone answers while
   // there is one; a run's receipt can still name the draft it replaced. A lead with no wait answers from its runs.
-  const leadPulls = id => { const nums = urls => new Set(urls.map(pullNo).filter(n => n != null));
-    const waits = (((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && Number(p.item) === Number(id));
-    return waits.length ? nums(waits.map(p => p.url))
-      : nums((QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => Number(m.item) === Number(id))).map(r => r.pull)); };
+  // sd:13216: and from its current lane entries' `pull` (the entry's receipt, as a run's): a lead in the lane has no
+  // PR wait, and once its run ends no run either. Review: one source answers, the newest, never a union, as an old
+  // blocked bundle entry that closes the lead still names the draft it replaced: an open run (one with no receipt
+  // yet folds nothing), else its live entries, else its blocked ones. A source whose pulls disagree folds nothing.
+  const leadPulls = id => { const nums = urls => new Set(urls.map(pullNo).filter(n => n != null)), is = n => Number(n) === Number(id);
+    const waits = (((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && is(p.item));
+    if (waits.length) return nums(waits.map(p => p.url));
+    // A wait or run that was not read may name a newer pull request than an entry does: every rider keeps its row.
+    if (((QV.lanes || {}).prs || {}).error || !QV.built || QV.built.error) return new Set();
+    const runs = (QV.built.runs || []).filter(r => (r.items || []).some(m => is(m.item)));
+    const named = (QV.lanes ? QV.lanes.lanes || [] : []).flatMap(l => l.rows || []).filter(r => is(r.item) || (r.closes || []).some(is));
+    const live = named.filter(r => ['merging', 'next'].includes(r.state)), stopped = named.filter(r => r.state === 'blocked');
+    const source = runs.length ? runs : live.length ? live : stopped;
+    const pulls = nums(source.map(r => r.pull));
+    return source.length && source.every(r => pullNo(r.pull) != null) && pulls.size === 1 ? pulls : new Set(); };
   const foldable = id => { if (riderLeads().has(Number(id))) return [];
     const pulls = leadPulls(id); return (riderRows()[String(id)] || []).filter(r => pulls.has(Number(r.pr))); };
   const riderFold = id => { const rows = foldable(id);

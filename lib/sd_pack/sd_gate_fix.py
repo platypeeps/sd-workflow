@@ -275,9 +275,8 @@ def checked_gate(gated: Any, identity: dict[str, Any] | None, parent: Any, *, da
     def checked_run(argv: list[str], extra: Mapping[str, str]) -> dict[str, Any]:
         """One `sd-check` child in the worktree, `extra` added to its environment only, as `check_reading` reads it."""
         with sd_gate_cache.cargo_environment(gated.root, tree, gated.environment) as child:
-            marked = {sd_gate_slots.SPECULATIVE_VARIABLE: "1"} if speculative else {}
             code, output, errors = (run or sd_gate_run.run_child)(
-                argv, {**child, "TMPDIR": temporary, **marked, **extra}, tree,
+                argv, {**child, "TMPDIR": temporary, **sd_gate_slots.queue_mark(gated.root, speculative), **extra}, tree,
                 timeout + slot_timeout + sd_gate_run.REPORT_GRACE_SECONDS)
         return sd_gate_run.check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
 
