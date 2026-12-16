@@ -1,0 +1,194 @@
+"""sd:13586: a done item leaves no open action note and no wait behind, and a clean run report gives way.
+
+Ruling #133823 (narrow scope): a move to done resolves each open action note
+no close kept (`fields.kept_followups`, sd:9869), but never the lane's
+`Post-merge: ` followup (sd:10407) and never a question (pack sd:6329); it
+clears its id from every open item's `blocked_by`; the next clean run report
+of a job supersedes the older open one unless that one holds an open note.
+Migration 062 does the first two once for the rows already stranded.
+"""
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import mock
+
+from sd_db import old_shapes, reporting
+from sd_db import schema as schema_module
+from sd_db.database import connect
+from sd_db.migrate import initialise, migrate
+from sd_db.workflow import LANE_SESSION, capture_task, change_status, edit_item
+from sd_db.writes import add_note, set_item_fields, transition
+
+STAMP = "2026-12-01T00:00:00+00:00"
+NOW = datetime(2026, 12, 10, 13, 0, tzinfo=UTC)
+VERSION = 62
+QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "sd.db"
+
+    def open(self):
+        initialise(self.path)
+        self.db = connect(self.path)
+        self.addCleanup(self.db.close)
+
+    def task(self, title="A task"):
+        return capture_task(self.db, title=title, who="operator")["item"]["id"]
+
+    def open_notes(self, item):
+        return {row["id"] for row in self.db.execute(
+            "SELECT id FROM note WHERE item = ? AND resolved_at IS NULL AND kind IN ('action', 'question')",
+            (item,))}
+
+    def waits(self, item):
+        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
+        return json.loads(fields or "{}").get("blocked_by")
+
+
+class ADoneMove(Case):
+    def setUp(self):
+        super().setUp()
+        self.open()
+
+    def test_a_done_move_resolves_each_unkept_action_and_keeps_the_rest(self):
+        item = self.task()
+        person = add_note(self.db, item, "action", "Run the probe again", session="operator")
+        kept = add_note(self.db, item, "action", "Owed after the close", session="operator")
+        post = add_note(self.db, item, "action", "Post-merge: make post-merge failed\nMerged at " + "a" * 40,
+                        session=LANE_SESSION)
+        question = add_note(self.db, item, "question", QUESTION, session="operator")
+        set_item_fields(self.db, item, fields={"kept_followups": [kept]})
+        transition(self.db, item, "done", who="build")
+        self.assertEqual(self.open_notes(item), {kept, post, question})
+        self.assertNotIn(person, self.open_notes(item))
+
+    def test_a_done_move_clears_its_id_from_each_open_items_waits(self):
+        first, other, waiting, both, closed = (self.task(f"t{n}") for n in range(5))
+        edit_item(self.db, waiting, {"blocked_by": [first]}, who="operator")
+        edit_item(self.db, both, {"blocked_by": [first, other]}, who="operator")
+        edit_item(self.db, closed, {"blocked_by": [first]}, who="operator")
+        transition(self.db, closed, "done", who="operator")
+        change_status(self.db, first, "done", who="operator")
+        self.assertEqual((self.waits(waiting), self.waits(both), self.waits(closed)), (None, [other], [first]))
+        status = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
+                                 "ORDER BY id DESC LIMIT 1", (first,)).fetchone()[0]
+        self.assertIn(f"cleared from the waits of sd:{waiting}, sd:{both}", status)
+
+    def test_unreadable_waits_on_another_item_are_left_alone(self):
+        first, odd = self.task(), self.task()
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", ('{"blocked_by": "x"}', odd))
+        self.db.commit()
+        transition(self.db, first, "done", who="operator")
+        self.assertEqual(self.waits(odd), "x")
+
+
+class CleanRunReports(Case):
+    def setUp(self):
+        super().setUp()
+        self.open()
+
+    def report(self, run, day, *, job="prune", attention=False):
+        state = reporting.ingest(self.db, job=job, run_id=run, started=f"2026-12-{day:02d}T12:00:00Z",
+                                 ended=f"2026-12-{day:02d}T12:05:00Z", exit_code=0, text="ok\n",
+                                 source_path="/backups/x", attention=attention,
+                                 **({"attention_basis": f"finding {run}"} if attention else {}), now=NOW)
+        return state["item"]["id"]
+
+    def status(self, item):
+        return self.db.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0]
+
+    def test_the_next_clean_report_supersedes_the_older_open_one(self):
+        first, second = self.report("r1", 5), self.report("r2", 6)
+        third = self.report("r3", 7)
+        self.assertEqual([self.status(n) for n in (first, second, third)], ["done", "done", "planning"])
+        note = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
+                               "ORDER BY id DESC LIMIT 1", (second,)).fetchone()[0]
+        self.assertIn(f"{reporting.SUPERSEDED}{third}", note)
+
+    def test_a_report_with_an_open_note_another_job_or_a_finding_stays(self):
+        held, other, finding = self.report("r1", 5), self.report("o1", 5, job="other"), \
+            self.report("f1", 5, attention=True)
+        add_note(self.db, held, "action", "Operator followup: look at the counts", session="operator")
+        self.report("r2", 6)
+        self.assertEqual([self.status(n) for n in (held, other, finding)], ["planning"] * 3)
+
+    def test_a_late_older_run_closes_no_newer_report(self):
+        newer = self.report("r2", 6)
+        older = self.report("r1", 5)
+        self.assertEqual((self.status(newer), self.status(older)), ("planning", "planning"))
+
+
+class Migration062(Case):
+    def migrate_through(self, version):
+        through = [m for m in schema_module.migrations() if m[0] <= version]
+        with mock.patch("sd_db.migrate.migrations", return_value=through):
+            return migrate(self.path)
+
+    def stranded(self):
+        """A store at 61 with each shape 62 rewrites and a row of each kind it must keep, written raw: the
+        library refuses a store below its version."""
+        self.migrate_through(VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        items = {}
+        for name, status in (("done", "done"), ("kept_on", "done"), ("open", "planning"), ("waiting", "planning"),
+                             ("both", "planning"), ("odd", "planning")):
+            items[name] = raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                                      "VALUES ('task', ?, ?, ?, ?)", (name, status, STAMP, STAMP)).lastrowid
+        notes = {}
+        for name, item, kind, body, session in (
+                ("stranded", "done", "action", "Lane merged in prepare at abc", LANE_SESSION),
+                ("person", "done", "action", "Operator followup: \u00e9\u2603\nline two", "operator"),
+                ("post", "done", "action", "Post-merge: make post-merge failed", LANE_SESSION),
+                ("question", "done", "question", QUESTION, "operator"),
+                ("kept", "kept_on", "action", "Owed", "operator"),
+                ("open", "open", "action", "Still owed", "operator")):
+            notes[name] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+                                      (items[item], STAMP, kind, body, session)).lastrowid
+        for item, fields in (("kept_on", {"kept_followups": [notes["kept"]]}),
+                             ("waiting", {"blocked_by": [items["done"]]}),
+                             ("both", {"area": "home", "blocked_by": [items["kept_on"], items["open"]]})):
+            raw.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(fields), items[item]))
+        raw.execute("UPDATE item SET fields = '{\"blocked_by\": \"x\"}' WHERE id = ?", (items["odd"],))
+        raw.commit()
+        raw.close()
+        self.notes, self.items = notes, items
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+
+    def left(self):
+        return {name: count for name, done, count in old_shapes.counts(self.db) if done == "rewritten"
+                and "sd:13586" in name}
+
+    def rows(self):
+        return {table: self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("item", "note")}
+
+    def test_62_resolves_stranded_actions_and_clears_done_waits_once(self):
+        self.stranded()
+        self.assertEqual(sorted(self.left().values()), [2, 2])  # the dry run: what 62 would rewrite
+        rows = self.rows()
+        self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
+        self.assertEqual(self.left(), dict.fromkeys(self.left(), 0))
+        self.assertEqual(self.rows(), rows)
+        still = {name for name, note in self.notes.items() if self.db.execute(
+            "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
+        self.assertEqual(still, {"post", "question", "kept", "open"})
+        self.assertEqual((self.waits(self.items["waiting"]), self.waits(self.items["both"]),
+                          self.waits(self.items["odd"])), (None, [self.items["open"]], "x"))
+        self.assertIsNone(self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items["waiting"],)).fetchone()[0])
+        once = list(self.db.iterdump())
+        script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        self.db.executescript(script)
+        self.assertEqual(list(self.db.iterdump()), once)
+
+
+if __name__ == "__main__":
+    unittest.main()

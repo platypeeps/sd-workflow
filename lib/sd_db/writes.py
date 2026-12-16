@@ -502,6 +502,8 @@ def _transition(
                     (item, stamp, f"Parked by {who}: {reason}", session or who))
         elif reason:
             note += f": {reason}"
+        if target == "done":
+            note += done_hygiene(connection, item, stamp)
         if current == "done":
             # Read when the rule runs: `workflow` imports this module.
             from .workflow import reopen_waits
@@ -513,6 +515,49 @@ def _transition(
             (item, stamp, STATUS_CHANGE, note, session or who),
         )
     return current
+
+
+def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
+    """What a move of `item` to done leaves behind, settled; the status note's tail, "" for nothing (sd:13586).
+
+    Each open action note no close kept (`fields.kept_followups`, sd:9869) is
+    resolved: a done item's unkept followup is listed nowhere, so it was owed
+    to nobody. The lane's `Post-merge: ` followup stays (`lane_post_merge`,
+    sd:10407), as does every question (pack sd:6329). The item's id leaves
+    every open item's `blocked_by`: a done item holds no build (pack sd:9570),
+    so the entry only read as a wait. Unreadable fields are left for their
+    repair. Migration 062 did the same once for the rows stranded before.
+    """
+    # Read when the rule runs: `workflow` imports this module.
+    from .workflow import KEPT_FOLLOWUPS, lane_post_merge
+
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        held = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        held = None
+    kept = held.get(KEPT_FOLLOWUPS) if isinstance(held, dict) else None
+    if isinstance(held, dict):
+        kept = kept if isinstance(kept, list) else []
+        for note in connection.execute(
+                "SELECT id, kind, body, session FROM note WHERE item = ? AND kind = 'action' "
+                "AND resolved_at IS NULL", (item,)).fetchall():
+            if note["id"] not in kept and not lane_post_merge(note):
+                connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (stamp, note["id"]))
+    cleared = []
+    for other in connection.execute(
+            "SELECT id, fields FROM item WHERE status != 'done' AND id != ? AND json_valid(fields) "
+            "AND json_type(fields, '$.blocked_by') = 'array' "
+            "AND EXISTS (SELECT 1 FROM json_each(fields, '$.blocked_by') WHERE value = ? AND type = 'integer') ORDER BY id",
+            (item, item)).fetchall():
+        fields = json.loads(other["fields"])
+        fields["blocked_by"] = [named for named in fields["blocked_by"] if named != item]
+        if not fields["blocked_by"]:
+            del fields["blocked_by"]
+        connection.execute("UPDATE item SET fields = ?, updated_at = ? WHERE id = ?",
+                           (json.dumps(fields, sort_keys=True) if fields else None, stamp, other["id"]))
+        cleared.append(other["id"])
+    return f"; cleared from the waits of {', '.join(f'sd:{other}' for other in cleared)}" if cleared else ""
 
 
 def _move_under_park(connection: sqlite3.Connection, item: int, row: Any, target: str, stamp: str, *,
