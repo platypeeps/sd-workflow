@@ -1,7 +1,7 @@
 # Contributing
 
 Use Homebrew Python 3.15 for the local virtual environment on macOS.
-The `requires-python` floor stays 3.13; tests run on 3.15 only.
+The `requires-python` floor is 3.14, for the stdlib `compression.zstd`; tests run on 3.15 only.
 Use Git 2.31 or later: the pack and its tests call `git ls-files --deduplicate`.
 
 ## Setup
