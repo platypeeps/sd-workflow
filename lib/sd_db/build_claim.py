@@ -885,7 +885,7 @@ def state_code(named: set[str], patterns: tuple[str, ...] = STATE_CODE) -> list[
     ponytail: a bare `*.js` name in any repository reads as state code; it only keeps that item alone."""
     def hit(name: str) -> bool:
         parts = name.split("/")
-        return any(len(parts) <= len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern[-len(parts):]))
+        return any(len(parts) <= len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern[-len(parts):], strict=False))
                    for pattern in (pattern.split("/") for pattern in patterns))
     return sorted(name for name in named if hit(name))
 
