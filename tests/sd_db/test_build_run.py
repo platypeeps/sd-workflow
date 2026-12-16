@@ -4371,9 +4371,8 @@ class Supervise(Case):
         self.assert_split_first(self.supervisor())
         self.assertNotIn("sd-ship", [call["argv"][0].rsplit("/", 1)[-1] for call in self.calls("sd-ship")
                                      if "enqueue" in call["argv"]])
-        self.release_all()
-        fresh = build.queue_again(self.db, [self.items[0]], who="operator")
-        self.assertNotEqual([entry["id"] for entry in fresh], [lead], "Build takes the lead fresh")
+        fresh = self.db.execute("SELECT id FROM build WHERE item = ? AND status = 'queued'", (self.items[0],))
+        self.assertNotEqual([row["id"] for row in fresh], [lead], "the run Builds the lead fresh (sd:14262)")
 
     def left_out_of_a_retry(self, prepare=None, *, run=True):
         """A three-item bundle ends cancelled, `run` once its builder committed for all three, else before any
@@ -4399,12 +4398,29 @@ class Supervise(Case):
         return self.supervisor()
 
     def assert_split_first(self, supervisor):
-        """The run blocks at its worktree step, before a builder starts, and names the left item."""
+        """The run ends at its worktree step, before a builder starts, and names the left item; its kept items
+        build fresh on a new branch at once (sd:14262), so it does not end blocked."""
         builders = len(self.calls("claude"))
+        held = build.run(self.db, self.bundle["id"])
         ended = supervisor.run()
-        self.assertEqual((ended["outcome"], len(self.calls("claude"))), ("blocked", builders), ended)
+        self.assertEqual((ended["outcome"], len(self.calls("claude"))), ("cancelled", builders), ended)
         detail = build.run(self.db, self.bundle["id"])["detail"]
         self.assertIn(f"sd:{self.items[2]} left the bundle at a Retry", detail)
+        kept = [member["item"] for member in held["members"]]
+        fresh = self.db.execute(f"SELECT id, item FROM build WHERE status = 'queued' AND item IN "
+                                f"({', '.join('?' for _ in kept)}) ORDER BY id", kept).fetchall()
+        self.assertEqual(sorted(row["item"] for row in fresh), sorted(kept), "each kept item queued fresh")
+        self.assertNotIn(held["build"], [row["id"] for row in fresh], "a new build, not the held bundle")
+        self.assertEqual(ended["queued"], [row["id"] for row in fresh])
+
+    def test_a_held_split_builds_the_kept_items_fresh(self):
+        """Sd:14262, the operator's ruling on note #134583: the run-start split check found held work and ended
+        blocked, and 19 runs waited for the operator to press Build on the kept items. It Builds them itself."""
+        self.assert_split_first(self.left_out_of_a_retry())
+        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                              root=self.root / "worktrees")
+        assert claimed is not None
+        self.assertNotEqual(claimed["branch"], build.run(self.db, self.bundle["id"])["branch"], "a new branch")
 
     def test_a_subset_retry_on_a_branch_with_earlier_work_blocks_before_the_builder(self):
         """Pack sd:9581 class pass, row 1: run 1's commit closes all three items; no commit message can say which
@@ -4521,11 +4537,9 @@ class Supervise(Case):
     def test_a_retry_after_a_split_builds_the_kept_items_fresh(self):
         """Row 11: the kept items build on a new branch from main, never the held branch, whose tip may also be
         published (an unmanaged bundle parked after its push), so a rebuilt head would not push."""
-        self.assert_split_first(self.left_out_of_a_retry())
+        self.assert_split_first(self.left_out_of_a_retry())  # which queues the kept items fresh (sd:14262)
         held = (self.bundle["branch"], self.bundle["work_path"])
         self.release_all()
-        queued = build.queue_again(self.db, self.items[:2], who="operator")
-        self.assertEqual(sorted(entry["item"] for entry in queued), sorted(self.items[:2]))
         again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                             root=self.root / "worktrees")
         assert again is not None
@@ -4540,11 +4554,17 @@ class Supervise(Case):
 
     def test_a_pending_question_holds_a_build_of_a_held_split_until_resolved(self):
         """A held split's items build fresh, so a question still pending holds them as it holds any fresh build
-        (sd:13626, reversing the lane review of build/sd-1867): its builder would only skip the item. Resolving
-        the unrelated question lets the press take the held split as it stands."""
-        self.assert_split_first(self.left_out_of_a_retry())
-        self.release_all()
+        (sd:13626, reversing the lane review of build/sd-1867): its builder would only skip the item. The run's
+        own Build of them (sd:14262) is refused too, so the run ends blocked as before, naming the refusal, and
+        queues nothing: one transaction. Resolving the unrelated question lets the press take the held split."""
+        supervisor = self.left_out_of_a_retry()
         asked = add_note(self.db, self.items[0], "question", "Unrelated?\nOption: A (Recommended)\nOption: B")
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        detail = build.run(self.db, self.bundle["id"])["detail"]
+        self.assertIn("Parallel work); Build refused: ", detail)
+        self.assertIn(f"#{asked}", detail)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE status = 'queued'").fetchone()[0], 0)
+        self.release_all()
         with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{asked}"):
             build.queue_again(self.db, self.items[:2], who="operator")
         resolve_note(self.db, asked)
@@ -4552,19 +4572,16 @@ class Supervise(Case):
         self.assertEqual(sorted(entry["item"] for entry in queued), sorted(self.items[:2]))
 
     def test_the_build_press_takes_a_held_bundles_items_fresh(self):
-        """Row 12: the held bundle's refusal says Build; the dashboard's Build dialog checks each item (`_item`) and
-        its press calls `queue`, not `queue_again`, so both take the blocked items and build them on a new branch."""
+        """Row 12: the run Builds the held bundle's kept items itself (sd:14262); a press after it, from the
+        dashboard's Build dialog (`_item`, `queue`) or `queue_again`, queues none of them a second time."""
         self.assert_split_first(self.left_out_of_a_retry())
-        held = self.bundle["branch"]
         self.release_all()
         for item in self.items[:2]:
-            build._item(self.db, item)
-        queued = build.queue(self.db, self.items[:2], who="dashboard")
-        self.assertEqual(sorted(row["item"] for row in queued), sorted(self.items[:2]))
-        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
-                            root=self.root / "worktrees")
-        assert again is not None
-        self.assertNotEqual(again["branch"], held)
+            with self.assertRaisesRegex(build.BuildRefused, f"item {item} has queued build"):
+                build._item(self.db, item)
+        for press in (build.queue, build.queue_again):
+            with self.assertRaisesRegex(build.BuildRefused, "has queued build"):
+                press(self.db, self.items[:2], who="dashboard")
 
     def blocked_elsewhere(self, index):
         """A bundle of three ends cancelled; its item `index` is then built on its own, and that newer build blocks."""

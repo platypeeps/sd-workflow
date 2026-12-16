@@ -32,6 +32,7 @@ from .build_run_base import (
 )
 from .build_run_dispatch import THREAD_VARIABLES, _gate_slots, thread_cap
 from .build_run_judge import Unread, _read, kept_files, standing_rulings, unfinished
+from .database import transaction
 from .writes import add_note, now
 
 
@@ -39,6 +40,8 @@ class BuildSteps:
     """`Supervisor`'s build steps: the worktree, its start point and guards, the builder's brief and the build child."""
 
     if TYPE_CHECKING:
+        ending: tuple | None  # `Supervisor.ending`: the end a replay writes
+
         def __getattr__(self, name: str) -> Any:
             """The supervisor's state and its other steps, which `Supervisor` holds."""
 
@@ -254,9 +257,26 @@ class BuildSteps:
                 if not build.write(self.db, self.ident, base_head=head):
                     raise Lost
                 return None
-        return self.finish("blocked", f"{named} {build.SPLIT}{self.row['branch']} held work from before it, which "
-                                      f"may carry that work: Build the kept items to build them fresh on a new "
-                                      f"branch (WORKFLOW.md, Parallel work)")
+        held = f"{named} {build.SPLIT}{self.row['branch']} held work from before it, which may carry that work"
+        return self.fresh_build(held)
+
+    def fresh_build(self, held: str) -> dict:
+        """The held split's end: Build the kept items fresh on a new branch at once (operator ruling on
+        sd:14262). The run ends cancelled, `SPLIT` in its detail, so the bundle reads held for good and Build
+        takes its items fresh (`split_held`), in one transaction with that Build. A refused Build writes
+        neither, and the run ends blocked as before, naming why; so does a fault inside the transaction, whose
+        replay (`walked`) writes the blocked end the state already holds."""
+        blocked = f"{held}: Build the kept items to build them fresh on a new branch (WORKFLOW.md, Parallel work)"
+        self.ending = ("blocked", blocked, None)  # what a replay writes: the transaction below rolls back whole
+        try:
+            with transaction(self.db):
+                ended = build.end(self.db, self.ident, "cancelled", f"{held}; its kept items build fresh")
+                if ended is None:  # the run moved or ended since: nothing to queue
+                    return {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
+                queued = build.queue_again(self.db, [self.lead, *self.others], who=f"build run {self.ident}")
+        except build.BuildRefused as refused:
+            return self.finish("blocked", f"{blocked}; Build refused: {refused}")
+        return {**ended, "queued": [entry["id"] for entry in queued]}
 
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
