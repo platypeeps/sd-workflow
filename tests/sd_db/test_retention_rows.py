@@ -431,6 +431,21 @@ class TheReadersOfOldRuns(RowsCase):
         self.age()
         self.assertIsNone(draft.design(self.db, self.item))
 
+    def test_an_unstarted_draft_holds_back_no_other_run_or_lease(self):
+        """A draft build with no run yet made the design keep list hold a NULL, and `NOT IN` a NULL kept
+        every run and lease (review of build/sd-3754)."""
+        waiting = create_item(self.db, kind="task", title="Waiting", repo=str(self.repo), status="ready")
+        queued = create_build(self.db, role="author", status="queued", item=waiting)
+        self.db.execute("UPDATE build SET scope = 'draft' WHERE id = ?", (queued,))
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        done = create_build(self.db, role="author", status="done", item=self.item)
+        run = self.seed_run(done)
+        repo = self.db.execute("SELECT path FROM repo").fetchone()[0]
+        self.db.execute("INSERT INTO runner_lease (run, repo, branch, exclusive, acquired_at, released_at)"
+                        " VALUES (?, ?, 'item/x', 1, ?, ?)", (run, repo, ago(days=200), ago(days=200)))
+        aged = self.age()
+        self.assertEqual((aged["runner_run"], aged["runner_lease"]), (1, 1))
+
     def test_a_done_bundle_whose_items_are_all_done_still_goes(self):
         lead, run = self.bundle()
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))

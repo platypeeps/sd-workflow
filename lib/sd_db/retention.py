@@ -1015,11 +1015,12 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                # (`_last_builds`); whole-history-per-item pruning if that is ever seen.
                " AND NOT EXISTS (SELECT 1 FROM build AS rider JOIN item AS work ON work.id = rider.item"
                "  WHERE (rider.id = lead.id OR rider.parent = lead.id) AND work.status != 'done')"
-               # `draft.design` reads the repository of each item's newest design run.
-               " AND run.id NOT IN (SELECT (SELECT newest.id FROM runner_run AS newest WHERE newest.build ="
-               "  (SELECT max(drafted.id) FROM build AS drafted WHERE drafted.item = work.item"
-               "   AND drafted.scope = 'draft') ORDER BY newest.run DESC LIMIT 1)"
-               "  FROM (SELECT DISTINCT item FROM build WHERE scope = 'draft') AS work)")
+               # `draft.design` reads the repository of each item's newest design run. NOT EXISTS, not NOT IN:
+               # a draft with no run yet put a NULL in the list, and `NOT IN` a NULL kept every run.
+               " AND NOT EXISTS (SELECT 1 FROM build AS drafted WHERE drafted.id = run.build"
+               "  AND drafted.scope = 'draft'"
+               "  AND drafted.id = (SELECT max(id) FROM build WHERE item = drafted.item AND scope = 'draft')"
+               "  AND run.run = (SELECT max(run) FROM runner_run WHERE build = drafted.id))")
     # An item names a shadow row by `external_id` or its contribution url; readers match it lowered, less a
     # trailing slash (`contributions._shadow_times`), so the keep set is spelled the same way, for any status.
     named = ("SELECT lower(rtrim(value, '/')) FROM (SELECT external_id AS value FROM item"
