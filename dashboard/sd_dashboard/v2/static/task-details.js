@@ -262,7 +262,7 @@
     function putAll() {
       Object.values(DET.items).forEach(d => {
         const as = live(String(d.item.id)) ? o => o : o => ({ id: o.id, type: 'not listed', label: `${o.label} (no longer listed)` });
-        d.notes.forEach(n => C.put(as({ id: `note:${n.id}`, type: 'note', label: `${n.kind} ${n.id} on #${d.item.id}`, note: n.id, kind: n.kind, resolved: n.resolved, item: d.item.id })));
+        d.notes.forEach(n => C.put(as({ id: `note:${n.id}`, type: 'note', label: `${n.kind} ${n.id} on #${d.item.id}`, note: n.id, kind: n.kind, resolved: n.resolved, answerable: !!n.answerable, item: d.item.id })));
         d.builds.forEach(a => C.put(as({ id: `asg:${a.id}`, type: 'build', label: `Build #${a.id}`, n: a.id, scope: a.scope, members: a.members || [], lead: a.lead || null, parks: a.parks || [], revision: a.revision, status: a.status, item: d.item.id, repo: d.item.repo, can: a.cancel })));
       });
       ISSUE_RUNS.forEach(r => C.put(issueObject(r)));
@@ -300,11 +300,22 @@
       const filed = r.state === 'filed' ? html`<p class="why">Filed at <a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a>.</p>` : '';
       return html`<section aria-live="polite">${head}${filed}${preview}${r.reason ? html`<p class="why">${r.reason}</p>` : ''}${unread}${C.bar(`issue:${r.id}`)}</section>`;
     }
+    // sd:13740: a contribution followup's command line is the ack that answers it; `sd note resolve` would close it and
+    // leave its request on you. Every hint on the note names it.
+    const noteCli = o => o.answerable ? `sd task contribution ack --note ${o.note}` : `sd note resolve ${o.note}`;
     // note.resolve: one declaration, copied on every page that lists followups (Tasks, Today; commands.md § Shared declarations).
     const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'action' && !o.resolved,
       does: 'Closes this action; nothing reopens it.',
       when: o => o.kind !== 'action' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
-      cli: o => `sd note resolve ${o.note}`, consequence: () => 'Closes the action. Nothing reopens it.',
+      cli: noteCli,
+      consequence: () => 'Closes the action. Nothing reopens it.',
+      run: o => done(o) });
+    // A closed contribution followup whose event is still on you: Acknowledge answers it, as Resolve would have (sd:13740).
+    const NOTE_ANSWER = done => ({ id: 'note.answer', on: 'note', label: 'Acknowledge', risk: 'confirm', icon: 'check',
+      primary: o => o.kind === 'action' && !!o.resolved && o.answerable,
+      does: 'Answers the contribution request this followup raised, so it is no longer on you.',
+      when: o => !o.answerable ? 'no contribution request of this note is on you' : !o.resolved ? 'open: Resolve answers it' : true,
+      cli: o => `sd task contribution ack --note ${o.note}`, consequence: () => 'Acknowledges the request; nothing reopens it.',
       run: o => done(o) });
     const rowOr = (o, f) => { const t = T(o); return t ? f(t) : 'no CLI: the task is no longer listed'; };
     const coarse = matchMedia('(pointer: coarse)');
@@ -620,10 +631,14 @@
         when: () => 'a task cannot be deleted; move it to Done to keep a record',
         cli: o => rowOr(o, t => `sd task delete ${t.id}`),
         consequence: () => 'The task, its notes and its history go. Its builds stay in the runner log. This cannot be undone; to keep a record, move it to Done instead.' },
-      // A followup note closes with sd note resolve. sd note has resolve and list only, so nothing reopens it: confirm, no Undo.
+      // A followup note closes with sd note resolve, a contribution followup with sd task contribution ack --note (noteCli).
+      // Nothing reopens it: confirm, no Undo.
       // build: POST /api/notes/<note>/resolve with the item's revision; the readback is the item's state.
       NOTE_RESOLVE(o => { const item = String(o.item);
-        return landing(write(item, () => `/api/notes/${o.note}/resolve`, {}).then(() => redrawDet(o.item)), () => `Resolved note ${o.note} · sd note resolve ${o.note}`); }),
+        return landing(write(item, () => `/api/notes/${o.note}/resolve`, {}).then(() => redrawDet(o.item)), () => `Resolved note ${o.note} · ${noteCli(o)}`); }),
+      // build: POST /api/notes/<note>/answer with the item's revision; the readback is the item's state.
+      NOTE_ANSWER(o => { const item = String(o.item);
+        return landing(write(item, () => `/api/notes/${o.note}/answer`, {}).then(() => redrawDet(o.item)), () => `Acknowledged note ${o.note} · sd task contribution ack --note ${o.note}`); }),
       // Builds: Show build is the shared declaration (commands.js); Cancel is this page's alone.
       // build (sd:3041): cancel is sd builds cancel, POST /api/builds/<n>/cancel with the revision the Details read
       // (operations.build_state); the runner's cancel went with the runner. No verb reopens a cancelled row: confirm, no Undo.

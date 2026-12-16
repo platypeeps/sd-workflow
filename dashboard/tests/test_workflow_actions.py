@@ -491,3 +491,35 @@ class SettingAnArea(BrowserSession):
         state = workflow.item_state(self.connection, item)
         status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "area": "garage"})
         self.assertEqual(status, 400, result)
+
+
+class AnswerRoute(BrowserSession):
+    """Lead review of build/sd-13732-only at 6c84a9a99: Acknowledge posts /api/notes/N/answer, which the router's
+    pattern did not take, so it answered NotFound; the page test mocked the response and missed it (sd:13740)."""
+
+    def test_the_answer_route_acknowledges_a_closed_contribution_followup(self):
+        from sd_db import contributions, workflow
+        from sd_db.writes import resolve_note
+
+        pull = "https://github.com/example/project/pull/7"
+        key = "github:" + pull
+        item = contributions.capture(self.connection, title="Filed", changes={"pull_url": pull}, who="operator")["item"]["id"]
+        observation = {
+            "complete": True, "observed_at": "2026-09-09T01:00:00+00:00",
+            "operator": {"id": "1", "login": "operator"}, "author": {"id": "1", "login": "operator"},
+            "repo": "example/project", "title": "Filed", "state": "open", "head": "a" * 40, "base": "b" * 40,
+            "draft": False, "mergeable": "mergeable", "ci": "success", "ci_head": "a" * 40,
+            "ci_ids": ["check-run:10"], "why": ["author"], "blocking_labels": [],
+            "reviews": [{"id": "review:5", "actor_id": "2", "state": "CHANGES_REQUESTED",
+                         "at": "2026-09-09T00:30:00+00:00"}], "events": []}
+        state = contributions.observe_pull(self.connection, pull, observation,
+                                           expected_revision=contributions.snapshot(self.connection, key)["revision"])
+        note = state["notifications"]["review:review:5"]["note_id"]
+        resolve_note(self.connection, note)
+        self.connection.commit()
+        revision = workflow.item_state(self.connection, item)["revision"]
+        status, _, answered = self.post(f"/api/notes/{note}/answer", {"revision": revision})
+        self.assertEqual(status, 200, answered)
+        self.assertEqual(answered["item"]["id"], item)
+        self.assertEqual(contributions.snapshot(self.connection, key)["attention"], [])
+

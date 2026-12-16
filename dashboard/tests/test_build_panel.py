@@ -1965,7 +1965,7 @@ class AutoPickup(Fixture):
         """pack sd:8930: On writes "on" with no end; Off clears it; each is bound to the value the panel read."""
         state = builds.panel(self.connection, now=clock())["pickup"]
         self.assertEqual(state, {"on": False, "value": None, "since": None, "who": None, "reason": None, "paused": {},
-                                 "paused_value": None, "error": ""}, "no end and no next 09:00")
+                                 "paused_value": None, "lifted": [], "error": ""}, "no end and no next 09:00")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None})
         self.assertEqual((status, body["on"], body["value"]), (200, True, "on"), body)
         self.assertEqual({k: build.pickup_state(self.connection)[k] for k in ("who", "reason")},
@@ -1998,6 +1998,9 @@ class AutoPickup(Fixture):
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": held["paused_value"],
                                                                  "repo": REPO})
         self.assertEqual((status, body["paused"]), (200, {}), body)
+        lifted = builds.panel(self.connection, now=clock())["pickup"]["lifted"]
+        self.assertEqual([(x["repo"], x["who"], x["reason"]) for x in lifted],
+                         [(REPO, "dashboard", "Resume on the Queue panel")], "sd:13732: who lifted it")
         for payload in ({"on": True, "value": None, "repo": ""}, {"on": True, "value": None, "repo": 3}):
             self.assertEqual(self.post("/api/queue/builds/pickup", payload)[0], 400, payload)
 

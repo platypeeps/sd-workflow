@@ -660,12 +660,14 @@ def _proposals(state) -> list[dict]:
 
 
 def _details(connection, item: int, *, now: str) -> dict:
-    from sd_db import build, operations
+    from sd_db import build, contributions, operations
 
     from .places import realms
 
     state = workflow.item_state(connection, item)
     row = reads.item_by_id(connection, item)
+    # A contribution followup still on the operator: Resolve answers it, and a closed one offers Acknowledge (sd:13740).
+    answerable = contributions.answerable_notes(connection, item)
     builds = []
     for build_row in reads.item_builds(connection, item):
         held = operations.build_state(connection, build_row["id"])
@@ -691,7 +693,8 @@ def _details(connection, item: int, *, now: str) -> dict:
     return {
         "read": now, "item": state["item"], "revision": state["revision"],
         "history": [_note(note) for note in state["notes"] if note["kind"] == "status_change"],
-        "notes": [_note(note) for note in state["notes"] if note["kind"] != "status_change"],
+        "notes": [{**_note(note), "answerable": note["id"] in answerable} for note in state["notes"]
+                  if note["kind"] != "status_change"],
         "builds": builds, "allowed": workflow.allowed_statuses(connection, item, state=state),
         "external": _external(connection, row, now=now),
         "pull": _pull(connection, state),
