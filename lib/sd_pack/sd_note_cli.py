@@ -52,7 +52,7 @@ import sd_notes  # noqa: E402 - same
 def cmd_write(args, out, err) -> int:
     # Only `add` needs the checkout: `list` and `resolve` read the database,
     # and a slow git must not refuse them, as the `sd note` group never did.
-    root = sd_lib.repo_root(args.cwd or pathlib.Path.cwd())
+    root = args.root()
     if root is None:
         print("not inside a git repository", file=err)
         return 1
@@ -104,7 +104,8 @@ def main(argv: list[str] | None = None, out=None, err=None,
     out = sys.stdout if out is None else out
     err = sys.stderr if err is None else err
     args = sd_lib.parse_in_directory(build_parser(), sys.argv[1:] if argv is None else argv)
-    args.cwd = cwd
+    # Resolved only when `add` asks: `list` and `resolve` need no git.
+    args.root = lambda: sd_lib.repo_root(cwd or pathlib.Path.cwd())
     try:
         return int(args.handler(args, out, err))
     except sd_handoff_rows.RowsRefusal as refusal:
