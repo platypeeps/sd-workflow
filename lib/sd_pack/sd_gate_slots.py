@@ -169,6 +169,118 @@ LANE_MARKER = re.compile(r"slot\.([0-9]+)\.lane")
 NUMBER = re.compile(r"[0-9]+(\.[0-9]+)?")
 
 
+# -- the flock pool (sd:13645) -----------------------------------------------------------------------------
+# One definition, here, so this file stays stdlib only (`run-tests.sh` fixtures copy it alone); `sd_slot_pool`
+# re-exports these for `sd_review_slots` and adds the mirror.
+
+
+def utc_stamp(seconds: float) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def as_time(value: object) -> float | None:
+    """`value` as a time when it is a number a float holds, else None: float() of an int past 308 digits raises."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
+def try_lock(fd: int) -> bool:
+    """True when this call took the lock on `fd`'s open file without waiting."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
+    """`slot.N.info` beside the lock: who holds it, for `status`. Only a hint, as the pid is."""
+    info = lock.with_suffix(".info")
+    try:
+        partial = info.with_name(f"{info.name}.{os.getpid()}")
+        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "since": time.time()}),
+                           encoding="utf-8")
+        os.replace(partial, info)
+    except OSError:
+        pass
+
+
+def open_slot_files(where: pathlib.Path, slots: int) -> list[TextIO]:
+    """`slot.1.lock` to `slot.<slots>.lock` under `where`, opened; raises `OSError` with none left open."""
+    where.mkdir(parents=True, exist_ok=True)
+    handles: list[TextIO] = []
+    try:
+        for number in range(1, slots + 1):
+            handles.append(open(where / f"slot.{number}.lock", "a"))
+    except OSError:
+        for handle in handles:
+            handle.close()
+        raise
+    return handles
+
+
+def keep_taken_slot(handles: list[TextIO], taken: int | None) -> TextIO | None:
+    """Close every handle but the taken one, and return that one."""
+    for index, handle in enumerate(handles):
+        if index != taken:
+            handle.close()
+    return handles[taken] if taken is not None else None
+
+
+def claim_slot(handle: TextIO, lock: pathlib.Path, label: str) -> None:
+    """Name this process as the holder: its pid in the lock file, its label in `slot.N.info`."""
+    try:
+        handle.truncate(0)
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+    except OSError:
+        pass
+    write_info(lock, os.getpid(), label, os.getcwd())
+
+
+def read_holders(where: pathlib.Path) -> list[dict]:
+    """Who holds each slot under `where`; the gate calls it under `queue.lock`, so no admission races the probe.
+
+    A slot is held exactly when this process cannot lock it. Its label shows
+    only when `slot.N.info` names the pid the lock file names, so a holder
+    that wrote no info never shows an earlier holder's label.
+    """
+    holders = []
+    numbers = {int(match.group(1)) for path in where.glob("slot.*.lock")
+               if (match := re.fullmatch(r"slot\.([0-9]+)\.lock", path.name))}
+    for number in sorted(numbers):
+        lock = where / f"slot.{number}.lock"
+        try:
+            fd = os.open(lock, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            if try_lock(fd):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                continue
+            text = lock.read_text(encoding="utf-8", errors="replace").split()
+            pid = (int(text[0].lstrip("0") or "0") if text and text[0].isascii() and text[0].isdigit()
+                   and len(text[0].lstrip("0")) <= MAX_DIGITS else None)
+            try:
+                info = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            if not isinstance(info, dict) or info.get("pid") != pid:
+                info = {}
+            since = as_time(info.get("since"))
+            if since is None:
+                since = lock.stat().st_mtime
+            holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
+                            "cwd": info.get("cwd", ""), "since": utc_stamp(since)})
+        finally:
+            os.close(fd)
+    return holders
+
+
 class LauncherExited(Exception):
     """The process that started the waiter exited: an orphan must not take a slot."""
 
@@ -198,16 +310,6 @@ def parse_count(text: str, source: str) -> int:
         shown = text if len(text) <= 40 else f"{text[:40]}... ({len(text)} characters)"
         raise ValueError(f"{source} must be a non-negative integer of at most {MAX_DIGITS} digits (got '{shown}')")
     return int(text.lstrip("0") or "0")
-
-
-def as_time(value: object) -> float | None:
-    """`value` as a time when it is a number a float holds, else None: float() of an int past 308 digits raises."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        return float(value)
-    except OverflowError:
-        return None
 
 
 def configured(environ: Mapping[str, str], setting: str | None) -> tuple[int, str]:
@@ -436,10 +538,6 @@ def machine_rule(environ: Mapping[str, str], *, stream: TextIO | None = None) ->
     """`load_rule` with `sd.gate_load_max` and `sd.gate_settle_seconds` read by `machine_settings`."""
     values = machine_settings(environ, stream=stream)
     return load_rule(environ, values["gate_load_max"], values["gate_settle_seconds"])
-
-
-def utc_stamp(seconds: float) -> str:
-    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Ticket:
@@ -826,15 +924,6 @@ def poll_seconds(environ: Mapping[str, str]) -> float:
     return seconds if seconds > 0 else DEFAULT_POLL_SECONDS
 
 
-def try_lock(fd: int) -> bool:
-    """True when this call took the lock on `fd`'s open file without waiting."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
 def parent_of(pid: int) -> int | None:
     """`pid`'s parent as `ps` reads it, or None when `ps` cannot say."""
     if pid == os.getpid():
@@ -944,8 +1033,9 @@ class Slot:
     """
 
     def __init__(self, handle: TextIO | None, path: pathlib.Path | None, waited: float,
-                 marker: TextIO | None = None) -> None:
+                 marker: TextIO | None = None, environ: Mapping[str, str] | None = None) -> None:
         self.handle, self.path, self.waited, self.marker = handle, path, waited, marker
+        self.environ = environ
 
     def release(self) -> None:
         if self.marker is not None:
@@ -954,18 +1044,8 @@ class Slot:
         if self.handle is not None:
             self.handle.close()
             self.handle = None
-
-
-def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
-    """`slot.N.info` beside the lock: who holds it, for `status`. Only a hint, as the pid is."""
-    info = lock.with_suffix(".info")
-    try:
-        partial = info.with_name(f"{info.name}.{os.getpid()}")
-        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "since": time.time()}),
-                           encoding="utf-8")
-        os.replace(partial, info)
-    except OSError:
-        pass
+            if self.environ is not None:
+                _mirror(self.environ)  # best effort, bounded (sd:13645)
 
 
 def open_markers(where: pathlib.Path, slots: int, stream: TextIO) -> list[TextIO]:
@@ -998,8 +1078,11 @@ def kept_marker(markers: list[TextIO], taken: int | None) -> TextIO | None:
 
 def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: float | None = None,
             rule: LoadRule | None = None, label: str = "", lane: bool = False,
-            room: Callable[[str, list[str]], str] | None = None) -> Slot | None:
+            room: Callable[[str, list[str]], str] | None = None, mirrored: bool = True) -> Slot | None:
     """Take one of `slots` slots for this process, or None when `timeout` passed first.
+
+    `mirrored` copies the pools to the slot mirror when the slot is taken and given back (sd:13645); a test run's
+    own slot does not, so no test process writes the operator's live heartbeat.
 
     `lane` is `wait_for_slot`'s: `sd-check` waits as the lane gate (sd:5078). `SPECULATIVE_VARIABLE`
     set to "1" in `environ` queues it behind every other waiter (sd:13046).
@@ -1014,8 +1097,7 @@ def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: 
         return Slot(None, None, 0.0)
     where = directory(environ)
     try:
-        where.mkdir(parents=True, exist_ok=True)
-        handles = [open(where / f"slot.{index}.lock", "a") for index in range(1, slots + 1)]
+        handles = open_slot_files(where, slots)
     except OSError as error:
         stream.write(f"warning: cannot use {where} ({error}); running without the gate cap\n")
         return Slot(None, None, 0.0)
@@ -1033,22 +1115,27 @@ def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: 
         for handle in [*markers, *handles]:
             handle.close()
         raise
-    for index, handle in enumerate(handles):
-        if index != taken:
-            handle.close()
+    held = keep_taken_slot(handles, taken)
     marker = kept_marker(markers, taken)
-    if taken is None:
+    if taken is None or held is None:
         return None
-    held = handles[taken]
     lock = where / f"slot.{taken + 1}.lock"
+    claim_slot(held, lock, label or f"pid {os.getpid()}")
+    if not mirrored:
+        return Slot(held, lock, time.monotonic() - started, marker)
+    _mirror(environ)
+    return Slot(held, lock, time.monotonic() - started, marker, environ)
+
+
+def _mirror(environ: Mapping[str, str]) -> None:
+    """`sd_slot_pool.mirror_slots`, best effort; a standalone copy of this file has no `sd_slot_pool`, and no mirror."""
     try:
-        held.truncate(0)
-        held.write(f"{os.getpid()}\n")
-        held.flush()
-    except OSError:
-        pass
-    write_info(lock, os.getpid(), label or f"pid {os.getpid()}", os.getcwd())
-    return Slot(held, lock, time.monotonic() - started, marker)
+        import sd_slot_pool  # noqa: PLC0415 - optional: this file is stdlib only
+    except ModuleNotFoundError as error:
+        if error.name != "sd_slot_pool":
+            raise
+        return
+    sd_slot_pool.mirror_slots(environ)
 
 
 def cpu_share(slots: int, cores: int | None = None) -> int:
@@ -1106,7 +1193,8 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     except ValueError as error:
         stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
         slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
-    slot = acquire(slots, environ, stream=stream, label=label, rule=rule, timeout=HAND_RUN_WAIT_SECONDS)
+    slot = acquire(slots, environ, stream=stream, label=label, rule=rule, timeout=HAND_RUN_WAIT_SECONDS,
+                   mirrored=False)
     if slot is None:
         stream.write(f"error: no gate slot came free within {HAND_RUN_WAIT_SECONDS}s, so no test ran; run again "
                      "when `sd gate status --json` shows a free slot (sd:13887)\n")
@@ -1187,45 +1275,6 @@ def run_gated(command: Sequence[str], environ: Mapping[str, str], *, slots: int,
             signal.signal(signum, handler)
         slot.release()
     return 128 - code if code < 0 else code
-
-
-def read_holders(where: pathlib.Path) -> list[dict]:
-    """Who holds each slot under `where`; call under `queue.lock`, so no admission races the probe.
-
-    A slot is held exactly when this process cannot lock it. Its label shows
-    only when `slot.N.info` names the pid the lock file names, so a holder
-    that wrote no info never shows an earlier holder's label.
-    """
-    holders = []
-    numbers = {int(match.group(1)) for path in where.glob("slot.*.lock")
-               if (match := re.fullmatch(r"slot\.([0-9]+)\.lock", path.name))}
-    for number in sorted(numbers):
-        lock = where / f"slot.{number}.lock"
-        try:
-            fd = os.open(lock, os.O_RDWR)
-        except OSError:
-            continue
-        try:
-            if try_lock(fd):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                continue
-            text = lock.read_text(encoding="utf-8", errors="replace").split()
-            pid = (int(text[0].lstrip("0") or "0") if text and text[0].isascii() and text[0].isdigit()
-                   and len(text[0].lstrip("0")) <= MAX_DIGITS else None)
-            try:
-                info = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                info = {}
-            if not isinstance(info, dict) or info.get("pid") != pid:
-                info = {}
-            since = as_time(info.get("since"))
-            if since is None:
-                since = lock.stat().st_mtime
-            holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
-                            "cwd": info.get("cwd", ""), "since": utc_stamp(since)})
-        finally:
-            os.close(fd)
-    return holders
 
 
 def held_by(queue: Queue) -> str:

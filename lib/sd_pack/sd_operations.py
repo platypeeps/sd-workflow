@@ -373,12 +373,16 @@ def pickup_reason(args: argparse.Namespace) -> str:
     return reason
 
 
-def print_pickup(state: dict, paused: dict) -> None:
-    """Auto-pickup's line, with who and why when a row set it, then each paused repository's."""
+def print_pickup(state: dict, paused: dict, lifted: list | None = None) -> None:
+    """Auto-pickup's line, with who and why when a row set it, each paused repository's, then each pause lifted
+    lately with who lifted it (sd:13732)."""
     print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else "")
           + (f" by {state['who'] or 'unrecorded'}: {state['reason'] or 'no reason recorded'}" if state["since"] else ""))
     for repo, held in sorted(paused.items()):
         print(f"paused {repo} since {held.get('since')} by {held.get('by')}: {held.get('reason') or 'no reason recorded'}")
+    for gone in lifted or []:
+        print(f"resumed {gone['repo']} at {gone['at']} by {gone['who'] or 'unrecorded'}: "
+              f"{gone['reason'] or 'no reason recorded'}")
 
 
 def pickup_control(args: argparse.Namespace) -> int:
@@ -402,6 +406,7 @@ def pickup_control(args: argparse.Namespace) -> int:
             state = build.set_pickup(connection, args.state == "on", who=getpass.getuser(), reason=reason,
                                      before=state["value"])
         paused = build.paused_repos(connection)["paused"]
+        lifted = build.lifted_pauses(connection)
     except build.BuildRefused as refused:
         raise WorkRefusal(str(refused)) from None
     except SettingStale as stale:
@@ -412,12 +417,12 @@ def pickup_control(args: argparse.Namespace) -> int:
     finally:
         connection.close()
     result = {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
-              "reason": state["reason"], "paused": paused,
+              "reason": state["reason"], "paused": paused, "lifted": lifted,
               "kickstart": kickstart_dispatch() if args.state == "on" and state["on"] else None}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    print_pickup(state, paused)
+    print_pickup(state, paused, lifted)
     if result["kickstart"] and not result["kickstart"]["ok"]:
         print(f"the dispatcher starts at its next slot: {result['kickstart']['why']}", file=sys.stderr)
     return 0

@@ -959,6 +959,24 @@ def record_state(
     return int(cursor.lastrowid)
 
 
+def replace_state(connection: sqlite3.Connection, kind: str, *, key: str, body: Any = None,
+                  timestamp: str | None = None) -> int:
+    """`record_state`, with every earlier row of `kind` and `key` deleted in the same transaction: one row per key.
+
+    For a summary that each write supersedes, such as the slot mirror (sd:13645), so the table holds one bounded row
+    rather than a log no reader wants. `kind` must be one the latest-per-key readers read (not `OPEN_STATE_KINDS`).
+    """
+    if kind not in STATE_KINDS or kind in OPEN_STATE_KINDS:
+        raise SdDbError(f"replace_state takes a latest-per-key kind, not {kind!r}")
+    with transaction(connection):
+        connection.execute("DELETE FROM state WHERE kind = ? AND key = ?", (kind, key))
+        cursor = connection.execute(
+            "INSERT INTO state (kind, key, timestamp, body) VALUES (?, ?, ?, ?)",
+            (kind, key, timestamp or now(), _json(body)),
+        )
+    return cursor.lastrowid or 0
+
+
 def resolve_state(connection: sqlite3.Connection, row: int) -> None:
     """Mark a state record reconciled -- what `sd restore resume` does."""
     with transaction(connection):
