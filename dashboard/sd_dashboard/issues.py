@@ -62,6 +62,8 @@ CATEGORIES_KEY = f"{VIEW_ROOT}:categories"
 UNCATEGORIZED = "Uncategorized"
 #: Settings' lines row of the categories (sd:11204), one name a line, saved by `save_lines` into `CATEGORIES_KEY`.
 CATEGORIES_SETTING = "issues.categories"
+#: The fields of `operations.job_state` a page's job row carries: Sync from GitHub's here, and HOA's refresh jobs'.
+JOB_KEYS = ("name", "service", "state", "last_exit", "revision", "capabilities", "last_request")
 
 
 def fallback(entry: dict, row: dict) -> str:
@@ -294,11 +296,9 @@ def listed(kept: dict) -> list[str]:
 
 
 def sync_job(connection: sqlite3.Connection, backend) -> dict:
-    """Sync from GitHub's job as the jobs inventory reads it (`hoa_screen.JOB_KEYS`): the revision the retry route checks and the
+    """Sync from GitHub's job as the jobs inventory reads it (`JOB_KEYS`): the revision the retry route checks and the
     retry capability. A job that is not installed says the line that installs it; a read that fails says so, never off."""
     from sd_db import operations, workflow
-
-    from .hoa_screen import JOB_KEYS
 
     try:
         job = operations.job_state(connection, SYNC_JOB, backend=backend)

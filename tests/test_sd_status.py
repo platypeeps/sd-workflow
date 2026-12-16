@@ -3313,7 +3313,7 @@ class LowYieldProducerTests(InventoryFixture):
         """`_DISCLOSED_RE` stops at the `.`, so the suffix has to be restored.
 
         This is two of the six findings the literal test produced in this
-        repository: `skills/sd-handoff` writes `lib/sd_pack/sd_handoff_rows.py` and
+        repository: `contrib/sd-handoff` writes `lib/sd_pack/sd_handoff_rows.py` and
         `skills/sd-review` writes `lib/sd_pack/sd_setup_github.py`, both of which are
         the true paths of files that are on disk.
         """

@@ -659,7 +659,7 @@ roles:
         patterns.write_text("secret-host\\.example\\.test\n", encoding="utf-8")
         self.environment = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
                             "SYSTEM_TOOLS_CONFIG": str(patterns.parent),
-                            "JEV_SD_DOCS_LINT": "0", "JEV_SD_REVIEW_TRIAGE": "0",
+                            "JEV_SD_DOCS_LINT": "0",
                             # sd:13222: starts 45 s apart by default, so a second gate in one case waited 45 s.
                             "SD_GATE_SETTLE_SECONDS": "0",
                             "SHIP_DOUBLE": self.double.base_url,

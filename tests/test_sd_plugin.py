@@ -172,6 +172,16 @@ class AddTests(PluginFixture):
         )
         self.assertEqual(self.listed()[0]["pages"], str(root / "pages"))
 
+    def test_a_prefix_edited_to_a_reserved_one_is_a_manifest_error(self) -> None:
+        """Review of build/sd-3953: `add` alone refused it, so the dashboard let the edited plugin's pages hold the
+        backbone's `sd.*` and `build.*` settings."""
+        root = self.plugin()
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        for prefix in ("sd", "build"):
+            with self.subTest(prefix=prefix):
+                (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix}), encoding="utf-8")
+                self.assertIn("reserved by the backbone", self.listed()[0].get("manifestError", ""))
+
     def test_an_unreadable_root_is_reported_rather_than_hidden(self) -> None:
         root = self.plugin()
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)

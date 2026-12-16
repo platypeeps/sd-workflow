@@ -127,7 +127,7 @@ The run calls `gh` with the LaunchAgent's environment; gh's keychain login under
 Fix on Tasks, Reports and Today (sd:3456, `fix_session.py`) runs
 `local-herdr/herdr.sh launch` from this checkout: a new workspace in the
 operator's herdr session, with claude given a builder prompt for a task or an
-`sd-debug` prompt for a report. It never starts a process of its own:
+debug prompt for a report. It never starts a process of its own:
 herdr.sh starts a down session as herdr's headless server,
 and a 503 in herdr.sh's words means herdr is missing or that server did not
 start.

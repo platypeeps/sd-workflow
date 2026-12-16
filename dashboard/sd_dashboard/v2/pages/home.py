@@ -8,7 +8,9 @@ and /api/home/koi/test a water test. An asset's Drive folder (pack sd:8112, hoa_
 
 from __future__ import annotations
 
-from . import Api, Page, place_views
+from ...command_journal import Command, _key
+from ...hoa_attach import HOME_SETTINGS, SUFFIXES, UPLOAD_BYTES
+from . import Api, Page, Setting, Upload, place_views
 
 
 def _read(read):
@@ -99,6 +101,24 @@ def _koi_test(payload, principal):
     return home_koi.log_test(payload, now=now())
 
 
+def _address(text):
+    from ... import home_map
+
+    return home_map.parse(text)[1]
+
+
+def _extent(text):
+    from ... import home_map
+
+    return home_map.parse_extent(text)[1]
+
+
+def _water(text):
+    from ... import home_koi
+
+    return home_koi.parse(text)[1]
+
+
 PAGE = Page(
     section="Home",
     routes=("/home",),
@@ -115,4 +135,15 @@ PAGE = Page(
          Api("/api/home/koi", _koi), Api("/api/home/koi/water", write=_koi_water),
          Api("/api/home/koi/test", write=_koi_test),
          *place_views("home")),
+    commands=(Command(r"/api/home/attach", "Attach", _key("asset", "name")),),
+    uploads=(Upload("/api/home/attach/file", SUFFIXES, UPLOAD_BYTES),),
+    settings=(Setting("dashboard.home_map", "The street address Home's Map centres on: one line. The county's address "
+                      "locator places it; dashboard.home_map_extent sets the area around it.", lines=True, problems=_address),
+              Setting("dashboard.koi_water", "The Home Assistant scripts that change the koi pond's water: one "
+                      "<entity_id>|<percent> line each, the percent of the pond one run replaces.", lines=True, problems=_water),
+              # The Map view's Area control writes the same row (sd:8110).
+              Setting("dashboard.home_map_extent", "The area Home's Map covers around the address (pack sd:8110): "
+                      "west,east,south,north in feet, each 50 to 2000. Unset is 200,800,200,200. The Map view's Area "
+                      "control edits it too.", problems=_extent),
+              *(Setting(key, text, pattern) for key, (text, pattern) in HOME_SETTINGS.items())),
 )
