@@ -33,8 +33,6 @@ import tempfile
 import tokenize
 import unittest
 
-from tests.clean_env import clean_environment
-
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # Each cap names the design decision it enforces, so a failure points at the record.
@@ -478,116 +476,6 @@ class AnUnmergedIndex(unittest.TestCase):
 
         self.assertEqual(tracked("bin", root=self.root), [self.panel])
         self.assertNotIn(self.panel, tracked("bin"))
-
-
-# sd:13625: one file, one ceiling. The god-modules grew because nothing said
-# no per file; a total cap said no to everything and was raised every time.
-FILE_CEILING = 1_500
-
-#: Every governed file already past `FILE_CEILING`, at its measured count.
-#: A pin only falls: a file that shrinks lowers its pin in the same change,
-#: and leaves the table once it is at or under the ceiling. Never raise one;
-#: split the file instead.
-OVERSIZED: dict[str, int] = {
-    "bin/sd-review": 3_594,
-    "bin/sd-status": 3_858,
-    "bin/sd_install.py": 2_863,
-    "dashboard/sd_dashboard/health_screen.py": 1_565,
-    "dashboard/sd_dashboard/server.py": 1_891,
-    "lib/sd_db/backup.py": 2_256,
-    "lib/sd_db/build_base.py": 1_612,
-    "lib/sd_db/build_claim.py": 1_518,
-    "lib/sd_db/contributions.py": 1_694,
-    "lib/sd_db/protection.py": 2_181,
-    "lib/sd_db/reads.py": 2_485,
-    "lib/sd_db/repos.py": 1_673,
-    "lib/sd_db/workflow.py": 1_855,
-    "lib/sd_db/writes.py": 1_735,
-    "lib/sd_db/writing.py": 1_599,
-    "lib/sd_pack/sd_lane_checks.py": 1_535,
-    "lib/sd_pack/sd_lane_train.py": 1_670,
-    "lib/sd_pack/sd_lib.py": 4_672,
-    "lib/sd_pack/sd_registry.py": 1_894,
-    "lib/sd_pack/sd_research_publish_hook.py": 1_821,
-    "lib/sd_pack/sd_ship_review.py": 2_779,
-    "lib/sd_pack/sd_skill_intake.py": 1_598,
-    "lib/sd_pack/sd_work.py": 2_036,
-}
-
-
-def _is_python(path: pathlib.Path) -> bool:
-    """A `.py` file, or a suffixless `bin/` entry point whose shebang names Python."""
-
-    if path.suffix == ".py":
-        return True
-    if path.suffix or path.parent.name != "bin":
-        return False
-    with path.open("rb") as handle:
-        return b"python" in handle.readline(4096)
-
-
-def governed_files(root: pathlib.Path = REPO_ROOT) -> dict[str, int]:
-    """Tracked Python under `bin/`, `lib/` and `dashboard/`, by line count.
-
-    Tests stay out: a table of cases grows by one per fix, and the files this
-    ceiling targets are the modules (sd:13625).
-    """
-
-    return {
-        str(path.relative_to(root)): line_count([path])
-        for path in tracked("bin", "lib", "dashboard", root=root)
-        if "tests" not in path.relative_to(root).parts and _is_python(path)
-    }
-
-
-def file_ceiling_problems(counts: dict[str, int], pinned: dict[str, int],
-                          ceiling: int = FILE_CEILING) -> list[str]:
-    """Each way `counts` breaks the ceiling or `pinned` is out of date."""
-
-    problems = []
-    for name, count in sorted(counts.items()):
-        limit = pinned.get(name, ceiling)
-        if count > limit:
-            problems.append(f"{name}: {count} lines, over its limit of {limit}; split it")
-    for name, limit in sorted(pinned.items()):
-        count = counts.get(name)
-        if count is None:
-            problems.append(f"{name}: pinned but not governed; drop its OVERSIZED entry")
-        elif count <= ceiling:
-            problems.append(f"{name}: {count} lines, under the ceiling; drop its OVERSIZED entry")
-        elif count < limit:
-            problems.append(f"{name}: {count} lines, pinned at {limit}; lower the pin to {count}")
-    return problems
-
-
-class FileCeiling(unittest.TestCase):
-    """sd:13625: no governed file passes 1,500 lines, and the old ones only shrink."""
-
-    def test_no_file_passes_its_ceiling_and_every_pin_is_current(self) -> None:
-        self.assertEqual([], file_ceiling_problems(governed_files(), OVERSIZED))
-
-    def test_each_kind_of_breach_is_named(self) -> None:
-        pinned = {"big.py": 20, "shrunk.py": 20, "fixed.py": 20, "gone.py": 20}
-        counts = {"new.py": 11, "ok.py": 10, "big.py": 21, "shrunk.py": 15, "fixed.py": 10}
-        self.assertEqual(file_ceiling_problems(counts, pinned, ceiling=10), [
-            "big.py: 21 lines, over its limit of 20; split it",
-            "new.py: 11 lines, over its limit of 10; split it",
-            "fixed.py: 10 lines, under the ceiling; drop its OVERSIZED entry",
-            "gone.py: pinned but not governed; drop its OVERSIZED entry",
-            "shrunk.py: 15 lines, pinned at 20; lower the pin to 15",
-        ])
-
-    def test_a_python_entry_point_is_governed_and_a_shell_one_is_not(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_environment())
-            (root / "bin").mkdir()
-            (root / "bin" / "tool").write_text("#!/usr/bin/env python3\nx = 1\n", encoding="utf-8")
-            (root / "bin" / "shell").write_text("#!/bin/sh\ntrue\n", encoding="utf-8")
-            (root / "lib" / "tests").mkdir(parents=True)
-            (root / "lib" / "tests" / "test_x.py").write_text("x = 1\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=clean_environment())
-            self.assertEqual(governed_files(root), {"bin/tool": 2})
 
 
 class DeletedArchitectureResidue(unittest.TestCase):

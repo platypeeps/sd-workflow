@@ -1,7 +1,7 @@
 """Workflow files and the protection acknowledgement, read once for two commands.
 
 Moved here from `bin/sd-status` on sd:1110, and out of `sd_lib` on sd:13625
-so no file passes the line ceiling (`tests/test_loc_caps.py`). `sd-status`
+so no file passes the line ceiling (`tests/test_code_health.py`). `sd-status`
 reads the working tree to report; `sd-ship merge` reads the reviewed head to
 decide, and both must read the same shape or one of them is wrong without
 anyone knowing.
