@@ -444,12 +444,20 @@ class MergeSteps(ShipState):
             tree, _, subject = line.partition(" ")
             if tree == before:
                 git(self.root, "reset", "-q", "--keep", head)
+                # The lease refuses a remote head this checkout never held; else the push names the
+                # head it replaces, never a bare lease that takes whatever was fetched (sd:14074 review).
+                lease = self.lease(head, head)[0]
+                pushed = lease.rpartition(":")[2]
+                push = (f" Then push it with `git push {lease} {self.head_target()} "
+                        f"HEAD:refs/heads/{self.branch}`." if pushed else "")
+                # `--no-keep-empty` alone drops the empty `amend!` rewords too: fold them first.
                 raise Refusal(f"the commit {subject!r} changes no file, and GitHub's rebase merge drops an empty "
                               "commit with its trailers; the branch is unchanged", code="empty_commit",
                               boundary="input", state="operator_decision",
-                              next_action=f"Drop it with `GIT_SEQUENCE_EDITOR=true git rebase -i --no-keep-empty "
-                                          f"{onto[:12]}`; if the branch is already pushed, push it again with "
-                                          "--force-with-lease; then run prepare again.")
+                              next_action=f"Fold the fixups with `GIT_SEQUENCE_EDITOR=true git rebase -i "
+                                          f"--autosquash {onto[:12]}`, then drop what is still empty with "
+                                          f"`GIT_SEQUENCE_EDITOR=true git rebase -i --no-keep-empty "
+                                          f"{onto[:12]}`.{push} Then run prepare again.")
             before = tree
 
     def rebase_onto(self, head: str, onto: str, *flags: str) -> None:

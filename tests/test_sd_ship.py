@@ -2557,16 +2557,49 @@ roles:
                 self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
                 self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
                 self.assertEqual(self.remote.pull_requests, {})
-        command = re.search(r"`GIT_SEQUENCE_EDITOR=true git (rebase [^`]+)`", caught.exception.workflow["next_action"])
-        with patch.dict(os.environ, {"GIT_SEQUENCE_EDITOR": "true"}):
-            _git(self.root, *command.group(1).split())
-        _git(self.root, "push", "-q", "--force-with-lease", "origin", "topic")
+        self.run_named(caught.exception.workflow["next_action"])
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
         self.delivering()
         base = _git(self.root, "rev-parse", "origin/main")
         landing = _git(self.root, "log", "--format=%s", f"{base}..HEAD").splitlines()
         self.assertNotIn("fix: nothing", landing)
         self.assertIn(f"Delivers: sd:{self.item}\nReviewed-base: {base} ~{len(landing)}",
                       _git(self.root, "show", "-s", "--format=%B", "HEAD"))
+
+    def run_named(self, action):
+        """Run, in order, each `git …` command a refusal's next action names."""
+        commands = re.findall(r"`(?:GIT_SEQUENCE_EDITOR=true )?git ([^`]+)`", action)
+        self.assertTrue(commands, action)
+        with patch.dict(os.environ, {"GIT_SEQUENCE_EDITOR": "true"}):
+            for command in commands:
+                _git(self.root, *command.split())
+
+    def test_a_rebase_empty_commit_recovery_keeps_a_pending_reword(self):
+        """sd:14074 review. `--no-keep-empty` dropped the empty `amend!` reword with the empty commit;
+        the named recovery folds the reword first, then drops only what is still empty."""
+        self.rebase_branch()
+        message = f"amend! fix: second\n\nfix: second, reworded\n\nCloses: sd:{self.item}\nAuthored-with: human"
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", message)
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: nothing\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "'fix: nothing' changes no file") as caught:
+            self.prepare()
+        self.run_named(caught.exception.workflow["next_action"])
+        subjects = _git(self.root, "log", "--format=%s", "origin/main..HEAD").splitlines()
+        self.assertIn("fix: second, reworded", subjects)
+        self.assertNotIn("fix: nothing", subjects)
+
+    def test_a_rebase_empty_commit_refuses_a_remote_head_this_checkout_never_held(self):
+        """sd:14074 review. The empty-commit refusal named a bare `--force-with-lease`, which accepts a
+        fetched remote head and drops its commit; it now refuses that head as the push lease does."""
+        self.rebase_branch()
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: nothing\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held") as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "head_moved")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
 
     def test_a_rebase_folds_an_empty_reword_and_refuses_no_branch_for_it(self):
         """sd:14074. `git commit --fixup=reword:` writes an empty `amend!` commit; the fold takes it."""
