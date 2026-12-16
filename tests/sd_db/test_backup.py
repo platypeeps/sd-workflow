@@ -1029,7 +1029,8 @@ class TheDatabaseWaitingForMigrate(BackupCase):
 
     def test_the_job_reports_the_read_only_copy_and_exits_zero_without_a_prune(self):
         self.older()
-        environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
+        environment = support.isolated_lanes(dict(os.environ, HOME=str(self.home), PYTHON=sys.executable),
+                                             Path(self.tmp.name))
         completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
@@ -1044,7 +1045,8 @@ class TheDatabaseWaitingForMigrate(BackupCase):
         first = datetime(2026, 9, 1, tzinfo=UTC)
         older = [run(home=self.home, when=first + timedelta(days=day)) for day in range(3)]
         self.older()
-        environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
+        environment = support.isolated_lanes(dict(os.environ, HOME=str(self.home), PYTHON=sys.executable),
+                                             Path(self.tmp.name))
         completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup", "--keep", "1"], capture_output=True,
                                    text=True, input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
@@ -1338,7 +1340,7 @@ class JobRun(BackupCase):
         shutil.copy2(self.stubs.bin / "local-notify", self.stubs.bin / "notify")
 
     def job(self, expect, *, notify=None, argv=()):
-        environment = self.stubs.environment(base=dict(os.environ))
+        environment = support.isolated_lanes(self.stubs.environment(base=dict(os.environ)), Path(self.tmp.name))
         environment["HOME"] = str(self.home)
         environment["PYTHON"] = sys.executable
         environment.pop("SD_NOTIFY", None)
