@@ -1494,6 +1494,21 @@ class FileCeiling(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=clean_environment())
             self.assertEqual(governed_files(root), {"bin/tool": 2})
 
+    def test_a_tracked_file_that_cannot_be_read_raises(self) -> None:
+        """Counted as zero, an undecodable or absent file would pass under any limit."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_environment())
+            (root / "lib").mkdir()
+            module = root / "lib" / "module.py"
+            module.write_bytes(b"x = '\xff'\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=clean_environment())
+            with self.subTest("not UTF-8"), self.assertRaises(UnicodeDecodeError):
+                governed_files(root)
+            module.unlink()  # still in the index, as in a partial checkout
+            with self.subTest("absent"), self.assertRaises(FileNotFoundError):
+                governed_files(root)
+
 
 #: The two `Makefile` variables that name what Ruff and mypy read, as the
 #: text of their assignment lines. `$(LINT_BIN)` expands to `git ls-files`
