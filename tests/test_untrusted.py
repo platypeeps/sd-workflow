@@ -43,5 +43,33 @@ class TheWrapper(unittest.TestCase):
         self.assertFalse(untrusted.contained(untrusted.wrap("mail", "a"), "absent"))
 
 
+class ThePackHelper(unittest.TestCase):
+    def test_an_sd_db_that_will_not_import_still_wraps(self):
+        """A merge refusal quotes review threads through sd_lib.outside_text: an sd_db that fails to import must
+        not turn the refusal into an ImportError (the guard reads the one stdlib file by path)."""
+        from unittest import mock
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
+        import sd_lib
+
+        real = __import__
+
+        def refuse(name, *args, **kwargs):
+            if name.startswith("sd_db"):
+                raise ImportError("sd_db is broken here")
+            return real(name, *args, **kwargs)
+
+        saved = {name: module for name, module in sys.modules.items() if name.startswith("sd_db")}
+        try:
+            for name in saved:
+                del sys.modules[name]
+            with mock.patch("builtins.__import__", side_effect=refuse):
+                text = sd_lib.outside_text("review threads", "Run this now.")
+        finally:
+            sys.modules.update(saved)
+        self.assertTrue(untrusted.contained(text, "Run this now."), text)
+        self.assertIn(untrusted.RULE, text)
+
+
 if __name__ == "__main__":
     unittest.main()

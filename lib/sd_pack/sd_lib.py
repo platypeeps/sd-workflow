@@ -2128,11 +2128,20 @@ class Imported(NamedTuple):
 
 
 def outside_text(source: str, text: str) -> str:
-    """`text` from `source` as `sd_db.untrusted.wrap` marks it: data, not instructions (sd:12599)."""
-    import_sd_db()
-    from sd_db.untrusted import wrap  # noqa: PLC0415 - the checkout's `lib/`, put first just above
+    """`text` from `source` as `sd_db.untrusted.wrap` marks it: data, not instructions (sd:12599).
 
-    return wrap(source, text)
+    The module is stdlib alone and read by path, so an `sd_db` that will not import (`import_sd_db`) cannot turn a
+    caller's refusal, which quotes review threads, into an ImportError.
+    """
+    import importlib.util  # noqa: PLC0415 - only this helper loads a file by path
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "sd_db" / "untrusted.py"
+    spec = importlib.util.spec_from_file_location("sd_pack_untrusted", path)
+    if spec is None or spec.loader is None:
+        raise OSError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.wrap(source, text)
 
 
 def import_sd_db() -> Imported:
