@@ -1563,8 +1563,9 @@ def github_part(connection: sqlite3.Connection, *, now: str, protection=None, **
 
 #: How long a walker's answer stands for `summary`, which starts a scan in the background past it.
 SUMMARY_FRESH_SECONDS = 60.0
-#: Areas `summary` reads afresh: they read only the database. Every other area shows its last answer.
-CHEAP = ("cred", "aws", "stat")
+#: Areas `summary` reads afresh: they read only the database, and Missing checkouts a stat of each registered
+#: checkout on this disk. Every other area shows its last answer.
+CHEAP = ("cred", "aws", "stat", "gone")
 RANK = {"warning": 0, "caution": 1, "unknown": 2, "queued": 3, "ok": 4}
 
 

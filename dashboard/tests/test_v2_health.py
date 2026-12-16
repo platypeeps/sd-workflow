@@ -1759,6 +1759,20 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
+    def test_the_summary_reads_the_area_afresh_before_and_after_checkouts_opens(self):
+        """Review round 4: the summary read this area from neither list, so its lamp was unread until Checkouts
+        opened, and then kept that answer for good. It reads only the database and this disk, so it is read now."""
+        self.reading("sat-a", [self.sat])
+
+        def lamp():
+            found = health_screen.summary(self.connection, now=NOW, fleet=fleet_of(TREES))
+            return next(lamp for lamp in found["lamps"] if lamp["id"] == "gone")
+        before = lamp()
+        self.assertEqual((before["error"], before["state"], before["n"]), ("", "caution", 1))
+        self.rows()
+        Path(self.gone).mkdir()
+        self.assertEqual((lamp()["n"], lamp()["state"]), (0, "ok"))
+
     def test_the_reading_lists_this_machines_registered_checkouts(self):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):
             body = health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
