@@ -126,6 +126,7 @@ from .build_run_dispatch import lane_entry as lane_entry
 from .build_run_dispatch import local_root as local_root
 from .build_run_dispatch import pull_state as pull_state
 from .build_run_dispatch import resume_root as resume_root
+from .build_run_dispatch import settle_pressed as settle_pressed
 from .build_run_dispatch import spawn as spawn
 from .build_run_dispatch import sweep as sweep
 from .build_run_dispatch import thread_cap as thread_cap

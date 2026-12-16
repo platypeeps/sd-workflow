@@ -25,6 +25,7 @@ from sd_ship_review import (
     DEFERRED,
     HOTFIX_REUSED,
     UNRULED_BLOCKERS,
+    declared_lens,
     failing_check_tails,
     gate_code,
     gate_failed_words,
@@ -150,6 +151,11 @@ class GateSteps(ShipState):
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
             tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
+        elif lens := declared_lens(self.root)[0]:
+            # sd:13401: a declared lens is a request to be read, as in sd-review: docs_skip does not answer it.
+            # No branch is docs-only there, so none falls between the lens rule and this tier: the lens reads
+            # what it covers (`research_lens`), the plain review the rest (round 3 of build/sd-3728).
+            tier, reason = "code", f"the repository declares the {lens} lens, so its prose is read"
         return {"tier": tier, "reason": reason, "base": fork}
 
     def gate_only(self, head: str) -> bool:
@@ -171,8 +177,11 @@ class GateSteps(ShipState):
         if skipped.get("head") == head and self.gate_held(skipped.get("check")):
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
-            # The lead pass it stood for no longer covers `head`: nothing reuses its gate pass or reviewed head.
-            print(f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
+            # The lead pass it stood for no longer covers `head`, or a lens declared since asks for its prose to
+            # be read: nothing reuses its gate pass or reviewed head.
+            print(f"sd-ship: the {skipped.get('tier')} skip the gate pass of {head[:12]} stood for no longer covers it"
+                  if skipped.get("tier") == "docs-only" else
+                  f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
                   file=sys.stderr)
             self.save(review_skipped=None, reviewed_head=None)
         tiered = self.review_tier(head)

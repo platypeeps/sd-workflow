@@ -79,6 +79,7 @@ from .build_queue import (
     _bound,
     _build_blocked,
     _detached,
+    _dropped,
     _item,
     _leave_moved,
     _newest_elsewhere,
@@ -208,6 +209,8 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     # A removed repository's run (sd:2581) has no old work to resume: Retry refuses it, so a fresh
                     # Build (lane review of sd:12519).
                     and not _detached(state["run"])
+                    # A drop ended the bundle: its lead and the members it left build fresh (sd:13934).
+                    and not _dropped(connection, lead)
                     # The pressed item or the lead moved to another repository since: the claim refuses the old
                     # work, so a fresh Build where it reads now (sd:13070). A moved member the press does not name
                     # leaves the bundle at the claim, so Retry stands (review of build/sd-3336).
