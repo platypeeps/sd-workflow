@@ -108,7 +108,6 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
           ['Slowest entry', l.times.slowest ? `sd:${l.times.slowest.item} ${l.times.slowest.title} · ${mins(l.times.slowest.total)}` : 'none ended'],
           ['Source', 'sd_lane.lane_times: each entry\'s history rows']],
         note: l.times.over ? 'Median wait past 1 h: the lane run files the parallel-lanes question.' : '', cli: `sd-ship -C ${l.path} lane list` }));
-    d.unread.forEach(x => put1(`unread:${x.id}`, { kind: 'Not read', title: x.name, s: 'unknown', facts: [['Reason', x.reason]], cli: '—' }));
   }
   const windowed = b => ['subscription', 'plan'].includes(b.cost_basis);
   const numText = n => n.value == null ? '—' : n.unit === 'usd' ? money(n.value) : n.unit === 'hours' ? `${(+n.value).toFixed(1)} h` : n.value % 1 ? (+n.value).toFixed(1) : String(n.value);
@@ -212,7 +211,16 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
       </svg><div class="axis"><span>${t.days[0].slice(5)}</span><span>dashed = 100%</span><span>${t.days[n - 1].slice(5)}</span></div>
       <table class="sr"><caption>${s.provider} 7-day window, percent used</caption><tbody>${s.points.map(([day, p]) => html`<tr><th scope="row">${day}</th><td>${p}%</td></tr>`)}</tbody></table></figure>`; })}`);
   }
-  function unreadBlock(id) { const x = DOC?.unread.find(u => u.id === id); return x ? unknownBlock(`${x.reason}.`) : html``; }
+  // sd:12593: spend per model the run reported, this month; a row with none says not recorded, never a guess.
+  function models() {
+    const M = DOC?.models;
+    if (!M || M.error) { put($('model'), unknownBlock(M ? M.error : 'the Metrics document did not arrive')); return; }
+    if (!M.rows.length) { put($('model'), html`<p class="why">No run cost recorded in ${M.month} yet.</p>`); return; }
+    put($('model'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Run spend by model, ${M.month}</caption>
+      <thead><tr><th scope="col">Model</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Spent</th></tr></thead>
+      <tbody>${M.rows.map(r => html`<tr><td class="what">${r.model || 'not recorded'}</td><td class="num">${r.runs}</td>
+        <td class="num">${money(r.usd)}${r.unpriced ? html`<small>${plural(r.unpriced, 'run')} with no cost</small>` : ''}</td></tr>`)}</tbody></table></div>`);
+  }
   const row = (id, cells) => html`<tr data-ev="${id}" data-id="${id}" aria-selected="${id === selected ? 'true' : 'false'}">${cells}</tr>`;
   function tables() {
     const d = DOC, C = window.shell.commands;
@@ -469,7 +477,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     slots(null);
     lines();
     lamps(); spend(); months(); trends(); tables(); age();
-    put($('model'), unreadBlock('model'));
+    models();
     ci();
     laneTimes();
     prWaits();

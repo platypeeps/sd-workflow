@@ -6,8 +6,8 @@ its script before `shell.js`; `/api/metrics` carries the month exactly as
 week, the week's numbers, the provider scorecard, age in
 status and observed activity. Each part is guarded
 on its own, so one that fails is that part's error and the page shows it as
-unknown with the reason. By model has no reader: the document names it with
-its reason, and the page never draws it empty. CI health reads the merge
+unknown with the reason. By model sums this month's run rows per model the
+run reported (sd:12593). CI health reads the merge
 lane's gate runs (sd:5473); the flaky heads moved to Today (pack sd:7663).
 
 Cap and Configure (sd:3387) post `/api/bills/<bill>/cap` and
@@ -266,10 +266,19 @@ class TheDocument(Fixture):
         self.assertEqual(metrics_screen._attention(stale, self.doc()["trend"]),
                          {"state": "unknown", "n": 0, "what": "readings not read"})
 
-    def test_the_panels_no_reader_covers_are_named_with_their_reason(self):
-        unread = {u["id"]: u["reason"] for u in self.doc()["unread"]}
-        self.assertEqual(sorted(unread), ["model"])
-        self.assertTrue(all(unread.values()))
+    def test_by_model_sums_this_months_run_rows_and_names_the_unrecorded(self):
+        """sd:12593: spend per model the run reported; a row with none reads `not recorded`, never a guess."""
+        self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill="plan", role="author", usd=2.5,
+                  model="claude-fixture")
+        self.cost("run", "2026-09-05T10:00:00Z", provider="claude", bill="plan", role="author", usd=None,
+                  model="claude-fixture")
+        self.cost("run", "2026-08-31T10:00:00Z", provider="claude", bill="plan", role="author", usd=9,
+                  model="claude-fixture")  # last month: not counted
+        models = self.doc()["models"]
+        self.assertEqual(models, {"error": "", "month": "2026-09", "rows": [
+            {"model": None, "runs": 2, "usd": 80.0, "unpriced": 0},
+            {"model": "claude-fixture", "runs": 2, "usd": 2.5, "unpriced": 1}]})
+        self.assertNotIn("unread", self.doc())
 
     def test_no_registry_is_the_controls_error_and_the_rest_still_answer(self):
         doc = self.doc()
@@ -2383,6 +2392,20 @@ class TheScript(Controlled):
         out = self.run_page("R.line = ELS['spend-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Spend not read: OperationalError: database is locked")
 
+    def test_by_model_draws_each_model_and_names_the_unrecorded(self):
+        """sd:12593: the panel lists spend per model; a model not recorded says so, and a failed read is unknown."""
+        doc = self.doc()
+        doc["models"] = {"error": "", "month": "2026-09", "rows": [
+            {"model": "claude-fixture", "runs": 2, "usd": 2.5, "unpriced": 1},
+            {"model": None, "runs": 3, "usd": 1.0, "unpriced": 0}]}
+        said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
+        self.assertIn("claude-fixture", said)
+        self.assertIn("not recorded", said)
+        self.assertIn("1 run with no cost", said)
+        doc["models"] = {"error": "OperationalError: no such column: model"}
+        said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
+        self.assertIn("no such column: model", said)
+
     def test_flow_lines_name_unread_lanes_and_prs_never_empty(self):
         """sd:11196 lane finding: a lane or PR not read is named, not 'none'."""
         doc = self.doc()
@@ -2459,7 +2482,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertRegex(r["bills"], r'data-ev="bill:capped".*?<rect class="fill caution" width="80.0".*?<span class="g-caution" aria-hidden="true">▲</span>\$80.00')
         self.assertRegex(r["bills"], r'data-ev="bill:plan".*?class="track hatch".*?▨ window')
         self.assertEqual(re.findall(r'data-ev="(t:[^"]+)"', r["trends"]), ["t:claude:2026-09-01", "t:claude:2026-09-06"])
-        self.assertIn("<b>▨ Not read.</b> the cost ledger records bill and provider, not model", r["model"])
+        self.assertIn("not recorded", r["model"])  # the fixture's run rows name no model (sd:12593)
         self.assertEqual(re.findall(r'data-ev="sc:([^"]+)"', r["sc"]), ["claude", "kimi"])
         self.assertIn('aria-label="3-6d: 1 items, 1 ready to send"', r["hist"])
         # sd:5474: a bar links to Tasks' list at its bucket, open items only, under Realm All (sd:5753): the scope the bar counts.

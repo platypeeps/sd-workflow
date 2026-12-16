@@ -272,7 +272,8 @@ FAKE = textwrap.dedent('''
             git("-c", "commit.gpgsign=false", "commit", "-q", "--no-edit")
         final = {"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                  "session_id": session, "result": f"built ({mode})", "total_cost_usd": 0.42,
-                 "usage": {"input_tokens": 10, "output_tokens": 20}}
+                 "usage": {"input_tokens": 10, "output_tokens": 20},
+                 "modelUsage": {"claude-small": {"costUSD": 0.02}, "claude-fixture": {"costUSD": 0.40}}}
         if mode == "deny-read":  # sd:9054: a read denied on the way, the work finished all the same
             final["permission_denials"] = [{"tool_name": "Bash", "tool_input": {"command": "rtk git show HEAD"}}]
         if mode == "max_turns":
@@ -946,10 +947,25 @@ class Supervise(Case):
         cost = self.db.execute("SELECT * FROM cost WHERE build = ?", (row["build"],)).fetchone()
         self.assertEqual((cost["source"], cost["usd"], cost["tokens_in"], cost["tokens_out"]), ("run", 0.42, 10, 20))
         self.assertEqual((cost["provider"], cost["bill"]), (None, None), "no registry: attribution stays unknown")
+        # sd:12593: the row names the model the run reported, the one that spent most.
+        self.assertEqual(cost["model"], "claude-fixture")
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%report%'", (self.items[0],))
         self.assertIn("built (pass)", note.fetchone()["body"])
         self.assertEqual(self.remote_branches(), "main", "the fake lane pushed nothing; the supervisor neither")
         self.assertIsNone(self.latest()["cancel_requested"])
+
+    def test_the_reported_model_is_the_one_that_spent_most_or_none(self):
+        """sd:12593: a model the run did not report is None, never guessed from the one it was asked for."""
+        reported = build_run.reported_model
+        self.assertEqual(reported({"modelUsage": {"b": {"costUSD": 1}, "a": {"costUSD": 1}}}), "a")
+        self.assertEqual(reported({"modelUsage": {"only": {}}}), "only")
+        final: dict
+        for final in ({}, {"modelUsage": None}, {"modelUsage": []}, {"modelUsage": {}}, {"modelUsage": {"": {}}},
+                      {"modelUsage": {"x" * 201: {}}}, {"modelUsage": {"a\nb": {}}}, {"modelUsage": {"a<b>": {}}}):
+            with self.subTest(final=final):
+                self.assertIsNone(reported(final))
+        self.assertEqual(reported({"modelUsage": {"a": {"costUSD": float("nan")}, "b": {"costUSD": 2}}}), "b")
+        self.assertEqual(reported({"modelUsage": {"a": {"costUSD": "9"}, "b": {"costUSD": 1e400}}}), "a")
 
     def test_a_builder_cost_row_names_its_provider_and_bill(self):
         """sd:10400: the builder is `claude -p`, so its row names the claude entry and the bill the registry gives it."""

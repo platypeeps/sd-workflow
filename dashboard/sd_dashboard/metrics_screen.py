@@ -78,8 +78,8 @@ from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
-__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "area_weeks", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
+__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "WINDOW",
+           "AREAS", "AREA_WEEKS", "area_weeks", "by_model", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -93,11 +93,6 @@ WINDOW = 10080
 
 #: Days of window readings the trend carries, ending today.
 TREND_DAYS = 7
-
-#: The design's panels no reader covers, and why; the page draws each as unknown with its reason.
-UNREAD = (
-    {"id": "model", "name": "By model", "reason": "the cost ledger records bill and provider, not model; judgment.model covers Jev calls only"},
-)
 
 #: Days of lane runs CI health and the flaky heads read, ending now, at the page's default range, 7d.
 CI_DAYS = TREND_DAYS
@@ -192,6 +187,21 @@ def _trend(connection, today):
         series.setdefault(row["provider"], {"provider": row["provider"], "bill": row["bill"], "points": []})["points"].append(
             [row["day"], row["used_percent"], row["timestamp"]])
     return {"error": "", "window": WINDOW, "days": days, "series": list(series.values())}
+
+
+def by_model(connection, *, now: str) -> dict:
+    """This month's run cost rows per model the run reported (sd:12593), most spent first.
+
+    A row with no model, from before the column or a run that reported none, is the `None` row the page names
+    not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0.
+    """
+    month = _stamp(now).strftime("%Y-%m")
+    rows = connection.execute(
+        "SELECT model, COUNT(*) AS runs, COALESCE(SUM(usd), 0) AS usd, SUM(usd IS NULL) AS unpriced FROM cost "
+        "WHERE source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY model ORDER BY usd DESC, model", (month,))
+    return {"error": "", "month": month, "rows": [{"model": row["model"], "runs": row["runs"],
+                                                   "usd": float(row["usd"]), "unpriced": row["unpriced"]}
+                                                  for row in rows]}
 
 
 def _numbers(connection, now):
@@ -1369,6 +1379,6 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
-        "unread": list(UNREAD),
+        "models": _guard(lambda: by_model(connection, now=now)),
         **ranged,
     }

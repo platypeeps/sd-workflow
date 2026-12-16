@@ -47,7 +47,9 @@ imports it.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import shutil as shutil
 import signal
 import sqlite3
@@ -151,6 +153,29 @@ from .database import transaction as transaction
 from .errors import SchemaTooNew as SchemaTooNew
 from .registry import read as read_registry
 from .writes import add_note, now, policy_base, record_cost
+
+#: A model name a cost row keeps: the vendor's id, `[1m]` suffix included; anything else is not recorded (sd:12593).
+MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
+
+
+def reported_model(final: dict) -> str | None:
+    """The model a `claude -p` result reports in `modelUsage`: the one that spent most, ties by name (sd:12593).
+
+    A result with none, or only names that are not model ids, is None: a row never guesses from the model the run
+    was asked for. A cost that is not a finite number counts as 0.
+    """
+    usage = final.get("modelUsage")
+    if not isinstance(usage, dict):
+        return None
+
+    def spent(entry: Any) -> float:
+        cost = entry.get("costUSD") if isinstance(entry, dict) else None
+        return float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) \
+            else 0.0
+
+    named = [(-spent(entry), name) for name, entry in usage.items()
+             if isinstance(name, str) and MODEL_NAME.fullmatch(name)]
+    return min(named)[1] if named else None
 
 
 class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
@@ -625,7 +650,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                    pass_=self.ident, owner_pid=os.getpid(),
                    tokens_in=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
                    tokens_out=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
-                   usd=float(usd) if isinstance(usd, (int, float)) else None)
+                   usd=float(usd) if isinstance(usd, (int, float)) else None, model=reported_model(final))
         provider, bill = self.attribution()
         if provider is None and bill is None:
             record_cost(self.db, **row)
