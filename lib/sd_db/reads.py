@@ -421,16 +421,20 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
 
 #: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s
 #: `hand`). The block that asks parks the item, and only its answer lets Retry go on (pack sd:13655).
-_CAP_PARKED = ("(note.kind = 'question' AND note.body LIKE 'Build run %: past the cap of %' AND item.status = 'parked' "
+# A question on an item a build parked, not a hand: its round-cap question, and every question when the park left
+# `blocked`, as a blocked run's park does (sd:14276): the operator's answer is what the item waits on.
+_CAP_PARKED = ("(note.kind = 'question' AND item.status = 'parked' "
                "AND CASE WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
-               "AND json_type(item.fields, '$.park.hand') IS NULL ELSE 0 END)")
+               "AND json_type(item.fields, '$.park.hand') IS NULL "
+               "AND (note.body LIKE 'Build run %: past the cap of %' "
+               "OR json_extract(item.fields, '$.park.from') IS 'blocked') ELSE 0 END)")
 
 
 def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None = 200,
                batches: bool = True, repos: set[str | None] | None = None,
                without: Iterable[int] = ()) -> list[sqlite3.Row]:
     """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501), and the round-cap question
-    of an item its build parked (`_CAP_PARKED`).
+    of an item its build parked, or each question of one a blocked build parked (`_CAP_PARKED`).
 
     A followup on a done item is not owed, so only an open item's lists,
     unless the delivery that closed it kept it open (sd:9869). A
