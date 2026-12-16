@@ -24,8 +24,9 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from sd_dashboard import decisions, v2
+from sd_dashboard import decisions, realm_sweep, v2
 from sd_db import draft, records, workflow, writes
+from sd_db.errors import SdDbError
 from sd_db.writes import create_build
 from support import NOW, ScreenCase, before_5648
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
@@ -308,6 +309,76 @@ class TheAnswer(ScreenCase):
     def test_another_question_with_options_still_takes_only_them(self):
         row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
         self.assertFalse(row["free"])
+
+
+class TheSweepWaitAnswer(ScreenCase):
+    """sd:13023 round 8, class: each option the sweep's wait question offers (`realm_sweep.WAIT_QUESTION`) acts on
+    the followup it asks about. `Close it` resolved the question and left the followup open, and the next sweep
+    skips an asked wait, so it never closed. Each test posts the page's body through the handler's `request`."""
+
+    def setUp(self):
+        super().setUp()
+        self.wait = self.item("Reply from the landlord", kind="followup", status="ready",
+                              external_id="personal-sweep:gmail-m1", fields={"owed_by": "others"})
+        self.asked = self.note(self.wait, realm_sweep.WAIT_QUESTION.format(realm="personal"), kind="question")
+
+    def post(self, option, note=None, item=None):
+        item = item or self.wait
+        revision = workflow.item_state(self.connection, item)["revision"]
+        payload = {"item": item, "note": note or self.asked, "revision": revision, "option": option}
+        return decisions.request(payload)(self.connection)
+
+    def status(self, item=None):
+        return workflow.item_state(self.connection, item or self.wait)["item"]["status"]
+
+    def question(self):
+        return next(n for n in workflow.item_state(self.connection, self.wait)["notes"] if n["id"] == self.asked)
+
+    def test_close_it_closes_the_followup_with_a_reason_naming_the_reply(self):
+        state = self.post("Close it (Recommended)")
+        self.assertEqual(self.status(), "done")
+        self.assertIsNotNone(self.question()["resolved_at"])
+        reason = next(n["body"] for n in reversed(workflow.item_state(self.connection, self.wait)["notes"])
+                      if n["kind"] == "status_change")
+        self.assertIn("reply", reason)
+        self.assertIn(f"#{state['ruling']['id']}", reason)
+
+    def test_keep_waiting_records_the_ruling_and_leaves_the_followup_open(self):
+        self.post("Keep waiting")
+        self.assertEqual(self.status(), "ready")
+        self.assertIsNotNone(self.question()["resolved_at"])
+
+    def test_close_it_on_a_question_that_is_not_the_sweeps_closes_nothing(self):
+        other = self.note(self.wait, "Close the landlord thread?\nOption: Close it (Recommended)\nOption: Not yet",
+                          kind="question")
+        self.post("Close it (Recommended)", note=other)
+        self.assertEqual(self.status(), "ready")
+        task = self.item("A task", kind="task", status="ready")
+        asked = self.note(task, realm_sweep.WAIT_QUESTION.format(realm="work"), kind="question")
+        self.post("Close it (Recommended)", note=asked, item=task)
+        self.assertEqual(self.status(task), "ready")
+
+    def test_a_close_the_followup_refuses_writes_nothing(self):
+        self.note(self.wait, "Chase the landlord", kind="action")
+        before = tuple(self.connection.iterdump())
+        with self.assertRaises(SdDbError):
+            self.post("Close it (Recommended)")
+        self.assertEqual(tuple(self.connection.iterdump()), before)
+
+    def test_reversing_close_it_reopens_the_question_and_leaves_the_status(self):
+        # A forced reopen undid a later cancel or park (sd:13023 rounds 9-10): the operator reopens by hand.
+        ruling = self.post("Close it (Recommended)")["ruling"]["id"]
+        revision = workflow.item_state(self.connection, self.wait)["revision"]
+        decisions.reverse(self.connection, self.wait, ruling, expected_revision=revision, who="dashboard")
+        self.assertEqual(self.status(), "done")
+        self.assertIsNone(self.question()["resolved_at"])
+
+    def test_reversing_keep_waiting_leaves_the_status(self):
+        ruling = self.post("Keep waiting")["ruling"]["id"]
+        revision = workflow.item_state(self.connection, self.wait)["revision"]
+        decisions.reverse(self.connection, self.wait, ruling, expected_revision=revision, who="dashboard")
+        self.assertEqual(self.status(), "ready")
+        self.assertIsNone(self.question()["resolved_at"])
 
 
 class TheRulings(ScreenCase):

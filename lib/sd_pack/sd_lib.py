@@ -4990,6 +4990,58 @@ def reader_prompt(prompt: str, reader: str | None) -> str:
     return prompt + READER_PROMPTS.get(reader or "", "")
 
 
+#: sd:2998. Directories whose files run or steer an agent, prose included: a
+#: path under one is never docs-only, whatever a repository's `docs_skip` says.
+#: `skills/` is the pack's payload, so a `SKILL.md` is code here.
+CODE_DIRECTORIES = frozenset({"bin", "tests", "skills", "hooks", "scripts"})
+#: sd:2998. Agent-instruction files by name, compared case-folded, anywhere in
+#: the tree: they steer automation however Markdown-shaped they are.
+AGENT_INSTRUCTION_NAMES = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md",
+                                     "copilot-instructions.md"})
+AGENT_INSTRUCTION_SUFFIXES = (".mdc", ".instructions.md")
+#: sd:2998. A design record gets the planning review, not a skip here.
+DESIGN_RECORDS = "docs/work/"
+def steers_agents(path: str) -> bool:
+    """Whether `path` may run or steer an agent, so it is never docs-only (sd:2998).
+
+    Any dot-directory or dotfile counts (`.claude/`, `.github/`, `.cursorrules`,
+    and every tool's next one), as do the `CODE_DIRECTORIES` and the
+    agent-instruction names: docs-only is the allow-list, plain prose outside them.
+    """
+    parts = path.split("/")
+    name = parts[-1].casefold()
+    return (any(part.startswith(".") for part in parts) or bool(CODE_DIRECTORIES & set(parts[:-1]))
+            or name in AGENT_INSTRUCTION_NAMES or name.endswith(AGENT_INSTRUCTION_SUFFIXES))
+
+
+#: A skill, design or spec file by name, wherever it sits: never research prose (note #123040 on sd:13072; round 3
+#: of build/sd-3728). `steers_agents` knows them by directory alone. Compared case-folded.
+LENS_KEPT_NAMES = frozenset({"skill.md", "design.md", "spec.md"})
+
+
+def lens_covers(declared: Any, lens: str | None, paths: Any) -> bool:
+    """Whether a `lens` pass stands for the review of the changed `paths` (sd:13401).
+
+    Only where the repository's review declaration names that lens (`{"lens": ...}`), and only when every path
+    is research prose: a `.md` file the lane's docs-only tier would also call prose -- no design record
+    (`DESIGN_RECORDS`), nothing that steers agents (`steers_agents`, sd:2998), nothing under `docs/spec/` --
+    that is no skill, design or spec by name (`LENS_KEPT_NAMES`), with no relative step, backslash or control
+    character. A caller lists names unquoted (`git diff -z`): a quote is refused. No path: the code review.
+    """
+    if not (isinstance(lens, str) and lens in REVIEW_LENSES and isinstance(declared, dict)
+            and declared.get("lens") == lens and isinstance(paths, (list, tuple)) and paths):
+        return False
+    for path in paths:
+        if not isinstance(path, str) or any(ord(char) < 32 or char in '"\\' for char in path):
+            return False
+        parts = path.split("/")
+        if (not parts[-1].casefold().endswith(".md") or parts[-1].casefold() in LENS_KEPT_NAMES
+                or path.startswith((DESIGN_RECORDS, "docs/spec/"))
+                or steers_agents(path) or any(part in ("", ".", "..") for part in parts)):
+            return False
+    return True
+
+
 def review_lens(name: str | None) -> str:
     """The text a named lens appends to a review prompt; empty without one."""
     return f"\n\n{REVIEW_LENSES[name]}" if name else ""

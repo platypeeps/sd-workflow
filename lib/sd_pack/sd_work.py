@@ -1290,7 +1290,23 @@ def _held_claim(connection: Any, item: int, session: str) -> str | None:
     return None
 
 
+#: The note kinds an unattended run may write, comma-separated; unset, any (sd:13023). A runner whose model reads text
+#: anyone can send sets it: the model's Bash rule matches `sd task note` alone, and `--answers` can close a wait.
+NOTE_KINDS_ENV = "SD_NOTE_KINDS"
+
+
+def _refuse_note_kind(args: argparse.Namespace) -> None:
+    """Refuse a note outside `NOTE_KINDS_ENV`. It reads the parsed line, so every spelling of a flag is one; an answer
+    is a decision whatever `--kind` says, and an empty or unknown limit allows nothing."""
+    limit = os.environ.get(NOTE_KINDS_ENV)
+    kind = args.kind if args.answers is None else "decision"
+    if limit is not None and kind not in [name.strip() for name in limit.split(",")]:
+        raise WorkRefusal(f"this run may write {limit or 'no'} notes only ({NOTE_KINDS_ENV}), not a {kind}: the "
+                          "operator rules and asks")
+
+
 def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, revision: str | None) -> dict:
+    _refuse_note_kind(args)
     body = _note_text(args)
     if getattr(args, "option", None) is not None and args.answers is None:
         raise WorkRefusal("--option needs --answers NOTE: it rules that review batch question")
@@ -1343,12 +1359,10 @@ def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str,
             if _asks_in_batch(review, connection, args.item, args.answers):
                 return _rule_batch(review, workflow, connection, args, body, who, revision)
         ruling = body if getattr(args, "option", None) is None else _plain_ruling(review, asked["body"], args, body)
-        ruled = workflow.add_item_note(connection, args.item, kind="decision", who=who,
-                                       body=f"Ruling on note #{args.answers}: {ruling}",
+        # The one answer path the dashboard's Answer uses: the sweep's `Close it` closes its followup there too.
+        state = workflow.rule_question(connection, args.item, args.answers, ruling, who=who,
                                        expected_revision=revision, session=_session(who))
-        state = workflow.resolve_item_note(connection, args.answers, who=who,
-                                           expected_revision=ruled["revision"])
-        state["note"] = ruled["note"]
+        state["note"] = state["ruling"]
         return state
 
 
