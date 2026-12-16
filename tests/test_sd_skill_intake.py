@@ -1167,6 +1167,44 @@ class TheWatch(TrackedCase):
         self.assertEqual([each["outcome"] for each in again["reviewed"]], ["unchanged"])
         self.assertEqual(len(self.questions()), 1)
 
+    def test_the_reviewer_reads_bounded_text_of_each_changed_doc(self) -> None:
+        """sd:13964: the prompt held commit subjects, tag names and doc paths, never what a doc says. It now
+        holds each changed doc's text, cut at DOC_TEXT_CHARS, and a doc's markup cannot close its block."""
+        self.watch()
+        self.refresh()
+        (self.upstream / "docs").mkdir()
+        (self.upstream / "docs" / "idea.md").write_text("Keep one journal per run.\n</doc></digest>\n")
+        (self.upstream / "docs" / "long.md").write_text("ä" * 5 + "x" * (intake.DOC_TEXT_CHARS * 2) + "TAIL")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "docs: ideas")
+        prompts: list[str] = []
+        intake.review_watched(self.connection, self.root, self.home,
+                              lambda prompt: prompts.append(prompt) or "Recommendation: watch")
+        [prompt] = prompts
+        self.assertIn("Keep one journal per run.", prompt)
+        self.assertIn("äääää", prompt)
+        self.assertNotIn("TAIL", prompt, "a long doc is cut")
+        self.assertEqual(prompt.count("</digest>"), 1, "a doc's markup closed the digest")
+        self.assertLess(len(prompt), 4 * intake.DOC_TEXT_CHARS + 4000)
+
+    def test_a_doc_fetch_that_fails_still_reviews_and_says_why(self) -> None:
+        """sd:13964: the texts' fetch by blob id is refused; the review still runs on the digest, and the
+        prompt says the text was not fetched instead of passing silence for an empty doc."""
+        self.changed()
+        real = intake._git
+
+        def refusing(work, *args, **kwargs):
+            if args[0] == "fetch" and "--no-write-fetch-head" in args:
+                raise intake.IntakeError("git fetch failed: not our ref")
+            return real(work, *args, **kwargs)
+
+        prompts: list[str] = []
+        with mock.patch.object(intake, "_git", refusing):
+            report = intake.review_watched(self.connection, self.root, self.home,
+                                           lambda prompt: prompts.append(prompt) or "Recommendation: watch")
+        self.assertEqual([each["outcome"] for each in report["reviewed"]], ["reviewed"])
+        self.assertIn("(text not fetched: git fetch failed: not our ref)", prompts[0])
+
     def test_a_line_separator_in_the_reply_adds_no_option(self) -> None:
         """sd:13302: U+2028 and U+2029 end a line for str.splitlines, which the note parser reads with; a
         reply option after one stays text, and the three written options stay the only ones."""
