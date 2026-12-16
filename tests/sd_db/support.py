@@ -31,6 +31,15 @@ LIB = PACK / "lib"
 SD = PACK / "bin" / "sd"
 
 
+def isolated_lanes(environment: dict[str, str], root: Path) -> dict[str, str]:
+    """`environment` for a test that runs the backup verb: the nightly prune removes old lane logs under the
+    lane root, so the root is the test's own `root/lanes`, never an inherited `SD_LANE_ROOT` or
+    `XDG_STATE_HOME` (review of build/sd-3758)."""
+    isolated = {key: value for key, value in environment.items() if key != "XDG_STATE_HOME"}
+    isolated["SD_LANE_ROOT"] = str(Path(root) / "lanes")
+    return isolated
+
+
 def sd_db_argv(*args: str) -> list[str]:
     """`bin/sd db` under this interpreter: its shebang's `python3` may be too old."""
     return [sys.executable, str(SD), "db", *args]
