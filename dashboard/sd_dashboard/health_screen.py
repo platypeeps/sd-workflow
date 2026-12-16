@@ -932,16 +932,11 @@ def _provider_rows(connection: sqlite3.Connection, *, now: str) -> list[dict]:
     return rows
 
 
-#: The newest `slots:<host>` heartbeat per host, the slot mirror `sd_slot_pool.mirror` overwrites (sd:13645).
-SLOTS_QUERY = ("SELECT key, timestamp, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'heartbeat' "
-               "AND key LIKE 'slots:%' GROUP BY key) ORDER BY key")
-
-
 def _slot_rows(connection: sqlite3.Connection) -> list[dict]:
     """sd:13645: a row per host naming who holds its gate and review slots, as its last slot taken or given back
     left them; a summary that does not parse is unknown, never idle."""
     rows = []
-    for key, stamp, body in connection.execute(SLOTS_QUERY):
+    for key, stamp, body in reads.slot_heartbeats(connection):
         host = key.removeprefix("slots:")
         try:
             summary = json.loads(body) if isinstance(body, str) else None

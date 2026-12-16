@@ -2468,6 +2468,16 @@ def _aware(value: Any) -> datetime | None:
     return found if found is not None and found.tzinfo is not None else None
 
 
+#: The newest `slots:<host>` heartbeat per host, the slot mirror `sd_slot_pool.mirror` overwrites (sd:13645).
+SLOTS_QUERY = ("SELECT key, timestamp, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'heartbeat' "
+               "AND key LIKE 'slots:%' GROUP BY key) ORDER BY key")
+
+
+def slot_heartbeats(connection: sqlite3.Connection) -> list[tuple[str, Any, Any]]:
+    """sd:13645: each host's newest slot mirror, `(key, timestamp, body)`, in key order."""
+    return [tuple(row) for row in connection.execute(SLOTS_QUERY)]
+
+
 def provider_answers(connection: sqlite3.Connection, *, since: str) -> list[tuple[str, bool, datetime]]:
     """sd:13613: each counted answer since `since`, `(provider, unusable, finished)`, newest first; a row of another
     shape, status or stamp is skipped."""
