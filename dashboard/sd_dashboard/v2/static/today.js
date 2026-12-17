@@ -928,7 +928,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
     const pauseBtn = (g, name) => { if (!pk || pk.error || !g.key) return ''; const on = pausedKey(g);
-      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${at(pk.paused[on].since)} by ${pk.paused[on].by}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
+      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${at(pk.paused[on].since)} by ${pk.paused[on].by}: ${pk.paused[on].reason || 'no reason recorded'}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
     const shared = name => groups.filter(x => x.key && folder(x.key) === name).length > 1;
     const parent = g => { const on = qOpen === g.key, name = !g.key ? 'Unassociated' : shared(folder(g.key)) ? g.key : folder(g.key);
       return html`<tr class="repo" data-repo="${g.key}" aria-expanded="${String(on)}">${marker(g.s, 'repo')}
