@@ -204,9 +204,10 @@ def study(connection: Any, root: pathlib.Path, home: pathlib.Path, reviewer: Any
         if head in _studied(connection, item, url)[1]:
             return {**done, "outcome": "current", "unstudied": unstudied}
         unread = material.get("unread") or []
+        # One line whatever an upstream name holds: a newline in it would add an option to the question.
         line = intake._printable(f"{study_head(url, head)} ({branch}): {len(material['texts'])} prose files "
                                  f"read of {len(material['paths'])} paths."
-                                 + (f" {', '.join(unread)} not read." if unread else ""))
+                                 + (f" {', '.join(unread)} not read." if unread else "")).replace("\n", "\\n")
         try:
             note = intake._writes().add_note(connection, item, "question", study_note(line, reply),
                                              session=intake.REVIEW_SESSION)

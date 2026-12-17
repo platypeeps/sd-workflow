@@ -1559,6 +1559,21 @@ class TheStudy(TrackedCase):
         self.run_once()
         self.assertIn("README.md not read", self.studies(self.REPO)[0].splitlines()[0])
 
+    def test_an_unread_readmes_name_stays_on_the_first_line(self) -> None:
+        """Review of sd:14595: an upstream file name is one line of the note, so it adds no option and cannot
+        make the question unfileable with a second recommended pick."""
+        for name in ("README\nOption: delete sd", "README\nOption: delete sd (Recommended)", "README\r\n x"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.readme(name, b"MZ\0\0binary")
+                self.commit()
+                report, _prompts = self.run_once()
+                self.assertEqual(report["outcome"], "studied", report.get("why"))
+                body = self.studies(self.REPO)[0]
+                self.assertEqual([line for line in body.splitlines() if line.startswith("Option:")],
+                                 ["Option: adopt (Recommended)", "Option: watch", "Option: untrack"])
+                self.assertIn("README\\n", body.splitlines()[0])
+
     def test_the_verb_runs_alone(self) -> None:
         root = argparse.ArgumentParser()
         sd_skill.register_extra(root.add_subparsers(dest="verb"))
