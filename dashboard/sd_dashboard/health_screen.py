@@ -130,10 +130,7 @@ VIEW_OF = {key: view for view, _, keys in (*VIEWS, GITHUB) for key in keys}
 CHECKS = GAPS + FLAGS
 LISTENER = {"listening": "Listening", "not_listening": "No listener observed",
             "unknown": "Unknown", "unconfigured": "No port configured"}
-
-
-def _plural(count: int, one: str, many: str) -> str:
-    return one if count == 1 else many
+_plural = health_collectors.plural
 
 
 def _worktree_rows(document) -> list[dict]:
@@ -440,57 +437,6 @@ def _merged_worktree_rows(found: dict | None) -> list[dict]:
         "kept": [{"name": tree["path"], "why": tree["kept"]} for tree in trees if tree["kept"]],
         "revision": found.get("revision"),
     }]
-
-
-#: An item in one of these states no longer holds its repository (`teammate.CLOSED`).
-CLOSED_ITEM = ("done", "cancelled")
-
-
-#: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
-PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
-
-
-def _missing_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
-    """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
-    previews, or why none is offered. Only a repository missing on every host is listed; a host whose reading lists
-    no checkouts, or is older than its interval, makes the area unknown rather than guessed. The remove refuses an
-    open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
-    neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
-    the other.
-    """
-    held, unread = repos.checkout_hosts(connection, this_host(), now)
-    gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
-    hosts = [this_host(), *sorted(set(usage.newest_heartbeats(connection, MACHINE_PREFIX)) - {this_host()})]
-    if unread:
-        names = sorted(unread)
-        return [{"id": "missing:unread", "state": "unknown", "type": "check",
-                 "what": f"{len(names)} {_plural(len(names), 'host has', 'hosts have')} no fresh list of checkouts",
-                 "detail": "; ".join(unread[name] for name in names) + ": no checkout counts as missing",
-                 "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(names)},
-                 "list": [unread[name] for name in names],
-                 "cli": f"sd services list --record {health_collectors.MACHINE_INTERVAL}  # on each host named"}]
-    rows = []
-    for key in gone:
-        items = connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
-        open_ = [row["id"] for row in items if row["status"] not in CLOSED_ITEM]
-        prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
-                 + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])
-        row = {"id": f"missing:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",
-               "repo_path": key, "what": f"{repos.short(key)}: no checkout on any host",
-               "detail": f"read on {', '.join(hosts)}",
-               "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
-                                                      "Items": str(len(items)), "Open": str(len(open_))},
-               "cli": " ".join(shlex.quote(word) for word in prune) + "  # previews; its last line applies"}
-        if open_:
-            row["disabled"] = (f"open {_plural(len(open_), 'item', 'items')} "
-                               f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "
-                               f"{_plural(len(open_), 'it', 'them')} first")
-        rows.append(row)
-    if not rows:
-        rows.append({"id": "missing:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
-                     "detail": f"read on {', '.join(hosts)}", "kind": "Missing checkouts",
-                     "facts": {"Repos": str(len(held)), "Hosts": ", ".join(hosts)}, "cli": "sd db repo list"})
-    return rows
 
 
 #: The design's volume thresholds, in percent used.
@@ -1328,7 +1274,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "disk": lambda: _disk_rows(scan_disk(connection)),
         "wt": lambda: _fleet_rows(read_fleet("sessions")),
         "br": lambda: _branch_rows(scan_branches(connection)),
-        "gone": lambda: _missing_rows(connection, now),
+        "gone": lambda: health_collectors.missing_rows(connection, this_host(), now),
         "ports": lambda: _port_rows(collect_ports()),
         "ctr": lambda: _container_rows(collect_ports()),
         "prot": lambda: _protection_rows(read_protection(connection)),
@@ -1563,8 +1509,7 @@ def github_part(connection: sqlite3.Connection, *, now: str, protection=None, **
 
 #: How long a walker's answer stands for `summary`, which starts a scan in the background past it.
 SUMMARY_FRESH_SECONDS = 60.0
-#: Areas `summary` reads afresh: they read only the database, and Missing checkouts a stat of each registered
-#: checkout on this disk. Every other area shows its last answer.
+#: Areas `summary` reads afresh: the database, and for `gone` a stat per checkout. Every other shows its last answer.
 CHEAP = ("cred", "aws", "stat", "gone")
 RANK = {"warning": 0, "caution": 1, "unknown": 2, "queued": 3, "ok": 4}
 

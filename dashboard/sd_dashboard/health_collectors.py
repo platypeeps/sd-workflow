@@ -64,6 +64,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import sqlite3
 import subprocess
@@ -71,7 +72,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sd_db import paths, reads, repos
+from sd_db import checkouts, paths, reads, repos, usage
 from sd_db.config import system_checkout
 
 from . import documents
@@ -681,7 +682,7 @@ def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, l
 
 #: The heartbeat each machine's `sd services list --record` writes (sd:9757): its Disk and Services readings, keyed by
 #: host, so the hub's Health reads a satellite from the database and never reaches the machine.
-MACHINE_PREFIX = repos.MACHINE_PREFIX
+MACHINE_PREFIX = checkouts.MACHINE_PREFIX
 #: How often the job that records a reading runs, unless it names its own: a reading older than this is stale.
 MACHINE_INTERVAL = 3600
 
@@ -691,13 +692,12 @@ def this_host() -> str:
     return socket.gethostname().split(".")[0].lower()
 
 
-def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_INTERVAL, disk=None, services=None,
-                   checkouts=None) -> dict:
+def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_INTERVAL, disk=None, services=None) -> dict:
     """This machine's Disk and Services readings and the registered checkouts it holds (sd:13614), stored as its
     `machine-health:<host>` heartbeat.
 
     Disk is `disk_scan` with no registered worktree: the build-output rule reads the hub's registry, whose paths are
-    not this machine's. `disk`, `services` and `checkouts` are seams a test fills; unset, they read this machine.
+    not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine.
     """
     from sd_db import services as service_store
     from sd_db.writes import record_state
@@ -705,9 +705,64 @@ def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_IN
     disk = disk if disk is not None else disk_scan(connection, repo_paths=[])
     found = services if services is not None else service_store.inventory(connection)
     body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"],
-            "checkouts": repos.present_here(connection) if checkouts is None else checkouts}
+            "checkouts": checkouts.present_here(connection)}
     record_state(connection, "heartbeat", key=MACHINE_PREFIX + this_host(), body=body)
     return body
+
+
+def plural(count: int, one: str, many: str) -> str:
+    return one if count == 1 else many
+
+
+#: An item in one of these states no longer holds its repository (`teammate.CLOSED`).
+CLOSED_ITEM = ("done", "cancelled")
+
+
+#: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
+PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
+
+
+def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[dict]:
+    """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
+    previews, or why none is offered. Only a repository missing on every host is listed; a host whose reading lists
+    no checkouts, or is older than its interval, makes the area unknown rather than guessed. The remove refuses an
+    open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
+    neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
+    the other.
+    """
+    held, unread = checkouts.checkout_hosts(connection, here, now)
+    gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
+    hosts = [here, *sorted(set(usage.newest_heartbeats(connection, MACHINE_PREFIX)) - {here})]
+    if unread:
+        names = sorted(unread)
+        return [{"id": "missing:unread", "state": "unknown", "type": "check",
+                 "what": f"{len(names)} {plural(len(names), 'host has', 'hosts have')} no fresh list of checkouts",
+                 "detail": "; ".join(unread[name] for name in names) + ": no checkout counts as missing",
+                 "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(names)},
+                 "list": [unread[name] for name in names],
+                 "cli": f"sd services list --record {MACHINE_INTERVAL}  # on each host named"}]
+    rows = []
+    for key in gone:
+        items = connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
+        open_ = [row["id"] for row in items if row["status"] not in CLOSED_ITEM]
+        prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
+                 + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])
+        row = {"id": f"missing:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",
+               "repo_path": key, "what": f"{repos.short(key)}: no checkout on any host",
+               "detail": f"read on {', '.join(hosts)}",
+               "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
+                                                      "Items": str(len(items)), "Open": str(len(open_))},
+               "cli": " ".join(shlex.quote(word) for word in prune) + "  # previews; its last line applies"}
+        if open_:
+            row["disabled"] = (f"open {plural(len(open_), 'item', 'items')} "
+                               f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "
+                               f"{plural(len(open_), 'it', 'them')} first")
+        rows.append(row)
+    if not rows:
+        rows.append({"id": "missing:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
+                     "detail": f"read on {', '.join(hosts)}", "kind": "Missing checkouts",
+                     "facts": {"Repos": str(len(held)), "Hosts": ", ".join(hosts)}, "cli": "sd db repo list"})
+    return rows
 
 
 #: The doctor's deadline: it runs `brew doctor`, which takes tens of seconds on a quiet machine.
