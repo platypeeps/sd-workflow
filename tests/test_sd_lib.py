@@ -30,6 +30,7 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 import sd_db  # noqa: E402 - `make setup` provisions it; `RowActivity` needs one
 import sd_lib  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 #: What a parent make exports to its children (sd:1641). Under `make check
 #: VENV=.venv` the command-line VENV reaches every child make through
@@ -3146,6 +3147,12 @@ class RepoDeclarationTests(Fixture):
     def test_the_kinds_are_the_librarys_kinds(self) -> None:
         """bin/ keeps its own copy, as it imports the library only on demand; the two must not drift."""
         self.assertEqual(sd_lib.DECLARATION_KINDS, sd_db.repos.DECLARATION_KINDS)
+
+    def test_a_status_declaration_is_checked_by_the_workflow_file_reader(self) -> None:
+        """sd:13625: the reader left `sd_lib`; the `status` kind still reaches it."""
+        self.assertEqual(sd_lib.declaration_problems("status", {"accepted_gaps": []}), [])
+        self.assertEqual(sd_lib.declaration_problems("status", []),
+                         [f"{sd_workflow_files.ACKNOWLEDGEMENT_SOURCE}: the top level must be a JSON object"])
 
     def test_an_experiment_declaration_reads_back_from_the_row(self) -> None:
         """sd:5302. A research repository names its Notion experiment page and that page's data source."""
