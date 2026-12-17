@@ -65,7 +65,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // fleet-wide row; the row holds otherwise.
   const advOff = () => qOnly ? qOnly !== 'advisory' : advRowOff();
   const advTask = t => ADV.has(Number(t.id)) || (!!t.advisory && advOff());
-  const SROW = new Map();
+  // sd:13977 review: SAT holds, per SROW row, the count of tasks reads answered (QV.tasksAt) when its Details
+  // answered; only a tasks read that answers after it may replace it, not the same one compared again.
+  const SROW = new Map(), SAT = new Map();
   const listedTask = k => OPENI.get(k) || PARKI.get(k) || ADVI.get(k) || (SUGG.has(k) ? TASKS.get(k) : undefined);
   const isItem = id => SUGG.has(id) || OPENI.has(id) || PARKI.has(id) || ADVI.has(id), taskOf = k => SROW.get(k) || listedTask(k);
   const OPEN = new Set(), FULL = new Set(); // the groups opened, and the ones showing every member
@@ -653,11 +655,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // pack sd:8127: `all` gives them while All items is off too, so its tile counts them; its rows stay hidden.
   // Lead review of sd:12211: an open advisory is its advisory row alone (advItems holds every one), so All items
   // neither draws nor counts it, whatever the Advisories filter says.
-  function openItems(all) {
+  // sd:13977: `sugg` false keeps the suggested items too, as All items' count press turns Suggested off.
+  function openItems(all, sugg = qShow.has('suggested')) {
     TASKS = new Map((QV.tasks ? QV.tasks.rows.map(TD.shape) : []).map(t => [t.key, t]));
     const ideas = new Set((QV.tasks && QV.tasks.ideas) || []);
     return new Map([...TASKS].filter(([k, t]) => (all || qShow.has('open')) && t.status !== 'done' && !t.parked && t.repo_path && !ideas.has(t.kind)
-      && !advTask(t) && !t.advisory && !(qShow.has('suggested') && SUGG.has(k))));
+      && !advTask(t) && !t.advisory && !(sugg && SUGG.has(k))));
   }
   // sd:10915: parkedAll is every parked task, hidden advisories too: it is the set whose blocked rows fold into Parked, so
   // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
@@ -671,7 +674,23 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return new Map((QV.tasks ? QV.tasks.rows : []).filter(t => t.advisory && t.status !== 'done' && t.repo_path && !ideas.has(t.kind)).map(TD.shape).map(t => [t.key, t])); };
   // A task's read row (SROW) holds while it is still an item row at the revision its /api/tasks row has (pack sd:7251): a
   // row read at another revision is dropped, so taskOf acts on the fresh row, not the status it had when it was selected.
-  const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && listedTask(k).revision !== t.revision)).forEach(([k]) => SROW.delete(k));
+  // sd:13977: a tracker sync writes the shadow row, not the item, so `external` moves at the same revision; the
+  // selected row's Details draw again then, as no Details read follows (TD.adopt reads again on a revision alone).
+  const rowMoved = (a, b) => a.revision !== b.revision || JSON.stringify(a.external ?? null) !== JSON.stringify(b.external ?? null);
+  // sd:13977 review: a filter press or a Today read compares the same, older tasks read again; only a newer one moves it.
+  // Lane review: a dropped row left the selected item no row to compare, so its next sync (the owner changed back) drew
+  // nothing. The selected item takes its tasks row whenever it holds none (it moved, its Details read failed, or it
+  // left the lists and came back) and its Details draw; any other item is read again when it is selected (pickItem).
+  // Review round 3: a row back on the lists drew as retired, its fields off and no action: its command object, and its
+  // notes' and builds', are put after this runs (qAdopt, the reader). keepRow puts the row's as a Details read does
+  // (got), and putAll its notes' and builds', before the draw.
+  const keepRow = t => { SROW.set(t.key, t); SAT.set(t.key, QV.tasksAt || 0); shell.commands.put(TD.objectOf(t)); };
+  const freshRows = () => {
+    [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && (QV.tasksAt || 0) > (SAT.get(k) || 0)
+      && rowMoved(listedTask(k), t))).forEach(([k]) => { SROW.delete(k); SAT.delete(k); });
+    const k = row(), t = TD && isItem(k) && !SROW.has(k) && listedTask(k);
+    if (t) { keepRow(t); TD.putAll(); TD.renderDetails(); }
+  };
   // sd:9078: the items with a lane entry not yet ended.
   const lanedItems = () => new Set((QV.lanes ? QV.lanes.lanes : []).flatMap(l => l.rows)
     .filter(r => r.item != null && !['cancelled', 'landed'].includes(r.state)).map(r => Number(r.item)));
@@ -864,7 +883,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // QV.taken, sd:12787); a failed read counts nothing.
     const taken = QV.taken || new Set();
     // sd:13784 review: and less the issue items External hides, as qGroups' add drops their rows.
-    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path) && !extOff([t.id])).length : null;
+    // sd:13977: and its press turns Suggested off, so it counts the suggested items that press then shows.
+    const opens = QV.tasks ? [...openItems(true, false).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path) && !extOff([t.id])).length : null;
     // sd:13784: External is no row type, so it has no count to press.
     // sd:14284: each header count is the sum of its box over the repos the view lists (a box counts every row of
     // its repo, so filter text hides no count). A Show filter that is off counts the repos its press would list as
@@ -947,7 +967,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const get = path => shell.getJSON(path).then(doc => [doc, ''], err => [null, err.message]);
     // The Tasks page's rows feed All items' rows and count (pack sd:8127), and Suggested's rows' tasks (pack sd:7334).
     const [[l, le], [b, be], [r, re], [t, te]] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks'].map(get));
-    Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te });
+    Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te, tasksAt: (QV.tasksAt || 0) + 1 });
     qAdopt();
     QV.read = true; restore();
   }
@@ -1326,7 +1346,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
                        { id: 'needs', type: 'needs list', label: 'Needs you' }],
              state: doc.snooze_error ? window.snooze.unread(doc.snooze_error, '/api/now') : null };
   }
-  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
+  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
   function draw() {
     if (DOC) return render();
     // Nothing from the last read stays on screen: rows, counts, lamps, the observed time, the selection and the badge.
@@ -1436,7 +1456,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     TD = window.taskDetails.attach({ details: $('details'), rows: () => [...new Map([...ADVI, ...OPENI, ...PARKI, ...SROW]).values()], byKey: taskOf, selected: sel,
       read: () => DOC && DOC.now, view: () => 'list', render: () => { if (sel()) TD.renderDetails(); }, reread: () => reading.reread(),
       load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open), lead: () => !!QV.tasks?.lead,
-      got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); C.put(TD.objectOf(t)); } return false; },
+      got: (id, got) => { if (got.row && isItem(String(id))) keepRow(TD.shape(got.row)); return false; },
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
       more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
