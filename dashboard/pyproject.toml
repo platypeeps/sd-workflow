@@ -12,7 +12,7 @@ backend-path = ["."]
 name = "sd-dashboard"
 version = "0.1.0"
 description = "The dashboard, its screens and its loopback server."
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = ["sd-db"]
 
 # Note: the metadata above is the declaration; `_build.py` carries the copy

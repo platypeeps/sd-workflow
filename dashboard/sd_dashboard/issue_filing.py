@@ -59,6 +59,7 @@ import unicodedata
 from pathlib import Path
 
 from sd_db.config import system_checkout
+from sd_db.untrusted import wrap
 
 __all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "confirm", "discard",
            "findings", "request", "run", "sanitize", "scan", "start", "status"]
@@ -355,7 +356,8 @@ def prompt_input(state: dict) -> str:
     head = f"Title: {row['title']}\nStatus: {row['status']}\nDescription: {_text(row.get('body')) or '(none)'}\n"
     while notes and len(head) + sum(len(line) + 1 for line in notes) > TEXT_MAX:
         notes.pop(0)
-    return f"{PROMPT}\n\n---\n{head}Notes, oldest first:\n" + ("\n".join(notes) or "(none)") + "\n"
+    # sd:12599: an item's title and notes can hold mail, alert titles and review text: outside text, marked as data.
+    return f"{PROMPT}\n\n---\n" + wrap("work item", f"{head}Notes, oldest first:\n" + ("\n".join(notes) or "(none)")) + "\n"
 
 
 def _context(connection, checkout: Path | None, target: dict) -> dict:

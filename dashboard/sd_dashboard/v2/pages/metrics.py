@@ -3,13 +3,14 @@ the reads the retired Usage and Progress areas made. Its Cap and Configure post 
 /api/providers/configure (sd:3387). It reads the current month, `?month=YYYY-MM` any other, the picker Operations
 Usage had (pack sd:7524), and with `?range=6mo` the last six months by bill (pack sd:7208). `?window=` is the phases
 view's window, today (the default), 7d or 30d (sd:11155). `/api/metrics/lane-runs` is the lane queue report (sd:14215):
-`?days=` 1, 7 (the default) or 30, and one `?repo=owner/name` per lane, none for every lane."""
+`?days=` 1, 7 (the default) or 30, and one `?repo=owner/name` per lane, none for every lane. `/api/metrics/snapshot` is
+the shareable snapshot the page saves as a file, which names no repository (sd:12591)."""
 
 from __future__ import annotations
 
 import re
 
-from . import Api, Page
+from . import Api, Page, Setting
 
 
 def _read(read):
@@ -25,6 +26,14 @@ def _read(read):
                               f"phases window, {', '.join(metrics_screen.PHASE_WINDOWS)}."}
     return metrics_screen.document(read.connection, now=read.now, kept=read.metrics, span=span[0], month=month[0],
                                    window=window[0])
+
+
+def _snapshot(read):
+    from ... import metrics_screen
+
+    if read.parameters:
+        return 400, {"error": "The snapshot takes no parameters."}
+    return metrics_screen.snapshot(read.connection, now=read.now)
 
 
 def _lane_runs(read):
@@ -44,6 +53,12 @@ PAGE = Page(
     routes=("/metrics",),
     html="metrics.html",
     item="sd:2119",
-    api=(Api("/api/metrics", _read, query=True), Api("/api/metrics/lane-runs", _lane_runs, query=True)),
+    api=(Api("/api/metrics", _read, query=True), Api("/api/metrics/lane-runs", _lane_runs, query=True),
+         # sd:12591: the shareable snapshot, which the page saves as a local file.
+         Api("/api/metrics/snapshot", _snapshot, query=True)),
     count="/api/metrics",
+    # sd:12604: Spend's per-bill work and personal split, off unless the operator turns it on.
+    settings=(Setting("dashboard.metrics_bill_split", "Metrics' Spend splits each bill's month into work, personal and "
+                      "unassigned dollars, by the realm rule its area split uses: on or off. Unset is off. The split is read with "
+                      "the month it splits, so a change shows when the page next reads that month.", "on|off"),),
 )

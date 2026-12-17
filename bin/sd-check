@@ -950,7 +950,8 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
     review at d15c929263b1). The lint's own command links the modules in and out (`NODE_LINT_SCRIPT`);
     a link a killed lint left is removed when the run ends. An existing node_modules, even a dangling
     link, is never replaced (ruling #129933): the caller skips the lint for it. A failed install is a
-    failing lint, never a pass.
+    failing lint, never a pass. `term_ends_group` is the outermost block: a SIGTERM that has to kill a
+    linter that ignores it unwinds through the removals below before it ends this process (sd:14004).
     """
     def with_lint(lint: list[str] | None) -> sd_lib.Detection:
         if lint is None:
@@ -963,7 +964,7 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
         yield with_lint(["npm", "install", *packages])
         return
     link = root / "node_modules"
-    with tempfile.TemporaryDirectory(prefix="sd-check-node-") as held:
+    with sd_lib.term_ends_group(), tempfile.TemporaryDirectory(prefix="sd-check-node-") as held:
         scratch = pathlib.Path(held)
         failed = install_node_packages(scratch, packages, args.timeout)
         if failed:
