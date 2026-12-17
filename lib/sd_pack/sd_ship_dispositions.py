@@ -758,6 +758,9 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
                 test=match.get("test") or [], cited=cited)
 
 
+#: How `bin/sd-review`'s `_evidence` ends an evidence it cut: the digest of the whole text.
+CUT_EVIDENCE = re.compile(r"\.\.\. sha256:[0-9a-f]+\Z")
+
 #: A word of a finding's prose that may name a file, `Makefile` as well as `bin/sd-review` (sd:14424).
 NAMED_WORD = re.compile(r"[\w./\\-]+")
 
@@ -839,8 +842,12 @@ def claims_answered(tracked: list[str], fresh: dict, match: dict, cited: list[st
     The sides read opposite ways, so a doubt blocks. The fresh finding is read wide: every string it
     holds, every spelling, and a name that may mean two files needs both answered. The ruled side is
     read narrow: the files it cited, and a name in its text or the rebuttal's reason that means
-    exactly one tracked file; a name two files share answers neither.
+    exactly one tracked file; a name two files share answers neither. An evidence cut to a digest
+    hides what followed the cut, so either side cut answers nothing (lead review of sd:14424).
     """
+    sides = [side.get("evidence") for side in (fresh, match.get("raw_finding")) if isinstance(side, dict)]
+    if any(isinstance(text, str) and CUT_EVIDENCE.search(text) for text in sides):
+        return False
     seen = finding_text([match.get("raw_finding"), match.get("reason")])
     answered = set(cited).union(*(paths for paths in evidence_files(tracked, seen, wide=False) if len(paths) == 1))
     return all(paths <= answered for paths in evidence_files(tracked, finding_text(fresh)))

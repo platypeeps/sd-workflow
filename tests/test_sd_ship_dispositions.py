@@ -1531,6 +1531,15 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(self.answered("bin/tool:3 calls it", reason="bin/tool:3 is guarded"))
         self.assertTrue(self.answered("bin/tool:3 calls it", ruled="/home/operator/checkout/bin/tool calls it"))
 
+    def test_a_cut_evidence_on_either_side_carries_nothing(self):
+        """sd:14424 lead review at 98a35466: `bin/sd-review` cuts a long evidence to a prefix and the digest
+        of the whole, so a caller named past the cut is out of sight. Either side cut fails closed."""
+        cut = fixture.sd_review_module()._evidence("review log output " * 60 + "bin/tool:3 calls it")
+        self.assertNotIn("bin/tool", cut, "the cut hides the caller")
+        self.assertFalse(self.answered(cut), "a fresh cut evidence carried the old rebuttal")
+        self.assertFalse(self.answered("src.py still raises", ruled=cut), "a ruled cut evidence answered")
+        self.assertTrue(self.answered("review log output " * 10), "a long evidence under the bound carries")
+
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
         rebuttal test ran there; the test then failed, but the lane's `ruled` read that record as the
