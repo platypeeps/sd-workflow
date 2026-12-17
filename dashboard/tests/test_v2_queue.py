@@ -3103,6 +3103,19 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("build 41 · merge · since", out["R"]["sd"])
         self.assertIn(" · work claims nothing: the load was not read</td>", out["R"]["sd"])
 
+    def test_a_closed_bundle_is_named_on_its_queued_builds_and_on_its_run(self):
+        """sd:14119: a closed press's queued rows name the items that build together, and its run says it
+        is closed; an open row says neither."""
+        builds, runner = json.loads(json.dumps(self.BUILDS)), json.loads(json.dumps(self.RUNNER))
+        out = self.run_view("open('sd'); R.sd = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;")
+        self.assertNotIn("closed bundle", out["R"]["sd"] + out["R"]["alpha"])
+        runner["live"][1]["closed"] = [41, 42, 43]
+        builds["runs"][0]["closed"] = [7, 8]
+        out = self.run_view("open('sd'); R.sd = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;",
+                            answers={"/api/queue/builds?show=all": [200, builds], "/api/queue/runner": [200, runner]})
+        self.assertIn(" · closed bundle: sd:41, sd:42, sd:43</td>", out["R"]["sd"])
+        self.assertRegex(out["R"]["alpha"], r"<b>stalled</b> · build r1 (?:(?!</td>).)* · closed bundle</td>")
+
     def test_the_working_rows_hold_live_items_build_runs_the_lane_builders_and_free_builds(self):
         out = self.run_view("open('system'); R.system = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;"
                             " open('sd'); R.sd = ELS.queue.html; R.count = OUT.counts.queue;")
