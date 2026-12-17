@@ -687,6 +687,18 @@ class Pins(unittest.TestCase):
             conf, repos = self.conf(text)
             self.assertEqual(documents.pinned(conf, repos), [], text)
 
+    def test_a_malformed_config_or_root_pins_none_and_raises_nothing(self):
+        """Review of build 4332: `pinned()` runs on every signed-in page's `/ui/sections.js`, so no config it can be
+        handed may raise there. Each line or file below raised from `pinned()` before; a bad root drops its own pin."""
+        conf, repos = self.conf("pin|civic|board.app.html|Board\n")
+        good = [{"id": "pin-civic-board", "label": "Board", "href": "/documents/civic/board.app.html"}]
+        head = conf.read_bytes()
+        for tail, expected in ((b"root|bad|Bad|/tmp/a\x00b\npin|bad|board.app.html|Bad\n", good),
+                               (b"root|bad|Bad|~nosuchuser-example/x\n", []),
+                               (b"label|civic|\xff\xfe\n", [])):
+            conf.write_bytes(head + tail)
+            self.assertEqual(documents.pinned(conf, repos), expected, tail)
+
     def test_two_pins_whose_ids_slug_alike_keep_the_first(self):
         conf, repos = self.conf("pin|civic|board.app.html|Board\n")
         reports = conf.parent / "reports"
@@ -782,6 +794,11 @@ class AppServing(BrowserSession):
         self.assertEqual(self.today_pins(), [])
         status, headers, _ = self.request("/documents/civic/map.app.html")
         self.assertEqual((status, headers["X-Frame-Options"]), (404, "DENY"))
+
+    def test_a_config_that_is_not_utf8_leaves_sections_answering(self):
+        self.pin()
+        documents.CONFIG.write_bytes(documents.CONFIG.read_bytes() + b"label|civic|\xff\xfe\n")
+        self.assertEqual(self.today_pins(), [])
 
     def test_an_unreadable_config_pins_nothing(self):
         self.pin()

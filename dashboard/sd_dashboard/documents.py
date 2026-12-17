@@ -361,16 +361,24 @@ def roots(config_path: Path | None = None, repo_root: Path | None = None) -> lis
 def pinned(config_path: Path | None = None, repo_root: Path | None = None) -> list[dict]:
     """Today's pinned views (sd:14637): `{id, label, href}` for each `pin|` line whose document is served now.
 
-    A pin whose root or file is gone, or skipped, is no view, and a root that cannot be read pins none.
-    Two pins whose ids slug alike keep the first.
+    A pin whose root or file is gone, or skipped, is no view. Two pins whose ids slug alike keep the first.
+
+    Every signed-in page's `/ui/sections.js` calls this, so a config or a root it cannot read pins nothing rather
+    than raising: a file that is not UTF-8 (ValueError), a `~user` path with no such user (RuntimeError), a path
+    holding NUL (ValueError), or a disk error (OSError). A whole file that cannot be read pins none; one root, its pin.
     """
+    unreadable = (OSError, ValueError, RuntimeError)
     found: list[dict] = []
     ids: set[str] = set()
-    for key, name, label in _configured(config_path).pins:
+    try:
+        pins = _configured(config_path).pins
+    except unreadable:
+        return []
+    for key, name, label in pins:
         try:
             if located(key, name, config_path, repo_root) is None:
                 continue
-        except OSError:
+        except unreadable:
             continue
         ident = "pin-" + re.sub(r"[^a-z0-9]+", "-", f"{key}-{name[:-len(APP_SUFFIX)]}".lower()).strip("-")
         if ident in ids:
