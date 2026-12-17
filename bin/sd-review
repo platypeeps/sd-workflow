@@ -465,22 +465,6 @@ def _for_this_branch(root: pathlib.Path, items: list) -> list:
                      f"name one with --item; active: {names}")
 
 
-def _refuse_inactive(root: pathlib.Path, everything: list, items: list, item: str | None) -> None:
-    """Refuse naming the one inactive item `--item`, or with no active item the branch, means (sd:14036).
-
-    The bare "no planning or in_progress work item" named neither the item nor its status.
-    """
-    if item is not None:
-        meant = [i for i in everything if i not in items and pathlib.Path(i.path).name == item]
-    elif not items and (branch := sd_lib.git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""):
-        meant = [i for i in everything if (i.branch or "").strip() == branch]
-    else:
-        meant = []
-    if len(meant) == 1:
-        raise UsageError(f"work item {pathlib.Path(meant[0].path).name} is {meant[0].status}; "
-                         f"planning review takes a planning or in_progress item")
-
-
 def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, base: str | None = None, verify: bool = False) -> Subject:
     """Turn a scope name into the exact diff the providers will be given; only a verify pass narrows to a fix delta."""
 
@@ -516,11 +500,9 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
                        merge_base if base is None else _main_base(root), delta)
 
-    everything = sd_lib.work_items(root)
-    items = [i for i in everything if i.status in ("planning", "in_progress")]
-    _refuse_inactive(root, everything, items, item)
-    if not items:
-        raise UsageError(f"no planning or in_progress work item under {sd_lib.WORK_DIR}")
+    items, inactive = sd_review_material.planning_items(root, sd_lib.work_items(root), item)
+    if inactive or not items:
+        raise UsageError(inactive or f"no planning or in_progress work item under {sd_lib.WORK_DIR}")
     if item is not None:
         named = [i for i in items if pathlib.Path(i.path).name == item]
         if not named:

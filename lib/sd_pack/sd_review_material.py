@@ -16,6 +16,25 @@ from typing import Any
 import sd_lib
 
 
+def planning_items(root: pathlib.Path, everything: list, item: str | None) -> tuple[list, str]:
+    """The planning and in_progress items of `everything`, and what to refuse with when `--item`, or with no
+    active item the branch, means one inactive item: its name and status, else "" (sd:14036).
+
+    The bare "no planning or in_progress work item" named neither the item nor its status.
+    """
+    items = [i for i in everything if i.status in ("planning", "in_progress")]
+    if item is not None:
+        meant = [i for i in everything if i not in items and pathlib.Path(i.path).name == item]
+    elif not items and (branch := sd_lib.git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""):
+        meant = [i for i in everything if (i.branch or "").strip() == branch]
+    else:
+        meant = []
+    if len(meant) != 1:
+        return items, ""
+    return items, (f"work item {pathlib.Path(meant[0].path).name} is {meant[0].status}; "
+                   "planning review takes a planning or in_progress item")
+
+
 def read_git_material(root: pathlib.Path, args: list[str], stdin: str | None = None) -> str:
     """Keep NUL-delimited names and whitespace intact."""
     result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, input=stdin,
