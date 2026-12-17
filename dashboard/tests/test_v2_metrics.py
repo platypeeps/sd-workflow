@@ -1997,18 +1997,20 @@ class TheWaste(Fixture):
 
     IN, OUT = "2026-09-05T10:00:00+00:00", "2026-08-01T10:00:00+00:00"
 
-    def ran(self, title, status, runs, *, ended=IN, parent=None, result=None, run_count=None):
-        """An item and its build with `status`, ended at `ended`. `runs` holds one tuple per build run: the
-        dollars of each of its cost rows, None for a row with no figure; an empty tuple is a run with no row."""
+    def ran(self, title, status, runs, *, ended=IN, parent=None, result=None, run_count=None, scope="build",
+            item=None, open_runs=()):
+        """An item, or `item`, and a `scope` row for it with `status`, ended at `ended`. `runs` holds one tuple
+        per run: the dollars of each of its cost rows, None for a row with no figure; an empty tuple is a run
+        with no row. A run is released unless `open_runs` names its number."""
         c = self.connection
-        item = self.item(title, kind="task")
+        item = self.item(title, kind="task") if item is None else item
         build = self.build(item, status=status, parent=parent)
-        c.execute("UPDATE build SET scope = 'build', ended = ?, result = ?, run_count = ? WHERE id = ?",
-                  (ended, result, run_count if run_count is not None else len(runs), build))
+        c.execute("UPDATE build SET scope = ?, ended = ?, result = ?, run_count = ? WHERE id = ?",
+                  (scope, ended, result, run_count if run_count is not None else len(runs), build))
         for n, rows in enumerate(runs, 1):
             c.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at, "
-                      "updated_at) VALUES (?, ?, ?, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?)",
-                      (f"run-{build}-{n}", build, n, self.IN, self.IN))
+                      "updated_at, released_at) VALUES (?, ?, ?, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?, ?)",
+                      (f"run-{build}-{n}", build, n, self.IN, self.IN, None if n in open_runs else self.IN))
             for usd in rows:
                 self.cost("run", self.IN, role="author", build=build, pass_=f"run-{build}-{n}", usd=usd)
         c.commit()
@@ -2106,6 +2108,51 @@ class TheWaste(Fixture):
         # Run 1 was both members' run: its dollars count once.
         self.assertEqual(self.waste()["items"], {"count": 2, "runs": 2, "unknown": 0, "usd": 3.0})
         self.assertEqual(self.waste()["total"], {"runs": 2, "unknown": 0, "usd": 3.0})
+
+    NONE = {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0}
+
+    def test_a_cancelled_row_of_another_scope_is_no_cancelled_build(self):
+        """The build table holds a design draft's, a teammate's and a runner's rows too, each by its `scope`. A
+        cancelled row of another scope is no cancelled build, and its runs are no build run of a cancelled item."""
+        scopes = ("draft", "teammate", "item", "", "BUILD", "build ", "rebuild")
+        for scope in scopes:
+            item, _ = self.ran("Cancelled, of another scope", "cancelled", [(4.0,)], scope=scope)
+            self.cancel(item)
+        found = self.waste()
+        self.assertEqual((found["builds"], found["items"]), (self.NONE, self.NONE))
+        self.assertEqual(found["total"], {"runs": 0, "unknown": 0, "usd": 0.0})
+        # The same rows as builds: each one counts, so the scope was the difference.
+        self.connection.execute("UPDATE build SET scope = 'build'")
+        self.connection.commit()
+        every = {"count": len(scopes), "runs": len(scopes), "unknown": 0, "usd": 4.0 * len(scopes)}
+        found = self.waste()
+        self.assertEqual((found["builds"], found["items"]), (every, every))
+
+    def test_a_cancelled_item_counts_the_runs_of_its_builds_and_of_no_other_row(self):
+        item, _ = self.ran("Designed, built, then cancelled", "blocked", [(4.0,)])
+        self.ran(None, "done", [(9.0,)], scope="draft", item=item)
+        self.ran(None, "cancelled", [(7.0,)], scope="teammate", item=item)
+        self.cancel(item)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 4.0})
+        # A build row under a row of another scope: the runs hang on that row, and they are no build runs.
+        _, draft = self.ran("A draft with a run", "done", [(9.0,)], scope="draft")
+        under, _ = self.ran("A build row under the draft", "blocked", [], parent=draft)
+        self.cancel(under)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 4.0})
+
+    def test_a_member_cancelled_on_its_own_counts_no_run_that_is_still_open(self):
+        """As Review rounds per item reads a bundle (`reads.review_costs`): a member cancelled on its own is in
+        the released runs up to its `run_count`. The run still open counts once it is released."""
+        from sd_db.runner import ALONE
+
+        _, lead = self.ran("Lead, its second run open", "running", [(1.0,), (2.0,)], open_runs=(2,))
+        left, _ = self.ran("Member that left in run 2", "cancelled", [], parent=lead, result=f"{ALONE}operator",
+                           run_count=2)
+        self.cancel(left)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        self.connection.execute("UPDATE runner_run SET released_at = ? WHERE released_at IS NULL", (self.IN,))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
 
     def test_the_total_counts_a_run_once_when_its_build_and_its_item_were_both_cancelled(self):
         item, _ = self.ran("Cancelled build of a cancelled item", "cancelled", [(4.0,)])

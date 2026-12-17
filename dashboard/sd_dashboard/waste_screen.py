@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from sd_db import reads, usage
+from sd_db import build, reads, usage
 from sd_db.runner import ALONE
 
 __all__ = ["WASTE_DAYS", "waste"]
@@ -29,26 +29,31 @@ def _in_window(rows, since: float) -> list[tuple[int, str]]:
 
 def _cancelled_build_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(build, run id)` of each build run of a build that ended `cancelled` at or after `since`: a cancel, and
-    the build a requeue or a bundle drop replaced. A build's runs hang on its own row, so a bundle member's row,
-    which has none, is no row here."""
+    the build a requeue or a bundle drop replaced. The table holds a draft's, a teammate's and a runner's rows
+    too, so the scope is named: only a `build.SCOPE` row is a build. A build's runs hang on its own row, so a
+    bundle member's row, which has none, is no row here."""
     return _in_window(connection.execute(
         "SELECT build.id, runner_run.id, build.ended FROM build JOIN runner_run ON runner_run.build = build.id "
-        "WHERE build.status = 'cancelled'"), since)
+        "WHERE build.scope = ? AND build.status = 'cancelled'", (build.SCOPE,)), since)
 
 
 def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(item, run id)` of each build run an item cancelled at or after `since` was in (its `completion` receipt
     says `cancelled`, and when): the runs of each bundle it was a build of, as `reads.review_costs` counts a run
-    for each of its items; a member cancelled on its own (`runner.ALONE`) was in the runs up to its `run_count`
-    and no later one. Fields that are no JSON, and a receipt of another shape, are no cancel here."""
+    for each of its items. Its row and the row its runs hang on are both `build.SCOPE` rows: a draft's or a
+    teammate's run is no build run. A member cancelled on its own (`runner.ALONE`) was in the released runs up
+    to its `run_count` and no later one. Fields that are no JSON, and a receipt of another shape, are no cancel
+    here."""
     return _in_window(connection.execute(
         "SELECT item.id, runner_run.id, "
         "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at') "
-        "FROM item JOIN build ON build.item = item.id "
-        "JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) WHERE item.status = 'done' "
+        "FROM item JOIN build ON build.item = item.id AND build.scope = ? "
+        "JOIN build AS holder ON holder.id = COALESCE(build.parent, build.id) AND holder.scope = ? "
+        "JOIN runner_run ON runner_run.build = holder.id WHERE item.status = 'done' "
         "AND json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.outcome') = 'cancelled' "
         "AND (build.parent IS NULL OR substr(COALESCE(build.result, ''), 1, ?) != ? "
-        "OR runner_run.run <= COALESCE(build.run_count, 0))", (len(ALONE), ALONE)), since)
+        "OR (runner_run.released_at IS NOT NULL AND runner_run.run <= COALESCE(build.run_count, 0)))",
+        (build.SCOPE, build.SCOPE, len(ALONE), ALONE)), since)
 
 
 def _run_spend(costs: dict, runs) -> dict:
