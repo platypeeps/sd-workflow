@@ -559,6 +559,105 @@ class KissAuditRuns(unittest.TestCase):
         self.assertEqual(self.shell(mark, item=item).returncode, 0)
         self.assertIn("grill seeded", self.shell(f"sd note list {item}").stdout)
 
+    # sd:14455: a hand-run audit filed 6 of 10 questions that left out earlier context: one proposed
+    # a refusal the code already had, and others reversed rulings the operator had made. Step 4 checks
+    # each finding against the decision notes and the code first. Each fixture runs the prescribed
+    # lookups as the audit would, with the audit's own placeholders and quoting.
+
+    def filing(self) -> str:
+        return reference("sd-next", "kiss-audit.md").split("## 4. File the grill", 1)[1].split("\n## ", 1)[0]
+
+    def rulings(self, term: str) -> dict[int, str]:
+        """Every decision note the step's lookups find for `term`, by id, the parked read included."""
+        section = self.filing()
+        [grep] = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep=")]
+        [show] = [c for c in prescribed_commands(section) if c.startswith("sd task show")]
+        self.assertIn("again with `--parked`", section)
+        found: dict[int, str] = {}
+        for read in (grep, grep.replace(" --json", " --parked --json")):
+            done = self.shell(read, value=term)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            for row in json.loads(done.stdout):
+                notes = json.loads(self.shell(show.replace("<id>", str(row["id"]))).stdout)["notes"]
+                found.update({n["id"]: n["body"] for n in notes if n["kind"] == "decision"})
+        return found
+
+    def test_a_finding_that_reverses_a_ruling_cites_it_and_keeps_it(self):
+        """The ruling's body holds only the answer; its question holds the term. A parked item's
+        ruling counts too. The question the audit files names the ruling and recommends keeping it."""
+        ids = []
+        for title, term, answer in (("Builder caps", "cap at 4 builders", "keep"),
+                                    ("Gate scratch", "gate RAM disk", "keep it")):
+            added = self.shell(f"sd task add '{title}' --priority 3 --no-repo --json")
+            self.assertEqual(added.returncode, 0, added.stderr)
+            item = json.loads(added.stdout)["item"]["id"]
+            asked = self.shell(f"sd task note {item} --kind question --json "
+                               f"--body='Keep the {term}?\nOption: keep (Recommended)\nOption: drop'")
+            self.assertEqual(asked.returncode, 0, asked.stderr)
+            question = json.loads(asked.stdout)["notes"][-1]["id"]
+            ruled = self.shell(f"sd task note {item} --kind decision --answers {question} --body='{answer}' --json")
+            self.assertEqual(ruled.returncode, 0, ruled.stderr)
+            ids.append((json.loads(ruled.stdout)["notes"][-1]["id"], term, item))
+        parked = self.shell(f"sd task edit {ids[1][2]} --park --reason 'idle'")
+        self.assertEqual(parked.returncode, 0, parked.stderr)
+        for ruling, term, _ in ids:
+            with self.subTest(term=term):
+                found = self.rulings(term)
+                self.assertIn(ruling, found)
+                self.assertTrue(found[ruling].startswith("Ruling on note #"), found[ruling])
+        # The finding line carries what it read; step 5 files that line as the question.
+        section = self.filing()
+        self.assertIn("`Rulings read: #<id>, #<id>` or `Rulings read: none found`", section)
+        self.assertIn("recommend keeping it", section)
+        self.assertIn("Recommend the reversal only when a commit or note dated inside the window", section)
+        ruling = ids[0][0]
+        line = f"raise the builder cap to 8 (abc1234). Rulings read: #{ruling}"
+        add = next(c for c in self.commands("sd task add") if "--ref grill:" in c)
+        grill = json.loads(self.shell(add + " --json", value=line).stdout)["item"]["id"]
+        seed = reference("sd-next", "kiss-audit.md").split("## 5. Seed the questions", 1)[1]
+        self.assertIn("the recommended option keeps that ruling unless the line names new evidence", seed)
+        ask = next(c for c in self.commands("sd task note") if "--kind question" in c)
+        body = f"{line}\nOption: keep the cap, ruling #{ruling} (Recommended)\nOption: raise it to 8"
+        asked = self.shell(ask.replace("<n>", "1") + " --json", item=grill, value=body)
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        filed = json.loads(asked.stdout)["notes"][-1]["body"]
+        self.assertIn(f"Rulings read: #{ruling}", filed)
+        recommended = next(o for o in filed.splitlines() if o.endswith("(Recommended)"))
+        self.assertIn(f"keep the cap, ruling #{ruling}", recommended)
+
+    def test_a_finding_whose_mechanism_exists_is_found_in_the_code(self):
+        """The refusal the finding proposes already sits in a managed repository's default branch."""
+        section = self.filing()
+        [grep] = re.findall(r"`(git -C '<path>' grep [^`]+)`", section)
+        self.assertIn("Its fix already exists in the code: drop the finding, or reword it to the gap", section)
+        repo = self.home / "repo"
+        (repo / "lib").mkdir(parents=True)
+        (repo / "lib" / "ship.py").write_text("REFUSE = 'enqueue refuses a body trailer'\n", encoding="utf-8")
+        for words in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.test",
+                                                       "commit", "-qm", "init"],
+                      ["update-ref", "refs/remotes/origin/HEAD", "HEAD"]):
+            subprocess.run(["git", "-C", str(repo), *words], check=True, capture_output=True,
+                           env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+        def run(path: str, term: str) -> subprocess.CompletedProcess:
+            quoted = term.replace("'", "'\\''")
+            command = grep.replace("<path>", path).replace("<term>", quoted)
+            return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True,
+                                  check=False, cwd=self.home,
+                                  env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+        hit = run(str(repo), "refuses a body trailer")
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("origin/HEAD:lib/ship.py:1:", hit.stdout)
+        # Hostile text stays a term: no hit, exit 1, and nothing runs.
+        miss = run(str(repo), self.HOSTILE.replace("it's", "-it's"))
+        self.assertEqual((miss.returncode, miss.stdout), (1, ""), miss.stderr)
+        self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith("pwned")), [])
+        # A failed lookup is no answer: it exits above 1, which the step tells from no hit.
+        self.assertGreater(run(str(self.home / "absent"), "refuses").returncode, 1)
+        self.assertIn("Exit 1 means no hit", section)
+        self.assertIn("exits above 1, is no answer", section)
+
 
 class ReviewRoundFixes(unittest.TestCase):
     def test_a_plain_trigger_reaches_a_skill_the_model_may_load(self):
