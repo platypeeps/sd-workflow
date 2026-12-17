@@ -215,6 +215,9 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
       </svg><div class="axis"><span>${t.days[0].slice(5)}</span><span>dashed = 100%</span><span>${t.days[n - 1].slice(5)}</span></div>
       <table class="sr"><caption>${s.provider} 7-day window, percent used</caption><tbody>${s.points.map(([day, p]) => html`<tr><th scope="row">${day}</th><td>${p}%</td></tr>`)}</tbody></table></figure>`; })}`);
   }
+  // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0. Areas and By model
+  // share it, so unknown, a measured zero and a part-priced sum read differently in both (lane review of sd:12593).
+  const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
   // sd:12593: spend per model the run reported, this month; a row with none says not recorded, never a guess.
   function models() {
     const M = DOC?.models;
@@ -223,7 +226,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     put($('model'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Run spend by model, ${M.month}</caption>
       <thead><tr><th scope="col">Model</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Spent</th></tr></thead>
       <tbody>${M.rows.map(r => html`<tr><td class="what">${r.model || 'not recorded'}${r.mixed ? html`<small>mixed run, not split</small>` : ''}</td><td class="num">${r.runs}</td>
-        <td class="num">${money(r.usd)}${r.unpriced ? html`<small>${plural(r.unpriced, 'run')} with no cost</small>` : ''}</td></tr>`)}</tbody></table></div>`);
+        <td class="num">${costUnknown(r.usd, r.unpriced)}</td></tr>`)}</tbody></table></div>`);
   }
   const row = (id, cells) => html`<tr data-ev="${id}" data-id="${id}" aria-selected="${id === selected ? 'true' : 'false'}">${cells}</tr>`;
   function tables() {
@@ -306,8 +309,6 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const A = DOC?.areas;
     if (!A || A.error) { $('area-line').textContent = `Areas not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('area-body'), html``); $('area-note').textContent = ''; return; }
     const sum = (area, k) => A.weeks.reduce((n, w) => n + (w.areas[area][k] || 0), 0);
-    // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0.
-    const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
     $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${costUnknown(sum(a, 'usd'), sum(a, 'unknown'))}`).join(' · ')}.`;
     put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${costUnknown(w.areas[a].usd, w.areas[a].unknown)}</td>`)}</tr>`)}`);
     const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0), looseUnknown = A.weeks.reduce((n, w) => n + (w.unplaced_unknown || 0), 0);

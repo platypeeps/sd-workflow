@@ -2646,7 +2646,7 @@ class TheScript(Controlled):
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
         self.assertIn("claude-fixture", said)
         self.assertIn("not recorded", said)
-        self.assertIn("1 run with no cost", said)
+        self.assertIn("$2.50 + 1 unknown", said)
         doc["models"]["rows"].append({"model": "claude-a + claude-b", "runs": 1, "usd": 3.0, "unpriced": 0,
                                       "mixed": True})
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
@@ -2655,6 +2655,19 @@ class TheScript(Controlled):
         doc["models"] = {"error": "OperationalError: no such column: model"}
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
         self.assertIn("no such column: model", said)
+
+    def test_by_model_says_unknown_for_runs_with_no_price_never_zero(self):
+        """Lane review of sd:12593: a model whose runs all lack a price read $0.00, as a measured zero does. From
+        the cost rows to the cell: unknown, a measured zero and a part-priced sum each read differently."""
+        for model, usd in (("claude-unpriced", None), ("claude-unpriced", None), ("claude-free", 0),
+                           ("claude-part", 2.5), ("claude-part", None)):
+            self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill="plan", role="author", usd=usd,
+                      model=model)
+        said = self.run_page("R.m = ELS.model.html;", self.doc())["R"]["m"]
+        spent = dict(re.findall(r'<td class="what">(claude-\w+)</td><td class="num">\d+</td>\s*<td class="num">(.*?)</td></tr>',
+                                said))
+        self.assertEqual(spent, {"claude-unpriced": "2 unknown", "claude-free": "$0.00",
+                                 "claude-part": "$2.50 + 1 unknown"})
 
     def test_flow_lines_name_unread_lanes_and_prs_never_empty(self):
         """sd:11196 lane finding: a lane or PR not read is named, not 'none'."""
