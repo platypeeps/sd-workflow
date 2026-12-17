@@ -729,7 +729,8 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
     the area unknown rather than guessed. The remove refuses an
     open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
     neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
-    the other.
+    the other. A `cli` is the command alone: the page copies it whole, and an interactive zsh passes a `# ...` note
+    on as words, so what a line does is said in `detail` and in the page's help (lane review).
     """
     held, unread = checkouts.checkout_hosts(connection, here, now)
     gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
@@ -738,10 +739,11 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
         names = sorted(unread)
         return [{"id": "missing:unread", "state": "unknown", "type": "check",
                  "what": f"{len(names)} {plural(len(names), 'host has', 'hosts have')} no fresh list of checkouts",
-                 "detail": "; ".join(unread[name] for name in names) + ": no checkout counts as missing",
+                 "detail": ("; ".join(unread[name] for name in names) + ": no checkout counts as missing; "
+                            "run the line on each host named"),
                  "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(names)},
                  "list": [unread[name] for name in names],
-                 "cli": f"sd services list --record {MACHINE_INTERVAL}  # on each host named"}]
+                 "cli": f"sd services list --record {MACHINE_INTERVAL}"}]
     rows = []
     for key in gone:
         items = connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
@@ -753,7 +755,7 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
                "detail": f"read on {', '.join(hosts)}",
                "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
                                                       "Items": str(len(items)), "Open": str(len(open_))},
-               "cli": " ".join(shlex.quote(word) for word in prune) + "  # previews; its last line applies"}
+               "cli": " ".join(shlex.quote(word) for word in prune)}
         if open_:
             row["disabled"] = (f"open {plural(len(open_), 'item', 'items')} "
                                f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "

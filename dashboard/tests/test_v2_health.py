@@ -1700,7 +1700,9 @@ class TheMissingCheckouts(Collectors, ScreenCase):
 
     def test_each_command_line_a_row_gives_parses_as_its_command_does(self):
         """Review round 1: the prune line carried no --who or --reason, and the record line no SECONDS; each failed
-        before it acted. Each line is parsed here by the parser the command runs."""
+        before it acted. Each line is parsed here by the parser the command runs. Lane review: each ended in a
+        `# ...` note, which an interactive zsh passes on as words, so each failed there too; the words are split
+        here as that shell splits them, comments off, and no line of the area carries a `#`."""
         import importlib
         import shlex
         import sys
@@ -1708,8 +1710,9 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         from sd_db.jobs.cli import _remove_options
 
         self.reading("sat-a", [self.sat])
-        for row in self.rows():
-            words = shlex.split(row["cli"], comments=True)
+        rows = self.rows()
+        for row in rows:
+            words = shlex.split(row["cli"])
             options = _remove_options("repo", words[4:])
             self.assertEqual((options["target"], options["who"], options["apply"]), (row["repo_path"], "dashboard", False))
         self.reading("sat-a", None, at="2026-09-06T11:40:00Z")
@@ -1717,8 +1720,13 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
         self.addCleanup(sys.path.remove, sys.path[0])
         sd_main = importlib.import_module("sd_main")  # a bin-side module, not on the type checker's path
-        parsed = sd_main.build_parser().parse_args(shlex.split(unread["cli"], comments=True)[1:])
+        parsed = sd_main.build_parser().parse_args(shlex.split(unread["cli"])[1:])
         self.assertEqual((parsed.group, parsed.verb, parsed.record), ("services", "list", 3600))
+        self.assertIn("run the line on each host named", unread["detail"])
+        self.reading("sat-a", [self.sat, self.gone, self.held], at="2026-09-06T11:50:00Z")
+        every = self.rows()
+        self.assertEqual([row["id"] for row in every], ["missing:ok"])
+        self.assertEqual([row["cli"] for row in (*rows, unread, *every) if "#" in row["cli"]], [])
 
     def test_a_prune_the_page_offers_is_not_refused_for_a_reading_the_page_ignored(self):
         """Review round 3: this machine is read live, so its own stored reading, stale or listing no checkouts,
@@ -2141,7 +2149,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         """Review round 1: the row type had no command, snooze or help, so Details showed no line and no reason."""
         doc = self.run_doc()
         area = next(area for area in doc["areas"] if area["id"] == "gone")
-        line = "sd db repo remove /c/alpha --who dashboard --reason x  # previews; its last line applies"
+        line = "sd db repo remove /c/alpha --who dashboard --reason x"
         area["rows"] = [{"id": "missing:/c/alpha", "state": "caution", "type": "missing checkout", "repo_path": "/c/alpha",
                          "what": "alpha: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
                          "facts": {"Repo": "/c/alpha"}, "cli": line},
