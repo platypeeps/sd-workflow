@@ -290,7 +290,7 @@ class FixSteps:
         # The ruling round rules, then fixes only its FIX rulings: no class enumeration (sd:10286).
         suffix = "" if brief is RULING else ESCALATED.format(rounds=rounds)
         return self.claude(prompt + suffix, session=session, then="reviewing",
-                           role=self.fix_role(), model=STRONGEST)
+                           role=self.fix_role(), model=STRONGEST, fallback=build.OPUS)
 
     def escalate(self, rounds: int) -> None:
         """Record on the lead item that this run's fix rounds now escalate (pack sd:9264).
