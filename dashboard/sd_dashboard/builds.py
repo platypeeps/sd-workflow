@@ -414,6 +414,8 @@ def _open_row(connection, run: dict, now: str) -> dict:
     return {"run": run["id"], "attempt": run["run"], "repo": run["repo"], "name": Path(run["repo"]).name, "host": host,
             "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "items": members, "model": run["model"] or "", "step": step, "state": state, "why": waiting,
+            # The items of the run's closed press, [] for an open bundle (sd:14119).
+            "closed": build.closed_items(connection, run["build"]),
             # pack sd:10306: a run at a lane step released its builder slot (`build.LANE_STEPS`).
             "builder": state in ("working", "stalled") and step not in build.LANE_STEPS,
             "outcome": run["outcome"], "started": run["created_at"], "elapsed": _seconds(run["created_at"], now),
