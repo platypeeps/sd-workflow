@@ -1793,6 +1793,28 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
         self.assertNotIn("config", self.config())
 
+    def test_a_key_set_while_remove_asks_is_left_unowned_too(self) -> None:
+        """sd:13217: the remove reads the config again after its prompt. A key `config set` wrote meanwhile
+        is the removed root's on that fresh record, and in no list the remove made before it asked: it
+        stays, unowned like the rest."""
+        self.registered()
+        self.with_file_key()
+        sd = load_sd()
+
+        def set_meanwhile(_question: str) -> bool:
+            config = self.config()
+            config["config"]["aa"]["google_account"] = "late"
+            config["plugin_setting_owners"] = {"aa": {"google_account": str(self.alpha)}}
+            self.write_config(config)
+            return False
+
+        with mock.patch.dict(os.environ, self.environ()), patch_family(sd, "asked", side_effect=set_meanwhile), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sd.plugin_remove(argparse.Namespace(name="aa")), 0)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine", "google_account": "late"}})
+        self.assertEqual(self.config()["plugin_setting_owners"],
+                         {"aa": {"drive_writing_folder": "", "google_account": ""}})
+
     def test_remove_keeps_a_setting_the_core_dashboard_reads(self) -> None:
         """Review of sd:12087: removing a plugin whose prefix core reads (`hoa`, until sd:11260 moves HOA
         out) deleted `hoa.google_account`, which the core HOA page still reads. Core's keys stay."""
