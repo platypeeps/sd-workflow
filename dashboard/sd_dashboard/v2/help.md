@@ -18,6 +18,8 @@
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
   Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
   Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity.
+  Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
+  Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.

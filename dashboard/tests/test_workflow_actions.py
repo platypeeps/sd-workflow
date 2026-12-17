@@ -143,6 +143,40 @@ class BrowserActions(BrowserSession):
             self.assertEqual(details["item"]["status"], "done")
             self.assertEqual([bool(one["resolved"]) for one in details["notes"] if one["id"] == note], [True])
 
+    def test_the_note_routes_take_and_resolve_every_kind_a_person_writes(self):
+        # sd:13654: Details' Add note and Resolve post these two routes for each kind the v1 item page's forms
+        # took. An open action holds Done until it is resolved; no other kind does. A question needs its
+        # `Option:` lines, one per line, so the form is a textarea. A resolve sent again with the first
+        # revision is refused as stale, so a replay closes nothing more.
+        status, _, state = self.post("/api/items", {"title": "Hold the review"})
+        item = state["item"]["id"]
+        for kind in workflow.NOTE_KINDS:
+            with self.subTest(kind=kind):
+                text = f"A <b>{kind}</b> ünïcode?\nOption: Rows (Recommended)\nOption: Files"
+                status, _, state = self.post(f"/api/items/{item}/notes", {
+                    "revision": state["revision"], "body": text, "kind": kind})
+                self.assertEqual((status, state["note"]["kind"], state["note"]["body"], state["note"]["resolved_at"]),
+                                 (200, kind, text, None))
+                note, held = state["note"]["id"], state["revision"]
+                status, _, moved = self.post(f"/api/items/{item}/status", {"revision": held, "status": "done"})
+                self.assertEqual(status == 400 and "has open actions" in moved["error"], kind == "action", moved)
+                if status == 200:
+                    status, _, moved = self.post(f"/api/items/{item}/status", {"revision": moved["revision"], "status": "ready"})
+                    self.assertEqual(status, 200, moved)
+                    held = moved["revision"]
+                status, _, state = self.post(f"/api/notes/{note}/resolve", {"revision": held})
+                self.assertEqual(status, 200, state)
+                self.assertTrue(state["note"]["resolved_at"])
+                status, _, again = self.post(f"/api/notes/{note}/resolve", {"revision": held})
+                self.assertEqual(status, 409, again)
+        for kind, body, why in (("question", "Which store?", writes.QUESTION_SHAPE),
+                                ("status_change", "x", "note kind must be one of comment, action, question, decision, proposal"),
+                                ("comment", " \n ", "body must not be blank")):
+            with self.subTest(refused=kind):
+                status, _, refused = self.post(f"/api/items/{item}/notes", {"revision": state["revision"], "body": body, "kind": kind})
+                self.assertEqual((status, refused["error"]), (400, why))
+        self.assertEqual(workflow.item_state(self.connection, item)["revision"], state["revision"], "a refused note wrote")
+
     def test_the_undo_of_a_reopen_returns_a_converted_rows_delivery(self):
         # sd:13589 review: Undo of done -> planning posts the reopen's mark back,
         # so the delivered receipt reads as proof again.

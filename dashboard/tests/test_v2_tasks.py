@@ -1507,6 +1507,85 @@ change('det-p', '1'); change('det-p', '1'); await flush();""", self.ECHO)
         self.assertIn(f"#{plan} repo → none · sd task edit {plan} --no-repo", msgs)
         self.assertIn(f"#{plan} due removed · sd task edit {plan} --clear-due", msgs)
 
+    def test_a_set_priority_can_be_cleared_in_details_and_in_the_edit_dialog(self):
+        """sd:13654: the item page's Priority select offered Unprioritized on a row that had one; Details and Edit
+        offered the empty choice only while the priority was unset, so nothing on the page cleared it."""
+        plan = self.ids["plan"]
+        self.assertEqual(self.row("plan")["priority"], 2)
+        clear = '<option value="">not recorded</option><option value="1">P1</option><option value="2" selected>P2</option>'
+        out = self.run_page(self.CHANGE + f"""const D = MADE.find(e => /date-dlg/.test(e.className || ''));
+const pri = El('pri-in'), due = El('due-in'), form = El('form'); pri.value = '2';
+form.querySelector = s => s === '#pri-in' ? pri : s === '#due-in' ? due : El('cli'); D.querySelector = () => form;
+open({plan}); await flush(); R.details = ELS.details.html;
+shellRun(cmd('item.edit'), C.get('{plan}')); await flush(); R.edit = D.html;
+pri.value = ''; D.returnValue = 'set'; D.onclose(); await flush(); R.first = OUT.posts.length;
+change('det-p', '2'); await flush(); change('det-p', ''); await flush();""", self.ECHO)
+        self.assertIn(f'<select id="det-p" class="fld">{clear}', out["R"]["details"])
+        self.assertIn(f'<select id="pri-in">{clear}', out["R"]["edit"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(out["R"]["first"], 1, "the Edit dialog's Save sent no write for the cleared priority")
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"priority": None}), (f"/api/items/{plan}", {"priority": 2}),
+                                  (f"/api/items/{plan}", {"priority": None})])
+        msgs = [t[0] for t in out["toasts"]]
+        self.assertIn(f"#{plan} edited · sd task edit {plan} --clear-priority", msgs)
+        self.assertIn(f"#{plan} priority P2 → unset · sd task edit {plan} --clear-priority", msgs)
+
+    MOVE = """const D = MADE.find(e => /date-dlg/.test(e.className || ''));
+const why = El('mv-why'), form = El('form'), btn = El('b'); btn.click = () => {{ R.clicks = (R.clicks || 0) + 1; }};
+form.querySelector = s => s === '#mv-why' ? why : btn; D.querySelector = () => form;
+open({plan}); await flush(); shellRun(cmd('item.move'), C.get('{plan}')); await flush(); R.html = D.html;
+const key = (k, target) => {{ let stopped = false; form.listeners.keydown.forEach(f => f({{ key: k, target, preventDefault() {{ stopped = true; }} }})); return stopped; }};
+"""
+
+    def test_move_to_takes_an_optional_reason_and_sends_it_with_the_status(self):
+        """sd:13654: the item page's Status form had a Reason the transition recorded, and a Done the library refuses
+        for a branch with no recorded merge asks for one. The Move to dialog, its replacement, took none."""
+        plan = self.ids["plan"]
+        said = "no PR: it's docs only, see #42"
+        out = self.run_page(self.MOVE.format(plan=plan) + f"""why.value = {json.dumps('  ' + said + ' ')};
+D.returnValue = 'blocked'; D.onclose(); await flush();
+R.cli = cmd('item.status.blocked').cli(C.get('{plan}')); R.undo = !!OUT.toasts.at(-1).undo;""", self.ECHO)
+        self.assertIn('<label class="label" for="mv-why">Reason (optional)</label>', out["R"]["html"])
+        self.assertIn('<input id="mv-why" type="text" autocomplete="off" aria-describedby="mv-why-help">', out["R"]["html"])
+        self.assertIn(f'<code data-cli="blocked">sd task status {plan} blocked</code>', out["R"]["html"])
+        self.assertEqual([(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]],
+                         [(f"/api/items/{plan}/status", {"status": "blocked", "reason": said})])
+        self.assertEqual(out["posts"][0][1]["revision"], self.row("plan")["revision"])
+        shown = "'no PR: it'\\''s docs only, see #42'"
+        self.assertEqual(out["toasts"][-1][0], f"#{plan} Ready → Blocked · sd task status {plan} blocked --reason {shown}")
+        self.assertEqual(out["R"]["undo"], True)
+        self.assertEqual(out["R"]["cli"], f"sd task status {plan} blocked", "the reason is the dialog's, not the command's")
+
+    def test_move_to_with_no_reason_sends_the_status_alone(self):
+        plan = self.ids["plan"]
+        out = self.run_page(self.MOVE.format(plan=plan) + """why.value = '   ';
+D.returnValue = 'blocked'; D.onclose(); await flush();""", self.ECHO)
+        self.assertEqual([{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]], [{"status": "blocked"}])
+        self.assertEqual(out["toasts"][-1][0], f"#{plan} Ready → Blocked · sd task status {plan} blocked")
+
+    def test_move_to_done_on_a_repeating_task_asks_once_and_keeps_the_reason(self):
+        # A repeating task's Done is the completion command, which confirms first: the reason rides its write too.
+        self.repeat_plan()
+        plan = self.ids["plan"]
+        out = self.run_page(self.MOVE.format(plan=plan) + """why.value = 'done by hand';
+D.returnValue = 'done'; D.onclose(); await flush(); R.confirms = OUT.confirms.slice();""", self.ECHO)
+        self.assertEqual(out["R"]["confirms"], ["item.complete"])
+        self.assertEqual([{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]],
+                         [{"status": "done", "reason": "done by hand"}])
+        self.assertTrue(out["toasts"][-1][0].endswith(f"sd task status {plan} done --reason 'done by hand'"), out["toasts"])
+
+    def test_a_key_typed_in_the_reason_moves_nothing_and_enter_there_submits_nothing(self):
+        # Keys 1-5 pick a status in this dialog, and Enter in a text box submits a form's first button: a reason holds
+        # digits ("see #42"), and neither key may move the task or close the dialog under the text.
+        plan = self.ids["plan"]
+        out = self.run_page(self.MOVE.format(plan=plan) + """R.digit = key('4', why); R.inField = R.clicks || 0;
+R.enter = key('Enter', why); R.afterEnter = R.clicks || 0; R.elsewhere = key('4', btn); R.outside = R.clicks || 0;
+R.posts = OUT.posts.length;""", self.ECHO)
+        self.assertEqual([out["R"]["digit"], out["R"]["inField"]], [False, 0], "a digit in the reason is text")
+        self.assertEqual([out["R"]["enter"], out["R"]["afterEnter"]], [True, 0], "Enter in the reason submits nothing")
+        self.assertEqual([out["R"]["elsewhere"], out["R"]["outside"]], [True, 1], "a digit on a button still picks its status")
+        self.assertEqual(out["R"]["posts"], 0)
+
     # sd:6231: the write moves the stored row's kind and repo too, so the reread after it lists the row as the server would.
     KIND_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
   if ('kind' in body) row.kind = body.kind; if ('repo' in body) { row.repo_path = body.repo; if (!body.repo) row.repo = 'no repo'; }
@@ -2080,10 +2159,170 @@ document.dispatchEvent({{ type: 'keydown', key: '2', target: El('card'), prevent
 R.comment = cmd('note.resolve').when(C.get('note:{self.details[str(plan)]["notes"][1]["id"]}'));
 shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
         self.assertEqual(out["R"]["when"], True)
-        self.assertEqual(out["R"]["comment"], "a comment note has nothing to resolve")
+        self.assertEqual(out["R"]["comment"], True)
         self.assertEqual(out["confirms"], ["note.resolve"])
         self.assertEqual(out["posts"], [[f"/api/notes/{note}/resolve", {"revision": row["revision"]}, 64]])
         self.assertEqual(out["toasts"], [[f"Resolved note {note} · sd note resolve {note}", False]])
+
+    def kinds_of_notes(self, plan):
+        """One open note of each kind a person writes, a resolved question and a record, on `plan`: kind -> id."""
+        notes, made = self.details[str(plan)]["notes"], {}
+        for n, kind in enumerate([*workflow.NOTE_KINDS, "resolved", "execution"], 9001):
+            made[kind] = n
+            notes.append({**notes[1], "id": n, "kind": "question" if kind == "resolved" else kind, "body": f"A <i>{kind}</i> ünïcode",
+                          "resolved": "2026-09-09T00:00:00+00:00" if kind == "resolved" else None, "answerable": False})
+        return made
+
+    def test_resolve_is_on_for_every_kind_of_note_a_person_writes(self):
+        """sd:13654, round-cap ruling #138724: the v1 item page resolved a comment, question, decision and proposal as
+        it did an action; v2's Resolve was off for all four, so a question closed only from the terminal."""
+        plan = self.ids["plan"]
+        made = self.kinds_of_notes(plan)
+        out = self.run_page(f"""open({plan}); await flush(); const N = {json.dumps(made)}, R_ = cmd('note.resolve');
+R.when = Object.fromEntries(Object.entries(N).map(([k, id]) => [k, R_.when(C.get('note:' + id))]));
+R.said = Object.fromEntries(Object.entries(N).map(([k, id]) => [k, R_.consequence(C.get('note:' + id))]));
+R.primary = Object.entries(N).filter(([, id]) => R_.primary(C.get('note:' + id))).map(([k]) => k);
+R.cli = R_.cli(C.get('note:' + N.question)); R.det = ELS.details.html;""")
+        self.assertEqual(out["R"]["when"], {**dict.fromkeys(workflow.NOTE_KINDS, True), "resolved": "resolved 2026-09-09",
+                                            "execution": "a note of kind execution is a record; it has nothing to resolve"})
+        self.assertEqual(out["R"]["said"]["action"], "Closes the action. Nothing reopens it.")
+        self.assertEqual(out["R"]["said"]["question"], "Closes the question with no ruling recorded. Nothing reopens it.")
+        self.assertEqual(out["R"]["said"]["comment"], "Closes the comment. Nothing reopens it.")
+        self.assertEqual(out["R"]["primary"], ["action"], "the row's button stays the action's; the menu and v resolve the rest")
+        self.assertEqual(out["R"]["cli"], f"sd note resolve {made['question']}")
+        # Details say which notes are closed, whatever their kind, and draw a note's text as text.
+        self.assertIn("<b>question</b> · resolved A &lt;i&gt;resolved&lt;/i&gt; ünïcode", out["R"]["det"])
+        self.assertIn("<b>question</b> A &lt;i&gt;question&lt;/i&gt; ünïcode", out["R"]["det"])
+        self.assertIn("<b>action</b> · open A &lt;i&gt;action&lt;/i&gt; ünïcode", out["R"]["det"])
+
+    def test_resolve_posts_each_kinds_note_once_with_the_items_revision(self):
+        plan = self.ids["plan"]
+        made = self.kinds_of_notes(plan)
+        row = next(r for r in self.doc["rows"] if r["id"] == plan)
+        answer = f"() => [200, {{ item: {{ id: {plan}, status: 'ready', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"
+        for kind in ("comment", "question", "decision", "proposal"):
+            with self.subTest(kind=kind):
+                note = made[kind]
+                out = self.run_page(f"""open({plan}); await flush(); shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
+                self.assertEqual(out["confirms"], ["note.resolve"])
+                self.assertEqual(out["posts"], [[f"/api/notes/{note}/resolve", {"revision": row["revision"]}, 64]])
+                self.assertEqual(out["toasts"], [[f"Resolved note {note} · sd note resolve {note}", False]])
+
+    def test_the_note_kinds_the_page_writes_and_resolves_are_the_librarys(self):
+        kinds = re.search(r"const NOTE_KINDS = \[([^\]]*)\]", TASK_DETAILS_JS)
+        assert kinds is not None, "task-details.js names no note kinds"
+        self.assertEqual(tuple(re.findall(r"'([a-z_]+)'", kinds.group(1))), workflow.NOTE_KINDS)
+
+    QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
+
+    def note_answer(self, plan, first="null"):
+        """The notes route's answer: `first` once, when given, then the item's state at a new revision."""
+        return f"""(() => {{ let refuse = {first}; return (path, body) => {{ const r = refuse; refuse = null;
+  return r || [200, {{ item: {{ id: {plan}, status: 'ready', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]; }}; }})()"""
+
+    def test_add_note_draws_a_textarea_and_the_five_kinds_and_answers_both(self):
+        """sd:13654, round-cap ruling #138724: the v1 item page's note form took text of any length and one of five
+        kinds; v2's Note opened Capture, a one-line box that files a comment. The form is the shell's confirm,
+        drawn here from the fields the command declares."""
+        plan = self.ids["plan"]
+        got = self.run_page(f"""const c = cmd('item.note'), o = C.get('{plan}');
+R.fields = c.fields ? c.fields(o) : null; R.label = c.label; R.cli = [c.cli(o), c.cli(o, {{ body: "it's", kind: 'action' }}), c.cli(o, {{ body: 'x', kind: 'a b' }})];
+R.sends = c.sends ? c.sends(o) : null;""")["R"]
+        self.assertIsNotNone(got["fields"], "Note asks for nothing: it opens the one-line capture")
+        self.assertEqual(got["label"], "Add note")
+        self.assertEqual(got["cli"], [f"sd task note {plan} '<text>' --kind comment", f"sd task note {plan} 'it'\\''s' --kind action",
+                                      f"sd task note {plan} 'x' --kind 'a b'"])
+        self.assertEqual(got["sends"], f"POST /api/items/{plan}/notes {{body, kind, revision}}")
+        out = TheConfirmFields("confirm").confirm(
+            "inputs.body = { value: '', tagName: 'TEXTAREA' }; inputs.kind = { value: 'comment', tagName: 'SELECT' };\n"
+            f"const p = confirmAction({{ title: 'Add note: #{plan}?', ok: 'Add note', danger: false, fields: {json.dumps(got['fields'])} }});\n"
+            "OUT.form = confirmDlg.html; OUT.off = yes.disabled;\n"
+            f"inputs.body.value = {json.dumps(self.QUESTION)} + '\\n'; inputs.kind.value = 'question'; (L.input || []).forEach(f => f({{}}));\n"
+            "OUT.on = !yes.disabled; close('yes'); OUT.result = await p;")
+        self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="3" spellcheck="false" required aria-required="true">', out["form"])
+        options = '<option value="comment" selected>Comment</option>' + "".join(
+            f'<option value="{kind}">{kind.capitalize()}</option>' for kind in workflow.NOTE_KINDS[1:])
+        self.assertIn(f'<select class="cap-in" id="cf-kind" name="kind" aria-describedby="cf-kind-help">{options}</select>', out["form"])
+        self.assertIn("An open action holds Done", out["form"])
+        self.assertTrue(out["off"], "OK was on with no text")
+        self.assertTrue(out["on"])
+        self.assertEqual((out["result"]["yes"], out["result"]["values"]), (True, {"body": self.QUESTION, "kind": "question"}))
+
+    def test_add_note_posts_the_text_and_the_kind_at_the_rows_revision(self):
+        plan = self.ids["plan"]
+        row = next(r for r in self.doc["rows"] if r["id"] == plan)
+        texts = {"comment": "A <b>plain</b> ünïcode note", "action": "Bring results", "question": self.QUESTION,
+                 "decision": "Rows.\nFiles cost a walk.", "proposal": "Drop $(the) `cache`"}
+        self.assertEqual(tuple(texts), workflow.NOTE_KINDS)
+        for kind, text in texts.items():
+            with self.subTest(kind=kind):
+                out = self.run_page(f"""FIELD_VALUES = {json.dumps({"body": text, "kind": kind})}; const reads = OUT.gets.length;
+shellRun(cmd('item.note'), C.get('{plan}')); await flush(); R.reads = OUT.gets.slice(reads);""", self.note_answer(plan))
+                self.assertEqual(out["confirms"], ["item.note"])
+                self.assertEqual(out["posts"], [[f"/api/items/{plan}/notes", {"body": text, "kind": kind, "revision": row["revision"]}, 64]])
+                said = "Note" if kind == "comment" else kind.capitalize()
+                self.assertEqual(out["toasts"], [[f"{said} added to #{plan}", False]], "a note has no Undo: nothing deletes one")
+                # The note moved the revision: the rows and the Details are read again, or the next write is stale.
+                self.assertIn("/api/tasks", out["R"]["reads"])
+                self.assertIn(f"/api/tasks/{plan}", out["R"]["reads"])
+
+    def test_add_note_with_no_kind_picked_is_a_comment_and_empty_text_runs_nothing(self):
+        plan = self.ids["plan"]
+        out = self.run_page(f"""FIELD_VALUES = {{ body: 'Seen' }}; shellRun(cmd('item.note'), C.get('{plan}')); await flush();
+FIELD_VALUES = {{ body: '  \\n ' }}; shellRun(cmd('item.note'), C.get('{plan}')); await flush();""", self.note_answer(plan))
+        self.assertEqual([p[1]["kind"] for p in out["posts"]], ["comment"])
+        self.assertEqual(out["toasts"][-1][0], "not run: OK is off until Note is typed")
+
+    def test_a_refused_note_keeps_its_text_and_kind_and_asks_again(self):
+        """A question needs its Option lines, so a first try is often refused: the form opens again with the text and
+        the kind, as a refused capture does, and a second OK posts once more."""
+        from sd_db import writes
+
+        plan = self.ids["plan"]
+        refusals = {"shape": f"[400, {{ error: {json.dumps(writes.QUESTION_SHAPE)} }}]",
+                    "stale": "[409, { error: 'The item changed. Reload it.', reload: true }]"}
+        for name, refusal in refusals.items():
+            with self.subTest(refusal=name):
+                out = self.run_page(f"""FIELD_VALUES = {{ body: 'Which store?', kind: 'question' }}; const o = C.get('{plan}');
+window.ON_CONFIRM = c => {{ if (OUT.confirms.length < 2) return; R.again = c.fields(o).map(f => [f.name, f.value]); R.why = c.fields(o)[0].help; FIELD_VALUES = {{}}; }};
+shellRun(cmd('item.note'), o); await flush();
+R.after = cmd('item.note').fields(o).map(f => [f.name, f.value, f.name === 'body' ? f.help : null]);""", self.note_answer(plan, refusal))
+                self.assertEqual(out["confirms"], ["item.note", "item.note"])
+                self.assertEqual(out["R"]["again"], [["body", "Which store?"], ["kind", "question"]])
+                self.assertEqual(out["R"]["why"], "Not added: " + (writes.QUESTION_SHAPE if name == "shape" else "The item changed. Reload it."))
+                self.assertEqual([(p[0], p[1]["body"], p[1]["kind"]) for p in out["posts"]],
+                                 [(f"/api/items/{plan}/notes", "Which store?", "question")] * 2)
+                self.assertIn(" not changed: ", out["toasts"][0][0])
+                self.assertEqual(out["toasts"][-1][0], f"Question added to #{plan}")
+                self.assertEqual(out["R"]["after"], [["body", "", ""], ["kind", "comment", None]], "a landed note left its draft in the form")
+
+    def test_a_note_with_no_answer_is_not_asked_again_and_keeps_its_text(self):
+        """A write the server never answered may have landed, so the form does not open again by itself: a second OK
+        could write the note twice. The text stays in the form for after the operator has looked."""
+        plan = self.ids["plan"]
+        out = self.run_page(f"""FIELD_VALUES = {{ body: 'Bring results', kind: 'action' }}; const o = C.get('{plan}');
+shellRun(cmd('item.note'), o); await flush(); R.kept = cmd('item.note').fields(o).map(f => [f.name, f.value]);
+R.why = cmd('item.note').fields(o)[0].help;""",
+                            "() => { throw new TypeError('Load failed'); }")
+        self.assertEqual(out["confirms"], ["item.note"])
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertIn("whether it changed is not known", out["toasts"][-1][0])
+        self.assertEqual(out["R"]["kept"], [["body", "Bring results"], ["kind", "action"]])
+        self.assertRegex(out["R"]["why"], r"^Not known if it was added: no answer \(.*\).*Look in the notes before you add it again\.$")
+
+    def test_a_refused_note_does_not_take_over_another_open_dialog(self):
+        """The shell has one confirm dialog (sd:11887): a form that opened while the note was being sent keeps its
+        text; the refused note waits, with its reason, for the next Add note."""
+        from sd_db import writes
+
+        plan = self.ids["plan"]
+        out = self.run_page(f"""FIELD_VALUES = {{ body: 'Which store?', kind: 'question' }}; const o = C.get('{plan}');
+const q = document.querySelector; document.querySelector = sel => sel === 'dialog[open]' ? El('other') : q(sel);
+shellRun(cmd('item.note'), o); await flush(); R.kept = cmd('item.note').fields(o).map(f => [f.name, f.value]);""",
+                            f"() => [400, {{ error: {json.dumps(writes.QUESTION_SHAPE)} }}]")
+        self.assertEqual(out["confirms"], ["item.note"], "the refused note opened its form over another dialog")
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertEqual(out["R"]["kept"], [["body", "Which store?"], ["kind", "question"]])
 
     def test_a_contribution_followups_cli_is_the_ack_that_answers_it(self):
         """Lead review of build/sd-13732-only at 15c58d143: Resolve named `sd note resolve` as its CLI, which leaves

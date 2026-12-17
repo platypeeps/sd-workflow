@@ -1134,6 +1134,8 @@
   // build (sd:3520): the shell files every capture, so no page drops one. A task or followup is POST /api/items; a note is
   // POST /api/items/<id>/notes with the revision /api/items/<id>/capture-context reads. It answers "Captured sd:N" with the
   // new id, or throws "Not filed" with the reason; an error with no status got no answer, so whether it filed is not known.
+  // A captured note is a comment: the box is one line, and a question needs its Option lines. A note of another kind is
+  // Add note in the item's Details (task-details.js, sd:13654), and the box says so.
   // build (sd:3521): the box also picks a priority (P3 unless changed) and a repo, defaulting to the page's: a page sets
   // window.PAGE_REPO(o) → a repo path or name for the row o (or its filter), and captureRepo finds it in /api/capture-repos.
   // A p1 to p4 typed in the text is the priority, as Today's field shows it, and leaves the title.
@@ -1197,7 +1199,7 @@
       const k = f.kind.value;
       pick.disabled = k === 'note';
       // build: say what POST /api/items stores. Only a followup on a row with an item links to it (followup_of).
-      why.textContent = k === 'note' ? `A comment on #${about.item}`
+      why.textContent = k === 'note' ? `A comment on #${about.item}; Add note on its page writes the other kinds`
         : k === 'followup' && about ? `A followup of #${about.item}`
         : o ? `Files to the inbox; not linked to ${o.label}` : 'No row selected · files to the inbox';
       cli.textContent = captureCli(fields());
