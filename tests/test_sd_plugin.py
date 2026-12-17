@@ -1715,10 +1715,11 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         self.assertEqual(self.run_sd("config", "get", "aa.google_account").stdout.strip(), "alias",
                          "kept rows come back with the plugin")
-        deleted = self.run_in("plugin", "remove", "aa", stdin="y\n")
-        self.assertEqual(deleted.returncode, 0, deleted.stderr)
-        self.assertIn("deleted 1 settings for aa", deleted.stdout)
-        self.assertNotIn("config", self.config())
+        # sd:13217: the kept key came back unowned, so the re-added plugin's remove asks nothing and keeps it.
+        again = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("[y/N]", again.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
         self.assertEqual(self.settings_row("aa.google_account"), "alias")
         listed = self.run_sd("config", "list", "aa")
         self.assertEqual(listed.returncode, 1)
@@ -1820,6 +1821,8 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertIn("deleted 1 settings for hoa", removed.stdout)
         self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias"}})
+        # sd:13217: the key that stays is unowned, as every key a removed root leaves is.
+        self.assertEqual(self.config()["plugin_setting_owners"], {"hoa": {"google_account": ""}})
 
     def test_core_settings_names_every_key_the_core_reads_under_a_plugin_prefix(self) -> None:
         """The keys `remove` keeps are the ones the core HOA and Home pages and the build runner read."""
@@ -1894,13 +1897,76 @@ class LifecycleTests(PluginFixture):
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertIn("deleted 1 settings for aa", removed.stdout)
-        self.assertIn("remove keeps aa.drive_writing_folder: another registration wrote it", removed.stderr)
+        self.assertIn("remove keeps aa.drive_writing_folder: this registration did not write it", removed.stderr)
         self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
-        # Alpha's own registration, back at the same root, still owns and deletes it.
+        # sd:13217: alpha's root, registered again, owns it no more than gamma did; the operator's unset deletes it.
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         again = self.run_in("plugin", "remove", "aa", stdin="y\n")
-        self.assertIn("deleted 1 settings for aa", again.stdout)
+        self.assertNotIn("[y/N]", again.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        self.assertEqual(self.run_sd("config", "unset", "aa.drive_writing_folder").returncode, 0)
         self.assertNotIn("config", self.config())
+        self.assertNotIn("plugin_setting_owners", self.config())
+
+    def test_a_plugin_registered_at_a_removed_plugin_s_path_never_deletes_its_kept_settings(self) -> None:
+        """sd:13217, ruling #138199: the owner record names a root, and a path is all it knows of a plugin, so
+        another plugin registered at alpha's path read as alpha, and its remove with `y` deleted the settings
+        alpha kept. A keeping remove leaves its keys unowned: no later remove deletes them, the one `config
+        set` wrote and the one found in the file alike; `sd config unset` does."""
+        self.registered()
+        self.assertEqual(self.run_sd("config", "set", "aa.google_account", "alias").returncode, 0)
+        self.write_config({**self.config(), "config": {"aa": {"google_account": "alias",
+                                                              "drive_writing_folder": "mine"}}})
+        kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertIn("kept 2 settings for aa", kept.stdout)
+        self.assertIn("no later remove deletes them", kept.stdout)
+        self.assertIn("`sd config unset aa.<key>`", kept.stdout)
+        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"drive_writing_folder": "", "google_account": ""}})
+        self.manifest(self.alpha, {"prefix": "aa", "interface": 1,
+                                   "config": {"drive_writing_folder": {"description": "another plugin's folder"}}})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        for key in ("google_account", "drive_writing_folder"):
+            self.assertIn(f"remove keeps aa.{key}: this registration did not write it; "
+                          f"`sd config unset aa.{key}` deletes it", removed.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"google_account": "alias", "drive_writing_folder": "mine"}})
+
+    def test_an_add_reclaims_no_key_an_earlier_remove_recorded_as_its_root_s(self) -> None:
+        """sd:13217: a remove before the ruling recorded each kept key as its root's, for the re-add to
+        reclaim. Such a record names a root that is not registered, so `add` reads it as unowned."""
+        self.write_config({"plugins": [], "config": {"aa": {"drive_writing_folder": "kept"}},
+                           "plugin_setting_owners": {"aa": {"drive_writing_folder": str(self.alpha)},
+                                                     "zz": {"google_account": str(self.alpha), "other": "/elsewhere"}}})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        self.assertEqual(self.config()["plugin_setting_owners"],
+                         {"aa": {"drive_writing_folder": ""}, "zz": {"google_account": "", "other": "/elsewhere"}})
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "kept"}})
+
+    def test_a_remove_that_names_no_settings_leaves_its_keys_unowned_too(self) -> None:
+        """sd:13217: a remove that keeps every setting unasked (here, another root does not read) left the keys
+        `config set` wrote recorded as its root's, so a plugin added at that root later deleted them. A removed
+        root owns nothing, whichever way its remove kept the keys."""
+        self.registered()
+        self.assertEqual(self.run_sd("config", "set", "aa.drive_writing_folder", "mine").returncode, 0)
+        good = (self.beta / "sd-plugin.json").read_text(encoding="utf-8")
+        (self.beta / "sd-plugin.json").write_text("{", encoding="utf-8")
+        kept = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertIn("does not read, so it may own that prefix", kept.stderr)
+        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"drive_writing_folder": ""}})
+        (self.beta / "sd-plugin.json").write_text(good, encoding="utf-8")
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
 
     def test_remove_keeps_the_settings_of_a_registration_with_no_recorded_prefix(self) -> None:
         """A root registered before `add` recorded its prefix names none, so `remove` deletes nothing."""
