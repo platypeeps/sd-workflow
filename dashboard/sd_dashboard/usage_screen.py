@@ -64,15 +64,15 @@ def document(connection: sqlite3.Connection, *, now: str, month: str | None) -> 
     return usage.json_text(usage.read(connection, month=month, now=now))
 
 
-def by_model(connection, *, now: str, month: str | None = None) -> dict:
-    """`month`'s run cost rows (this month's when None) per model the run reported (sd:12593), most spent first.
+def by_model(connection, *, month: str) -> dict:
+    """`month`'s run cost rows per model the run reported (sd:12593), most spent first. Metrics reads it with the
+    month's usage, in one transaction, and keeps it with it (`metrics_screen._month`): never live beside a kept total.
 
     A row with no model, from before the column or a run that reported none, is the `None` row the page names
     not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0. A run
     that used several models is one row naming them all (`build_run.MIXED`), `mixed`: its cost is not split.
     The library holds the query (`usage.model_rows`): a screen issues none of its own (criterion 12).
     """
-    month = month or datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m")
     return {"error": "", "month": month, "rows": [{"model": row["model"], "runs": row["runs"],
                                                    "usd": float(row["usd"]), "unpriced": row["unpriced"],
                                                    "mixed": MIXED in (row["model"] or "")}

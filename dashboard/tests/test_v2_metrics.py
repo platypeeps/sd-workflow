@@ -122,9 +122,11 @@ class Controlled(Fixture):
 class TheDocument(Fixture):
     def test_the_month_is_sd_usage_s_own_document(self):
         doc = self.doc()["usage"]
-        # sd:12604: the month carries its bill split, None while dashboard.metrics_bill_split is off.
+        # sd:12604: the month carries its bill split, None while dashboard.metrics_bill_split is off; sd:12593: and
+        # its run spend by model, read with it.
         self.assertEqual(doc, {"error": "", **usage.read(self.connection, month=None, now=NOW).document(),
-                               "split": None, "meter": metrics_screen._meter(self.connection, NOW)})
+                               "split": None, "models": metrics_screen.by_model(self.connection, month="2026-09"),
+                               "meter": metrics_screen._meter(self.connection, NOW)})
         self.assertEqual({b["name"]: (b["spent"], b["cap"]) for b in doc["bills"]}, {"capped": (80.0, 100.0), "plan": (0.0, None)})
 
     def test_the_meter_panels_read_the_usage_heartbeats_not_meter_cost_rows(self):
@@ -177,7 +179,8 @@ class TheDocument(Fixture):
         doc = metrics_screen.document(self.connection, now=NOW, month="2026-08")
         past = usage.read(self.connection, month="2026-08", now=NOW).document()
         self.assertEqual({k: v for k, v in doc["usage"].items() if k != "meter"},
-                         {"error": "", **{k: v for k, v in past.items() if k != "meter"}, "split": None})
+                         {"error": "", **{k: v for k, v in past.items() if k != "meter"}, "split": None,
+                          "models": metrics_screen.by_model(self.connection, month="2026-08")})
         self.assertEqual(({b["name"]: b["spent"] for b in doc["usage"]["bills"]}, doc["usage"]["today"]),
                          ({"capped": 120.0, "plan": 0.0}, None))
         self.assertEqual(doc["attention"], self.doc()["attention"])
@@ -275,15 +278,51 @@ class TheDocument(Fixture):
                   model="claude-fixture")
         self.cost("run", "2026-08-31T10:00:00Z", provider="claude", bill="plan", role="author", usd=9,
                   model="claude-fixture")  # last month: not counted
-        models = self.doc()["models"]
+        models = self.doc()["usage"]["models"]
         self.assertEqual(models, {"error": "", "month": "2026-09", "rows": [
             {"model": None, "runs": 2, "usd": 80.0, "unpriced": 0, "mixed": False},
             {"model": "claude-fixture", "runs": 2, "usd": 2.5, "unpriced": 1, "mixed": False}]})
         self.assertNotIn("unread", self.doc())
         # Review of sd:12593: the picked month is the panel's month, as Usage reads it.
-        past = metrics_screen.document(self.connection, now=NOW, month="2026-08")["models"]
+        past = metrics_screen.document(self.connection, now=NOW, month="2026-08")["usage"]["models"]
         self.assertEqual(past, {"error": "", "month": "2026-08", "rows": [
             {"model": "claude-fixture", "runs": 1, "usd": 9.0, "unpriced": 0, "mixed": False}]})
+
+    def test_a_kept_usage_month_keeps_its_own_by_model_so_the_two_add_up(self):
+        """Review of build/sd-3963: By model was read live beside a kept, older usage month, so a run that landed
+        after the snapshot was in By model and not in the month's total. Both come from one read now."""
+        self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill="plan", role="author", usd=2.5,
+                  model="claude-fixture")
+        kept = {name: metrics_screen.slow(self.connection, name, now=NOW) for name in metrics_screen.SLOW}
+        self.cost("run", "2026-09-05T10:00:00Z", provider="claude", bill="plan", role="author", usd=4,
+                  model="claude-fixture")  # a run the kept month has not read
+        doc = metrics_screen.document(self.connection, now=NOW, kept=kept.__getitem__)
+        self.assertNotIn("models", doc, "no live By model beside the kept month")
+        models = doc["usage"]["models"]
+        self.assertEqual(sum(row["usd"] for row in models["rows"]), doc["usage"]["spent"])
+        self.assertEqual([row for row in models["rows"] if row["model"]],
+                         [{"model": "claude-fixture", "runs": 1, "usd": 2.5, "unpriced": 0, "mixed": False}])
+
+    def test_by_model_is_read_in_the_months_transaction(self):
+        """Review of build/sd-3963, class two reads at two moments: this month's kept read and a picked past
+        month's each read By model inside the transaction that reads the month's totals."""
+        seen, real = [], usage.model_rows
+
+        def watched(connection, month):
+            seen.append((month, connection.in_transaction))
+            return real(connection, month)
+
+        with mock.patch.object(usage, "model_rows", side_effect=watched):
+            self.doc()
+            metrics_screen.document(self.connection, now=NOW, month="2026-08")
+        self.assertEqual(seen, [("2026-09", True), ("2026-09", True), ("2026-08", True)])
+
+    def test_a_failed_by_model_leaves_the_month_read(self):
+        with mock.patch.object(usage, "model_rows", side_effect=sqlite3.OperationalError("database is locked")):
+            found = self.doc()["usage"]
+        self.assertEqual(found["error"], "")
+        self.assertEqual(found["models"], {"error": "OperationalError: database is locked"})
+        self.assertEqual(found["month"], "2026-09")
 
     def test_no_registry_is_the_controls_error_and_the_rest_still_answer(self):
         doc = self.doc()
@@ -2640,7 +2679,7 @@ class TheScript(Controlled):
     def test_by_model_draws_each_model_and_names_the_unrecorded(self):
         """sd:12593: the panel lists spend per model; a model not recorded says so, and a failed read is unknown."""
         doc = self.doc()
-        doc["models"] = {"error": "", "month": "2026-09", "rows": [
+        doc["usage"]["models"] = {"error": "", "month": "2026-09", "rows": [
             {"model": "claude-fixture", "runs": 2, "usd": 2.5, "unpriced": 1},
             {"model": None, "runs": 3, "usd": 1.0, "unpriced": 0}]}
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
@@ -2648,14 +2687,34 @@ class TheScript(Controlled):
         self.assertIn("not recorded", said)
         self.assertIn("$2.50 + 1 unknown", said)
         self.assertIn("1 run with no cost", said)  # unknown says why (the design source)
-        doc["models"]["rows"].append({"model": "claude-a + claude-b", "runs": 1, "usd": 3.0, "unpriced": 0,
-                                      "mixed": True})
+        doc["usage"]["models"]["rows"].append({"model": "claude-a + claude-b", "runs": 1, "usd": 3.0, "unpriced": 0,
+                                               "mixed": True})
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
         self.assertIn("claude-a + claude-b", said)
         self.assertIn("mixed run, not split", said)
-        doc["models"] = {"error": "OperationalError: no such column: model"}
+        doc["usage"]["models"] = {"error": "OperationalError: no such column: model"}
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
         self.assertIn("no such column: model", said)
+        # Review of build/sd-3963: the panel is part of the month's read, so a month not read is its reason too.
+        doc["usage"] = {"error": "OperationalError: database is locked"}
+        said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
+        self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", said)
+
+    def test_by_model_draws_the_kept_months_rows_not_a_later_run(self):
+        """Review of build/sd-3963: the page drew By model from a live read beside the kept month's total, so a
+        run that landed after the snapshot was in the panel and not in the total. From the rows to the page."""
+        self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill="plan", role="author", usd=2.5,
+                  model="claude-fixture")
+        kept = {name: metrics_screen.slow(self.connection, name, now=NOW) for name in metrics_screen.SLOW}
+        self.cost("run", "2026-09-05T10:00:00Z", provider="claude", bill="plan", role="author", usd=4,
+                  model="claude-fixture")  # a run the kept month has not read
+        doc = metrics_screen.document(self.connection, now=NOW, kept=kept.__getitem__)
+        out = self.run_page("R.m = ELS.model.html; R.note = ELS['bills-note'].textContent;", doc)["R"]
+        drawn = re.search(r'<td class="what">claude-fixture</td><td class="num">(\d+)</td>\s*<td class="num">([^<]*)</td>',
+                          out["m"])
+        assert drawn is not None, out["m"]
+        self.assertEqual(drawn.groups(), ("1", "$2.50"))
+        self.assertTrue(out["note"].startswith("Total $82.50 spent"), out["note"])
 
     def test_by_model_says_unknown_for_runs_with_no_price_never_zero(self):
         """Lane review of sd:12593: a model whose runs all lack a price read $0.00, as a measured zero does. From
@@ -3129,8 +3188,9 @@ await flush();"""
         listed = set(re.findall(r"'(\w+)'", found.group(1)))
         guarded = set(self.doc()) - {"read", "range", "attention", "ranged"}
         self.assertEqual(guarded - listed, set())
+        # By model is kept with the month (review of build/sd-3963): its own failed read still counts.
         doc = self.doc()
-        doc["models"] = {"error": "OperationalError: no such column: model"}
+        doc["usage"]["models"] = {"error": "OperationalError: no such column: model"}
         out = self.run_page("", doc)
         self.assertEqual(out["states"][-1]["kind"], "partial")
         self.assertIn("models: OperationalError: no such column: model", out["states"][-1]["text"])

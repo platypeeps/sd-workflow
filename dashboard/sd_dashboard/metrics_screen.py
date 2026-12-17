@@ -43,7 +43,7 @@ Progress areas made:
   (`person_merged`, sd:12591). `/api/metrics/snapshot` answers `snapshot`, the shareable file the page saves.
 - `usage.split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
   unassigned, by `_area`'s rule (`bill_split`, sd:12604), read with `usage` in one transaction (`_month`) and kept
-  with it; None while it is off.
+  with it; None while it is off. `usage.models`: that month's run dollars per reported model (sd:12593), read so too.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -1423,13 +1423,15 @@ def _meter(connection, now: str) -> list[dict]:
 
 
 def _month(connection, month: str | None, now: str) -> dict:
-    """`month`'s usage read and its bill split (`bill_split`, sd:12604) in one read transaction, so the split is of
-    the very rows each bill's `spent` sums: a kept snapshot holds both from one moment, never a live split beside a
-    cached total (review of build/sd-4171). The split is guarded on its own: its failure is its `error` alone."""
+    """`month`'s usage read, its bill split (`bill_split`, sd:12604) and its run spend by model (`by_model`,
+    sd:12593) in one read transaction, so each is of the very rows `spent` sums: a kept snapshot holds all three from
+    one moment, never a live read beside a cached total (reviews of build/sd-4171 and build/sd-3963). The split and
+    the models are each guarded on their own: a failure is that part's `error` alone."""
     with usage._snapshot(connection):
         read = usage.read(connection, month=month, now=now).document()
         split = _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now)))
-    return {"error": "", **read, "split": split}
+        models = _guard(lambda: by_model(connection, month=reads.month_of(month, now=now)))
+    return {"error": "", **read, "split": split, "models": models}
 
 
 def slow(connection, name: str, *, now: str) -> dict:
@@ -1459,8 +1461,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
     `kept(name)` answers a `SLOW` part from the server's snapshot, with `observed` and `stale`; without it they are
     read now. `span` is one of `RANGES`; `6mo` adds `ranged`, read now. `month`, `YYYY-MM`, makes `usage` that
     month's read, now, the picker Operations Usage had (pack sd:7524), but its `meter` stays this month's (`_past`);
-    `attention` stays on this month's too, so the rail badge does not move with the month the page shows. `models`
-    reads the month `usage` reads.
+    `attention` stays on this month's too, so the rail badge does not move with the month the page shows.
     """
     if span not in RANGES:
         raise ValueError(f"{span!r} is not a Metrics range: {', '.join(RANGES)}")
@@ -1493,6 +1494,5 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "repeats": _guard(lambda: repeat_blockers(connection, now=now)),
         "merges": _guard(lambda: person_merged(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
-        "models": _guard(lambda: by_model(connection, now=now, month=month)),
         **ranged,
     }

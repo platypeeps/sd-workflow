@@ -218,9 +218,11 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0. Areas and By model
   // share it, so unknown, a measured zero and a part-priced sum read differently in both (lane review of sd:12593).
   const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
-  // sd:12593: spend per model the run reported, this month; a row with none says not recorded, never a guess.
+  // sd:12593: spend per model the run reported, in the month Usage shows; a row with none says not recorded, never a
+  // guess. It is read with the month's usage, in one transaction, and kept with it: never live rows beside a kept
+  // total (review of build/sd-3963). A month not read is the panel's reason too.
   function models() {
-    const M = DOC?.models;
+    const U = DOC?.usage, M = U && !U.error ? U.models : U;
     if (!M || M.error) { put($('model'), unknownBlock(M ? M.error : 'the Metrics document did not arrive')); return; }
     if (!M.rows.length) { put($('model'), html`<p class="why">No run cost recorded in ${M.month} yet.</p>`); return; }
     put($('model'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Run spend by model, ${M.month}</caption>
@@ -599,7 +601,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases', 'models'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases'].map(k => [k, doc[k]]),
+        ...(doc.usage.models ? [['models', doc.usage.models]] : []),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;
