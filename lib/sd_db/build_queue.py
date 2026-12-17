@@ -1,6 +1,6 @@
 """Build queue verbs: queue, Retry, the bundle drop, and the split and left marks.
 
-Part of `build`, split by verb (pack sd:11310); it imports `build_base` only.
+Part of `build`, split by verb (pack sd:11310); it imports `build_base` and `build_asked` only.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from . import paths, reads, sessions, writes
+from .build_asked import asked, bundle_asked, run_question
 from .build_base import (
     _REPO,
     AGAIN,
@@ -60,11 +61,9 @@ from .build_base import (
     _standing_rulings,
     _undesigned,
     aboard,
-    asked,
     asked_since,
     branch,
     branch_run,
-    bundle_asked,
     design_waits,
     dispatcher_refusal,
     draft_design,
@@ -80,7 +79,6 @@ from .build_base import (
     riders,
     run,
     run_host,
-    run_question,
     unpark,
     work_kind,
     worktree,

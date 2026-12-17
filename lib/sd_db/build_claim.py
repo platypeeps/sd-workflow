@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import pack, paths, reads
+from .build_asked import asked
 from .build_base import (
     _REPO,
     AGAIN,
@@ -81,7 +82,6 @@ from .build_base import (
     _strays,
     _work_repo,
     _worked,
-    asked,
     beside,
     branch,
     design_waits,

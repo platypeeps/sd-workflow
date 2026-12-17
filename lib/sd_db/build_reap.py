@@ -14,6 +14,7 @@ import time
 from collections.abc import Collection
 from pathlib import Path
 
+from .build_asked import bundle_asked
 from .build_base import (
     _SAME,
     ASKED,
@@ -45,7 +46,6 @@ from .build_base import (
     _open_run,
     _pull_waits,
     asked_since,
-    bundle_asked,
     dispatcher_gone,
     lane_hosts,
     mine,
