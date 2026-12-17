@@ -1305,14 +1305,13 @@ class DispositionTests(unittest.TestCase):
 
     def reviewed_again_at_the_rejected_head(self, test=None):
         """The fixture's blocker rejected at its head, then a review policy move: the next prepare reviews that
-        head again in full, and the reader repeats the finding, its evidence in another spacing and
-        another family: a new digest, the same claim (operator ruling on sd:14608)."""
+        head again in full, and the reader repeats the finding in another family: a new digest, the same
+        claim, word for word (operator ruling on sd:14608, lead ruling #139969)."""
         self.blocked()
         self.accepted(self.with_test(test) if test else None)
         self.policy_moved()
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "python3  src.py:   Traceback")
-                            .replace('"family": "correctness"', '"family": "error handling"'))
+        provider.write_text(provider.read_text().replace('"family": "correctness"', '"family": "error handling"'))
 
     def ruling(self):
         """The accepted adjudication's revision and proposal."""
@@ -1408,18 +1407,25 @@ class DispositionTests(unittest.TestCase):
 
     def test_a_carry_at_the_rejected_head_whose_test_now_fails_records_no_ruling(self):
         """sd:14424, as sd:12738 at a moved head: the rebuttal's test passed when the lead recorded it and
-        fails when the head is reviewed again. It runs before the record, so the repeat blocks unruled."""
-        import sd_lane  # noqa: PLC0415 -- `fixture` puts bin/ on sys.path
+        fails when the head is reviewed again. It runs before the record, so the repeat blocks unruled.
+        `sd-review` holds a word-for-word repeat of a tested rebuttal itself, so the carry is driven
+        here on a blocking pass of the ruled claim, a new digest (lead ruling #139969)."""
         flag, test = self.failing_rebuttal()
-        self.reviewed_again_at_the_rejected_head(test)
-        provider = self.programs / "review-fixture"  # reworded, so sd-review blocks and the carry decides
-        provider.write_text(provider.read_text().replace("fixture disputed finding", "Fixture  disputed finding."))
-        flag.write_text("x")
-        with self.assertRaisesRegex(ship.Refusal, "Fixture disputed finding"):
-            self.prepare("--catch-up")
-        self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw))
-        self.assertEqual(sd_lane.ruled(self.connection, self.remote.slug, self.item, "topic", self.head),
-                         (self.head, False), "a rebuttal whose test fails at the head rules its review")
+        self.blocked()
+        self.accepted(self.with_test(test))
+        bindings, [row] = sd_ship_dispositions.context(self.operation(), self.head)
+        fresh = [dict(row, finding_digest="0" * 64, raw_finding=dict(row["raw_finding"], family="other"))]
+        ruled = [dict(one) for one in self.carried_proposal()["findings"]]
+        with patch.object(sd_ship_dispositions, "context", return_value=(bindings, fresh)), \
+                patch.object(sd_ship_dispositions, "last_rebuttals", return_value=(self.head, ruled)):
+            flag.write_text("x")
+            revision = self.ruling()[0]
+            self.assertEqual(sd_ship_dispositions.carry_rejections(self.operation(), self.head),
+                             (False, frozenset()))
+            self.assertEqual(self.ruling()[0], revision, "a rebuttal whose test fails at the head was recorded")
+            flag.unlink()
+            self.assertEqual(sd_ship_dispositions.carry_rejections(self.operation(), self.head),
+                             (True, frozenset({"0" * 64})), "the control: a test that passes carries")
 
     def test_a_repeat_that_cites_a_new_file_is_a_new_claim_and_blocks(self):
         """sd:14424 lane review: the repeat at the rejected head named a caller the rebuttal never cited, a
@@ -1442,8 +1448,8 @@ class DispositionTests(unittest.TestCase):
         caller = next(name for name in fixture._git(self.root, "ls-tree", "-r", "--name-only", self.head).split("\n")
                       if name and name != "src.py")
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("src.py:   Traceback",
-                                                         f"src.py:   Traceback; {caller}:1 calls it"))
+        provider.write_text(provider.read_text().replace("src.py: Traceback",
+                                                         f"src.py: Traceback; {caller}:1 calls it"))
         self.assertIn(caller, provider.read_text(), "the fixture names the new caller")
         with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
             self.prepare("--catch-up")
@@ -1457,7 +1463,7 @@ class DispositionTests(unittest.TestCase):
         self.reviewed_again_at_the_rejected_head()
         provider = self.programs / "review-fixture"
         provider.write_text(provider.read_text().replace(
-            "python3  src.py:   Traceback", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS \\u00e9"))
+            "python3 src.py: Traceback", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS \\u00e9"))
         with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
             self.prepare("--catch-up")
         self.assertNotIn("carried", str(caught.exception))
@@ -1475,14 +1481,15 @@ class DispositionTests(unittest.TestCase):
         return sd_ship_dispositions.carried_row(self.root, head, head, row, [match]) is not None
 
     def test_an_identical_repeat_at_the_ruled_head_carries(self):
-        """sd:14424: the repeat of the ruled claim carries, whatever spacing, severity, family, reader or
-        instance order it is written in."""
+        """sd:14424: the repeat of the ruled claim carries, whatever severity, family or reader it comes
+        from and whatever its ends: each field it compares is the ruled one exactly (lead ruling #139969)."""
         self.assertTrue(self.carries())
-        self.assertTrue(self.carries({"evidence": " python3\tsrc.py:\n Traceback ", "family": "other",
-                                      "backend": "reader-b", "instances": [" src.py:1 "]}))
-        self.assertTrue(self.carries({"instances": ["b.py:2", "src.py:1"]}, {"instances": ["src.py:1", "b.py:2"]}))
+        self.assertTrue(self.carries({"evidence": " python3 src.py: Traceback\n", "family": "other",
+                                      "backend": "reader-b", "instances": [" src.py:1 "],
+                                      "summary": " fixture disputed finding "}))
+        self.assertTrue(self.carries({"instances": ["b.py:2", "src.py:1"]}, {"instances": ["b.py:2", "src.py:1"]}))
         self.assertTrue(self.carries({"evidence": None, "instances": None}, {"evidence": "", "instances": []}))
-        self.assertTrue(self.carries({"evidence": "é ü 中文"}, {"evidence": "é  ü 中文"}))
+        self.assertTrue(self.carries({"evidence": "é ü 中文"}, {"evidence": "é ü 中文"}))
 
     def test_a_repeat_that_is_not_the_ruled_claim_does_not_carry(self):
         """Operator ruling on sd:14608: the prose file-name matcher missed spellings, so each repro of sd:14424
@@ -1511,6 +1518,21 @@ class DispositionTests(unittest.TestCase):
             "another case, another git option (lane round 7)": (
                 {"evidence": "git -c . rev-parse --git-dir"}, {"evidence": "git -C . rev-parse --git-dir"}),
             "another case, non-ASCII": ({"evidence": "É Ü 中文"}, {"evidence": "é ü 中文"}),
+            "inner spacing in a quoted argument (lead review at ef2bd0895)": (
+                {"evidence": 'grep -F "a  b" src.py'}, {"evidence": 'grep -F "a b" src.py'}),
+            "inner spacing in a call (lane round 8, :778)": (
+                {"evidence": 'parse("a  b")'}, {"evidence": 'parse("a b")'}),
+            "a dedented line (lane round 8, :778)": (
+                {"evidence": "if t.flag:\n    pass\nt.run()"}, {"evidence": "if t.flag:\n    pass\n    t.run()"}),
+            "a tab for a space": ({"evidence": "python3\tsrc.py: Traceback"}, None),
+            "another case in the summary (lane round 8, :796)": (
+                {"summary": "git branch -D removes unmerged work"},
+                {"summary": "git branch -d removes unmerged work"}),
+            "inner spacing in the summary": {"summary": "fixture  disputed finding"},
+            "a final period on the summary": {"summary": "fixture disputed finding."},
+            "the instances in another order": (
+                {"instances": ["b.py:2", "src.py:1"]}, {"instances": ["src.py:1", "b.py:2"]}),
+            "an instance twice": {"instances": ["src.py:1", "src.py:1"]},
         }
         for name, changes in cases.items():
             fresh, ruled = changes if isinstance(changes, tuple) else (changes, None)
@@ -1532,6 +1554,9 @@ class DispositionTests(unittest.TestCase):
             {**self.RULED, "evidence": marked, "backend": "reader-a"},
             {**self.RULED, "evidence": "src.py:1 raises", "backend": "reader-b"}])
         self.assertTrue(joined["evidence"].startswith(marked[:20]) and "\nsrc.py:1 raises" in joined["evidence"])
+        [one] = sd_ship_dispositions.sd_lib.distinct_findings([  # one reader twice: no `backends` names it
+            {**self.RULED, "backend": "reader-a"}, {**self.RULED, "evidence": "src.py:1 raises", "backend": "reader-a"}])
+        self.assertNotIn("backends", one)
         short = review._evidence("src.py:1 raises... sha256:" + "0" * 64)  # cut again, under the bound
         self.assertLess(len(short), review.EVIDENCE_CHARS)
         self.assertTrue(self.carries({"evidence": "x" * (review.EVIDENCE_CHARS - 1)},
@@ -1542,6 +1567,7 @@ class DispositionTests(unittest.TestCase):
             "joined cut (round 6, :762)": {"evidence": joined["evidence"], "backends": joined["backends"]},
             "joined whole": {"evidence": "a\nb", "backends": ["reader-a", "reader-b"]},
             "joined prior evidence": {"evidence": "a\nb", "prior_blocker": "B1"},
+            "joined from one reader (lead review at ef2bd0895, sd_lib.py:4526)": {"evidence": one["evidence"]},
             "a cut mark mid-text": {"evidence": short + "\nsrc.py:1 raises"},
             "a cut mark at the end, under the bound": {"evidence": short},
         }.items():

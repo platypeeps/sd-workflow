@@ -764,36 +764,43 @@ CUT_EVIDENCE = re.compile(r"\.\.\. sha256:[0-9a-f]{64}")
 
 
 def whole_evidence(finding: dict) -> str | None:
-    """`finding`'s evidence, whitespace collapsed and case kept (`git branch -d` is not `-D`), or None
-    when part of it may be out of sight: cut at the bound with a mark (`_evidence`) or without one
-    (`shared`), or joined from several readers (`distinct_findings`) or passes (`carried`). Absent is
-    empty; another type is None."""
+    """`finding`'s evidence with its ends stripped and nothing else changed (`a  b` is not `a b`, `-d`
+    is not `-D`), or None when part of it may be out of sight: cut at the bound with a mark
+    (`_evidence`) or without one (`shared`), or joined from several readers or passes
+    (`distinct_findings`, `carried`). A join leaves no mark when one reader gives two evidences, so
+    any evidence of several lines reads as joined (lead ruling #139969). Absent is empty; another
+    type is None.
+
+    shortcut: a reader's own multi-line evidence never carries either; mark joins if that costs rounds.
+    """
     text = finding.get("evidence")
     text = "" if text is None else text
-    if not isinstance(text, str) or len(text.strip()) >= EVIDENCE_CHARS or CUT_EVIDENCE.search(text):
+    if not isinstance(text, str) or len(text := text.strip()) >= EVIDENCE_CHARS or CUT_EVIDENCE.search(text) \
+            or "\n" in text or "\r" in text:
         return None
-    backends = finding.get("backends")
-    if "\n" in text.strip() and (isinstance(backends, list) and len(backends) > 1 or "prior_blocker" in finding):
-        return None
-    return " ".join(text.split())
+    return text
 
 
-def finding_places(finding: dict) -> frozenset[str] | None:
-    """`finding`'s instances, each stripped, line numbers kept; absent is none, a bare string one, and
-    any other shape None."""
+def finding_places(finding: dict) -> tuple[str, ...] | None:
+    """`finding`'s instances in order, each with its ends stripped, line numbers kept; absent is none,
+    a bare string one, and any other shape None."""
     found = finding.get("instances")
     found = [] if found is None else [found] if isinstance(found, str) else found
     if not isinstance(found, list) or not all(isinstance(place, str) for place in found):
         return None
-    return frozenset(filter(None, map(str.strip, found)))
+    return tuple(place.strip() for place in found)
 
 
 def same_claim(ruled: dict, fresh: dict) -> bool:
     """Whether `fresh` repeats the claim `ruled` made (operator ruling on sd:14608): `same_finding`, and
-    the same whole evidence and the same instances. The severity, family and reader may differ; an
-    evidence that may hide a part (`whole_evidence`) or a malformed field is never the same."""
+    each field it reads the same exactly, ends stripped only (lead ruling #139969): the summary (no
+    case or period folded), the whole evidence and the instances. The severity, family and reader may
+    differ; an evidence that may hide a part (`whole_evidence`) or a malformed field is never the same."""
     evidence, places = whole_evidence(ruled), finding_places(ruled)
-    return (same_finding(ruled, fresh) and evidence is not None and evidence == whole_evidence(fresh)
+    summary = ruled.get("summary")
+    return (same_finding(ruled, fresh) and isinstance(summary, str) and isinstance(fresh.get("summary"), str)
+            and summary.strip() == fresh["summary"].strip()
+            and evidence is not None and evidence == whole_evidence(fresh)
             and places is not None and places == finding_places(fresh))
 
 
