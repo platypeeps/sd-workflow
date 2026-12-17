@@ -44,7 +44,7 @@ from sd_db.writes import create_item, set_setting
 from support import NOW, ScreenCase
 from test_v2_registry import GROUP_BLOCK
 from test_v2_today import OSASCRIPT
-from test_v2_today_reader import TODAY_JS, ReaderCase
+from test_v2_today_reader import BAR, TODAY_JS, ReaderCase
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
@@ -3508,7 +3508,9 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     def test_a_selected_row_that_holds_no_read_row_follows_the_next_tasks_reads(self):
         """sd:13977 lane review, class: the selected row held no row to compare, so a tasks read that moved its
         owner drew nothing. Each way it comes to hold none: the tasks read failed and the row left the lists,
-        its Details read failed, All items went off and on. Each later sync draws."""
+        its Details read failed, All items went off and on, a count press hid its row. Each later sync draws.
+        Review round 3, class: that draw ran before the row's command object was put again, so a row back on
+        the lists drew as retired: fields off, no action. Each draw keeps the fields on and the first draw's bar."""
         from sd_dashboard import tasks_screen
         made, answers = self.external_answers()
         n, synced = made["Jira one"], {}
@@ -3517,17 +3519,47 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             self.connection.execute("UPDATE shadow SET assignee = ? WHERE url LIKE '%/ABC-1'", (owner,))
             synced[owner] = tasks_screen.document(self.connection, now=NOW)
         again = " press('open'); await flush(); await flush(); await flush();"
+        back = f" QDOCS['/api/tasks'] = [200, {json.dumps(synced['owner-b'])}];{again} R.back = ELS.details.html;"
         for name, read, lost in (
                 ("tasks read failed", details, self.tick({"error": "down"}, "lost", 500) + self.tick(synced["owner-b"], "back")),
                 ("Details read failed", [500, {"error": "down"}], self.tick(synced["owner-b"], "back")),
-                ("All items off, then on", details, f"{again} QDOCS['/api/tasks'] = [200, {json.dumps(synced['owner-b'])}];"
-                                                    f"{again} R.back = ELS.details.html;")):
+                ("All items off, then on", details, again + back),
+                ("a count press, then All items on", details, self.COUNT + " count('parked'); await flush(); await flush();" + back)):
             with self.subTest(path=name):
-                out = self.run_view(self.PICK.replace("ID", str(n)) + lost + self.tick(synced["owner-c"], "next"),
+                out = self.run_view(BAR + self.PICK.replace("ID", str(n)) + lost + self.tick(synced["owner-c"], "next"),
                                     search="?show=open,external", answers={**answers, f"/api/tasks/{n}": read}, before=self.TICKS)
-                self.assertIn("owner owner-a", out["R"]["details"])
-                self.assertIn("owner owner-b", out["R"]["back"])
-                self.assertIn("owner owner-c", out["R"]["next"])
+                acts = re.findall(r'data-cmd="([^"]+)"', out["R"]["details"])
+                self.assertTrue(acts, "the first draw has its actions")
+                for key, owner in (("details", "owner-a"), ("back", "owner-b"), ("next", "owner-c")):
+                    self.assertIn(f"owner {owner}", out["R"][key])
+                    self.assertNotIn("The fields are off", out["R"][key], key)
+                    self.assertEqual(re.findall(r'data-cmd="([^"]+)"', out["R"][key]), acts, key)
+
+    def test_a_row_back_on_the_lists_draws_its_notes_live_after_a_details_read_that_answered_off_them(self):
+        """sd:13977 review round 3, class: the draw of a row back on the lists read command objects still
+        retired. A Details read that answers while All items is off retires the notes' objects (putAll, the
+        row's object is retired then); back on, the row and its notes are put live before the draw."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n = made["Jira one"]
+        note = self.note(n, "Check the owner first")
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        pick = self.PICK.replace("ID", str(n))
+        hold = (f"const getJSON = window.shell.getJSON; let answer; window.shell.getJSON = (p, ...a) => p === '/api/tasks/{n}'"
+                " ? new Promise(ok => { answer = () => ok(getJSON.call(window.shell, p, ...a)); }) : getJSON.call(window.shell, p, ...a);")
+        again = f" ELS.queue.listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{n}' }} }} : null }} }});"
+        press = " press('open'); await flush(); await flush(); await flush();"
+        out = self.run_view(f"{BAR}{pick} R.first = C.get('note:{note}').type; {hold}{again}{press} answer(); await flush();"
+                            f" await flush(); R.off = [C.get('{n}').type, C.get('note:{note}').type];{press}"
+                            f" R.on = [C.get('{n}').type, C.get('note:{note}').type]; R.back = ELS.details.html;",
+                            search="?show=open,external", answers=answers)
+        self.assertEqual(out["R"]["first"], "note")
+        self.assertEqual(out["R"]["off"], ["not listed", "not listed"], "off the lists, neither runs a command")
+        self.assertEqual(out["R"]["on"], ["item", "note"])
+        self.assertIn(f'data-note="{note}"', out["R"]["back"])
+        self.assertNotIn("The fields are off", out["R"]["back"])
+        self.assertTrue(re.findall(r'data-cmd="([^"]+)"', out["R"]["back"]), "the Act bar is back")
 
     def test_a_suggested_rows_details_follow_each_revision_its_tasks_row_moves_to(self):
         """sd:13977 lane review, class: no Details read follows a suggested row's new revision (TD.adopt reads

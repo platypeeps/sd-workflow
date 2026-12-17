@@ -681,11 +681,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Lane review: a dropped row left the selected item no row to compare, so its next sync (the owner changed back) drew
   // nothing. The selected item takes its tasks row whenever it holds none (it moved, its Details read failed, or it
   // left the lists and came back) and its Details draw; any other item is read again when it is selected (pickItem).
+  // Review round 3: a row back on the lists drew as retired, its fields off and no action: its command object, and its
+  // notes' and builds', are put after this runs (qAdopt, the reader). keepRow puts the row's as a Details read does
+  // (got), and putAll its notes' and builds', before the draw.
+  const keepRow = t => { SROW.set(t.key, t); SAT.set(t.key, QV.tasksAt || 0); shell.commands.put(TD.objectOf(t)); };
   const freshRows = () => {
     [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && (QV.tasksAt || 0) > (SAT.get(k) || 0)
       && rowMoved(listedTask(k), t))).forEach(([k]) => { SROW.delete(k); SAT.delete(k); });
     const k = row(), t = TD && isItem(k) && !SROW.has(k) && listedTask(k);
-    if (t) { SROW.set(k, t); SAT.set(k, QV.tasksAt || 0); TD.renderDetails(); }
+    if (t) { keepRow(t); TD.putAll(); TD.renderDetails(); }
   };
   // sd:9078: the items with a lane entry not yet ended.
   const lanedItems = () => new Set((QV.lanes ? QV.lanes.lanes : []).flatMap(l => l.rows)
@@ -1452,7 +1456,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     TD = window.taskDetails.attach({ details: $('details'), rows: () => [...new Map([...ADVI, ...OPENI, ...PARKI, ...SROW]).values()], byKey: taskOf, selected: sel,
       read: () => DOC && DOC.now, view: () => 'list', render: () => { if (sel()) TD.renderDetails(); }, reread: () => reading.reread(),
       load: () => load().then(() => !!DOC, () => false), select: (key, open) => select(key, open), lead: () => !!QV.tasks?.lead,
-      got: (id, got) => { if (got.row && isItem(String(id))) { const t = TD.shape(got.row); SROW.set(t.key, t); SAT.set(t.key, QV.tasksAt || 0); C.put(TD.objectOf(t)); } return false; },
+      got: (id, got) => { if (got.row && isItem(String(id))) keepRow(TD.shape(got.row)); return false; },
       empty: () => TD.DET.failed[sel()] ? `#${sel()} did not open: ${TD.DET.failed[sel()]}.` : `Reading #${sel()}…`,
       more: t => html`<p class="why"><a href="${shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>` });
     // The Fix commands Today registers (pack sd:8113): a broken row with none of these live gains review-and-fix below.
