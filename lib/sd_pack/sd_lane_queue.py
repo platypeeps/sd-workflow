@@ -991,13 +991,20 @@ def hold_moved_hotfix(entries: list[dict[str, Any]], rows: list[dict[str, Any]],
     """Record on `row`, moved from index `was` of the pending `rows`, when hot, the ids of the `entries` running
     now, whenever it was marked: its place is the operator's, so a requeue of one of them goes behind it and
     passes it no more (`hotfix_moved`, sd:13593). One it passed keeps its record: the move set where `row`
-    stands, not where they do."""
-    if rows.index(row) == was or not row.get("hotfix"):
+    stands, not where they do. A move down sets no hot entry ahead of a running one it was not placed ahead of
+    (`hotfix_passed`): that one's record is dropped, so the requeue keeps it ahead of `row` (sd:14050)."""
+    at = rows.index(row)
+    if at == was or not row.get("hotfix"):
         return
     running = [entry.get("id") for entry in entries if entry.get("status") == "running"]
     moved = prior if isinstance(prior := row.get("hotfix_moved"), list) else []
-    if new := [held for held in running if held not in moved]:
-        row["hotfix_moved"] = [*moved, *new]
+    passed = held if isinstance(held := row.get("hotfix_passed"), list) else []
+    if at > was:
+        moved = [held for held in moved if held not in running or held in passed]
+        running = [held for held in running if held in passed]
+    moved = [*moved, *(held for held in running if held not in moved)]
+    if moved or "hotfix_moved" in row:
+        row["hotfix_moved"] = moved
 
 
 def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bool,
