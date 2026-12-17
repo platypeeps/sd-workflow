@@ -1743,24 +1743,24 @@ def repo_ci(connection: Any, root: pathlib.Path | str) -> str:
 DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy", "generated")
 
 
-def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None) -> Any:
+def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None, *, connection: Any = None) -> Any:
     """`kind`'s object on the repository row `root` is a checkout of, or None when the row declares none (sd:5109).
 
-    Resolved through `registered_base`, as `repo_ci` is, so a linked worktree,
-    a runner clone and a gate's detached worktree read their repository's row.
-    A machine with no workflow database (`fleet_connection`) declares nothing.
-    A store before 37 holds none, and reads so. Every other fault raises
-    `DatabaseUnreadable`, never None: no library, an open or read that fails,
-    and a clone whose origin two rows share, since a guessed row would apply
-    another repository's policy.
+    Resolved through `registered_base`, as `repo_ci` is, so a linked worktree, a runner clone and a gate's
+    detached worktree read their repository's row. `connection` is the store a command opened: it answers and
+    stays open. Without one the machine's own store answers, and a machine with none (`fleet_connection`)
+    declares nothing. A store before 37 holds none, and reads so. Every other fault raises `DatabaseUnreadable`,
+    never None: no library, an open or read that fails, and a clone whose origin two rows share, since a
+    guessed row would apply another repository's policy.
     """
     if kind not in DECLARATION_KINDS:
         raise ValueError(f"{kind!r} is not a declaration kind")
-    connection = fleet_connection(environ)
+    own = connection is None
+    connection = fleet_connection(environ) if own else connection
     if connection is None:
         return None
     try:
-        from sd_db import repos  # noqa: PLC0415 - fleet_connection imported the library
+        from sd_db import repos  # noqa: PLC0415 - fleet_connection, or the caller's connection, imported the library
 
         here = pathlib.Path(root).resolve()
         path = registered_base(here, import_sd_db().module, connection)
@@ -1778,7 +1778,8 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
         raise DatabaseUnreadable(f"the {kind} declaration was not read from the workflow database: "
                                  f"{type(error).__name__}: {error}") from None
     finally:
-        connection.close()
+        if own:
+            connection.close()
     return held.get(kind)
 
 
@@ -1834,14 +1835,14 @@ def gate_clears(check: Any, provider: str | None) -> bool:
     return status == "pass" or (status == SKIPPED_CHECK and provider is not None and check.get("skipped") == provider)
 
 
-def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
+def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None, *, connection: Any = None) -> str | None:
     """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
 
     None when the row declares none, so the reader keeps GitHub's default
     branch. A read that fails raises as `repo_declaration` does, never None:
-    a guessed base would open and merge against the wrong branch.
+    a guessed base would open and merge against the wrong branch. `connection` is as it takes it.
     """
-    return base_of(repo_declaration(root, "policy", environ))
+    return base_of(repo_declaration(root, "policy", environ, connection=connection))
 
 
 def base_of(policy: Any) -> str | None:
@@ -3444,13 +3445,13 @@ def upstream(root: pathlib.Path) -> tuple[str, str]:
     return remote, remote_default(root, remote)
 
 
-def landing_branches(root: pathlib.Path, default: str) -> tuple[list[str], str]:
+def landing_branches(root: pathlib.Path, default: str, *, connection: Any = None) -> tuple[list[str], str]:
     """Every branch a delivery may sit on: the row's `policy.base` (sd:13040), then `default`; and `""`, or why
     the policy did not read. Both, since a delivery made before the base was declared stays one. An unread
     policy leaves `default` alone, so a reader answers yes from it and never no (`delivered`, which lets
-    git say no when the library is absent: the revision-history path)."""
+    git say no when the library is absent: the revision-history path). `connection` is as `policy_base` takes it."""
     try:
-        declared = policy_base(root)
+        declared = policy_base(root, connection=connection)
     except ConfigError as error:
         return [default], str(error)
     return list(dict.fromkeys(name for name in (declared, default) if name)), ""
@@ -3519,28 +3520,27 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     absent = Answer(UNKNOWN, "sd-db repo list") if unread and import_sd_db().module else Answer(NO)
     if not remote:
         return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
-    unfetched = ""
+    unfetched: list[str] = []
     for name in landing:
         fetched = _fetched(root, remote, name)
         if fetched is None:
-            # A stale base must not mask a yes on the next branch (sd:13040): it only keeps "no" from being said.
-            unfetched = unfetched or f"git fetch {remote} {name}"
+            # A stale or deleted base must not mask a yes on the next branch (sd:13040), nor one on the
+            # checkout's own branch or `HEAD`, which are still asked: it only keeps "no" from being said.
+            unfetched.append(f"git fetch {remote} {name}")
         elif _closed_by(root, fetched, item):
             return Answer(YES)
-    if unfetched:
-        return Answer(UNKNOWN, unfetched)
     branch = git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
-    if branch not in ("", "HEAD", *landing):
+    # A remote that answered for no landing branch is not asked again; `HEAD` still is.
+    if len(unfetched) < len(landing) and branch not in ("", "HEAD", *landing):
         fetched = _fetched(root, remote, branch)
         if fetched is None:
-            # The remote answered a moment ago, so a refusal here is about the
-            # ref -- unless it is still published, and then the tip is missing.
+            # The remote answered a moment ago, so a refusal here is about the ref -- unless it is still published.
             listed = git_output(["ls-remote", "--heads", remote, branch], root)
             if listed is None or listed:
-                return Answer(UNKNOWN, f"git fetch {remote} {branch}")
+                unfetched.append(f"git fetch {remote} {branch}")
         elif _closed_by(root, fetched, item):
             return Answer(YES)
-    return Answer(YES) if _closed_by(root, "HEAD", item) else absent
+    return Answer(YES) if _closed_by(root, "HEAD", item) else Answer(UNKNOWN, unfetched[0]) if unfetched else absent
 
 
 def _receipt_gap(root: pathlib.Path, commit: str, identity: str) -> str:

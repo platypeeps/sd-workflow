@@ -19,8 +19,9 @@ import types
 import unittest
 from unittest.mock import patch
 
-from sd_db import connect, initialise
+from sd_db import connect, initialise, upsert_repo
 from sd_db import ship as receipts
+from sd_db.repos import set_declaration
 from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.testing.remote import FixtureRemote, _git
 
@@ -1419,6 +1420,40 @@ class NoItemContracts(unittest.TestCase):
                 patch.object(no_item.sd_lib, "policy_base", side_effect=unread), \
                 self.assertRaises(no_item.sd_lib.ConfigError):
             no_item.committed_facts(self.root)  # allocating still refuses an unread base
+
+    def test_allocation_reads_the_policy_of_the_database_the_command_opened(self):
+        """Advisory of the declared-base review: allocation read `policy.base` from the machine's default
+        store, not the `--database` the command opened. Only the opened store holds the row here, and the
+        topic is on `main` already, so a base read from anywhere else finds no diff."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+        upsert_repo(self.connection, str(self.root), remote=self.remote_url, managed=1)
+        set_declaration(self.connection, str(self.root), "policy", {"base": "nightly"})
+        review_id = self.create()
+        _key, (_revision, state) = self.record(review_id)
+        self.assertEqual(state["allocation"]["merge_base"], self.base)
+
+    def test_a_base_deleted_on_the_remote_is_not_read_from_its_stale_tracking_ref(self):
+        """Advisory of the declared-base review: a fetch prunes nothing, so a base deleted on the remote left
+        `refs/remotes/origin/<base>` behind, and both reads measured against it. The remote answers now:
+        allocating refuses, and an identity read falls back to the default branch."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        _git(self.remote.path, "update-ref", "-d", "refs/heads/nightly")
+        self.assertEqual(_git(self.root, "rev-parse", "refs/remotes/origin/nightly"), self.base)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            facts = no_item.committed_facts(self.root, require_diff=False)
+            self.assertEqual((facts.base, facts.commits), (self.head, ()))
+            with self.assertRaisesRegex(no_item.Refusal, "declared base nightly is not a branch of origin"):
+                no_item.committed_facts(self.root)
+        # A longer name that ends in the base's is another branch: the remote is asked for the exact ref.
+        _git(self.remote.path, "update-ref", "refs/heads/release/nightly", self.base)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(no_item.committed_facts(self.root, require_diff=False).commits, ())
 
     def test_a_merged_record_reconciles_from_the_declared_base(self):
         _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)

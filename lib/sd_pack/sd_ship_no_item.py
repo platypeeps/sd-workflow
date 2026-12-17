@@ -281,7 +281,18 @@ class GitFacts:
     base_tree: str = ""
 
 
-def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFacts:
+def base_on_remote(root: pathlib.Path, remote: str, branch: str) -> bool:
+    """Whether `remote` has `branch` now, by the remote's own answer and the exact ref.
+
+    A fetch prunes nothing, so `refs/remotes/<remote>/<branch>` outlives a branch deleted there and proves
+    nothing. A remote that does not answer raises, as the fetch before it does.
+    """
+    ref = f"refs/heads/{branch}"
+    return any(line.split("\t")[-1] == ref for line in git(root, "ls-remote", "--heads", remote, ref).splitlines())
+
+
+def committed_facts(root: pathlib.Path, *, require_diff: bool = True,
+                    connection: sqlite3.Connection | None = None) -> GitFacts:
     """Resolve canonical identity from Git alone, after refreshing the base.
 
     An outstanding branch diff is an eligibility rule for allocating and
@@ -290,6 +301,8 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     reopen and rebind still have to run on it. `require_diff=False` reads the
     identity without that rule, so a finished record can be closed and its
     branch alias released instead of staying active forever.
+
+    `connection` is the store the command opened: its row declares the base, never another store's.
     """
     # Canonical identity is the configured remote, never the URL a local
     # `insteadOf` rewrite resolves for transport.
@@ -314,13 +327,17 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     # does, and a base the remote lacks; reading a record's identity (close, reopen, rebind) falls back to the
     # default branch for either, since a stale declaration must not strand a record.
     try:
-        declared = sd_lib.policy_base(root)
+        declared = sd_lib.policy_base(root, connection=connection)
     except sd_lib.ConfigError:
         if require_diff:
             raise
         declared = None
-    if declared and (require_diff or sd_lib.git_output(
-            ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{declared}"], root) is not None):
+    if declared and not base_on_remote(root, remote, declared):
+        if require_diff:
+            raise Refusal(f"the declared base {declared} is not a branch of {remote}; push it, or declare the "
+                          "branch pull requests target with `sd db repo declare PATH policy`, then allocate")
+        declared = None
+    if declared:
         default = declared
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", head, f"refs/remotes/{remote}/{default}")
@@ -486,7 +503,7 @@ def create_record(root: pathlib.Path, connection: sqlite3.Connection, database: 
                       "since an ID is allocated, never chosen",
                       code="review_id_not_chosen", boundary="input", state="operator_decision",
                       next_action=f"Run `{CREATE_RECORD_COMMAND}` without --review-id, then pass the printed review_id.")
-    facts = committed_facts(root)
+    facts = committed_facts(root, connection=connection)
     imported, evidence = import_claim(root, args, facts)
     check_item_receipts(connection, store, facts)
     check_no_item_records(connection, store, facts)
@@ -516,7 +533,7 @@ def selected_record(connection: sqlite3.Connection, store, root: pathlib.Path, a
                     *, require_diff: bool = True) -> tuple[str, GitFacts, int, dict]:
     # Dispatch and clearance read the same table, so they own the same guard.
     validate_schema(connection)
-    facts = committed_facts(root, require_diff=require_diff)
+    facts = committed_facts(root, require_diff=require_diff, connection=connection)
     key = review_key(facts.repository, args.review_id)
     revision, state = store.read(connection, key)
     if not state:
@@ -680,7 +697,8 @@ def open_review(root: pathlib.Path, connection, database: pathlib.Path, args, st
                         history=NoItemHistory(), runtime=runtime)
 
 
-def reconciles_from_default(root: pathlib.Path, args, state: dict) -> str | None:
+def reconciles_from_default(root: pathlib.Path, args, state: dict,
+                            connection: sqlite3.Connection | None = None) -> str | None:
     """The default branch, when a merged record reconciles from it with its own branch gone (sd:1932).
 
     Reconciling reads GitHub's merge and the default branch's tip, never this
@@ -695,7 +713,8 @@ def reconciles_from_default(root: pathlib.Path, args, state: dict) -> str | None
     if state.get("lifecycle") != "active":
         return None
     _remote, default = sd_lib.upstream(root)
-    landing, _unread = sd_lib.landing_branches(root, default)  # the declared base too (sd:13040)
+    # The declared base too (sd:13040), read from the store this command opened.
+    landing, _unread = sd_lib.landing_branches(root, default, connection=connection)
     live = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
     return live if live in landing and live != state.get("branch") else None
 
@@ -710,7 +729,7 @@ def publication_review(root: pathlib.Path, connection, database: pathlib.Path, a
         raise missing_record(args.review_id)
     # `checkout_branch` is the branch validated here, read once: the ship lock
     # compares the live checkout with it, so a switch after this point refuses.
-    default = None if args.command == "observe" else reconciles_from_default(root, args, state)
+    default = None if args.command == "observe" else reconciles_from_default(root, args, state, connection)
     if args.command != "observe" and default is None:
         require_diff = args.command == "prepare" and state.get("phase") not in ("merged", "merge_dispatch")
         review = open_review(root, connection, database, args, store, runtime, require_diff=require_diff)
@@ -773,7 +792,7 @@ def any_record(connection: sqlite3.Connection, store, root: pathlib.Path, args) 
     work has landed, so they read identity without the outstanding-diff rule.
     """
     validate_schema(connection)
-    facts = committed_facts(root, require_diff=False)
+    facts = committed_facts(root, require_diff=False, connection=connection)
     key = review_key(facts.repository, args.review_id)
     revision, state = store.read(connection, key)
     if not state:
