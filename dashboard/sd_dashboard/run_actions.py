@@ -400,7 +400,9 @@ def sensor_read(connection, values, jobs=None):
         state, unread = home_screen._reread(base, token, entity, home_screen.TIMEOUT)
         return (1, unread) if state is None else (0, json.dumps({"entity_id": entity, **state}, indent=2))
 
-    return Step(line=f'curl -H "Authorization: Bearer $HA_TOKEN" "$HA_URL/api/states/{entity}"', call=call)
+    # The copied line sends the token on curl's stdin (`-H @-`), never in its argument list, which any process on the
+    # machine reads (sd:13907); printf is a shell builtin, so it starts no process that holds the token either.
+    return Step(line=f"printf 'Authorization: Bearer %s\\n' \"$HA_TOKEN\" | curl -H @- \"$HA_URL/api/states/{entity}\"", call=call)
 
 
 def skill_scan(connection, values, jobs=None) -> Step:
