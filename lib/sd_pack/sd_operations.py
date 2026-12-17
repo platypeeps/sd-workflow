@@ -371,7 +371,8 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 def pickup_reason(args: argparse.Namespace) -> str:
     """`--reason` as one line; on or off needs one, a bare read takes none (sd:12628)."""
     if args.repo is not None and args.state is None:
-        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH --reason TEXT` "
+                          "pauses that repository")
     reason = " ".join((args.reason or "").split())
     if args.state is not None and not reason:
         raise WorkRefusal("on or off takes --reason TEXT: the row names who turned it and why (sd:12628)")

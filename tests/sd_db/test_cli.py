@@ -494,7 +494,9 @@ class TheMigrationVerbs(MigrationVerbCase):
         self.assertIn("not frozen", self.sd_db("repo", "freeze", str(self.checkout), "off").stdout)
         completed = self.sd_db("repo", "freeze", str(self.checkout), until, "paid round", "--except", "sd:42")
         self.assertIn(f"example/pack frozen until {until} except sd:42: paid round", completed.stdout)
-        for words in (("--except", "x42"), ("--except",), ("--except", "0")):
+        # An id past SQLite's largest integer saved a window its readers could not read (advisory of sd:12628).
+        for words in (("--except", "x42"), ("--except",), ("--except", "0"), ("--except", str(2**63)),
+                      ("--except", "sd:" + "9" * 5000)):
             completed = self.sd_db("repo", "freeze", str(self.checkout), until, "paid round", *words, expect=1)
             self.assertIn("--except takes one item id", completed.stderr)
         completed = self.sd_db("repo", "freeze", str(self.checkout), "--except", "42", expect=1)
