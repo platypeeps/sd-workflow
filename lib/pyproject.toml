@@ -11,7 +11,7 @@ backend-path = ["."]
 name = "sd-db"
 version = "0.1.0"
 description = "The one database and its fixture harness."
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = []
 
 # Note: the metadata above is the declaration; `_build.py` carries the copy

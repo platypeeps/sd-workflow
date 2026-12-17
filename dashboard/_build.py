@@ -32,7 +32,7 @@ NAME = "sd_dashboard"
 DISTRIBUTION = "sd-dashboard"
 VERSION = "0.1.0"
 SUMMARY = "The dashboard, its screens and its loopback server."
-REQUIRES_PYTHON = ">=3.13"
+REQUIRES_PYTHON = ">=3.14"
 REQUIRES = ("sd-db",)
 
 TAG = "py3-none-any"

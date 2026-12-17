@@ -1,6 +1,6 @@
 """Studio (sd:6920, sd:6921; slices 2 and 3 of sd:6919): creative projects, each a folder with a `project.json`.
 
-The shape is `docs/work/2026-10-31-studio/design.md`. Slice 2 reads and serves; slice 3 moves a project's stage on its
+The shape was `docs/work/2026-10-31-studio/design.md`, now in git history. Slice 2 reads and serves; slice 3 moves a project's stage on its
 sd item and pins or hides a file; slice 4 (sd:6922) runs a project's tools and starts its brief session.
 
 **Which projects.** Every `project.json` in a registered repository that sits under `REPO_ROOT`, found by a walk a few

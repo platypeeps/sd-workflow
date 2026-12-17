@@ -21,7 +21,7 @@ from . import paths, repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
-from .reads import KEPT_FOLLOWUPS, item_by_id, item_notes
+from .reads import KEPT_FOLLOWUPS, done_delivered_at, item_by_id, item_notes
 from .recurrence import (
     ANCHORS,
     MAX_LEAD_DAYS,
@@ -1337,8 +1337,6 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
 DEFAULT_BRANCHES = ("main", "master")
 #: The comment `ship.note_merge` writes for each merge of an item.
 CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
-#: The sentence every delivering transition writes.
-DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
 def branch_gone(connection: sqlite3.Connection, repo: str | None, branch: str) -> bool:
@@ -1397,7 +1395,9 @@ def _refuse_unlanded_branch(connection: sqlite3.Connection, state: dict, item: i
         return
     for note in state["notes"]:
         body = note.get("body") or ""
-        if CODE_DELIVERY.match(body) or (note.get("kind") == "status_change" and DELIVERED_AT.search(body)):
+        # A delivering move to done leads its reason with the sentence; one that only names a commit records no
+        # merge (pack sd:14488).
+        if CODE_DELIVERY.match(body) or (note.get("kind") == "status_change" and done_delivered_at(body)):
             return
     raise TransitionRefused(
         f"item {item} was worked on branch {branch}, and no merge of it is recorded; "
