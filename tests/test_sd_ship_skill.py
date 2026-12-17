@@ -1058,7 +1058,7 @@ class AStandingRejection(unittest.TestCase):
         self.assertEqual(SKILL_TEXT.count(self.RULE), 1)
         reference = (REPO_ROOT / "skills/sd-ship/references/adjudication.md").read_text(encoding="utf-8")
         self.assertNotIn(self.RULE, reference, "one statement of the rule; the reference cross-references it")
-        self.assertIn("before the next fix is pushed (`skills/sd-ship/references/procedure.md`", reference)
+        self.assertIn("before the next fix is pushed (`skills/sd-ship/SKILL.md`", reference)
 
 
 class TheMergeNotRebasePin(unittest.TestCase):
