@@ -2202,6 +2202,32 @@ class PostSlotTimeout(Repository):
         self.assertIn("the precheck passed, the checks after it did not run", done.stderr)
         self.assertNotIn("the gate did not run", done.stderr)
 
+    def test_only_a_precheck_row_that_says_pass_is_said_to_have_passed(self) -> None:
+        """Class pass on sd:14014: the message read a precheck row's presence as a pass. It reads the row's
+        status: a row of another status or shape did not read as passed, and no row is no check."""
+        missing = object()
+
+        def said(precheck: object) -> str:
+            report: dict[str, object] = {"gate_slot": {"timed_out": True}}
+            if precheck is not missing:
+                report["precheck"] = precheck
+            with mock.patch.object(sd_local_gate, "merge_gate_run", return_value={"status": "failure", "report": report}):
+                with self.assertRaises(sd_local_gate.SlotRanOut) as raised:
+                    sd_local_gate.local_gate(Recorder(), self.root, self.head, slot_timeout=1)
+            return str(raised.exception)
+
+        self.assertIn("; the precheck passed, the checks after it did not run;", said({"name": "precheck", "status": "pass"}))
+        other: tuple[object, ...] = ({"status": "fail"}, {"status": "skipped"}, {"status": "absent"}, {"status": None},
+                                     {"status": "PASS"}, {"status": "pass "}, {"status": ["pass"]}, {"name": "precheck"},
+                                     "pass", ["pass"], 1, True)
+        for row in other:
+            with self.subTest(row=row):
+                self.assertNotIn("the precheck passed", said(row))
+                self.assertIn("; a precheck ran and did not read as passed, the checks after it did not run;", said(row))
+        for row in (missing, None, {}, "", [], 0, False):
+            with self.subTest(row=row):
+                self.assertIn("; no check ran;", said(row))
+
     def test_every_slot_held_exits_75_in_seconds_and_runs_no_check(self) -> None:
         self.hold_the_only_slot()
         started = time.monotonic()

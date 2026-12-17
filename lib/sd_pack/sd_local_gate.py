@@ -90,8 +90,11 @@ def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = No
     # The merge gate only reads prepare's receipt; its own pass records none (sd:2041).
     result = merge_gate_run(root, head, base, database, slot_timeout or sd_lib.GATE_SLOT_SECONDS)
     if slot_timeout and sd_lib.slot_ran_out(result):
-        ran = ("the precheck passed, the checks after it did not run" if (result.get("report") or {}).get("precheck")
-               else "no check ran")
+        # The row's status is read, not its presence: only a row that says pass is said to have passed.
+        precheck = (result.get("report") or {}).get("precheck")
+        ran = ("the precheck passed" if isinstance(precheck, dict) and precheck.get("status") == "pass"
+               else "a precheck ran and did not read as passed") + ", the checks after it did not run"
+        ran = ran if precheck else "no check ran"
         raise SlotRanOut(f"no gate slot came free within --slot-timeout {slot_timeout}s; {ran}; no status is posted")
     post_gate_status(api, head, result, inputs)
     return {**result, "inputs": inputs}
