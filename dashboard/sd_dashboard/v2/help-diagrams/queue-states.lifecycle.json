@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "The Queue's states",
+    "subtitle": "Each box of the Queue, and the moves between them",
+    "output": "queue-states.html",
+    "quality_profile": "standard"
+  },
+  "lanes": [
+    { "id": "main", "label": "The flow" },
+    { "id": "waiting", "label": "Waits" },
+    { "id": "terminal", "label": "Set aside, and the exit" }
+  ],
+  "states": [
+    { "id": "suggested", "type": "start", "label": "Suggested", "sublabel": "ready, no build yet", "lane": "main", "col": 0, "step": "01" },
+    { "id": "working", "type": "active", "label": "Working", "sublabel": "build queued", "lane": "main", "col": 1, "step": "02" },
+    { "id": "building", "type": "active", "label": "Building", "sublabel": "a builder writes", "lane": "main", "col": 2, "step": "03" },
+    { "id": "next", "type": "active", "label": "Next", "sublabel": "queued in the lane", "lane": "main", "col": 3, "step": "04" },
+    { "id": "merging", "type": "active", "label": "Merging", "sublabel": "gate, then merge", "lane": "main", "col": 4, "step": "05" },
+    { "id": "blocked", "type": "failure", "label": "Blocked", "sublabel": "failed, or waits", "lane": "waiting", "col": 1 },
+    { "id": "review", "type": "waiting", "label": "Review", "sublabel": "waits on a person", "lane": "waiting", "col": 2 },
+    { "id": "parked", "type": "waiting", "label": "Parked", "sublabel": "set aside", "lane": "terminal", "col": 0 },
+    { "id": "advisory", "type": "waiting", "label": "Advisory", "sublabel": "filed for later", "lane": "terminal", "col": 1 },
+    { "id": "merged", "type": "success", "label": "Merged", "sublabel": "leaves the Queue", "lane": "terminal", "col": 2 }
+  ],
+  "transitions": [
+    { "id": "build", "from": "suggested", "to": "working", "variant": "emphasis" },
+    { "id": "claim", "from": "working", "to": "building", "variant": "emphasis" },
+    { "id": "enqueue", "from": "building", "to": "next", "variant": "emphasis" },
+    { "id": "turn", "from": "next", "to": "merging", "variant": "emphasis" },
+    { "id": "merge", "from": "merging", "to": "merged", "variant": "emphasis", "route": "right-channel", "fromSide": "right", "toSide": "right" },
+    { "id": "manual", "from": "merging", "to": "review", "fromSide": "bottom", "toSide": "top" },
+    { "id": "approve", "from": "review", "to": "merged", "label": "approved", "fromSide": "bottom", "toSide": "top" },
+    { "id": "build-fails", "from": "building", "to": "blocked", "label": "build fails", "variant": "security", "fromSide": "bottom", "toSide": "top", "route": "drop" },
+    { "id": "lane-fails", "from": "merging", "to": "blocked", "label": "gate fails", "variant": "security", "fromSide": "bottom", "toSide": "top", "route": "drop" },
+    { "id": "retry", "from": "blocked", "to": "working", "label": "Retry", "variant": "dashed", "fromSide": "left", "toSide": "bottom", "via": [[248, 307]] },
+    { "id": "build-advisory", "from": "advisory", "to": "working", "label": "Build", "variant": "dashed", "fromSide": "top", "toSide": "bottom", "route": "drop", "channelY": 400 },
+    { "id": "unpark", "from": "parked", "to": "suggested", "label": "Unpark", "variant": "dashed", "route": "left-channel", "fromSide": "left", "toSide": "left", "channelX": 16, "labelSegment": 0 }
+  ],
+  "cards": []
+}

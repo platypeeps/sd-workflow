@@ -78,6 +78,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
 - `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. With the plugin gone, its rows leave Settings but keep their values.
+- The Writing, Watches and Studio pages come from the sdw plugin, under `/sdw`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
 - Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
 
 # Configuration
@@ -95,11 +96,13 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## Load and capacity
 
 - Builder cap (`sd.machine_cap`, `sd.repo_cap`): {live:machine_cap}.
+- The cap counts the runs that hold a builder. A run at a lane step (enqueued, checking or cleaning) holds no slot: `sd builds list` shows it as `landing`, not `running` (sd:13980).
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
-- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two of its own builds in a row end blocked; hand-queued builds do not count. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
-- Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
+- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off --reason TEXT` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the Queue banner shows both (sd:12628).
+- Auto-pickup turns itself off when the last two of its own build runs, counted since it was turned on, both ended blocked. It notes why on the later one's item; turn it on again on the Queue once you looked at them. A run that reached the lane ends the count; hand-queued builds do not count, nor does a cancelled build or one the claim refused before it started.
 
 ## Local models
 
@@ -161,10 +164,9 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 # Tips and tricks
 
-## Status of the fixes
+## Queue states
 
-- A session reports each item by its state. See it yourself on [Today](/today) (the Queue's lane rows and builds), [Activity](/activity) and [Decide](/decide).
-- The Queue shows each item once, in the box of its current state: a build, lane entry or PR wait before parked, suggested and advisory. A lane entry stopped prepared, waiting on a person's review, counts in review.
+- The Queue on [Today](/today) shows each item once, in the box of its current state: a build, lane entry or PR wait before parked, suggested and advisory. A lane entry stopped prepared, waiting on a person's review, counts in review.
 - The boxes, and the tally above them, follow the flow, left to right; the tally is the sum of the lit boxes over the repos listed, and an off filter's count is what its press would list; hover a label for its line:
   - `mrg` Merging: the lane runner claimed it and is merging it into main.
   - `rev` Review: the lane's merge review and gate run on the pull request.
@@ -176,14 +178,43 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
   - `sug` Suggested: ready, due or planned, with no build yet.
   - `prk` Parked: set aside by hand or by the nightly prune.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. M's pull request is its PR wait's, else its build run's or lane entry's. A rider an old lane entry of its own still holds rides too. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
+
+![The Queue's states: suggested, working, building, next and merging in the flow; blocked and review wait; parked and advisory are set aside; a merged item leaves](/ui/help/queue-states.svg)
+
+- Each state, in the order an item passes them:
+  - Suggested: the item is ready, due or planned, and no build holds it. It waits for a Build.
+  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane.
+  - Building: a builder holds a slot and writes the code in its own worktree.
+  - Next: the branch is built and reviewed. Its lane entry waits its turn, and the row shows its position.
+  - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
+  - Review: the pull request waits on a person: on you (changes asked for, a failing check, a comment to answer) or on reviewers.
+  - Blocked: a build, a review or a lane entry failed, or the build waits on another item. The row says why and who acts.
+  - Advisory: a review filed the item for a later fix. Show advisories lists these rows.
+  - Parked: the item is set aside, by hand or by the nightly prune. The Parked filter lists these rows.
+- Each move:
+  - Suggested to Working: Build on the row, `sd builds build N`, or auto-pickup queues its build.
+  - Working to Building: the dispatcher claims the build once a builder slot is free and the load is under the limit.
+  - Building to Next: the builder reports, the review passes, and the item is enqueued in the lane.
+  - Next to Merging: the lane runner claims the first entry. The arrows and Top change the order; Hold skips an entry until Release.
+  - Merging to merged: the gate and the review pass, and the lane merges. The item is done and leaves the boxes; Ended builds lists its entry as landed.
+  - Merging to Review: where merges are by hand (`runner_merge` is `manual`), the lane stops after its gate and review, and the entry waits prepared. A build in a repository with no lane waits in Review too, until you mark its draft pull request ready.
+  - Review to merged: Approve queues the entry again with the merge granted, and the lane merges it at its turn.
+  - Building or Merging to Blocked: the build fails, a review ends past the round cap, or the gate fails.
+  - Blocked to Working: Retry queues the build or the entry again; Fix sends the lane's finding to its builder. Cancel ends it instead.
+  - Advisory to Working: Build, as on a suggested row.
+  - Parked to Suggested: Unpark brings back the status the item left, so a ready one is suggested again. Park sets an item aside; a parked item's blocked build or lane entry folds into its Parked row, which keeps the reason and the Retry.
+
+## Status of the fixes
+
+- A session reports each item by its state. See it yourself on [Today](/today) (the Queue's lane rows and builds), [Activity](/activity) and [Decide](/decide).
 - The states, in order: queued, building, reviewing, fixing round N, blocked (round cap: the lead rules each blocker), lane pending, running, then merged or failed.
 - A lane item takes about 25 to 35 minutes. It takes longer while the load is above the limit below.
 - No new build starts for a repository while its lane holds more than 6 pending entries; an urgent item still starts. The item's note says so.
 
 ## Pauses and exemptions
 
-- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH`, claims them.
-- `sd builds pickup off`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on` turns auto-pickup back on.
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH --reason TEXT` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH --reason TEXT`, claims them.
+- `sd builds pickup off --reason TEXT`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on --reason TEXT` turns auto-pickup back on.
 - Say "queue after the batch" to make an item wait on the open batch (blocked-by).
 
 # Troubleshooting
@@ -201,7 +232,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer. Decisions takes the answer in its box, one line per blocker (`1: fix - <reason>`); the next run's builder must copy it exactly.
 - From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch` and `sd builds watch` end on it. Run `sd-ship lane release N` to run that one entry, or split the item; a split that reuses its branch cancels it first (`sd-ship lane cancel N`).
-- `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request.
+- `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request. `--restart-review REASON` starts the review again when a reviewed head is no ancestor of the branch, as after an amend; the passes it sets aside still count toward the cap.
 - The answer is one line per blocker, `N: fix|file|reject - reason`, and nothing else. Any other form or a partial answer is refused, with an example, and the question stays open. An answer saved in another form before this rule rules nothing: the next Retry blocks before it builds, and the question is open here again and says why.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 - The Queue's External filter, off by default, shows the items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`). Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
