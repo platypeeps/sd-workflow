@@ -117,6 +117,62 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - What the workflow can use: a local model reviews a branch and suggests labels. What it cannot: author a build. A build's author edits the worktree through a CLI (`start` entry); a `url` entry only answers text.
 - Before each review, `sd-review` asks the server for its models. A server that does not answer is unavailable, and a model it does not list is refused by name; neither blocks another ready reviewer.
 
+## Security
+
+One rule covers every secret: it lives in 1Password, a tool reads it from an environment variable, and no value goes on a command line, in a file or in a log. The `system` repository's `local-secrets` holds the tools named here; the config repository holds the names, the account ids and the addresses, so this page names none.
+
+Where a secret lives, and what each place exposes:
+
+- 1Password is the one store. The registry, `secrets/secrets.list` in the config repository, maps each secret's name to its item; it holds names, never a value. `secrets doctor` checks every name, and `secrets get NAME` prints one value, to stdout only.
+- A scheduled job has no terminal to unlock 1Password. It reads through a read-only 1Password service account, scoped to the one vault; that account's token is a macOS Keychain item. Any process that runs as you can read that token, and with it every secret in that vault.
+- Every shell loads its keys from an encrypted cache, not from 1Password: `secrets cache` writes it, mode 0600, a daily job refills it, and its key is a Keychain item. It keeps plaintext out of files and backups; it hides no key from a process that runs as you.
+
+How a tool reads a secret:
+
+- A tool's `.env` in the config repository holds a reference, `VAR=@secret:NAME`, never the value. `st_secret`, the one reader, resolves it; an exported value wins.
+- A script reads the environment variable first. Without it, a script on a terminal asks with a hidden prompt; one with no terminal stops, and names the variable and the item. It never falls back to a stand-in value or a stronger key.
+- A key the cache lacks stays unset: never empty, never a placeholder.
+
+Names:
+
+- An item is `<system>-<target>-<purpose>[-<access>]`, such as `example-alpha-dev-service-key-ro`. `secrets import` gives each plaintext secret it finds that name, and `secrets doctor` marks an older name `LEGACY`.
+- A variable's name is generic, such as `EXAMPLE_SERVICE_KEY_RO`: it says the purpose, and the target selector decides whose key it holds. The shell's `env.sh` exports the names a shared repository reads, so that repository needs only the variable or the hidden prompt, and no 1Password.
+
+Targets:
+
+- Each system has one selector: `MEZMO_TARGET` for the product's environments, `AWS_PROFILE` for AWS, `CLOUDSDK_ACTIVE_CONFIG_NAME` for gcloud, and the account's address for Google Workspace. Set each on its own: no command sets them all.
+- The order is the `--target` flag, then the variable, then a safe default. Production is never a default, and a write to production needs the flag.
+- Changing `MEZMO_TARGET` swaps every key and URL of that system. The shell sets each key from the cache for the target in force, so a shell that switches target keeps no other target's key, even one its caller exported.
+- An agent uses an `agent-<name>` AWS profile, a scoped IAM user. Its access key is a 1Password item the AWS CLI reads through `credential_process`, so `~/.aws/credentials` holds no agent key. `aws-setup.sh keys` and `aws-setup.sh rotate` run from a terminal only.
+- The Google sign-in of workspace-mcp lasts 7 days while its OAuth app is in Testing: sign in again each week.
+
+Standing dev accounts:
+
+- `test-dev` is the standing test target: read-only, read-write and ingestion keys, one pipeline and a default agent policy, stored as `<system>-test-dev-<purpose>[-<access>]`. A test run mints its own keys on top, and its teardown leaves the standing objects.
+- The demo target, named in the config repository, has the same setup and is frozen: a script writes to it only when its name is spelled out on the command line. To share it, invite each person as a member with their own login, one at a time, and remove a member the same way; never hand out a shared password or key.
+
+A worked example, a user made for one purpose: the `test-dev` owner signs in to the dev web app in headless Chromium, through Playwright, so a recorder or a test needs no person at the keyboard.
+
+- Why its own user: a personal sign-in, often single sign-on with a second factor, reaches everything you can, and no script can answer it. The purpose user has a password login, owns one dev account, and can be reset or deleted alone.
+- Where the password lives: the 1Password item `<system>-test-dev-password`; the shell cache exports it as an environment variable.
+- How the browser gets it: the script reads the variable and types it into the sign-in form. It is never an argument, so no process list shows it, and the script never prints it.
+- The mailed 6-digit code: the command `MEZMO_PROVISION_CODE_CMD` names reads it from the mailbox. It takes only mail newer than the sign-in, so it never returns an earlier code.
+- The session: the script saves the signed-in browser state to a file of mode 0600, outside every repository, and reuses it while the app accepts it. Delete the file when the purpose ends: it is a login.
+- To add another such user: create it in the target account with its own address and a password login; from a terminal, store the password as `<system>-<target>-password`; list it in the registry; then run `secrets cache`.
+
+Rotation, leaks and scans:
+
+- Each registry line carries a rotate-by date, and `secrets doctor` reports one that is `OVERDUE`. An agent's AWS key has 90 days: `aws-setup.sh rotate ACCOUNT`, then `aws-setup.sh revoke-old ACCOUNT` once every machine reads the new key. After any rotation, `secrets cache` refills the shell's cache.
+- A key that leaked where others can read it, such as a public repository or a shared drive: revoke it at its issuer, store the new one under the same name, run `secrets cache`, then `scan-for-secrets mask --apply` to mask the old value in local logs. A key exposed only in local files is not rotated.
+- `scan-for-secrets scan` reads the current folder: run it before you commit, publish or hand the folder over. `critical` reads your dotfiles, `~/bin`, `~/repos`, the tool config folders and the AI session stores; a weekly job runs it, and its findings show on [Reports](/reports). `mask` lists where your own key values sit in transcripts and logs.
+- The pre-push leak guard refuses a commit that names a private host, address, path or account id, and a review blocks on a leaked secret.
+
+What an agent can still read:
+
+- Every key the shell cache loads: an agent's shell is your shell.
+- The dev provision password. A command reads the mailed code, so an agent can start an owner session in a dev account: there the code is no second factor.
+- The admin AWS login stays its own profile; the agent runtime's deny rules, not the store, keep an agent off it.
+
 # Architecture
 
 ## How work flows
