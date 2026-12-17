@@ -160,6 +160,10 @@ FAKE = textwrap.dedent('''
             time.sleep(3)
         if mode == "silent":
             sys.exit(0)
+        if mode == "rule_limited":  # sd:14590: a ruling round that wrote its rulings, then met the limit
+            named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
+            Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
+            mode = "rate_limited"
         if mode == "rate_limited":  # pack sd:9907: the account's weekly limit, as Claude Code ended two builds
             reset = int(time.time()) + 3 * 86400
             (plans / "reset.txt").write_text(str(reset))
@@ -2569,6 +2573,54 @@ class Supervise(Case):
                      if "escalated" in body]
         self.assertEqual(len(escalated), 1, "the escalation is not recorded once on the run's item")
 
+    def fallback_notes(self):
+        return [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))
+                if "allowance is used up" in body]
+
+    def test_an_escalated_fix_at_a_usage_limit_runs_again_on_opus(self):
+        """Operator 2026-12-17 (sd:14590): with Fable's allowance used up the escalated round was released
+        again and again. Refused on fable, the round runs once more on opus at the same effort, and says so."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1", "rate_limited", "fix2"], sd_review=["blocking", "blocking", "clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        calls = [call["argv"] for call in self.calls("claude")]
+        self.assertEqual([argv[argv.index("--model") + 1] for argv in calls],
+                         ["opus", "opus", build_run.STRONGEST, "opus"])
+        self.assertEqual(calls[3][calls[3].index("--effort") + 1], "high")
+        self.assertEqual(calls[3][calls[3].index("-p") + 1], calls[2][calls[2].index("-p") + 1], "another brief")
+        self.assertEqual(calls[3][calls[3].index("--resume") + 1], "session-fixture")
+        notes = self.fallback_notes()
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("fix round ran on opus: fable's allowance is used up", notes[0])
+
+    def test_an_escalated_fix_refused_on_opus_too_releases(self):
+        """Sd:14590: an account-wide limit refuses the opus call as well: the run releases as a limit did."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1", "rate_limited", "rate_limited"], sd_review=["blocking", "blocking"])
+        self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
+        models = [argv[argv.index("--model") + 1] for argv in (call["argv"] for call in self.calls("claude"))]
+        self.assertEqual(models, ["opus", "opus", build_run.STRONGEST, "opus"], "not one opus call, then release")
+        self.assertEqual(len(self.fallback_notes()), 1)
+
+    def test_an_opus_fallback_does_not_apply_the_refused_rulings(self):
+        """Review of sd:14590: the fable ruling round wrote rulings, then met the limit; the opus call that
+        ran after it wrote none, and the supervisor applied fable's as if opus had ruled them."""
+        R = build_run.REVIEW_ROUNDS
+        self.press()
+        self.write_pr()
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "no failing input"}]))
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rule_limited", "fixz"],
+                  sd_review=[*["blocking"] * R, "blocking2", "clean"])
+        self.supervisor().run()
+        models = [argv[argv.index("--model") + 1] for argv in (call["argv"] for call in self.calls("claude"))]
+        self.assertEqual(models[-2:], [build_run.STRONGEST, "opus"])
+        self.assertEqual(self.decisions(), [], "rulings the refused call left were applied")
+        self.assertEqual(self.rebuttals(), [])
+
     def test_review_rounds_cap_is_two(self):
         """Operator 2026-11-23 (sd:10128, sd:10286): two rounds with blockers, the class pass, then the ruling
         round: a park after 4 reviews."""
@@ -4947,7 +4999,7 @@ class Supervise(Case):
         R = build_run.REVIEW_ROUNDS
         self.press()
         self.write_pr()
-        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited"],
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited", "rate_limited"],
                   sd_review=["blocking"] * R + ["clean"], sd_ship=["default", "conflict"])
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         again = self.resume_limited()
@@ -5112,7 +5164,7 @@ class Supervise(Case):
         R = build_run.REVIEW_ROUNDS
         self.press()
         self.write_pr()
-        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R)), "rate_limited"], sd_review=["blocking"] * R)
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R)), "rate_limited", "rate_limited"], sd_review=["blocking"] * R)
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
@@ -5131,7 +5183,7 @@ class Supervise(Case):
         R = build_run.REVIEW_ROUNDS
         self.press()
         self.write_pr()
-        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited"],
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited", "rate_limited"],
                   sd_review=["blocking"] * (R + 1))
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
@@ -5152,7 +5204,7 @@ class Supervise(Case):
         R = build_run.REVIEW_ROUNDS
         self.press()
         self.write_pr()
-        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited"],
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited", "rate_limited"],
                   sd_review=[*["blocking"] * R, "blocking2"])
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
@@ -11834,6 +11886,56 @@ class HubFaults(Case):
             ended = self.supervisor().run()
         self.assertEqual((fired, ended["outcome"]), (["end"], "blocked"))
         self.assertEqual(self.row()["outcome"], "blocked")
+
+    def test_a_replayed_opus_refusal_does_not_run_opus_again(self):
+        """Sd:14590: a hub fault after the opus call walks the fix again; the fable call answers from the held
+        opus record, and a limit there releases rather than running opus a second time."""
+        self.plan(claude=["pass", "fix1", "rate_limited", "rate_limited"], sd_review=["blocking", "blocking"])
+        patch, fired = self.faults_once("write", self.UNREACHABLE, fields=("final",), after=3)
+        with patch, mock.patch("time.sleep"):
+            ended = self.supervisor().run()
+        self.assertEqual((fired, ended["outcome"]), (["write"], "rate_limited"))
+        self.assertEqual(len(self.calls("claude")), 4, "the replay ran a child again")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE '%allowance is used up%'", (self.items[0],)).fetchone()[0], 1)
+
+    def refused_then_replayed(self, claude, sd_review, after):
+        """A run whose fable fix is refused, the hub gone at that refusal's `final` write (the `after`th): the
+        walk again reaches the fix through `walk`, which rebuilds a plain brief for a child it replays."""
+        self.plan(claude=claude, sd_review=sd_review)
+        patch, fired = self.faults_once("write", self.UNREACHABLE, fields=("final",), after=after)
+        with patch, mock.patch("time.sleep"):
+            ended = self.supervisor().run()
+        self.assertEqual(fired, ["write"])
+        calls = [call["argv"] for call in self.calls("claude")]
+        self.assertEqual(len(calls), len(claude), "the replay ran a child again")
+        self.assertEqual([argv[argv.index("--model") + 1] for argv in calls[-2:]], [build_run.STRONGEST, "opus"])
+        return ended, [argv[argv.index("-p") + 1] for argv in calls[-2:]]
+
+    def test_a_fallback_after_a_replayed_refusal_gets_the_refused_brief(self):
+        """Review of sd:14590, round 2: the fallback sent the brief the replay rebuilt, a plain fix, not the
+        class pass the refused call was given."""
+        R = build_run.REVIEW_ROUNDS
+        _, (refused, fallback) = self.refused_then_replayed(
+            ["pass", *(f"fix{n}" for n in range(1, R)), "rate_limited", "fixz"], ["blocking"] * R + ["clean"], R)
+        self.assertIn("do one class pass", refused)
+        self.assertEqual(fallback, refused, "the fallback's brief is not the refused call's")
+
+    def test_a_fallback_after_a_replayed_refusal_drops_the_refused_rulings(self):
+        """Review of sd:14590, round 2: the replay rebuilt a plain fix, so the reset before the fallback read
+        no ruling round and kept the rulings the refused fable call wrote: they were applied as opus's."""
+        R = build_run.REVIEW_ROUNDS
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "no failing input"}]))
+        ended, (refused, fallback) = self.refused_then_replayed(
+            ["pass", *(f"fix{n}" for n in range(1, R + 1)), "rule_limited", "fixz"],
+            [*["blocking"] * R, "blocking2", "clean"], R + 1)
+        self.assertIn("rule each numbered blocker", refused)
+        self.assertEqual(fallback, refused, "the fallback's brief is not the refused call's")
+        applied = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body GLOB "
+                                  "'Build run * ruling [0-9]* at *'", (self.items[0],)).fetchone()[0]
+        self.assertEqual(applied, 0, "rulings the refused call left were applied")
+        self.assertIn("wrote no rulings file", ended["blocked"])
 
     def test_a_cost_and_a_report_are_not_written_twice_on_a_replay(self):
         self.plan(claude=["pass"], sd_review=["clean"])
