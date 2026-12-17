@@ -1305,13 +1305,14 @@ class DispositionTests(unittest.TestCase):
 
     def reviewed_again_at_the_rejected_head(self, test=None):
         """The fixture's blocker rejected at its head, then a review policy move: the next prepare reviews that
-        head again in full, and the reader repeats the finding in other evidence words, a new digest."""
+        head again in full, and the reader repeats the finding, its evidence in another case and spacing and
+        another family: a new digest, the same claim (operator ruling on sd:14608)."""
         self.blocked()
         self.accepted(self.with_test(test) if test else None)
         self.policy_moved()
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("python3 src.py: Traceback",
-                                                         "Open as rebutted: src.py still raises on start"))
+        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "Python3  SRC.PY:   traceback")
+                            .replace('"family": "correctness"', '"family": "error handling"'))
 
     def ruling(self):
         """The accepted adjudication's revision and proposal."""
@@ -1441,8 +1442,8 @@ class DispositionTests(unittest.TestCase):
         caller = next(name for name in fixture._git(self.root, "ls-tree", "-r", "--name-only", self.head).split("\n")
                       if name and name != "src.py")
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("src.py still raises on start",
-                                                         f"src.py still raises; {caller}:1 calls it"))
+        provider.write_text(provider.read_text().replace("SRC.PY:   traceback",
+                                                         f"SRC.PY:   traceback; {caller}:1 calls it"))
         self.assertIn(caller, provider.read_text(), "the fixture names the new caller")
         with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
             self.prepare("--catch-up")
@@ -1450,95 +1451,100 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
                          "a repeat naming a new caller in its evidence recorded a ruling")
 
-    def test_a_repeat_whose_evidence_names_only_ruled_or_untracked_files_still_carries(self):
-        """The bound of the rule above: a name the rebuttal's finding cited (`src.py`), a path no tracked file
-        has, a dotted name and non-ASCII text are no new claim, so the rejection still carries."""
+    def test_a_reworded_repeat_at_the_rejected_head_takes_a_new_ruling(self):
+        """Operator ruling on sd:14608: at the ruled head a rejection carries to the same claim alone. Evidence
+        reworded to name only the ruled file, or no file at all, is another claim: it blocks for a ruling."""
         self.reviewed_again_at_the_rejected_head()
         provider = self.programs / "review-fixture"
         provider.write_text(provider.read_text().replace(
-            "src.py still raises on start", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS; gone/away.py:3 \\u00e9"))
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
+            "Python3  SRC.PY:   traceback", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS \\u00e9"))
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
+            self.prepare("--catch-up")
+        self.assertNotIn("carried", str(caught.exception))
 
-    def test_evidence_files_reads_extreme_evidence(self):
-        """`evidence_files` over empty, absent, markup, newline, non-ASCII and long evidence (sd:14424)."""
-        tracked = ["Makefile", "src.py", "a/b/caller.py", "bin/sd-review", ".gitignore"]
+    #: The ruled finding the identity rows below rebut at the fixture's head.
+    RULED = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"], "family": "correctness",
+             "summary": "fixture disputed finding", "evidence": "python3 src.py: Traceback"}
+
+    def carries(self, fresh=None, ruled=None):
+        """Whether `carried_row` carries the rebuttal of `RULED` changed by `ruled` to it changed by `fresh`, at
+        the very head it was ruled at (sd:14424), a severity apart so the digests differ."""
+        head = fixture._git(self.root, "rev-parse", "HEAD")
+        match = {"raw_finding": {**self.RULED, **(ruled or {})}, "reason": "src.py:1 reads the value", "test": []}
+        row = {"index": 1, "finding_digest": "fresh", "raw_finding": {**self.RULED, "severity": "medium", **(fresh or {})}}
+        return sd_ship_dispositions.carried_row(self.root, head, head, row, [match]) is not None
+
+    def test_an_identical_repeat_at_the_ruled_head_carries(self):
+        """sd:14424: the repeat of the ruled claim carries, whatever case, spacing, severity, family, reader
+        or instance order it is written in."""
+        self.assertTrue(self.carries())
+        self.assertTrue(self.carries({"evidence": " PYTHON3\tsrc.py:\n Traceback ", "family": "other",
+                                      "backend": "reader-b", "instances": [" src.py:1 "]}))
+        self.assertTrue(self.carries({"instances": ["b.py:2", "src.py:1"]}, {"instances": ["src.py:1", "b.py:2"]}))
+        self.assertTrue(self.carries({"evidence": None, "instances": None}, {"evidence": "", "instances": []}))
+        self.assertTrue(self.carries({"evidence": "é ü 中文"}, {"evidence": "É Ü 中文"}))
+
+    def test_a_repeat_that_is_not_the_ruled_claim_does_not_carry(self):
+        """Operator ruling on sd:14608: the prose file-name matcher missed spellings, so each repro of sd:14424
+        rounds 4 to 6 and of sd:14608 carried an old rebuttal at the ruled head. None does now."""
         cases = {
-            None: [], "": [], 7: [], "\n\n": [], "é ü 中文": [], "e.g. sd_lib.X gone/away.py:3": [],
-            "<code>a/b/caller.py</code>\nMakefile:2.": [{"a/b/caller.py"}, {"Makefile"}],
-            "./src.py:1, caller.py:3 bin/sd-review:20-30 .gitignore": [
-                {"src.py"}, {"a/b/caller.py"}, {"bin/sd-review"}, {".gitignore"}],
-            "word " * 50_000 + "src.py": [{"src.py"}],
+            "a new line in the same file (round 6, :753)": {"instances": ["src.py:1", "src.py:20"],
+                                                           "evidence": "python3 src.py: Traceback; src.py:20 fails too"},
+            "the same file at another instance line": {"instances": ["src.py:2"]},
+            "a same-file line added, the evidence kept": {"instances": ["src.py:1", "src.py:20"]},
+            "an instance dropped": ({"instances": ["src.py:1"]}, {"instances": ["src.py:1", "b.py:2"]}),
+            "a new file in the instances": {"instances": ["src.py:1", "caller.py:3"]},
+            "a caller named in the evidence alone": {"evidence": "python3 src.py: Traceback; app/caller.py:3 calls it"},
+            "an import statement (round 6)": {"evidence": "from sd_ship_review import SharedReview calls src.py"},
+            "a package entry (round 6)": {"evidence": "sd_db.connect(write=False) calls src.py"},
+            "a Go package": {"evidence": "pkg.Run() calls src.py"},
+            "an index file": {"evidence": "widget.render() calls src.py"},
+            "a Rust module": {"evidence": "net.Conn() calls src.py"},
+            "an external file of the same suffix (round 4)": {"evidence": "/elsewhere/lib/src.py:1 raises"},
+            "a bare module stem": {"evidence": "python3 src.py: Traceback via reads"},
+            "evidence now empty": {"evidence": ""},
+            "evidence not a string": {"evidence": ["python3 src.py: Traceback"]},
+            "instances not a list": {"instances": {"src.py:1": True}},
+            "instances nested": {"instances": [["src.py:1"]]},
         }
-        for text, expected in cases.items():
-            with self.subTest(text=str(text)[:40]):
-                found = sd_ship_dispositions.evidence_files(tracked, text)
-                self.assertCountEqual([sorted(paths) for paths in found], [sorted(paths) for paths in expected])
-        many = [f"d{index}/f{index}.py" for index in range(20_000)]
-        self.assertEqual(sd_ship_dispositions.evidence_files(many, "f7.py " * 10_000), [{"d7/f7.py"}])
+        for name, changes in cases.items():
+            fresh, ruled = changes if isinstance(changes, tuple) else (changes, None)
+            with self.subTest(name):
+                self.assertFalse(self.carries(fresh, ruled))
 
-    #: sd:14424 lane review, round 3. The tree every row below reads; `lib/caller.py` and `app/caller.py` share a name.
-    TRACKED = ["Makefile", "src.py", "lib/caller.py", "app/caller.py", "lib/pkg/mod.py", "bin/tool", "docs/my notes.md"]
-
-    def answered(self, fresh, ruled="src.py:1 raises", reason="src.py:1 reads the value", cited=("src.py",)):
-        finding = fresh if isinstance(fresh, dict) else {"path": "src.py", "summary": "s", "evidence": fresh}
-        match = {"raw_finding": {"path": "src.py", "summary": "s", "evidence": ruled}, "reason": reason}
-        return sd_ship_dispositions.claims_answered(self.TRACKED, finding, match, list(cited))
-
-    def test_every_spelling_of_an_unreviewed_file_is_a_new_claim(self):
-        """The fresh side reads wide: each spelling of a tracked file the rebuttal never saw blocks the carry."""
-        for fresh in (
-            "/home/operator/checkout/bin/tool:3 calls it",            # an absolute path
-            "file:///home/operator/checkout/lib/pkg/mod.py",          # a URL
-            "checkout/bin/tool calls it",                             # a longer path than the tracked one
-            "pkg/mod.py:9 calls it", "mod.py calls it",               # a shorter one, down to the basename
-            "lib\\pkg\\mod.py calls it",                             # backslashes
-            "LIB/PKG/MOD.PY calls it", "makefile:2 runs it",          # another case
-            "pkg.mod.run() calls it", "mod.run calls it",             # a dotted module name
-            "see docs/my notes.md, section 2",                        # a name the word pattern cannot hold
-            "everything under lib/pkg/ calls it", "lib/pkg calls it",  # a directory
-            "`bin/tool`", "(bin/tool)", "<b>bin/tool</b>", "bin/tool.", "a\nbin/tool\nb", "bin/tool:10-20",
-        ):
-            with self.subTest(fresh=fresh):
-                self.assertFalse(self.answered(fresh))
-
-    def test_a_file_named_outside_the_evidence_is_a_new_claim(self):
-        """Every string of the fresh finding is read, not `evidence` alone: `family` is free text too."""
-        base = {"path": "src.py", "line": 1, "summary": "s", "evidence": "src.py:1 raises"}
-        self.assertTrue(self.answered(base))
-        for extra in ({"family": "bin/tool"}, {"trigger": "bin/tool"}, {"later": {"nested": ["bin/tool"]}}):
-            with self.subTest(extra=extra):
-                self.assertFalse(self.answered(dict(base, **extra)))
-
-    def test_an_ambiguous_name_answers_nothing_and_must_be_answered_whole(self):
-        """The ruled side reads narrow: a name two tracked files share answers neither, and a fresh name
-        that may mean either needs both answered."""
-        self.assertFalse(self.answered("app/caller.py:3 calls it", ruled="caller.py calls it"))
-        self.assertFalse(self.answered("app/caller.py:3 calls it", reason="caller.py is guarded"))
-        self.assertFalse(self.answered("caller.py:3 calls it", ruled="lib/caller.py calls it"))
-        self.assertFalse(self.answered("caller.py:3 calls it", ruled="caller.py calls it"))
-        self.assertTrue(self.answered("caller.py:3 calls it", ruled="lib/caller.py and app/caller.py call it"))
-        self.assertTrue(self.answered("app/caller.py:3 calls it", cited=("src.py", "app/caller.py")))
-        self.assertFalse(self.answered("pkg.mod calls it", ruled="mod.run calls it"), "a module name answers nothing")
-
-    def test_reworded_evidence_at_the_ruled_files_still_carries(self):
-        """The bound of the three above: what names no tracked file, or only answered ones, is no new claim."""
-        for fresh in ("", None, "src.py still raises", "./src.py:1, SRC.PY and /home/operator/checkout/src.py",
-                      "e.g. v1.5 of gone/away.py; see example.test/page.html", "é ü 中文 " * 1000,
-                      "the run reads and writes paths", "a .py file, a ... gap, -- and / or \\ alone"):
-            with self.subTest(fresh=fresh):
-                self.assertTrue(self.answered(fresh))
-        self.assertTrue(self.answered("bin/tool:3 calls it", reason="bin/tool:3 is guarded"))
-        self.assertTrue(self.answered("bin/tool:3 calls it", ruled="/home/operator/checkout/bin/tool calls it"))
-
-    def test_a_cut_evidence_on_either_side_carries_nothing(self):
-        """sd:14424 lead review at 98a35466: `bin/sd-review` cuts a long evidence to a prefix and the digest
-        of the whole, so a caller named past the cut is out of sight. Either side cut fails closed."""
-        cut = fixture.sd_review_module()._evidence("review log output " * 60 + "bin/tool:3 calls it")
-        self.assertNotIn("bin/tool", cut, "the cut hides the caller")
-        self.assertFalse(self.answered(cut), "a fresh cut evidence carried the old rebuttal")
-        self.assertFalse(self.answered("src.py still raises", ruled=cut), "a ruled cut evidence answered")
-        self.assertTrue(self.answered("review log output " * 10), "a long evidence under the bound carries")
+    def test_a_cut_or_joined_evidence_never_carries(self):
+        """Operator ruling on sd:14608, the lead review of sd:14424 at 98a35466 and round 6: `bin/sd-review`
+        cuts a long evidence (`_evidence`, with a digest mark; `shared`, without one) and joins several
+        readers' (`distinct_findings`), so what a reader saw past the cut is out of sight. Neither side cut
+        or joined carries, even word for word the ruled text."""
+        review = fixture.sd_review_module()
+        long = "review log output " * 60 + "lib/sd_pack/sd_ship_review.py:2320 calls carry_rejections"
+        marked = review._evidence(long)
+        self.assertNotIn("carry_rejections", marked, "the cut hides the caller")
+        unmarked = "\n".join(review.shared(["python3 src.py: Traceback", long], review.EVIDENCE_CHARS))
+        self.assertNotIn("sha256", unmarked)
+        [joined] = sd_ship_dispositions.sd_lib.distinct_findings([
+            {**self.RULED, "evidence": marked, "backend": "reader-a"},
+            {**self.RULED, "evidence": "src.py:1 raises", "backend": "reader-b"}])
+        self.assertTrue(joined["evidence"].startswith(marked[:20]) and "\nsrc.py:1 raises" in joined["evidence"])
+        short = review._evidence("src.py:1 raises... sha256:" + "0" * 64)  # cut again, under the bound
+        self.assertLess(len(short), review.EVIDENCE_CHARS)
+        self.assertTrue(self.carries({"evidence": "x" * (review.EVIDENCE_CHARS - 1)},
+                                     {"evidence": "X" * (review.EVIDENCE_CHARS - 1)}), "under the bound is whole")
+        for name, changes in {
+            "marked cut (lead review, bin/sd-review:1422)": {"evidence": marked},
+            "unmarked cut (round 6, bin/sd-review:2164)": {"evidence": unmarked, "prior_blocker": "B1"},
+            "joined cut (round 6, :762)": {"evidence": joined["evidence"], "backends": joined["backends"]},
+            "joined whole": {"evidence": "a\nb", "backends": ["reader-a", "reader-b"]},
+            "joined prior evidence": {"evidence": "a\nb", "prior_blocker": "B1"},
+            "a cut mark mid-text": {"evidence": short + "\nsrc.py:1 raises"},
+            "a cut mark at the end, under the bound": {"evidence": short},
+        }.items():
+            with self.subTest(name):
+                self.assertFalse(self.carries(changes, changes), "word for word the ruled cut")
+                self.assertFalse(self.carries(changes), "a fresh cut")
+                self.assertFalse(self.carries(None, changes), "a ruled cut")
+        self.assertEqual(sd_ship_dispositions.EVIDENCE_CHARS, review.EVIDENCE_CHARS, "one bound, sd-review's")
 
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
