@@ -509,21 +509,20 @@ def _connect(database: pathlib.Path | None, *, write: bool, check_build: bool = 
     return imported.module.connect(database, write=write)
 
 
-def check_build(database: pathlib.Path) -> None:
-    """Meet the hub's build refusal before a recording gate does any work (lane review of build/sd-3780).
+def build_refusal(database: pathlib.Path) -> str | None:
+    """The hub's refusal of this process's `sd_db` build on a strict read of `database`, or None.
 
-    A satellite a build behind reads on the relaxed handshake (sd:13608), so its gate ran every check and
-    met the refusal at its receipt write, where `bin/sd`'s follow ran the whole gate again from the start
-    and the gate's worktree was never removed. A strict read here meets it first: the follow, or the
-    refusal, comes before any check. Only a build fault is raised: any other fault the gate's own reads
-    and writes meet as they did, so a hub that is down still leaves a gate that ran.
+    As `sd_lane_process.build_refused`, for the database a gate names: `sd gate check` asks before any work
+    (`sd_main_gate.build_first`). Only a build fault is one: any other fault the gate's own reads and
+    writes meet as they did, so a hub that is down still leaves a gate that ran.
     """
     import sd_ship_workflow  # noqa: PLC0415 -- the fault names; read without importing sd_db
     try:
         _connect(database, write=False, check_build=True).close()
     except Exception as error:  # noqa: BLE001 -- only a build fault stops the gate here
         if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
-            raise
+            return f"{type(error).__name__}: {error}"[:400]
+    return None
 
 
 def lookup(database: pathlib.Path, key: str, identity: Mapping[str, Any], now: float | None = None) -> dict[str, Any] | None:

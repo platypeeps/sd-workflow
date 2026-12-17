@@ -617,6 +617,31 @@ class TheHandshake(ServedCase):
             relaxed = database.connect(database.default_path(), write=False)
             relaxed.close()
 
+    def test_a_stale_build_satellites_gate_check_ends_in_one_refusal(self):
+        """Ruling #138725 on build/sd-3780: `sd gate check` on a satellite of another build whose follow
+        cannot run met the strict build check's `BuildMismatch` uncaught, a traceback where `sd` prints
+        a refusal. The verb ends as every refusal of `sd` does: one line, exit 1, before any worktree."""
+        import json
+
+        from sd_db import follow
+
+        hub = Served(self.root, "gate.db", build=other_build(self.root))
+        self.addCleanup(hub.stop)
+        home = self.root / "satellite"
+        config = home / ".config" / "sd" / "hub.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"hub": "127.0.0.1", "port": hub.port, "token_file": str(hub.token_file)}))
+        repo = support.repository(self.root / "repo")
+        # The marker a followed re-run carries: this run follows nothing, so the refusal stands.
+        done = subprocess.run([sys.executable, str(SD), "gate", "check"], cwd=repo, capture_output=True, text=True,
+                              env={**environment(self.root), "HOME": str(home), follow.MARKER: "1"}, timeout=120)
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        followed, refused = done.stderr.splitlines()
+        self.assertIn("still refused after a follow in this process chain; the refusal stands", followed)
+        self.assertRegex(refused, r"^sd: the hub refuses this build, so no check ran: BuildMismatch: sd_db build mismatch")
+        self.assertEqual(len(support.git(repo, "worktree", "list").splitlines()), 1, "no gate worktree is left")
+
     def test_check_build_holds_a_read_to_the_build_and_old_frames_stay_held(self):
         """A frame that asks, or one from a satellite older than the argument, is held to the build."""
         frame = {"v": remote.PROTOCOL_VERSION, **remote.handshake(), "write": False}

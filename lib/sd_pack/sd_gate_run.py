@@ -191,8 +191,6 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
     timeout = timeout or sd_lib.gate_check_seconds(environ)
     if only is not None and (base is not None or database is not None):
         raise GateError(f"--only {only} runs one check: no base scope and no receipt")
-    if record and database is not None:
-        sd_gate_receipts.check_build(database)  # before any work: a write after it replays the gate
     with sd_gate_cache.gate_folder(root, head) as parent:  # sd:2739, sd:7557
         tree = pathlib.Path(parent) / "tree"
         gate_git(root, "worktree", "add", "--detach", str(tree), head)
