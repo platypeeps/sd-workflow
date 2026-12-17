@@ -277,15 +277,11 @@ class FixSteps:
             return self.finish("blocked", "no builder session recorded to resume for the fix")
         blockers = self.summary(self.blockers, limit=None)
         if brief is RULING:
-            blockers = self.numbered(self.blockers)  # numbered, as the rulings name them
-
-        def fresh() -> None:
-            # A rulings file from an earlier child is not this round's (a usage-limit resume, a retry that kept
-            # the count, a refused call before its fallback, sd:14590); a replayed child keeps what it wrote.
-            if brief is RULING and not self.will_replay("claude", self.fix_role()):
+            # Numbered, as the rulings name them. A rulings file from an earlier child is not this round's
+            # (a usage-limit resume, a retry that kept the count); a replayed child keeps what it wrote.
+            blockers = self.numbered(self.blockers)
+            if not self.will_replay("claude", self.fix_role()):
                 self.rulings.unlink(missing_ok=True)
-
-        fresh()
         prompt = brief.format(blockers=blockers, **self.brief(), **extra, rulings=self.rulings)
         rounds = self.fresh()["review_round"] or 0
         if rounds <= ESCALATE_AFTER:
@@ -294,8 +290,7 @@ class FixSteps:
         # The ruling round rules, then fixes only its FIX rulings: no class enumeration (sd:10286).
         suffix = "" if brief is RULING else ESCALATED.format(rounds=rounds)
         return self.claude(prompt + suffix, session=session, then="reviewing",
-                           role=self.fix_role(), model=STRONGEST, fallback=build.OPUS,
-                           prepare=fresh)
+                           role=self.fix_role(), model=STRONGEST, fallback=build.OPUS)
 
     def escalate(self, rounds: int) -> None:
         """Record on the lead item that this run's fix rounds now escalate (pack sd:9264).

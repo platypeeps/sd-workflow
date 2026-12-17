@@ -11885,6 +11885,45 @@ class HubFaults(Case):
         self.assertEqual(len(self.calls("claude")), 4, "the replay ran a child again")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE '%allowance is used up%'", (self.items[0],)).fetchone()[0], 1)
 
+    def refused_then_replayed(self, claude, sd_review, after):
+        """A run whose fable fix is refused, the hub gone at that refusal's `final` write (the `after`th): the
+        walk again reaches the fix through `walk`, which rebuilds a plain brief for a child it replays."""
+        self.plan(claude=claude, sd_review=sd_review)
+        patch, fired = self.faults_once("write", self.UNREACHABLE, fields=("final",), after=after)
+        with patch, mock.patch("time.sleep"):
+            ended = self.supervisor().run()
+        self.assertEqual(fired, ["write"])
+        calls = [call["argv"] for call in self.calls("claude")]
+        self.assertEqual(len(calls), len(claude), "the replay ran a child again")
+        self.assertEqual([argv[argv.index("--model") + 1] for argv in calls[-2:]], [build_run.STRONGEST, "opus"])
+        return ended, [argv[argv.index("-p") + 1] for argv in calls[-2:]]
+
+    def test_a_fallback_after_a_replayed_refusal_gets_the_refused_brief(self):
+        """Review of sd:14590, round 2: the fallback sent the brief the replay rebuilt, a plain fix, not the
+        class pass the refused call was given."""
+        R = build_run.REVIEW_ROUNDS
+        _, (refused, fallback) = self.refused_then_replayed(
+            ["pass", *(f"fix{n}" for n in range(1, R)), "rate_limited", "fixz"], ["blocking"] * R + ["clean"], R)
+        self.assertIn("do one class pass", refused)
+        self.assertEqual(fallback, refused, "the fallback's brief is not the refused call's")
+
+    def test_a_fallback_after_a_replayed_refusal_drops_the_refused_rulings(self):
+        """Review of sd:14590, round 2: the replay rebuilt a plain fix, so the reset before the fallback read
+        no ruling round and kept the rulings the refused fable call wrote: they were applied as opus's."""
+        R = build_run.REVIEW_ROUNDS
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "no failing input"}]))
+        ended, (refused, fallback) = self.refused_then_replayed(
+            ["pass", *(f"fix{n}" for n in range(1, R + 1)), "rule_limited", "fixz"],
+            [*["blocking"] * R, "blocking2", "clean"], R + 1)
+        self.assertIn("rule each numbered blocker", refused)
+        self.assertEqual(fallback, refused, "the fallback's brief is not the refused call's")
+        applied = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body GLOB "
+                                  "'Build run * ruling [0-9]* at *'", (self.items[0],)).fetchone()[0]
+        self.assertEqual(applied, 0, "rulings the refused call left were applied")
+        self.assertIn("wrote no rulings file", ended["blocked"])
+
     def test_a_cost_and_a_report_are_not_written_twice_on_a_replay(self):
         self.plan(claude=["pass"], sd_review=["clean"])
         real, faults = add_note, []
