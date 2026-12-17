@@ -2647,6 +2647,7 @@ class TheScript(Controlled):
         self.assertIn("claude-fixture", said)
         self.assertIn("not recorded", said)
         self.assertIn("$2.50 + 1 unknown", said)
+        self.assertIn("1 run with no cost", said)  # unknown says why (the design source)
         doc["models"]["rows"].append({"model": "claude-a + claude-b", "runs": 1, "usd": 3.0, "unpriced": 0,
                                       "mixed": True})
         said = self.run_page("R.m = ELS.model.html;", doc)["R"]["m"]
@@ -2666,8 +2667,9 @@ class TheScript(Controlled):
         said = self.run_page("R.m = ELS.model.html;", self.doc())["R"]["m"]
         spent = dict(re.findall(r'<td class="what">(claude-\w+)</td><td class="num">\d+</td>\s*<td class="num">(.*?)</td></tr>',
                                 said))
-        self.assertEqual(spent, {"claude-unpriced": "2 unknown", "claude-free": "$0.00",
-                                 "claude-part": "$2.50 + 1 unknown"})
+        self.assertEqual(spent, {"claude-unpriced": "2 unknown<small>2 runs with no cost</small>",
+                                 "claude-free": "$0.00",
+                                 "claude-part": "$2.50 + 1 unknown<small>1 run with no cost</small>"})
 
     def test_flow_lines_name_unread_lanes_and_prs_never_empty(self):
         """sd:11196 lane finding: a lane or PR not read is named, not 'none'."""
