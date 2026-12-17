@@ -44,6 +44,8 @@ GATE_FILES = (
     "sd_ship_cli.py", "sd_ship_cli_base.py", "sd_ship_cli_renewal.py", "sd_ship_cli_copilot.py",
     "sd_ship_cli_gate.py", "sd_ship_cli_prepare.py", "sd_ship_cli_close.py", "sd_ship_cli_merge.py",
     "sd_ship_cli_observe.py",
+    # sd:13625: the workflow and acknowledgement reader merge decides with, split out of sd_lib.py.
+    "sd_workflow_files.py",
     # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
     # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
     "sd_repo_policy.py",
@@ -55,6 +57,8 @@ CHECK_FILES = (
     "sd_gate_run.py", "sd_gate_receipts.py", "sd_check_scope.py", "sd_gate_cache.py", "sd_tmpdisk.py",
     # sd:14153: sd_gate_run decides a test-only fix's scoped gate through it.
     "sd_gate_fix.py",
+    # sd:13645: the flock pool's mirror and re-exports; `sd_gate_slots` and `sd_review_slots` reach it.
+    "sd_slot_pool.py",
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,

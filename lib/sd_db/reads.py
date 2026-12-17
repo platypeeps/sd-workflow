@@ -109,6 +109,69 @@ BOARD_COLUMNS = ("planning", "ready", "in_progress", "ready_to_send", "blocked",
 #: Days in a status, bucketed. The last bucket is open-ended.
 AGE_EDGES = (1, 3, 7, 14, 30, 45)
 
+
+# -- delivery receipts: the one rule every reader and writer on the close and lane path uses (sd:13776) --------
+
+#: The session `sd-ship` writes its delivery receipts from.
+RECEIPT_SESSION = "sd-ship"
+#: A move to `done` whose reason leads with the delivery sentence: `transition` writes `<from> -> done by <who>:
+#: <reason>`, and every delivering writer leads the reason with `delivered at <sha>`. Text that names a commit later
+#: in the reason, such as `duplicate, never delivered at <sha>`, is no receipt (sd:14472).
+_DONE_DELIVERED_AT = re.compile(r"[a-z_]+ -> done by [^:\n]*: delivered at ([0-9a-f]{40,64})\b")
+
+
+def done_delivered_at(body: str) -> str:
+    """The commit a status note's move to `done` delivers, `""` for none."""
+    found = _DONE_DELIVERED_AT.match(body or "")
+    return found.group(1) if found else ""
+
+
+def again_receipt(commit: str, ref: str, item: int) -> str:
+    """The comment `sd-ship` writes, from `RECEIPT_SESSION`, when a done item is delivered again."""
+    return f"Delivered again at {commit} on {ref}: sd:{item} was already done"
+
+
+#: `again_receipt`'s line, its commit and item read back.
+_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:[1-9][0-9]* was already done")
+
+
+def _field(note: Any, name: str) -> Any:
+    """A note row's or mapping's `name`, None where it has none (a query that read no session)."""
+    try:
+        return note[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def deliveries(notes: Iterable[Any]) -> list[str]:
+    """The commits an item's deliveries name, newest first; `notes` are one item's, oldest first (sd:13776).
+
+    Its latest move to `done` delivers when its reason leads with the sentence (`done_delivered_at`); each
+    `again_receipt` sd-ship wrote since then delivers too, a second merge of a done item. Older ones, before that
+    move, are history a later close replaced. `[]` when the latest move to done names no commit, or none was made.
+    Every reader on the close and lane path asks this one list, so none reads one delivery for the latest.
+    """
+    later: list[str] = []
+    for note in reversed(list(notes)):
+        kind, body = _field(note, "kind"), str(_field(note, "body") or "")
+        if kind == "comment" and _field(note, "session") == RECEIPT_SESSION and (found := _AGAIN.fullmatch(body)):
+            later.append(found.group(1))
+        elif kind == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
+            commit = done_delivered_at(body)
+            return [*later, commit] if commit else []
+    return []
+
+
+def is_again_receipt(kind: str, body: str, session: str | None, commit: str, item: int) -> bool:
+    """Whether a note is `sd-ship`'s own `again_receipt` for `commit` and `item`, on any ref: the exact line from
+    `RECEIPT_SESSION`. A copy from another session, or text that only starts like it, is not."""
+    if kind != "comment" or session != RECEIPT_SESSION:
+        return False
+    head, sep, tail = (body or "").partition(" on ")
+    return bool(sep) and head == f"Delivered again at {commit}" and bool(re.fullmatch(
+        rf"\S+: sd:{item} was already done", tail))
+
+
 def _now(now: str | None) -> str:
     return now if now is not None else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -358,16 +421,20 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
 
 #: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s
 #: `hand`). The block that asks parks the item, and only its answer lets Retry go on (pack sd:13655).
-_CAP_PARKED = ("(note.kind = 'question' AND note.body LIKE 'Build run %: past the cap of %' AND item.status = 'parked' "
+# A question on an item a build parked, not a hand: its round-cap question, and every question when the park left
+# `blocked`, as a blocked run's park does (sd:14276): the operator's answer is what the item waits on.
+_CAP_PARKED = ("(note.kind = 'question' AND item.status = 'parked' "
                "AND CASE WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
-               "AND json_type(item.fields, '$.park.hand') IS NULL ELSE 0 END)")
+               "AND json_type(item.fields, '$.park.hand') IS NULL "
+               "AND (note.body LIKE 'Build run %: past the cap of %' "
+               "OR json_extract(item.fields, '$.park.from') IS 'blocked') ELSE 0 END)")
 
 
 def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None = 200,
                batches: bool = True, repos: set[str | None] | None = None,
                without: Iterable[int] = ()) -> list[sqlite3.Row]:
     """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501), and the round-cap question
-    of an item its build parked (`_CAP_PARKED`).
+    of an item its build parked, or each question of one a blocked build parked (`_CAP_PARKED`).
 
     A followup on a done item is not owed, so only an open item's lists,
     unless the delivery that closed it kept it open (sd:9869). A
@@ -1711,6 +1778,21 @@ def area_week_rows(connection: sqlite3.Connection, since: str,
 __all__ += ["area_week_rows"]
 
 
+def bill_area_rows(connection: sqlite3.Connection, month: str) -> list[sqlite3.Row]:
+    """sd:12604: the month's `run` and `bound` cost rows billed to a listed bill, as `cost_by_bill` sums them
+    (`bill`, `usd`, `cost_repo`), each with the `item`, `repo`, `kind` and `fields` of its build's item, NULL without
+    one. A row naming no listed bill is `usage_month`'s `unbilled`, no bill's, so it is not read here."""
+    return connection.execute(
+        "SELECT cost.bill AS bill, cost.usd AS usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost JOIN bill ON bill.name = cost.bill"
+        " LEFT JOIN build ON build.id = cost.build LEFT JOIN item ON item.id = build.item"
+        " WHERE cost.source IN ('run', 'bound') AND substr(cost.timestamp, 1, 7) = ? ORDER BY cost.id",
+        (month,)).fetchall()
+
+
+__all__ += ["bill_area_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
@@ -2321,6 +2403,40 @@ def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | No
             else frozenset(), rows, whole, _blocking(rows))
 
 
+def _review_streams(connection: sqlite3.Connection,
+                    since: str) -> dict[str, tuple[str, tuple[Any, ...], list[_Pass]]]:
+    """Every review stream that ran at or after `since`, read whole: the lead's `review:v1:` checkpoints and each
+    `ship:` receipt's passes, each `(source, its ruling stream, its completed passes oldest first)`."""
+    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
+    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
+    for key, stamp, body in connection.execute(
+            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
+            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
+            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
+    for key, body in connection.execute(
+            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        passes = []
+        for each in _receipt_passes(receipt):
+            report = each.get("report") if isinstance(each, dict) else None
+            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
+                passes.append(one)
+        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    return streams
+
+
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
     """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
 
@@ -2372,33 +2488,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
                     outcome, _parse(stamp if isinstance(stamp, str) else None))
             else:
                 ruled.get((stream, *_place(raw)), {}).pop(raw.get("line"), None)
-    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
-    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
-    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
-    for key, stamp, body in connection.execute(
-            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
-            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
-        try:
-            value = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
-            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
-    for key, body in connection.execute(
-            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
-        try:
-            receipt = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if not isinstance(receipt, dict):
-            continue
-        passes = []
-        for each in _receipt_passes(receipt):
-            report = each.get("report") if isinstance(each, dict) else None
-            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
-                passes.append(one)
-        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    streams = _review_streams(connection, since)
 
     counts: dict[str, dict[str, int]] = {}
     for source, stream, passes in streams.values():
@@ -2455,6 +2545,33 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
 __all__ += ["OUTCOMES", "reviewer_accuracy"]
 
 
+def repeat_blockers(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
+    """sd:12591: the blocking rounds, completed passes with a blocker started at or after `since`, and how many of
+    them raised a blocker an earlier pass of the same stream raised: the same path and folded summary, whichever
+    provider raised it (`_places`). A stream is read whole, so a repeat of a blocker from before `since` counts."""
+    rounds = repeated = 0
+    for _source, _stream, passes in _review_streams(connection, since).values():
+        earlier: set[tuple[str, str]] = set()
+        for stamp, _readers, _raised, _whole, findings in passes:
+            places = {(path, summary) for row in findings for _backend, path, summary in _places(row)}
+            if findings and stamp >= since:
+                rounds += 1
+                repeated += bool(places & earlier)
+            earlier |= places
+    return {"since": since, "rounds": rounds, "repeated": repeated}
+
+
+def merged_pulls(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """sd:12591: the GitHub pull requests the shadow sync saw merged at or after `since` (`repo`, `number`, `branch`,
+    `merged_at`), oldest first."""
+    return connection.execute(
+        "SELECT repo, number, branch, merged_at FROM shadow WHERE kind = 'pull' AND merged_at IS NOT NULL"
+        " AND merged_at >= ? ORDER BY merged_at, id", (since,)).fetchall()
+
+
+__all__ += ["merged_pulls", "repeat_blockers"]
+
+
 def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
     """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
     items = list(items)
@@ -2490,6 +2607,16 @@ def _aware(value: Any) -> datetime | None:
     except ValueError:
         return None
     return found if found is not None and found.tzinfo is not None else None
+
+
+#: The newest `slots:<host>` heartbeat per host, the slot mirror `sd_slot_pool.mirror` overwrites (sd:13645).
+SLOTS_QUERY = ("SELECT key, timestamp, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'heartbeat' "
+               "AND key LIKE 'slots:%' GROUP BY key) ORDER BY key")
+
+
+def slot_heartbeats(connection: sqlite3.Connection) -> list[tuple[str, Any, Any]]:
+    """sd:13645: each host's newest slot mirror, `(key, timestamp, body)`, in key order."""
+    return [tuple(row) for row in connection.execute(SLOTS_QUERY)]
 
 
 def provider_answers(connection: sqlite3.Connection, *, since: str) -> list[tuple[str, bool, datetime]]:

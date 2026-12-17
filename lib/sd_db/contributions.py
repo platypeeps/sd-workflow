@@ -36,6 +36,7 @@ from .writes import (
     add_note,
     now,
     record_state,
+    reopen_note,
     resolve_note,
     set_item_fields,
     stamp,
@@ -396,6 +397,10 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
                 state = snapshot(connection, prefix + value[name]) if value.get(name) else {}
                 if state.pop("moved_to", None):
                     _save(connection, state)
+                if old.get(name) and old[name] != value.get(name):
+                    _release(connection, item, prefix + old[name])
+                if value.get(name) and old.get(name) != value[name]:
+                    _adopt(connection, item, prefix + value[name])
             # The url a change links is named, so `link_shipped` reads when, and by whom, the link was set (sd:7939).
             linked = value.get("pull_url") if value.get("pull_url") != old.get("pull_url") else None
             add_note(connection, item, "comment", f"Updated contribution metadata by {who}"
@@ -415,6 +420,113 @@ def configure(connection, item, changes, *, who, expected_revision=None) -> dict
         return item_state(connection, item)
 
 
+def _item_sources(connection, item: int) -> list[dict]:
+    """The checkpoints of `item`'s own key and each url it tracks; `[]` when it has no readable contribution."""
+    owner = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        metadata = (_metadata(dict(owner)) if owner else None) or {}
+    except WorkflowError:
+        return []
+    return [snapshot(connection, key) for key in
+            (f"item:{item}", *(prefix + metadata[name] for prefix, name in OBSERVED.items() if metadata.get(name)))]
+
+
+def _listed_by_note(state: dict) -> dict[int, list[str]]:
+    """Each followup note of `state`'s listed events, to those events."""
+    listed = {event["id"] for event in state["attention"]}
+    found: dict[int, list[str]] = {}
+    for identifier, notice in state["notifications"].items():
+        if identifier in listed and isinstance(notice, dict) and isinstance(notice.get("note_id"), int):
+            found.setdefault(notice["note_id"], []).append(identifier)
+    return found
+
+
+def answerable_notes(connection, item: int) -> set[int]:
+    """`item`'s followup notes whose event is still on the operator, open or closed: `answer_note` answers each."""
+    return {note for state in _item_sources(connection, item) for note in _listed_by_note(state)}
+
+
+def answer_note(connection, note: int, *, who: str) -> list[str]:
+    """The operator answered followup `note`: the dashboard's Resolve or Acknowledge, or `sd task contribution ack
+    --note`. Its listed event is acknowledged as `acknowledge` would, and its note closes (sd:13740). The event
+    ids it answered, `[]` for none.
+
+    Only this records an answer. A note any other path resolves, `sd note resolve`, a close with its followups, the
+    priority sweep, the lane, a build reap, the observer or a url change, leaves its event on the operator: who
+    resolved a note is never read from the note (lead review of build/sd-13732-only).
+    """
+    with transaction(connection):
+        row = connection.execute("SELECT item FROM note WHERE id = ?", (note,)).fetchone()
+        answered = []
+        for state in _item_sources(connection, row["item"]) if row else []:
+            events = _listed_by_note(state).get(note, [])
+            if events:
+                _acknowledge(connection, state, events, who)
+                _save(connection, state)
+                answered.extend(events)
+        if answered:
+            _note_lane(connection, row["item"])
+        return answered
+
+
+def answer_item_note(connection, note: int, *, who: str, expected_revision: str | None = None) -> dict:
+    """The dashboard's Acknowledge on followup `note`, open or closed: `answer_note` at the item's revision; the
+    item's state. A note whose event is no longer on the operator refuses: nothing would be answered."""
+    with transaction(connection):
+        row = connection.execute("SELECT item FROM note WHERE id = ?", (note,)).fetchone()
+        if row is None:
+            raise WorkflowError(f"no note {note}")
+        current = item_state(connection, row["item"])
+        if expected_revision is not None and expected_revision != current["revision"]:
+            raise StaleItem("item changed; reload before acknowledging this followup")
+        if not answer_note(connection, note, who=who):
+            raise WorkflowError(f"note {note} answers no contribution request on you")
+        return item_state(connection, row["item"])
+
+
+def _release(connection, item, key) -> None:
+    """Close each of `item`'s open followups on `key`, a url the item no longer tracks, so none holds the merge
+    close of the url it tracks now. It is the observer's own close, kept in `observer_closed` as a drop keeps
+    it: the observer reopens a note only on the item that tracks the url it reads, so it reopens when the item
+    links `key` again (`_adopt`). A close here is no answer (`answer_note`).
+    """
+    state = snapshot(connection, key)
+    closed = set(state.get("observer_closed") or [])
+    for identifier, notice in state["notifications"].items():
+        note = notice.get("note_id") if isinstance(notice, dict) else None
+        if isinstance(note, int) and connection.execute(
+                "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone() \
+                and resolve_note(connection, note):
+            closed.add(identifier)
+    if closed != set(state.get("observer_closed") or []):
+        state["observer_closed"] = sorted(closed)
+        _save(connection, state)
+
+
+def _adopt(connection, item, key) -> None:
+    """`item` links `key` again: reopen each of its followups there that the observer closed and whose event the
+    last read still lists, so a merge read first does not find the request answered. A note a person resolved is
+    not in `observer_closed` and stays closed."""
+    state = snapshot(connection, key)
+    closed = set(state.get("observer_closed") or [])
+    listed = {event["id"] for event in state["attention"]}
+    reopened = False
+    for identifier in sorted(closed & listed):
+        notice = state["notifications"].get(identifier)
+        note = notice.get("note_id") if isinstance(notice, dict) else None
+        if isinstance(note, int) and connection.execute(
+                "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
+            reopen_note(connection, note)
+            closed.discard(identifier)
+            reopened = True
+    if reopened:
+        if closed:
+            state["observer_closed"] = sorted(closed)
+        else:
+            state.pop("observer_closed", None)
+        _save(connection, state)
+
+
 def snapshot(connection, key, latest=None) -> dict:
     """`latest` is `_latest`'s checkpoints, read once for many keys; else this key is read."""
     key = _key(key)
@@ -432,7 +544,8 @@ def snapshot(connection, key, latest=None) -> dict:
             body.update(stored)
         except (TypeError, ValueError, RecursionError):
             raise WorkflowError("contribution checkpoint is malformed") from None
-    return {**body, "key": key, "revision": _digest({"key": key, "id": row["id"] if row else None, "body": body})}
+    state = {**body, "key": key, "revision": _digest({"key": key, "id": row["id"] if row else None, "body": body})}
+    return state
 
 
 def _save(connection, state: dict) -> dict:
@@ -561,22 +674,44 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
 
 
 def _publish_attention(connection, state, attention, item=None) -> None:
+    """Publish `attention`: one note per event. The observer closes the note of an event that went away and reopens
+    it when the event returns (a reopened pull); a note whose event stayed listed it leaves as it is. Each listed
+    resolved note is an answer only through `answer_note`.
+
+    `observer_closed` names the events whose note this observer closed: `resolve_note` closed a row, on a drop
+    or on a url change (`_release`). A note already closed, by a person or by a version that kept no such list,
+    is not the observer's, so its event's return leaves it closed and the event on you. The key is written only
+    while it names an event.
+    """
     unique = {event["id"]: event for event in attention}
     active = [event for identifier, event in unique.items() if identifier not in state["acknowledged"]]
+    closed = set(state.get("observer_closed") or [])
     for old in state["attention"]:
         if old["id"] not in unique:
             notice = state["notifications"].get(old["id"], {})
-            if notice.get("note_id"):
-                resolve_note(connection, notice["note_id"])
+            if notice.get("note_id") and resolve_note(connection, notice["note_id"]):
+                closed.add(old["id"])
     state["attention"] = active
     for event in active:
         if event["id"] in state["notifications"]:
+            note = state["notifications"][event["id"]].get("note_id")
+            # Only the observer's own close reopens, and a note on an item that tracks another pull now stays
+            # closed: it would hold that pull's close.
+            # The record stays while no item tracking this url can take the note back (`_adopt`).
+            if note and event["id"] in closed and item is not None and connection.execute(
+                    "SELECT 1 FROM note WHERE id = ? AND item = ?", (note, item)).fetchone():
+                reopen_note(connection, note)
+                closed.discard(event["id"])
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
             notice["note_id"] = add_note(connection, item, "action", event["reason"] +
                                         ("\n" + event["url"] if event.get("url") else ""), session=OBSERVER)
         state["notifications"][event["id"]] = notice
+    if closed:
+        state["observer_closed"] = sorted(closed)
+    else:
+        state.pop("observer_closed", None)
 
 
 def _undismiss(state, value) -> None:

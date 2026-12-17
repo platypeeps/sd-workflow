@@ -196,13 +196,17 @@ def note_capture(connection, item_id):
         label="Add note", command=f"sd task note {item_id} TEXT --kind comment", revision=revision)
 
 
-def note_resolution(note, revision):
+def note_resolution(note, revision, answerable=frozenset()):
     if note["resolved_at"]:
         return tag("span", "Resolved", class_="status status-done")
     if note["kind"] not in ("comment", "action", "question", "decision", "proposal"):
         return tag("span", "Recorded", class_="hint")
+    # A contribution followup's Resolve answers its request; `sd note resolve` would only close the note,
+    # so its command is the ack that answers (sd:13740).
+    command = (f"sd task contribution ack --note {note['id']}" if note["id"] in answerable
+               else f"sd note resolve {note['id']}")
     return form(f"/api/notes/{note['id']}/resolve", label="Resolve",
-                command=f"sd note resolve {note['id']}", revision=revision, compact=True)
+                command=command, revision=revision, compact=True)
 
 
 def writing_controls(connection, row, *, state=None):
