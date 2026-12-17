@@ -132,9 +132,10 @@ TESTS = "tests/"
 #: each form against a fixture, and the step-4 slice paragraph of this item's
 #: `implement.md` names the archive lines they were read off.
 #:
-#: Two inline forms, read in every tracked file, because `tests/test_loc_caps.py`
-#: defines three rules in its docstring and its comments and a suffix filter
-#: would make them dangling:
+#: Two inline forms, read in every tracked file, because a test module can
+#: define rules in its docstring and its comments (the deleted
+#: `tests/test_loc_caps.py` defined three) and a suffix filter would make
+#: them dangling:
 #:
 #: 1. a bold run that *contains* the id, anywhere in the run -- team-lead
 #:    decision 2026-09-16, reversible by the owner, taken so that the one id
@@ -172,8 +173,9 @@ DEFINITION = re.compile(
     + ")(" + sd_rules.RULE_ID.pattern + ")")
 
 #: The two block forms, and why they read Markdown only: a `#` line in any
-#: other file is a comment, and a comment cites -- `tests/test_loc_caps.py`
-#: carries `# R11-D24's clause`, which is not where `R11-D24` is defined.
+#: other file is a comment, and a comment cites -- the deleted
+#: `tests/test_loc_caps.py` carried `# R11-D24's clause`, which is not where
+#: `R11-D24` is defined.
 #: Measured on `2eafa78b`, reading `#` lines in every file moved six stranded
 #: ids out of their baseline on the strength of code comments.
 #:
@@ -236,7 +238,9 @@ DANGLING_RULE_IDS: frozenset[str] = frozenset()
 #: R11-D31, D32, D34 and D38 are the 2026-09-06 `BIN_CAP` re-derivations; their
 #: prd moved to the archive with its finished work (sd:11731), and a test fixture,
 #: a test comment and `docs/workflow-control-capacity.md` still cite them.
-STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38"})
+#: R11-D41 joined when sd:13587 deleted `tests/test_loc_caps.py`, which
+#: defined it; `docs/workflow-control-capacity.md` still cites it.
+STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38", "R11-D41"})
 
 # --------------------------------------------------------------------------
 # Enumeration

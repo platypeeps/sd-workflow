@@ -206,13 +206,8 @@ Edit `.gitignore` directly. No generator maintains it.
 Read the [current architecture](docs/current-architecture.md) before changing the installer or command set.
 That page links the historical design and implementation records.
 
-Some surviving `docs/spec/**` pages describe the retired installer model.
-Read each page's dated notice before using it.
-The Machine-Scope Installer section's final location remains undecided.
-Its current location is `docs/spec/backend/manifest-and-filesystem.md`.
+This repository keeps no `docs/spec/` pages: the retired installer pages
+went with sd:13587, and git history keeps them.
 
-Keep an `index.md` that links every surviving page in each spec directory.
-Spec changes remain subject to review through `never_skip`.
-Update a spec on the branch whose change alters what it documents.
 Keep `docs/fleet/README.md` as the historical link target.
 Preserve the marked historical review quotations in `docs/review-learnings.md`.
