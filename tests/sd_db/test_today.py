@@ -86,6 +86,21 @@ class TheSections(TodayCase):
         self.assertEqual(today.delivered(self.connection), [])
         self.assertEqual([row["id"] for row in today.closed_by_hand(self.connection)], [by_hand])
 
+    def test_a_reason_that_names_a_move_is_no_move(self):
+        """Lane review of sd:13971: Today read `-> done` and `-> blocked` anywhere in a status note, so a
+        block reason naming a Jira move to Done listed an open item as closed by hand, and a reason naming
+        a move to blocked read as the item's block."""
+        held = self.item("Held", status="in_progress")
+        transition(self.connection, held, "blocked", who="operator", reason="waits on example.test")
+        workflow.change_status(self.connection, held, "blocked", who="operator",
+                               reason="Jira transition In Progress -> Done failed")
+        moved = self.item("Moved", status="planning")
+        transition(self.connection, moved, "in_progress", who="operator", reason="was planning -> blocked")
+        self.assertEqual(today.closed_by_hand(self.connection), [])
+        self.assertEqual(today.delivered(self.connection), [])
+        row = self.connection.execute(f"SELECT {today._WAIT_COLUMNS} FROM item WHERE id = ?", (moved,)).fetchone()
+        self.assertEqual((row["moved"], row["blocked_at"]), (None, None))
+
     def test_landing_is_each_items_newest_live_entry_with_its_place(self):
         first, second, third, finished, failed, delivered = (
             self.item(title) for title in ("First", "Second", "Third", "Finished", "Failed", "Delivered"))

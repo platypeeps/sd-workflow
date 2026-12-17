@@ -366,7 +366,7 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
         SELECT note.item, note.body, note.timestamp, item.title, item.repo
           FROM note JOIN item ON item.id = note.item
          WHERE substr(note.timestamp, 1, 19) >= ? AND {where}
-           AND ((note.kind = 'status_change' AND note.body LIKE '%-> done%')
+           AND ((note.kind = 'status_change' AND {_moved_to('done')})
              OR (note.kind = 'comment' AND note.body LIKE 'Code delivery %'))
          ORDER BY note.id DESC
         """,
@@ -766,11 +766,17 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     return found
 
 
+def _moved_to(status: str) -> str:
+    """SQL true for a status note `<old> -> <status> by ...`: the first ` -> ` is the move's, as `<old>` is one
+    word; a reason that names a move, `In Progress -> Done failed`, is no move (lane review of sd:13971)."""
+    return f"substr(note.body, instr(note.body, ' -> '), {len(status) + 8}) = ' -> {status} by '"
+
+
 #: An item's newest move to blocked and its newest comment, each with when, which `_wait_reason` reads.
-_WAIT_COLUMNS = """(SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS moved,
+_WAIT_COLUMNS = f"""(SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
+                      AND {_moved_to('blocked')} ORDER BY note.id DESC LIMIT 1) AS moved,
                    (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS blocked_at,
+                      AND {_moved_to('blocked')} ORDER BY note.id DESC LIMIT 1) AS blocked_at,
                    (SELECT body FROM note WHERE note.item = item.id AND note.kind = 'comment'
                      ORDER BY note.id DESC LIMIT 1) AS comment,
                    (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'comment'
