@@ -15,6 +15,10 @@
 --  Only a note written before the close, the item's newest status note,
 --  is one the close left: a followup added after it is owed, and so is
 --  each on an item no status note dates (review of sd:13586).
+--  The kept followups read when `fields` is NULL, empty, or an object
+--  whose `kept_followups` is absent or a list of integers. Any other
+--  value says nothing of what a close kept, so its notes stay open. The
+--  CASE is `reads.UNKEPT`, the text a done move and the dry run read.
 UPDATE note
 SET resolved_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
 WHERE kind = 'action' AND resolved_at IS NULL
@@ -22,10 +26,14 @@ WHERE kind = 'action' AND resolved_at IS NULL
     AND note.id < (SELECT MAX(moved.id) FROM note AS moved
                    WHERE moved.item = note.item AND moved.kind = 'status_change')
     AND EXISTS (SELECT 1 FROM item WHERE item.id = note.item AND item.status = 'done'
-        AND NOT EXISTS (SELECT 1 FROM json_each(
-            CASE WHEN json_valid(item.fields) AND json_type(item.fields, '$.kept_followups') = 'array'
-                 THEN item.fields END, '$.kept_followups') AS kept
-            WHERE kept.value = note.id));
+        AND CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
+            WHEN typeof(item.fields) != 'text' THEN 0
+            WHEN NOT json_valid(item.fields) THEN 0
+            WHEN json_type(item.fields) != 'object' THEN 0
+            WHEN json_type(item.fields, '$.kept_followups') IS NULL THEN 1
+            WHEN json_type(item.fields, '$.kept_followups') != 'array' THEN 0
+            ELSE NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.kept_followups') AS kept
+                             WHERE kept.type != 'integer' OR kept.value = note.id) END);
 
 -- 2. A done item's id in an open item's `blocked_by` (pack sd:9570): a
 --  done item holds no build, so the entry only read as a wait. First the

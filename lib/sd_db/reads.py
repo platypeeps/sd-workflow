@@ -354,6 +354,18 @@ def repo_in(column: str, keep: set[str | None] | None) -> tuple[str, list[Any]]:
 KEPT_FOLLOWUPS = "kept_followups"
 _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(item.fields) THEN item.fields END, "
               f"'$.{KEPT_FOLLOWUPS}'))")
+#: SQL, over `item` and `note`: the item's kept followups read and do not name the note, so a done move may resolve
+#: it (sd:13586). They read when `fields` is NULL, empty, or an object whose `kept_followups` is absent or a list
+#: of integers. Any other value says nothing of what a close kept, so it resolves none. One text for the move
+#: (`writes.done_hygiene`), migration 062 and its dry run (`old_shapes`); a test holds the three equal.
+UNKEPT = f"""CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
+    WHEN typeof(item.fields) != 'text' THEN 0
+    WHEN NOT json_valid(item.fields) THEN 0
+    WHEN json_type(item.fields) != 'object' THEN 0
+    WHEN json_type(item.fields, '$.{KEPT_FOLLOWUPS}') IS NULL THEN 1
+    WHEN json_type(item.fields, '$.{KEPT_FOLLOWUPS}') != 'array' THEN 0
+    ELSE NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.{KEPT_FOLLOWUPS}') AS kept
+                     WHERE kept.type != 'integer' OR kept.value = note.id) END"""
 
 
 #: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s

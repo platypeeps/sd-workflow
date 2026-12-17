@@ -20,6 +20,7 @@ from sd_db import old_shapes, reporting
 from sd_db import schema as schema_module
 from sd_db.database import connect
 from sd_db.migrate import initialise, migrate
+from sd_db.reads import UNKEPT
 from sd_db.workflow import LANE_SESSION, capture_task, change_status, edit_item
 from sd_db.writes import add_note, set_item_fields, transition
 
@@ -27,6 +28,25 @@ STAMP = "2026-12-01T00:00:00+00:00"
 NOW = datetime(2026, 12, 10, 13, 0, tzinfo=UTC)
 VERSION = 62
 QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
+#: Review of sd:13586: what a done item's stored `fields` may hold, `ID` standing for its open action's id.
+#: The kept record reads when `fields` is NULL, empty, or an object whose `kept_followups` is absent or a list
+#: of integers (`reads.UNKEPT`). READS names no kept followup, so the action is resolved; KEPT keeps it; UNREAD
+#: says nothing of what a close kept, so the action stays open. The extremes are here too: zero, an integer
+#: past 64 bits, infinity, a subnormal, nested and deep input, text SQLite does not read as JSON.
+READS = (None, "", "{}", '{"area": "caf\u00e9\\n<b>"}', '{"kept_followups": []}', '{"kept_followups": [0, -0]}',
+         '{"kept_followups": [99999999999999999999999999]}')
+KEPT = ('{"kept_followups": [ID]}', '{"kept_followups": [0, ID]}')
+UNREAD = ("not json", " ", b"{}", "[ID]", "ID", "null", '"kept"', '{"area": NaN}', '{"kept_followups": ID}',
+          '{"kept_followups": null}', '{"kept_followups": "ID"}', '{"kept_followups": {"ID": ID}}',
+          '{"kept_followups": ["ID"]}', '{"kept_followups": [[ID]]}', '{"kept_followups": [0, ID.0]}',
+          '{"kept_followups": [0, 1.5]}', '{"kept_followups": [0, 1e400]}', '{"kept_followups": [0, 5e-324]}',
+          '{"kept_followups": [0, true]}', '{"kept_followups": [0, null]}',
+          '{"kept_followups": ' + "[" * 2000 + "]" * 2000 + "}")
+
+
+def stored(shape, note):
+    """`shape` as an item stores it, naming the action `note`."""
+    return shape.replace("ID", str(note)) if isinstance(shape, str) else shape
 
 
 class Case(unittest.TestCase):
@@ -69,6 +89,20 @@ class ADoneMove(Case):
         transition(self.db, item, "done", who="build")
         self.assertEqual(self.open_notes(item), {kept, post, question})
         self.assertNotIn(person, self.open_notes(item))
+
+    def test_a_done_move_resolves_an_action_only_when_the_kept_record_reads(self):
+        # Review of sd:13586: a `kept_followups` that was no list, or held an entry that was no integer, read
+        # as nothing kept, so the move resolved a followup the record may have kept.
+        for shape in (*READS, *KEPT, *UNREAD):
+            with self.subTest(fields=shape if len(str(shape)) < 80 else "deep"):
+                item = self.task()
+                note = add_note(self.db, item, "action", "Run the probe again", session="operator")
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (stored(shape, note), item))
+                self.db.commit()
+                transition(self.db, item, "done", who="build")
+                self.assertEqual(note in self.open_notes(item), shape not in READS)
+                held = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
+                self.assertEqual(held, stored(shape, note))
 
     def test_a_done_move_clears_its_id_from_each_open_items_waits(self):
         first, other, waiting, both, closed = (self.task(f"t{n}") for n in range(5))
@@ -268,6 +302,57 @@ class Migration062(Case):
         script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
         self.db.executescript(script)
         self.assertEqual(list(self.db.iterdump()), once)
+
+    def shaped(self):
+        """A store at 61 with a done item for each `fields` shape, its action written before its close, and an
+        open item holding the same shape; the actions by shape, and each item's stored fields."""
+        self.migrate_through(VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        actions, fields = {}, {}
+        for shape in (*READS, *KEPT, *UNREAD):
+            done, waiting = (raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                                         "VALUES ('task', 'shaped', ?, ?, ?)", (status, STAMP, STAMP)).lastrowid
+                             for status in ("done", "planning"))
+            actions[shape] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
+                                         "VALUES (?, ?, 'action', 'Run the probe again', 'operator')",
+                                         (done, STAMP)).lastrowid
+            raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
+                        "VALUES (?, ?, 'status_change', 'planning -> done by operator', 'operator')", (done, STAMP))
+            fields[done] = fields[waiting] = stored(shape, actions[shape])
+        raw.executemany("UPDATE item SET fields = ? WHERE id = ?", [(text, item) for item, text in fields.items()])
+        raw.commit()
+        raw.close()
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        return actions, fields
+
+    def test_62_resolves_an_action_only_when_the_kept_record_reads(self):
+        # Review of sd:13586: `fields` that was not JSON, or no object, gave `json_each` a NULL, which named
+        # no kept followup, so 62 resolved an action the unread record may have kept. The dry run counted it.
+        actions, fields = self.shaped()
+        count = next(name for name in self.left() if "action" in name)
+        self.assertEqual(self.left()[count], len(READS))
+        self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
+        self.assertEqual(self.left()[count], 0)
+        still = {shape for shape, note in actions.items() if self.db.execute(
+            "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
+        self.assertEqual(still, {*KEPT, *UNREAD})
+        self.assertEqual({item: self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
+                          for item in fields}, fields)
+        once = list(self.db.iterdump())  # a replay resolves no more
+        self.db.executescript((Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text())
+        self.assertEqual(list(self.db.iterdump()), once)
+
+    def test_62_and_the_dry_run_read_the_kept_record_with_the_rule_a_done_move_reads(self):
+        # One text, `reads.UNKEPT`, in three places: a copy that drifts resolves what another keeps.
+        def flat(text):
+            return " ".join(text.split())
+
+        script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        count = next(query for name, _, query in old_shapes.SHAPES if "action" in name and "sd:13586" in name)
+        self.assertIn(flat(UNKEPT), flat(script))
+        self.assertIn(flat(UNKEPT), flat(count))
 
     def test_a_reopen_after_62_restores_the_wait_it_cleared(self):
         self.stranded()

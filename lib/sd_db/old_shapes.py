@@ -16,6 +16,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .reads import UNKEPT
+
 #: The newest row of each ship receipt key, the one `ship.read` takes.
 _NEWEST_RECEIPT = (
     "FROM state AS receipt WHERE receipt.kind = 'checkpoint' AND substr(receipt.key, 1, 5) = 'ship:' "
@@ -39,9 +41,7 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
      "SELECT COUNT(*) FROM note JOIN item ON item.id = note.item WHERE note.kind = 'action'"
      " AND note.resolved_at IS NULL AND item.status = 'done'"
      " AND NOT (note.session IS 'sd-lane' AND substr(note.body, 1, 12) = 'Post-merge: ')"
-     " AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(item.fields)"
-     " AND json_type(item.fields, '$.kept_followups') = 'array' THEN item.fields END, '$.kept_followups')"
-     " AS kept WHERE kept.value = note.id)"
+     f" AND {UNKEPT}"
      " AND note.id < (SELECT MAX(moved.id) FROM note AS moved WHERE moved.item = note.item"
      " AND moved.kind = 'status_change')"),
     ("open item waiting on a done item (sd:13586, 062)", "rewritten",

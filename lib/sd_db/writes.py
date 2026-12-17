@@ -27,7 +27,7 @@ from typing import Any
 from . import paths
 from .database import transaction
 from .errors import SdDbError
-from .reads import item_lane_entries, stale_lane_ended
+from .reads import UNKEPT, item_lane_entries, stale_lane_ended
 
 #: The item statuses, and the note kind a change writes. `parked` is a pause (sd:11275): a park records the
 #: status it left in `fields.park` (`PARK`), and Unpark restores it.
@@ -534,8 +534,9 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     Each open action note no close kept (`fields.kept_followups`, sd:9869) is
     resolved: a done item's unkept followup is listed nowhere, so it was owed
     to nobody. The lane's `Post-merge: ` followup stays (`lane_post_merge`,
-    sd:10407), as does every question (pack sd:6329); an item whose fields do
-    not read resolves none. The item's id leaves every open item's
+    sd:10407), as does every question (pack sd:6329); an item whose kept
+    followups do not read resolves none (`reads.UNKEPT`, the rule migration
+    062 and its dry run share). The item's id leaves every open item's
     `blocked_by`: a done item holds no build (pack sd:9570), so the entry
     only read as a wait. The waiting item keeps the id in its own
     `fields.cleared_waits`, so a reopen of either puts the wait back
@@ -544,21 +545,14 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     repair. Migration 062 did the same once for the rows stranded before.
     """
     # Read when the rule runs: `workflow` imports this module.
-    from .workflow import KEPT_FOLLOWUPS, lane_post_merge
+    from .workflow import lane_post_merge
 
-    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
-    try:
-        held = json.loads(row["fields"] or "{}")
-    except (TypeError, ValueError, RecursionError):
-        held = None
-    if isinstance(held, dict):
-        kept = held.get(KEPT_FOLLOWUPS)
-        kept = kept if isinstance(kept, list) else []
-        for note in connection.execute(
-                "SELECT id, kind, body, session FROM note WHERE item = ? AND kind = 'action' "
-                "AND resolved_at IS NULL", (item,)).fetchall():
-            if note["id"] not in kept and not lane_post_merge(note):
-                connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (stamp, note["id"]))
+    for note in connection.execute(
+            "SELECT note.id, note.kind, note.body, note.session FROM note JOIN item ON item.id = note.item "
+            f"WHERE note.item = ? AND note.kind = 'action' AND note.resolved_at IS NULL AND {UNKEPT}",
+            (item,)).fetchall():
+        if not lane_post_merge(note):
+            connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (stamp, note["id"]))
     cleared: list[int] = []
     for other in connection.execute(
             "SELECT id, fields FROM item WHERE status != 'done' AND id != ? AND json_valid(fields) "
