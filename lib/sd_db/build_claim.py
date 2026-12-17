@@ -1129,7 +1129,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
     then queue time) gives up to `BUNDLE_MAX` of its queued builds. A member
     whose item moved after the press fails the re-check: the claim's writes
     roll back, that member ends `blocked` with the reason, and nothing else
-    changes, so the next claim takes the rest.
+    changes, so the next claim takes the rest, or ends a closed press it leaves short (`refuse_short`).
 
     Each member's `item.branch` becomes the run's branch, so a design-only
     build is not left with an empty one (pack sd:6756).
