@@ -388,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     skill = groups.add_parser(
         "skill",
-        help="the pack's skills: list, promote, demote, review and intake")
+        help="skills: list, promote, demote, review and intake")
     trying = skill.add_subparsers(dest="verb", required=True)
 
     skill_lister = trying.add_parser(
