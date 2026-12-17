@@ -153,7 +153,12 @@ class OperationsCLI(unittest.TestCase):
             self.assertEqual((runs.settle_pressed.call_args.args[1:], order), (([7, 9],), ["settle", "queue"]))
             self.call("builds", "build", "7", "--finding", "check the parser")
             self.assertEqual(queue.call_args.kwargs, {"who": "operator", "finding": "check the parser",
-                                                      "expected_branch": None})
+                                                      "expected_branch": None, "closed": False})
+            # sd:14119: `--closed` names the press a closed bundle; `--drop` takes one item out and closes none.
+            self.call("builds", "build", "7", "9", "--closed")
+            self.assertEqual((queue.call_args.args[1:], queue.call_args.kwargs["closed"]), (([7, 9],), True))
+            with self.assertRaisesRegex(cli.WorkRefusal, "--closed"):
+                self.call("builds", "build", "7", "--drop", "--closed")
             # sd:10897: the branch the caller read reaches the press, which refuses another.
             self.call("builds", "build", "7", "--finding", "x", "--expected-branch", "build/sd-7")
             self.assertEqual(queue.call_args.kwargs["expected_branch"], "build/sd-7")
@@ -163,9 +168,10 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output.splitlines(), ["#31  queued  build  sd:7", "#32  queued  build  sd:9"])
         self.assertEqual(queue.call_args_list[0].args[1:], ([7, 9],))
-        self.assertEqual(queue.call_args_list[0].kwargs, {"who": "operator", "finding": "", "expected_branch": None})
+        self.assertEqual(queue.call_args_list[0].kwargs, {"who": "operator", "finding": "", "expected_branch": None,
+                                                          "closed": False})
         self.connect.assert_called_with(sd_db, write=True)
-        self.assertEqual(self.connection.close.call_count, 4)
+        self.assertEqual(self.connection.close.call_count, 5)
 
     def test_builds_watch_ends_with_each_state_worktree_and_report(self):
         """sd:11279: `watch` waits as `lane watch` does: a line per state change, then one JSON line with each
@@ -1289,7 +1295,7 @@ class DropLoadsItsHelper(unittest.TestCase):
         """sd:11310: `builds build --drop` loads sd_bundle_drop by name from the folder beside sd_operations,
         now lib/sd_pack, so a caller with neither bin/ nor lib/sd_pack on its path (the dashboard) still finds it."""
         reached = RuntimeError("past the import")
-        args = argparse.Namespace(drop=True, items=[1], finding=None, expected_branch=None)
+        args = argparse.Namespace(drop=True, items=[1], finding=None, expected_branch=None, closed=False)
         bare = [p for p in sys.path if Path(p).resolve() not in (ROOT / "bin", ROOT / "lib" / "sd_pack")]
         with patch.object(sys, "path", bare), patch.dict(sys.modules), \
                 patch.object(cli.sd_handoff_rows, "library", lambda: sd_db), \
