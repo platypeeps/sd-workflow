@@ -10619,7 +10619,7 @@ class ClaimAndLease(SharedQueue):
             answer = sd_lane.run_lane(self.repo, self.environ, prepare_then_upgrade)
         self.assertEqual(clock.sleep.call_count, 0)
         self.assertIn("BuildMismatch", answer["stopped"])
-        self.assertIn("repo-sync.sh", answer["stopped"])
+        self.assertIn("`repo-sync follow`", answer["stopped"])
         with open(self.store().lock_file, "a", encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free for `follow`
         self.assertEqual((self.entries()[0]["status"], self.entries()[0]["step"]), ("running", "prepare"))
@@ -13275,7 +13275,7 @@ class Watch(Lane):
         self.assertEqual((held, pauses), ([], [1]))
         self.assertEqual(len(self.said), 2, self.said)
         self.assertIn("BuildMismatch", self.said[0])
-        self.assertIn("repo-sync.sh follow", self.said[0])
+        self.assertIn("`repo-sync follow`", self.said[0])
         self.assertIn("1111bbbb", self.said[1])
         # The command it became, parsed as `sd-ship` parses it, in the folder its `-C` names.
         args = sd_ship_cli.parser().parse_args(again[1:])
