@@ -1484,8 +1484,7 @@ class DispositionTests(unittest.TestCase):
         """sd:14424: the repeat of the ruled claim carries, whatever severity, family or reader it comes
         from and whatever its ends: each field it compares is the ruled one exactly (lead ruling #139969)."""
         self.assertTrue(self.carries())
-        self.assertTrue(self.carries({"evidence": " python3 src.py: Traceback\n", "family": "other",
-                                      "backend": "reader-b", "instances": [" src.py:1 "],
+        self.assertTrue(self.carries({"family": "other", "backend": "reader-b", "instances": [" src.py:1 "],
                                       "summary": " fixture disputed finding "}))
         self.assertTrue(self.carries({"instances": ["b.py:2", "src.py:1"]}, {"instances": ["b.py:2", "src.py:1"]}))
         self.assertTrue(self.carries({"evidence": None, "instances": None}, {"evidence": "", "instances": []}))
@@ -1525,6 +1524,8 @@ class DispositionTests(unittest.TestCase):
             "a dedented line (lane round 8, :778)": (
                 {"evidence": "if t.flag:\n    pass\nt.run()"}, {"evidence": "if t.flag:\n    pass\n    t.run()"}),
             "a tab for a space": ({"evidence": "python3\tsrc.py: Traceback"}, None),
+            "evidence ends padded (lead ruling #140060: raw, no strip)": {"evidence": " python3 src.py: Traceback\n"},
+            "evidence ends padded on the ruled side": (None, {"evidence": "python3 src.py: Traceback "}),
             "another case in the summary (lane round 8, :796)": (
                 {"summary": "git branch -D removes unmerged work"},
                 {"summary": "git branch -d removes unmerged work"}),
@@ -1538,6 +1539,33 @@ class DispositionTests(unittest.TestCase):
             fresh, ruled = changes if isinstance(changes, tuple) else (changes, None)
             with self.subTest(name):
                 self.assertFalse(self.carries(fresh, ruled))
+
+    def carried_test(self, fresh, rebutted):
+        """The test `carried_row` carries to `RULED` changed by `fresh` from `rebutted`, each a `(ruled
+        changes, test)`, at the head they were ruled at; None for no carry."""
+        head = fixture._git(self.root, "rev-parse", "HEAD")
+        matches = [{"raw_finding": {**self.RULED, **changes}, "reason": "src.py:1 reads the value", "test": test}
+                   for changes, test in rebutted]
+        row = {"index": 1, "finding_digest": "fresh", "raw_finding": {**self.RULED, "severity": "medium", **fresh}}
+        carried = sd_ship_dispositions.carried_row(self.root, head, head, row, matches)
+        return None if carried is None else carried["test"]
+
+    def test_several_rebuttals_of_one_claim_with_other_tests_carry_none(self):
+        """Lane review at ac4cca9ad (:750, lead ruling #140059): two readers' rows of one claim, ruled apart,
+        one with no test and one with `pytest test_read.py`. The carry took the first summary match for both
+        repeats, so the second's test never ran. When the matching rebuttals' tests differ, none carries."""
+        pair = [({"family": "correctness"}, []), ({"family": "robustness"}, ["pytest", "test_read.py"])]
+        self.assertIsNone(self.carried_test({"family": "correctness"}, pair))
+        self.assertIsNone(self.carried_test({"family": "robustness"}, pair))
+        test = ["pytest", "test_read.py"]
+        self.assertEqual(self.carried_test({}, [({"family": "a"}, test), ({"family": "b"}, list(test))]), test,
+                         "the control: the same test carries")
+
+    def test_the_rebuttal_of_the_exact_claim_carries_past_an_earlier_summary_match(self):
+        """Lead ruling #140059: the carry matches the full exact claim before it chooses, so a ruled row of
+        the same summary but another evidence, listed first, no longer hides the exact one's rebuttal."""
+        test = ["pytest", "test_read.py"]
+        self.assertEqual(self.carried_test({}, [({"evidence": "read(None) raises"}, []), ({}, test)]), test)
 
     def test_a_cut_or_joined_evidence_never_carries(self):
         """Operator ruling on sd:14608, the lead review of sd:14424 at 98a35466 and round 6: `bin/sd-review`
@@ -1570,11 +1598,16 @@ class DispositionTests(unittest.TestCase):
             "joined from one reader (lead review at ef2bd0895, sd_lib.py:4526)": {"evidence": one["evidence"]},
             "a cut mark mid-text": {"evidence": short + "\nsrc.py:1 raises"},
             "a cut mark at the end, under the bound": {"evidence": short},
+            "joined, cut right after the join's newline (lane review at ac4cca9ad, :778)": {
+                "evidence": "y" * (review.EVIDENCE_CHARS - 1) + "\n"},
+            "at the bound once its ends are padded": {"evidence": " " + "y" * (review.EVIDENCE_CHARS - 2) + " "},
         }.items():
             with self.subTest(name):
                 self.assertFalse(self.carries(changes, changes), "word for word the ruled cut")
                 self.assertFalse(self.carries(changes), "a fresh cut")
                 self.assertFalse(self.carries(None, changes), "a ruled cut")
+        first = "y" * (review.EVIDENCE_CHARS - 1)  # the first reader's repro; the caller past the cut is gone
+        self.assertFalse(self.carries({"evidence": first}, {"evidence": first + "\n"}), "the repro alone again")
         self.assertEqual(sd_ship_dispositions.EVIDENCE_CHARS, review.EVIDENCE_CHARS, "one bound, sd-review's")
 
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):

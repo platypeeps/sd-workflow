@@ -746,11 +746,15 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
     rests on, and the next carry reads only what this row records (sd:13044). At the ruled head
     itself the repeat must be the ruled claim (`same_claim`): a prose match on file names missed
-    spellings, and a new reproduction there took the old rebuttal (operator ruling on sd:14608)."""
-    match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
+    spellings, and a new reproduction there took the old rebuttal (operator ruling on sd:14608).
+    The claim matches in full before a rebuttal is chosen, and matches whose tests differ carry none:
+    the first match took every repeat, so another's required test never ran (lead ruling #140059)."""
+    fresh = row["raw_finding"]
+    matches = [one for one in rebutted if same_finding(one.get("raw_finding"), fresh)
+               and (old != new or same_claim(one["raw_finding"], fresh))]
+    match = matches[0] if matches and all(one.get("test") == matches[0].get("test") for one in matches) else None
     cited = ruled_files([match]) if match is not None else None
-    if (match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"])
-            or old == new and not same_claim(match["raw_finding"], row["raw_finding"])):
+    if match is None or cited is None or not same_blob(root, old, new, fresh["path"]):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
@@ -764,8 +768,9 @@ CUT_EVIDENCE = re.compile(r"\.\.\. sha256:[0-9a-f]{64}")
 
 
 def whole_evidence(finding: dict) -> str | None:
-    """`finding`'s evidence with its ends stripped and nothing else changed (`a  b` is not `a b`, `-d`
-    is not `-D`), or None when part of it may be out of sight: cut at the bound with a mark
+    """`finding`'s evidence exactly as stored, nothing stripped (`a  b` is not `a b`, `-d` is not `-D`;
+    a strip hid a join's newline under the bound, lead ruling #140060), or None when part of it may
+    be out of sight: cut at the bound with a mark
     (`_evidence`) or without one (`shared`), or joined from several readers or passes
     (`distinct_findings`, `carried`). A join leaves no mark when one reader gives two evidences, so
     any evidence of several lines reads as joined (lead ruling #139969). Absent is empty; another
@@ -775,7 +780,7 @@ def whole_evidence(finding: dict) -> str | None:
     """
     text = finding.get("evidence")
     text = "" if text is None else text
-    if not isinstance(text, str) or len(text := text.strip()) >= EVIDENCE_CHARS or CUT_EVIDENCE.search(text) \
+    if not isinstance(text, str) or len(text) >= EVIDENCE_CHARS or CUT_EVIDENCE.search(text) \
             or "\n" in text or "\r" in text:
         return None
     return text
@@ -793,8 +798,8 @@ def finding_places(finding: dict) -> tuple[str, ...] | None:
 
 def same_claim(ruled: dict, fresh: dict) -> bool:
     """Whether `fresh` repeats the claim `ruled` made (operator ruling on sd:14608): `same_finding`, and
-    each field it reads the same exactly, ends stripped only (lead ruling #139969): the summary (no
-    case or period folded), the whole evidence and the instances. The severity, family and reader may
+    each field it reads the same exactly (lead ruling #139969): the summary and instances with their
+    ends stripped only (no case or period folded), the whole evidence raw. The severity, family and reader may
     differ; an evidence that may hide a part (`whole_evidence`) or a malformed field is never the same."""
     evidence, places = whole_evidence(ruled), finding_places(ruled)
     summary = ruled.get("summary")
