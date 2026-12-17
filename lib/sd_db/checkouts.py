@@ -104,11 +104,13 @@ def checkout_readings(connection: sqlite3.Connection, now: str
     return listed, unread, read_at
 
 
-def checkout_hosts(connection: sqlite3.Connection, here: str, now: str) -> tuple[dict[str, list[str]], dict[str, str]]:
-    """`({repo key: [host, ...]}, {host: why})`: the hosts holding each registered checkout, this one (`here`)
-    read live and every other from its newest fresh machine reading; then the other hosts that cannot answer
-    (`checkout_readings`), whose stale list counts for nothing here. A host whose reading predates a repo's
-    registration counts as holding it: it may have cloned it since (`unlisted_since`).
+def checkout_hosts(connection: sqlite3.Connection, here: str, now: str
+                   ) -> tuple[dict[str, list[str]], dict[str, str], list[str]]:
+    """`({repo key: [host, ...]}, {host: why}, [host, ...])`: the hosts holding each registered checkout, this one
+    (`here`) read live and every other from its newest fresh machine reading; then the other hosts that cannot
+    answer (`checkout_readings`), whose stale list counts for nothing here; then the other hosts whose reading
+    answered, from the same read. A host whose reading predates a repo's registration counts as holding it: it
+    may have cloned it since (`unlisted_since`).
     """
     held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
     for key in present_here(connection):
@@ -121,4 +123,4 @@ def checkout_hosts(connection: sqlite3.Connection, here: str, now: str) -> tuple
         for key in {*keys, *unlisted_since(connection, read_at[host])}:
             if key in held:
                 held[key].append(host)
-    return held, unread
+    return held, unread, sorted({*listed} - {here, *unread})

@@ -732,9 +732,9 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
     the other. A `cli` is the command alone: the page copies it whole, and an interactive zsh passes a `# ...` note
     on as words, so what a line does is said in `detail` and in the page's help (lane review).
     """
-    held, unread = checkouts.checkout_hosts(connection, here, now)
+    held, unread, others = checkouts.checkout_hosts(connection, here, now)
     gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
-    hosts = [here, *sorted(checkouts.known_hosts(connection) - {here})]
+    hosts = [here, *others]
     if unread:
         names = sorted(unread)
         return [{"id": "missing:unread", "state": "unknown", "type": "check",
