@@ -183,7 +183,8 @@ def recorded_key(operation: Any, bindings: dict) -> str:
 
 #: The `context` entries a tool change moves; under `sd.review_tool_changes` keep a recorded
 #: rebuttal survives them (operator 2026-11-27). A policy change still re-reviews, so a new report
-#: (its digest and `passes_digest`) voids the rebuttal there.
+#: (its digest and `passes_digest`) voids the recorded proposal there; the new report's repeat of a
+#: ruled finding takes its rebuttal again through `carry_rejections` (sd:14424).
 TOOL_BINDINGS = ("review_binding", "adjudicator_binding")
 
 
@@ -765,9 +766,11 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
     on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
     must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
-    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries."""
+    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries.
+    The heads may be one: a policy change, or an operator's request, reviews the ruled head again, and
+    its repeat is the ruled finding on the very same tree (sd:14424)."""
     last = last_rebuttals(operation)
-    if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
+    if last is None or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
     old, rebutted = last
     if not context_unchanged(operation, old, head, rebutted):
@@ -781,7 +784,9 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
 
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
-    cost a lane round. When every blocking finding carries (`carried_rows`),
+    cost a lane round. A review policy change reviews the same head again
+    and repeats it there; that repeat carries too (sd:14424).
+    When every blocking finding carries (`carried_rows`),
     the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
