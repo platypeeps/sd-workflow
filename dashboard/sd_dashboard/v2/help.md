@@ -27,7 +27,7 @@
 - Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
-- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check.
+- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
 - [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
@@ -101,6 +101,22 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two of its own builds in a row end blocked; hand-queued builds do not count. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 - Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
 
+## Local models
+
+- A local model is a server on this machine that speaks the OpenAI API. Three work: Ollama, oMLX and llama.cpp. machine-setup installs oMLX and llama.cpp, not Ollama.
+- Ollama: `brew install ollama`, then `ollama serve` (port 11434) and `ollama pull <model>`. Its base URL is http://127.0.0.1:11434/v1.
+- oMLX, an MLX server for Apple silicon: `omlx serve --model-dir DIR`. Its base URL is http://127.0.0.1:8000/v1. It serves the mlx-community models.
+- llama.cpp: `llama-server -m MODEL.gguf --port 8080`. Its base URL is http://127.0.0.1:8080/v1. Name the port: the default differs between builds.
+- Downloaded models sit in `~/.cache/huggingface/hub`. On a machine with a bulk storage root, that folder links there.
+- To use one, add a `url` entry to the providers section of the installed registry, then its name to the reviewer list, the fallback list (Scoring's Suggest labels), or both. A reader refuses the whole file, not the one entry, so check each rule:
+  the entry needs `vendor` (the model's maker, lower case), `bill`, `url` and `model`;
+  its `roles` names each list it is on, and a list may hold only entries that declare it;
+  its `bill` names a line of the bills section. The `local` bill costs nothing: `local: { cost: local }`. If the file lacks it, add that line to the bills section.
+- A loopback example, with a zero price so a bad answer retries once: `local-qwen: { url: "http://127.0.0.1:8080/v1", model: qwen3-coder, vendor: qwen, bill: local, roles: [reviewer, fallback], price: { in: 0, out: 0 }, env: [] }`. `sd providers list` then shows the order in force, or names the line that does not read. Change the order later with `sd providers configure`.
+- A loopback entry needs no key. A remote OpenAI-compatible endpoint needs `https` and a key: the entry's `env` names the variable, and the value comes from your environment, filled from your secret store. The registry never holds the key. Give it a bill of its own in the bills section, such as `example: { cost: subscription }`, then: `remote-llm: { url: "https://llm.example.test/v1", model: example-model, vendor: example, bill: example, roles: [reviewer, fallback], price: { in: 0, out: 0 }, env: [EXAMPLE_LLM_KEY] }`.
+- What the workflow can use: a local model reviews a branch and suggests labels. What it cannot: author a build. A build's author edits the worktree through a CLI (`start` entry); a `url` entry only answers text.
+- Before each review, `sd-review` asks the server for its models. A server that does not answer is unavailable, and a model it does not list is refused by name; neither blocks another ready reviewer.
+
 # Architecture
 
 ## How work flows
@@ -122,7 +138,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The lead's next `sd-review` checks only the fix when the fix changes only the files the blockers name, or tests. Any other change, a merge of main, or a lane review since gets the full review again.
 - A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
 - Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
-- A reviewer can be a model server on this machine that speaks the OpenAI API: llama.cpp, oMLX or Ollama. Add it to the registry as a `url` entry on a loopback address, with its `model`. Before each review, `sd-review` asks the server for its models: a server that does not answer is unavailable, and a model it does not list is refused by name. Neither blocks another ready reviewer.
+- A reviewer can be a model server on this machine: see Local models, under Configuration.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - While an entry waits, up to two deep, the lane gates its predicted landing and then reviews it. The Queue row shows that verdict as `review`. A passing one stands at the entry's turn when the catch-up holds the same trees; a wrong prediction gets the full review.

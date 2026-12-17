@@ -538,7 +538,7 @@ def failure_table(text: str) -> bool:
     lines = text.splitlines()
     for at, line in enumerate(lines):
         cells = [cell.strip().lower() for cell in line.strip().strip("|").split("|")]
-        if len(cells) < len(FAILURE_COLUMNS) or not all(map(str.startswith, cells, FAILURE_COLUMNS)):
+        if len(cells) < len(FAILURE_COLUMNS) or not all(map(str.startswith, cells, FAILURE_COLUMNS, strict=False)):
             continue
         for row in lines[at + 1:]:
             if "|" not in row:
