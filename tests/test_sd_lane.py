@@ -1123,6 +1123,34 @@ class Enqueue(Lane):
         self.requeue_claimed(queue, claimed, "put_back")
         self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (a, None), (c, None)])
 
+    def test_a_hotfix_moved_down_while_the_entry_ran_stays_behind_it(self) -> None:
+        """sd:14050: A was moved ahead of hot B and runs; D is marked Hot meanwhile, and the operator moves B down,
+        below D. The move recorded B as set ahead of A, so the requeue gave [D, B, A, C]: a move down promoted B.
+        A keeps its move ahead of B and goes behind D alone: [D, A, B, C]. A move to the top taken back by a
+        move down ends the same way."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            for moves in (("down",), ("down", "top", "down")):
+                self.cancel_all()  # a failed subtest leaves its entries
+                with self.subTest(how=how, moves=moves):
+                    queue, claimed, items = self.hot_ran_ahead(how, f"d{len(moves)}")
+                    a, b, c, d = items
+                    for where in moves:
+                        sd_lane.move(self.repo, b, where, self.environ)
+                    self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (c, None)])
+                    self.requeue_claimed(queue, claimed, how)
+                    self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+
+    def test_a_hotfix_marked_while_the_entry_ran_then_moved_down_keeps_the_operators_order(self) -> None:
+        """sd:14050: D was marked Hot while A ran, so it goes ahead of A whatever its move. Moved to the top and
+        back down behind B, it stays behind B: [B, D, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "k")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, d, "down", self.environ)
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (a, None), (c, None)])
+
     def test_a_requeue_marked_hot_while_it_ran_keeps_the_operators_order(self) -> None:
         """Review of sd:13593 (requeue with a mark change): A marked Hot while it ran goes behind the leading
         hot entries in the order the operator set: [B, D, A, C]."""
@@ -2632,8 +2660,22 @@ class Runner(Lane):
 
     def test_a_freeze_except_one_item_claims_that_item_alone_until_it_merges(self) -> None:
         """sd:13166: frozen except item 1, the runner claims 1 alone, though 2 was queued first and 3 comes after;
-        with 1 not pending it claims nothing. Once 1 merges the window ends, and 2 then 3 run in order."""
+        with 1 not pending it claims nothing. Once 1 merges the window ends, and 2 then 3 run in order. The
+        verified merge ends it, as `sd-ship merge` does; the lane's merged row alone ends nothing."""
         import sd_db
+        from sd_db.ship import delivery_key
+        from sd_db.writes import end_freeze_after_merge, now
+
+        def lifting(argv: list[str], log: pathlib.Path) -> dict:
+            answer = self.ship(argv, log)
+            if (argv[2], argv[argv.index("--item") + 1]) == ("merge", "1"):
+                connection = sd_db.connect(home=self.tmp)
+                try:
+                    sd_db.record_state(connection, "verified", key=delivery_key(1, answer["merge_commit"]), body={})
+                    end_freeze_after_merge(connection, self.store().repository, 1, answer["merge_commit"], now())
+                finally:
+                    connection.close()
+            return answer
         sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
                               claim="deliver")
         connection = sd_db.connect(home=self.tmp)
@@ -2649,10 +2691,30 @@ class Runner(Lane):
                               claim="deliver")
         sd_lane.enqueue_entry(self.worktree("third"), 3, "fix: three", self.body, self.environ, manual=True,
                               claim="deliver")
-        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        sd_lane.run_lane(self.repo, self.environ, lifting)
         self.assertEqual([(c[2], c[4]) for c in self.calls],
                          [("prepare", "1"), ("merge", "1"), ("prepare", "2"), ("merge", "2"),
                           ("prepare", "3"), ("merge", "3")])
+
+    def test_a_merged_lane_row_alone_ends_no_freeze(self) -> None:
+        """Review advisory of sd:12628. The lane writes its merged row when it finishes, which can be after a
+        window that excepts the item was set over a merge verified before it. No verified merge inside the
+        window lifted it here, so the row ends nothing: 2 stays pending."""
+        import sd_db
+        sd_lane.enqueue_entry(self.worktree("topic"), 1, "fix: one", self.body, self.environ, manual=True,
+                              claim="deliver")
+        sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
+                              claim="deliver")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(([(c[2], c[4]) for c in self.calls], [row["status"] for row in self.entries()]),
+                         ([("prepare", "1"), ("merge", "1")], ["merged", "pending"]))
+        self.assertIn("except sd:1", answer["stopped"])
 
     def test_a_later_row_of_an_entry_merged_before_the_freeze_releases_nothing(self) -> None:
         """Lane review of sd:13166. Item 1's first slice merged, then a freeze excepts 1 for its next slice. A later
@@ -6994,6 +7056,30 @@ class WatchMine(SharedQueue):
         self.assertEqual((raised.exception.code, faults, lines),
                          (sd_lane.HUB_UNAVAILABLE, [], ["hub unavailable: down; reading again"]))
 
+    def test_a_mine_watch_a_hub_refused_for_its_build_starts_again_with_mine(self) -> None:
+        """sd:14471: a `--mine` watch follows the hub's build as `--item` does, and starts again as `--mine`."""
+        from sd_db import follow, remote  # noqa: PLC0415
+        refused = sd_lane.BuildRefused("refused", code=sd_lane.HUB_UNAVAILABLE)
+        refused.fault = remote.BuildMismatch("build", "0000aaaa", "1111bbbb", hub_build="1111bbbb")
+        ran: list[list[str]] = []
+        lines: list[str] = []
+
+        class Replaced(Exception):
+            pass
+
+        def exec_(argv: list[str], env: dict[str, str]) -> None:
+            ran.append(argv)
+            raise Replaced
+
+        def flaky(queue: sd_lane.Queue, work: Any, **options: Any) -> Any:
+            raise refused
+        with patch_family(sd_lane, "on_hub", flaky), patch_family(sd_lane, "watch_pause", lambda: None), \
+                mock.patch.object(remote, "disk_holds", lambda fault: True), \
+                mock.patch.object(follow, "_exec", exec_), self.assertRaises(Replaced):
+            sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append, again=["sd-ship", "lane", "watch"])
+        self.assertEqual(ran, [["sd-ship", "lane", "watch", "--mine"]])
+        self.assertEqual(lines, ["the disk holds the hub's build 1111bbbb; starting the watch again on it"])
+
     def test_a_failure_prints_at_once_while_another_build_runs(self) -> None:
         """Merge of main's sd:11184: a `--mine` watch run with its output to a file held each line until exit,
         as `--item` did; one build's failure is on the stream before the watch waits on the other."""
@@ -10533,7 +10619,7 @@ class ClaimAndLease(SharedQueue):
             answer = sd_lane.run_lane(self.repo, self.environ, prepare_then_upgrade)
         self.assertEqual(clock.sleep.call_count, 0)
         self.assertIn("BuildMismatch", answer["stopped"])
-        self.assertIn("repo-sync.sh", answer["stopped"])
+        self.assertIn("`repo-sync follow`", answer["stopped"])
         with open(self.store().lock_file, "a", encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free for `follow`
         self.assertEqual((self.entries()[0]["status"], self.entries()[0]["step"]), ("running", "prepare"))
@@ -12489,6 +12575,70 @@ class CancelMerged(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def item_at(self, status: str, fields: dict | None = None) -> None:
+        """Item 1's row at `status`, with `fields` as its JSON fields."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, fields, created_at, updated_at) "
+                               "VALUES (1, 'task', 'one', ?, ?, '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')",
+                               (status, json.dumps(fields or {})))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def lane_rows(self) -> tuple[list[int], list[int]]:
+        """Item ids Landing now lists, and the ids of the Queues panel's lane rows."""
+        import sd_db
+        from sd_db import today
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return ([entry["id"] for entry in today.landing(connection)["entries"]],
+                    [row["id"] for row in today.queues(connection) if row["queue"] == "lane"])
+        finally:
+            connection.close()
+
+    def test_a_set_aside_items_prepared_entry_is_cancelled_and_leaves_landing(self) -> None:
+        """sd:14539: a parked or cancelled item's stale prepared entry, with no merge proof, is cancelled;
+        Landing now and Queues drop it, and the branch on origin stays for a later retry."""
+        cancelled = {"completion": {"outcome": "cancelled", "item": 1, "reason": "not needed"}}
+        for status, fields, word in (("parked", None, "parked"), ("done", cancelled, "cancelled")):
+            with self.subTest(status=word):
+                self.setUp()
+                head = self.prepared()
+                self.item_at(status, fields)
+                # A done item's prepared entry already leaves Landing; a parked one's lists until the cancel.
+                self.assertEqual(self.lane_rows(), ([], []) if status == "done" else ([1], [1]))
+                self.git_verbs.clear()
+                row = sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual((row["status"], [each["status"] for each in self.entries()]),
+                                 ("cancelled", ["cancelled"]))
+                self.assertIn(f"sd:1 is {word}", row["reason"])
+                self.assertEqual(self.lane_rows(), ([], []))
+                self.assertEqual((self.remote_tip("topic-1"), "push" in self.git_verbs), (head, False))
+
+    def test_an_open_items_prepared_entry_without_proof_still_refuses(self) -> None:
+        """sd:14539: only parking or a cancel sets the entry aside; an in_progress or done item refuses."""
+        self.prepared()
+        for status in ("in_progress", "blocked", "done"):
+            with self.subTest(status=status):
+                self.item_at(status, {"completion": {"outcome": "delivered"}} if status == "done" else None)
+                before = self.rows()
+                with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                    sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual(self.rows(), before)
+
+    def test_a_parked_items_cancelled_entry_is_queued_again_by_a_manual_retry(self) -> None:
+        """sd:14539: the cancel keeps the branch, so `lane retry --manual` at the head queues the work again."""
+        head = self.prepared()
+        self.item_at("parked")
+        sd_lane.cancel(self.repo, 1, self.environ)
+        self.item_at("in_progress")  # unparked
+        retried = sd_lane.retry(self.repo, 1, self.environ, manual=True, expected_head=head)
+        self.assertEqual((retried["status"], retried["expected_head"], retried["authority"]),
+                         ("pending", head, "manual"))
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "pending"])
+
     def github(self, answer: Any) -> Any:
         """GitHub answering every pull-request read with `answer`, an exception raising."""
         import sd_ship_remote
@@ -13139,6 +13289,118 @@ class Watch(Lane):
             code, lines = self.watch_items(self.repo, 1)
         self.assertEqual(code, 0)
         self.assertEqual(lines, ["hub unavailable: down; reading again", "pack sd:1 merged at merged-1"])
+
+    def refusing(self, count: int, fault: Exception | None = None) -> Any:
+        """A hub that refuses the next `count` opens for this process's build, as one ahead of this
+        satellite's follow does; `fault` in place of the mismatch."""
+        from sd_db import database, remote  # noqa: PLC0415
+        connect = database.connect
+        left = [fault or remote.BuildMismatch("build", "0000aaaa", "1111bbbb", hub_build="1111bbbb")] * count
+
+        def refused(*args: Any, **options: Any) -> Any:
+            if left:
+                raise left.pop()
+            return connect(*args, **options)
+        return mock.patch("sd_db.database.connect", refused)
+
+    def replaced(self, cwd: pathlib.Path, *items: int, mine: bool = False) -> list[str]:
+        """The command a watch of `items` from `cwd` replaced itself with: the exec is recorded, not run."""
+        from sd_db import follow  # noqa: PLC0415
+
+        class Replaced(Exception):
+            pass
+
+        def exec_(argv: list[str], env: dict[str, str]) -> None:
+            raise Replaced(argv)
+        import argparse  # noqa: PLC0415
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        argv = ["lane", "watch", *(["--mine"] if mine else [w for item in items for w in ("--item", str(item))])]
+        with mock.patch.object(follow, "_exec", exec_), contextlib.chdir(cwd), \
+                mock.patch.dict(os.environ, self.environ), contextlib.redirect_stdout(io.StringIO()) as said, \
+                self.assertRaises(Replaced) as raised:
+            sd_lane.lane_main(parser.parse_args(argv))
+        self.said = said.getvalue().splitlines()
+        return raised.exception.args[0]
+
+    def test_a_watch_a_hub_refused_for_its_build_starts_again_on_the_followed_build(self) -> None:
+        """sd:14471. A hub ahead of this satellite's follow refused the watch's read (`BuildMismatch`), and the
+        watch ended `ok: false`, `hub_unavailable`, though the follow job cleared it minutes later. It reads
+        again until the disk holds the hub's build, then replaces itself with the same watch, which loads that
+        build and ends on the merge."""
+        import sd_ship_cli  # noqa: PLC0415
+        from sd_db import remote  # noqa: PLC0415
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        held, pauses = [False, True], []
+        with self.refusing(2), mock.patch.object(remote, "disk_holds", lambda fault: held.pop(0)), \
+                patch_family(sd_lane, "watch_pause", lambda: pauses.append(1)):
+            again = self.replaced(self.feature, 1)
+        self.assertEqual(again, [str(sd_lane.BIN / "sd-ship"), "-C", str(self.repo), "lane", "watch", "--item", "1"])
+        self.assertEqual((held, pauses), ([], [1]))
+        self.assertEqual(len(self.said), 2, self.said)
+        self.assertIn("BuildMismatch", self.said[0])
+        self.assertIn("`repo-sync follow`", self.said[0])
+        self.assertIn("1111bbbb", self.said[1])
+        # The command it became, parsed as `sd-ship` parses it, in the folder its `-C` names.
+        args = sd_ship_cli.parser().parse_args(again[1:])
+        self.assertEqual((args.chdir, args.command, args.lane_command, args.items), (str(self.repo), "lane", "watch", [1]))
+        with patch_family(sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)), \
+                contextlib.chdir(args.chdir), mock.patch.dict(os.environ, self.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            code = sd_lane.lane_main(args)
+        self.assertEqual((code, said.getvalue().splitlines()), (0, ["pack sd:1 merged at merged-1"]))
+
+    def test_a_watch_that_starts_again_names_only_the_items_still_running(self) -> None:
+        """sd:14471. An item that ended before the refusal is not watched again: its line would print twice,
+        and its merged worktree be reaped twice. The worktree the watch started in may be gone by then, so
+        the command names the main checkout."""
+        from sd_db import remote  # noqa: PLC0415
+        one, two = self.worktree("one"), self.worktree("two")
+        sd_lane.enqueue_entry(one, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        sd_lane.enqueue_entry(two, 2, "fix: two", self.body, self.environ, manual=True, claim="deliver")
+        refusing = self.refusing(1)
+
+        def pause() -> None:
+            git(self.repo, "worktree", "remove", "--force", str(one))
+            refusing.start()
+            self.addCleanup(refusing.stop)
+        with mock.patch.object(remote, "disk_holds", lambda fault: True), patch_family(sd_lane, "watch_pause", pause):
+            again = self.replaced(one, 1, 2)
+        self.assertEqual(again[1:], ["-C", str(self.repo), "lane", "watch", "--item", "2"])
+        self.assertEqual(self.said[0], "pack sd:1 merged at merged-1")
+
+    def test_a_refused_watch_whose_follow_never_comes_ends_hub_unavailable(self) -> None:
+        """sd:14471. The wait is bounded: with no follow on this satellite the refusal ends the watch as
+        before, `hub_unavailable`, so the session's restart rule sees it, after `FOLLOW_READS` refused reads."""
+        from sd_db import remote  # noqa: PLC0415
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        pauses: list[int] = []
+        with self.refusing(9), mock.patch.object(remote, "disk_holds", lambda fault: False), \
+                patch_family(sd_lane, "FOLLOW_READS", 3), patch_family(sd_lane, "watch_pause", lambda: pauses.append(1)):
+            code, lines = self.watch_items(self.feature, 1)
+        answer = json.loads("\n".join(lines[1:]))
+        self.assertEqual((code, len(pauses), answer["ok"], answer["code"]), (3, 3, False, sd_lane.HUB_UNAVAILABLE))
+        self.assertIn("BuildMismatch", lines[0])
+
+    def test_a_refusal_no_follow_passes_still_ends_the_watch_at_once(self) -> None:
+        """sd:14471. Only a build mismatch is followed: a database newer than this library (`SchemaTooNew`)
+        names no build the disk could hold, so it ends the watch as before. So does an exec that fails."""
+        from sd_db import follow, remote  # noqa: PLC0415
+        from sd_db.errors import SchemaTooNew  # noqa: PLC0415
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        waited = AssertionError("the watch waited on a refusal no follow passes")
+        with self.refusing(1, SchemaTooNew(99, 61)), \
+                patch_family(sd_lane, "watch_pause", side_effect=waited):
+            code, lines = self.watch_items(self.feature, 1)
+        self.assertEqual((code, json.loads("\n".join(lines))["code"]), (3, sd_lane.HUB_UNAVAILABLE))
+        with self.refusing(1), mock.patch.object(remote, "disk_holds", lambda fault: True), \
+                mock.patch.object(follow, "_exec", side_effect=FileNotFoundError("no interpreter")), \
+                patch_family(sd_lane, "watch_pause", side_effect=waited):
+            code, lines = self.watch_items(self.feature, 1)
+        answer = json.loads("\n".join(lines[1:]))
+        self.assertEqual((code, answer["code"]), (3, sd_lane.HUB_UNAVAILABLE))
+        self.assertIn("no interpreter", answer["error"])
 
 
 class HostedOrder(Lane):

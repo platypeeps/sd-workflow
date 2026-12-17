@@ -203,10 +203,10 @@ class ObserveSteps(ShipState):
         if not self.args.no_item:
             self.store.note_merge(self.connection, self.args.item, evidence)
             # A freeze that excepts this item ends with its verified merge, by the lane or by hand (sd:13166);
-            # a replay of a merge recorded before the window lifts nothing (lane review of sd:13166).
+            # a merge the pull request dates before the window, or recorded before it, lifts nothing.
             sd_lib.import_sd_db()
             from sd_db.writes import end_freeze_after_merge  # noqa: PLC0415 - after the gateway
-            end_freeze_after_merge(self.connection, self.repository, self.args.item, commit)
+            end_freeze_after_merge(self.connection, self.repository, self.args.item, commit, pull.get("merged_at"))
         self.refuse_unbound_closing(pull["head"]["sha"], commit)
         # GitHub squashes onto the base it holds at the `PUT`, and no request
         # field pins that base. `ready` and `still_gated` saw the reviewed head

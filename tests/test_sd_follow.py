@@ -109,7 +109,7 @@ class TheRefusedCommand(SatelliteFixture):
         self.assertIn("follow exited 1", done.stderr)
         self.assertIn("  follow: follow  : refused, nothing moved", done.stderr)
         self.assertIn("sd_db build mismatch: build digest", done.stderr)
-        self.assertIn("then `repo-sync.sh follow` on this satellite. The hub ran no statement", done.stderr)
+        self.assertIn("then `repo-sync follow` on this satellite. The hub ran no statement", done.stderr)
         self.assertEqual(done.stdout, "")
 
     def test_a_follow_that_moves_nothing_surfaces_the_refusal_once_and_follows_no_second_time(self):
@@ -127,7 +127,7 @@ class TheRefusedCommand(SatelliteFixture):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(self.logged(), [], "a pipe-fed command must not follow")
         self.assertIn("stdin is a pipe, which a re-run cannot read again; the refusal stands, "
-                      "run the command again after `repo-sync.sh follow`", done.stderr)
+                      "run the command again after `repo-sync follow`", done.stderr)
         self.assertIn("sd_db build mismatch: build digest", done.stderr)
 
     def test_no_registered_follow_surfaces_the_refusal(self):

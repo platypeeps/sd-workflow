@@ -1746,13 +1746,12 @@ DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experimen
 def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None) -> Any:
     """`kind`'s object on the repository row `root` is a checkout of, or None when the row declares none (sd:5109).
 
-    Resolved through `registered_base`, as `repo_ci` is, so a linked worktree,
-    a runner clone and a gate's detached worktree read their repository's row.
-    A machine with no workflow database (`fleet_connection`) declares nothing.
-    A store before 37 holds none, and reads so. Every other fault raises
-    `DatabaseUnreadable`, never None: no library, an open or read that fails,
-    and a clone whose origin two rows share, since a guessed row would apply
-    another repository's policy.
+    Resolved through `registered_base`, as `repo_ci` is, so a linked worktree, a runner clone and a gate's
+    detached worktree read their repository's row. The machine's own store answers, for every reader: a
+    command's `--database` is not asked, so two readers of one declaration never ask two stores. A machine
+    with no workflow database (`fleet_connection`) declares nothing. A store before 37 holds none, and reads
+    so. Every other fault raises `DatabaseUnreadable`, never None: no library, an open or read that fails,
+    and a clone whose origin two rows share, since a guessed row would apply another repository's policy.
     """
     if kind not in DECLARATION_KINDS:
         raise ValueError(f"{kind!r} is not a declaration kind")
@@ -3519,28 +3518,27 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     absent = Answer(UNKNOWN, "sd-db repo list") if unread and import_sd_db().module else Answer(NO)
     if not remote:
         return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
-    unfetched = ""
+    unfetched: list[str] = []
     for name in landing:
         fetched = _fetched(root, remote, name)
         if fetched is None:
-            # A stale base must not mask a yes on the next branch (sd:13040): it only keeps "no" from being said.
-            unfetched = unfetched or f"git fetch {remote} {name}"
+            # A stale or deleted base must not mask a yes on the next branch (sd:13040), nor one on the
+            # checkout's own branch or `HEAD`, which are still asked: it only keeps "no" from being said.
+            unfetched.append(f"git fetch {remote} {name}")
         elif _closed_by(root, fetched, item):
             return Answer(YES)
-    if unfetched:
-        return Answer(UNKNOWN, unfetched)
     branch = git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
-    if branch not in ("", "HEAD", *landing):
+    # A remote that answered for no landing branch is not asked again; `HEAD` still is.
+    if len(unfetched) < len(landing) and branch not in ("", "HEAD", *landing):
         fetched = _fetched(root, remote, branch)
         if fetched is None:
-            # The remote answered a moment ago, so a refusal here is about the
-            # ref -- unless it is still published, and then the tip is missing.
+            # The remote answered a moment ago, so a refusal here is about the ref -- unless it is still published.
             listed = git_output(["ls-remote", "--heads", remote, branch], root)
             if listed is None or listed:
-                return Answer(UNKNOWN, f"git fetch {remote} {branch}")
+                unfetched.append(f"git fetch {remote} {branch}")
         elif _closed_by(root, fetched, item):
             return Answer(YES)
-    return Answer(YES) if _closed_by(root, "HEAD", item) else absent
+    return Answer(YES) if _closed_by(root, "HEAD", item) else Answer(UNKNOWN, unfetched[0]) if unfetched else absent
 
 
 def _receipt_gap(root: pathlib.Path, commit: str, identity: str) -> str:

@@ -114,7 +114,7 @@ The refusal of the hub's own addresses keeps a second account on the hub out.
 The hub refuses a satellite whose `sd_db` build differs, with `BuildMismatch`.
 Nothing installs a build: the pack's `lib/` is the one copy (sd:3280).
 The satellite stage reports the build as `DIFFERS`, with both sides' values.
-It names the `repo-sync.sh follow` verb that moves the pack to the hub's commit.
+It names the `repo-sync follow` verb that moves the pack to the hub's commit.
 
 ### A lost `COMMIT`: `request_outcome`
 
@@ -355,7 +355,9 @@ The `.github/` files are no longer read.
 
 A freeze window is a `freeze` state row keyed by the repository's GitHub `owner/name`, not a declaration: it is short-lived (sd:6879).
 Inside a window the lane claims no entry, so every entry stays pending in order, `sd-ship merge` refuses with `freeze_window`, and the release chain holds its tag and its deploy merge.
-With `--except ITEM` the lane claims only that item's entry, with no train or speculative gate beside it, and `sd-ship merge` lets that item land; every other entry, auto-enqueued ones included, waits pending in order. The window ends at UNTIL or when that item merges, by the lane or by hand, and no train or speculative gate runs while it is open (sd:13166).
+With `--except ITEM` the lane claims only that item's entry, with no train or speculative gate beside it, and `sd-ship merge` lets that item land; every other entry, auto-enqueued ones included, waits pending in order. The window ends at UNTIL or at that item's verified merge inside it, by the lane or by hand, and no train or speculative gate runs while it is open (sd:13166).
+`sd-ship merge` and `sd-ship reconcile` end it, by the pull request's own merge time: a merge dated before the window was stored, or one whose time does not read, leaves the window up until UNTIL or `off`. A lane row ends no window.
+ITEM is one item id, 1 to 2**63 - 1; a larger one is refused.
 
 ## `judgments`: what the judgment models cost, by stage
 
