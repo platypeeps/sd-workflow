@@ -160,6 +160,10 @@ FAKE = textwrap.dedent('''
             time.sleep(3)
         if mode == "silent":
             sys.exit(0)
+        if mode == "rule_limited":  # sd:14590: a ruling round that wrote its rulings, then met the limit
+            named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
+            Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
+            mode = "rate_limited"
         if mode == "rate_limited":  # pack sd:9907: the account's weekly limit, as Claude Code ended two builds
             reset = int(time.time()) + 3 * 86400
             (plans / "reset.txt").write_text(str(reset))
@@ -2586,6 +2590,23 @@ class Supervise(Case):
         models = [argv[argv.index("--model") + 1] for argv in (call["argv"] for call in self.calls("claude"))]
         self.assertEqual(models, ["opus", "opus", build_run.STRONGEST, "opus"], "not one opus call, then release")
         self.assertEqual(len(self.fallback_notes()), 1)
+
+    def test_an_opus_fallback_does_not_apply_the_refused_rulings(self):
+        """Review of sd:14590: the fable ruling round wrote rulings, then met the limit; the opus call that
+        ran after it wrote none, and the supervisor applied fable's as if opus had ruled them."""
+        R = build_run.REVIEW_ROUNDS
+        self.press()
+        self.write_pr()
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "no failing input"}]))
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rule_limited", "fixz"],
+                  sd_review=[*["blocking"] * R, "blocking2", "clean"])
+        self.supervisor().run()
+        models = [argv[argv.index("--model") + 1] for argv in (call["argv"] for call in self.calls("claude"))]
+        self.assertEqual(models[-2:], [build_run.STRONGEST, "opus"])
+        self.assertEqual(self.decisions(), [], "rulings the refused call left were applied")
+        self.assertEqual(self.rebuttals(), [])
 
     def test_review_rounds_cap_is_two(self):
         """Operator 2026-11-23 (sd:10128, sd:10286): two rounds with blockers, the class pass, then the ruling
