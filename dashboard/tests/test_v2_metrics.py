@@ -2008,9 +2008,9 @@ class TheWaste(Fixture):
         for n, rows in enumerate(runs, 1):
             c.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at, "
                       "updated_at) VALUES (?, ?, ?, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?)",
-                      (f"run-{build}-{n}", build, n, ended, ended))
+                      (f"run-{build}-{n}", build, n, self.IN, self.IN))
             for usd in rows:
-                self.cost("run", ended, role="author", build=build, pass_=f"run-{build}-{n}", usd=usd)
+                self.cost("run", self.IN, role="author", build=build, pass_=f"run-{build}-{n}", usd=usd)
         c.commit()
         return item, build
 
@@ -2044,6 +2044,17 @@ class TheWaste(Fixture):
         self.assertEqual(found["builds"], {"count": 2, "runs": 3, "unknown": 2, "usd": 3.5})
         self.assertEqual(self.doc()["waste"]["builds"], found["builds"])
 
+    def test_a_cancelled_build_whose_end_is_no_time_is_in_no_window(self):
+        """A stamp is parsed, never compared as text: text that is no time sorts after every date, and would
+        read as cancelled in the window."""
+        for ended in (None, "", "garbage", "zz", '["2026-09-05"]', "2026-09-05T10:00:00+00:00 or so"):
+            self.ran("Cancelled, its end does not read", "cancelled", [(4.0,)], ended=ended)
+        self.assertEqual(self.waste()["builds"], {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0})
+        # An end in another zone is the same moment: 2026-08-07T14:30+02:00 is half an hour into the window.
+        self.ran("Cancelled, its end in another zone", "cancelled", [(2.0,)], ended="2026-08-07T14:30:00+02:00")
+        self.ran("Cancelled before the window, in another zone", "cancelled", [(9.0,)], ended="2026-08-07T12:30:00+02:00")
+        self.assertEqual(self.waste()["builds"], {"count": 1, "runs": 1, "unknown": 0, "usd": 2.0})
+
     def test_runs_that_all_lack_a_cost_read_unknown_and_no_run_reads_zero(self):
         """The check's last clause: a run with no recorded cost counts as unknown, never as 0."""
         self.assertEqual(self.waste()["builds"], {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0})
@@ -2059,6 +2070,26 @@ class TheWaste(Fixture):
         self.cancel(self.ran("Cancelled before the window", "blocked", [(9.0,)])[0], at=self.OUT)
         self.ran("Built and still open", "blocked", [(7.0,)])
         self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 1, "usd": 4.0})
+
+    def test_an_item_whose_fields_or_receipt_do_not_read_is_no_cancelled_item(self):
+        """An item's fields are stored text: fields that are no JSON, or a completion of another shape, are no
+        receipt of a cancel, so the item is no row and the read does not fail."""
+        at = '"at": "2026-09-05T10:00:00+00:00"'
+        for fields in (None, "", "not json", "[]", "null", "3", '{"completion": "cancelled"}', '{"completion": []}',
+                       '{"completion": {"outcome": "cancelled"}}', '{"completion": {"outcome": "cancelled", "at": null}}',
+                       '{"completion": {"outcome": "cancelled", "at": 20260905}}',
+                       '{"completion": {"outcome": "cancelled", "at": ["2026-09-05"]}}',
+                       '{"completion": {"outcome": ["cancelled"], %s}}' % at, '{"completion": {"outcome": "Cancelled ", %s}}' % at,
+                       '{"completion": {"outcome": "done", %s}}' % at, '{"completion": {"outcome": null, %s}}' % at):
+            item, _ = self.ran("Built, fields of another shape", "blocked", [(4.0,)])
+            self.connection.execute("UPDATE item SET status = 'done', fields = ? WHERE id = ?", (fields, item))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0})
+        # The same rows with a receipt that reads: every one is a row, so the shapes above were the difference.
+        self.connection.execute("UPDATE item SET fields = ? WHERE status = 'done'",
+                                ('{"completion": {"outcome": "cancelled", %s}}' % at,))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 16, "runs": 16, "unknown": 0, "usd": 64.0})
 
     def test_a_cancelled_bundle_member_counts_the_runs_it_was_in(self):
         """A bundle's runs hang on its lead. A member counts them as Review rounds per item does: all of them,

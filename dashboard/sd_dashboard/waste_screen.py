@@ -8,7 +8,7 @@ table and no job of its own. A run with no recorded cost is counted as unknown, 
 from __future__ import annotations
 
 import json
-from datetime import timedelta, timezone
+from datetime import timedelta
 
 from sd_db import reads, usage
 from sd_db.runner import ALONE
@@ -19,29 +19,36 @@ __all__ = ["WASTE_DAYS", "waste"]
 WASTE_DAYS = 30
 
 
-def _cancelled_build_runs(connection, since: str) -> list[tuple[int, str]]:
+def _in_window(rows, since: float) -> list[tuple[int, str]]:
+    """`(owner, run id)` of each `(owner, run id, stamp)` row whose stamp is a time at or after `since`, in
+    seconds. A stamp is parsed, never compared as text: text that is no time sorts after every date."""
+    from .metrics_screen import _seconds  # that module imports this one
+
+    return sorted({(owner, run) for owner, run, at in rows if (stamp := _seconds(at)) is not None and stamp >= since})
+
+
+def _cancelled_build_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(build, run id)` of each build run of a build that ended `cancelled` at or after `since`: a cancel, and
     the build a requeue or a bundle drop replaced. A build's runs hang on its own row, so a bundle member's row,
-    which has none, is no row here. `since` is UTC text to the second with no zone, which every stamp of that
-    second or later sorts at or after."""
-    return [(row[0], row[1]) for row in connection.execute(
-        "SELECT build.id, runner_run.id FROM build JOIN runner_run ON runner_run.build = build.id "
-        "WHERE build.status = 'cancelled' AND build.ended >= ? ORDER BY build.id, runner_run.run", (since,))]
+    which has none, is no row here."""
+    return _in_window(connection.execute(
+        "SELECT build.id, runner_run.id, build.ended FROM build JOIN runner_run ON runner_run.build = build.id "
+        "WHERE build.status = 'cancelled'"), since)
 
 
-def _cancelled_item_runs(connection, since: str) -> list[tuple[int, str]]:
+def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(item, run id)` of each build run an item cancelled at or after `since` was in (its `completion` receipt
     says `cancelled`, and when): the runs of each bundle it was a build of, as `reads.review_costs` counts a run
     for each of its items; a member cancelled on its own (`runner.ALONE`) was in the runs up to its `run_count`
-    and no later one. Fields that are no JSON are no receipt. `since` as `_cancelled_build_runs` takes it."""
-    return sorted({(row[0], row[1]) for row in connection.execute(
-        "SELECT item.id, runner_run.id FROM item JOIN build ON build.item = item.id "
-        "JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
-        "WHERE item.status = 'done' "
+    and no later one. Fields that are no JSON, and a receipt of another shape, are no cancel here."""
+    return _in_window(connection.execute(
+        "SELECT item.id, runner_run.id, "
+        "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at') "
+        "FROM item JOIN build ON build.item = item.id "
+        "JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) WHERE item.status = 'done' "
         "AND json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.outcome') = 'cancelled' "
-        "AND json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at') >= ? "
         "AND (build.parent IS NULL OR substr(COALESCE(build.result, ''), 1, ?) != ? "
-        "OR runner_run.run <= COALESCE(build.run_count, 0))", (since, len(ALONE), ALONE))})
+        "OR runner_run.run <= COALESCE(build.run_count, 0))", (len(ALONE), ALONE)), since)
 
 
 def _run_spend(costs: dict, runs) -> dict:
@@ -97,12 +104,12 @@ def waste(connection, *, now: str) -> dict:
     from .metrics_screen import _stamp  # that module imports this one
 
     start = _stamp(now) - timedelta(days=WASTE_DAYS)
-    since = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    since = start.timestamp()
     with usage._snapshot(connection):
         builds, items = _cancelled_build_runs(connection, since), _cancelled_item_runs(connection, since)
         costs = reads.run_cost_rows(connection, sorted({run for _owner, run in [*builds, *items]}))
         rounds = reads.repeat_blockers(connection, start.isoformat(timespec="seconds"))
-        retries = _lane_retries(connection, start.timestamp())
+        retries = _lane_retries(connection, since)
 
     def part(rows: list) -> dict:
         return {"count": len({owner for owner, _run in rows}), **_run_spend(costs, (run for _owner, run in rows))}
