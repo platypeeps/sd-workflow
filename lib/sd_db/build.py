@@ -186,7 +186,6 @@ from .build_claim import paused_repos as paused_repos
 from .build_claim import pickup as pickup
 from .build_claim import pickup_off as pickup_off
 from .build_claim import pickup_state as pickup_state
-from .build_claim import queued_fresh as queued_fresh
 from .build_claim import rate_hold as rate_hold
 from .build_claim import release_stale_claims as release_stale_claims
 from .build_claim import repo_cap as repo_cap
@@ -198,6 +197,10 @@ from .build_claim import set_pickup as set_pickup
 from .build_claim import stop_on_blocks as stop_on_blocks
 from .build_claim import unclaimed as unclaimed
 from .build_claim import unread as unread
+from .build_closed import CLOSED as CLOSED
+from .build_closed import closed_items as closed_items
+from .build_closed import closed_with as closed_with
+from .build_closed import queued_fresh as queued_fresh
 from .build_lane import LANE_PENDING_CAP as LANE_PENDING_CAP
 from .build_lane import _last_builds as _last_builds
 from .build_lane import _rebuild as _rebuild

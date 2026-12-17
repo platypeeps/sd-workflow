@@ -73,6 +73,7 @@ from .build_base import (
     waiting_on,
     work_kind,
 )
+from .build_closed import hold_closed, leads_pass
 from .build_queue import (
     _alone,
     _answered,
@@ -112,7 +113,7 @@ from .writes import now as clock
 
 
 def queue_again(connection, items: list[int], *, who: str, finding: str = "",
-                expected_branch: str | None = None) -> list[dict]:
+                expected_branch: str | None = None, closed: bool = False) -> list[dict]:
     """`sd builds build`: an item whose latest build bundle ran and ended blocked or cancelled is Retry of that
     bundle (`retry`, its builds and worktree kept); one whose lane entry failed is Fix (`lane_fix`, pack sd:8791);
     every other item is the Build (`queue`), a `planning` one set ready first: the one verb that starts a
@@ -122,7 +123,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
     reads it from the note written after its queue note (sd:10320).
     `expected_branch` is the branch the caller read: every build the press queued must build on it, each
     selected item among them, read in the write's transaction, or the press refuses and writes nothing
-    (sd:10897, `_bound`)."""
+    (sd:10897, `_bound`).
+    `closed` names the selection a closed bundle (`queue`, sd:14119): every item builds fresh, or the press
+    refuses, naming the item an ended bundle still holds for its Retry or Fix, and that bundle's build."""
     if not items or len(set(items)) != len(items) or any(type(item) is not int for item in items):
         raise BuildRefused("select one or more distinct items")
     finding = finding.strip()
@@ -138,6 +141,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         detached = {item for item in items if _leave_moved(connection, item, who=who)}
         leads, fixes, fresh = [], [], []
         held: set[int] = set()
+        # Each item an ended bundle holds, for its Retry, its Fix or the split of it, by that bundle's lead:
+        # a closed press takes none of them (sd:14119).
+        routed: dict[int, int] = {}
         # Left behind by a hand split of a lane-failed bundle, each with that bundle's branch (sd:12374).
         split_off: dict[int, str] = {}
         # Each lane-failed run this press split, and every member of its bundle: the split settled each, so a
@@ -192,6 +198,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     _lane_entry(connection, state["run"]["branch"], entry.group(1) if entry else None, actor="Build")
                     fresh += _free(connection, ahead, who=who, run=state["run"]["id"], lead=lead_item)
                     freed[state["run"]["id"]] = {member["item"] for member in sent}
+                    routed[item] = lead
                     continue
                 try:
                     members = lane_fix_check(connection, state["run"]["id"])[0]
@@ -206,6 +213,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                         raise  # a Fix that waits on a dependency is no fresh Build either
                 if item in [member["item"] for member in members]:
                     fixes += [] if state["run"] in fixes else [state["run"]]
+                    routed[item] = lead
                     continue
             # A build cancelled before any claim, or one the claim refused (`_refuse`), never ran: no worktree to
             # resume, so it is a fresh Build, as the dashboard's "it never ran" hint says. A bundle may end mixed
@@ -243,8 +251,15 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                                  connection, [state["item"]])), state["item"])
                              and not (state["item"] in items and lead_items[state["item"]]["status"] == "planning"))):
                 leads += [] if lead in leads else [lead]
+                routed[item] = lead
             else:
                 fresh.append(item)
+        if closed and (routed or sorted(fresh) != sorted(items)):
+            # Refused before any Retry or Fix writes; the transaction undoes a split's and the unparks above.
+            raise BuildRefused(next((
+                f"item {item} is in the open bundle of build {lead}, which ended and keeps its work: Retry or Fix "
+                f"that bundle, or drop the item from it; a closed bundle takes only items that build fresh"
+                for item, lead in routed.items()), "a closed bundle takes only the items it names, each built fresh"))
         # The plan, read before any Retry writes: each lead's part (`_part`, the rule `_retry_takes` read), and a
         # named item a whole-bundle Retry takes goes with it, not fresh, or the press queues it twice and refuses
         # with a cause it made itself (lane cases 1 and 3, review of build/sd-1654).
@@ -350,7 +365,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     _answered(connection, item, since)
                     transition(connection, item, "ready", who=who, reason="Build after its bundle ended")
         fresh = list(dict.fromkeys(fresh))
-        built = queue(connection, fresh, who=who) if fresh else []
+        built = queue(connection, fresh, who=who, closed=closed) if fresh else []
         # After the queue's note, where a fresh build's brief starts its findings (sd:10320).
         for item in fresh if finding else []:
             add_note(connection, item, "comment", FINDING + finding)
@@ -451,6 +466,9 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
 
     Another item's open pull request that is not moving through the lane holds every row of its repository
     (`open_pulls`, sd:12895): it is the repository's open bundle though no run is live, as a hand merge waits.
+
+    A closed press waits whole (`hold_closed`, sd:14119): a row of one of several leads no pass, and one
+    held row holds the rest.
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
     held: dict[int, str] = {}
@@ -463,7 +481,7 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
         item = connection.execute("SELECT priority, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
-        if item is not None and (item["priority"] == 1 or item_hotfix(item)):
+        if item is not None and (item["priority"] == 1 or item_hotfix(item)) and leads_pass(row):
             firsts[row["id"]] = item  # passes below, as `passed` says (sd:13585)
         repo = row["repo"]
         if repo not in crowds:
@@ -543,7 +561,7 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
     leads = passed(connection, rows, held, firsts)
     if passing is not None:
         passing.update(leads)  # the claim asks it of each ride, which is no row here (`takes_ride`)
-    return held
+    return hold_closed(rows, held)  # last: it holds no row that leads a pass (`leads_pass`)
 
 
 def takes_ride(connection, lead, bundle: list, ride) -> bool:
