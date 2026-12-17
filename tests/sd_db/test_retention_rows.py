@@ -569,6 +569,24 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.ids("lane:example/repo:recent"), kept)
         self.assertEqual(self.ids("lane:example/repo:old"), [])
 
+    def test_a_repository_s_newest_lane_entry_stays_for_the_person_merged_share(self):
+        """`metrics_screen.person_merged` reads the repositories the lane serves from the lane entries, each
+        `repository` without case: a repository's newest entry stays at any age, and its older ones still go.
+        A `repository` of another shape names none, and raises nothing."""
+        def entry(name, repository, days):
+            key = f"lane:v1:example/{name}:{name}"
+            return key, self.key(key, {"id": name, "repository": repository, "item": self.new_item(status="done"),
+                                       "status": "merged"}, days=days)
+        older, _ = entry("older", "example/alpha", 300)
+        newest, kept = entry("newest", "Example/Alpha", 200)
+        only, alone = entry("only", "example/beta", 400)
+        odd = [entry(f"odd{n}", shape, 200)[0] for n, shape in enumerate((["example/alpha"], {"a": 1}, 7, None))]
+        self.assertEqual(self.close(), 1 + len(odd))
+        self.assertEqual((self.ids(newest), self.ids(only)), (kept, alone))
+        for key in (older, *odd):
+            self.assertEqual(self.ids(key), [])
+        self.assertEqual(self.close(), 0)  # a second night keeps the same ones
+
     def test_review_costs_still_counts_an_aged_build_run(self):
         """`reads.review_costs`, Metrics' all-time reviews panel, reads every `build`-scope run."""
         from sd_db import reads

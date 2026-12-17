@@ -45,7 +45,8 @@ its snapshot restored and compared, and never before. What the table says:
                      other checkpoint key a writer uses, and why it stays.
                      `CLOSED_CHECKPOINTS` (sd:13584): a pull request or
                      issue closed and idle `CLOSED_KEY_AGE` goes whole, a
-                     lane entry idle `LANE_KEY_AGE` (Metrics' 6mo range),
+                     lane entry idle `LANE_KEY_AGE` (Metrics' 6mo range)
+                     but its repository's newest (Metrics' person-merged share),
                      with a pull request's observe heartbeat, once no
                      reader needs it: a lane entry when every item it
                      delivers is done, no kept entry names one, and it
@@ -938,28 +939,34 @@ def _lane_closed(entry: object) -> bool:
 
 
 def _closed_lanes(connection, cutoff: str) -> list[str]:
-    """The lane keys that go: closed, idle since `cutoff`, every item they deliver done or cancelled, and no
-    kept entry delivering one of those items (sd:13584 class pass).
+    """The lane keys that go: closed, idle since `cutoff`, every item they deliver done or cancelled, no
+    kept entry delivering one of those items (sd:13584 class pass), and not their repository's newest.
 
     Readers walk an item's entries together (`build_base`'s hold walk reads a member's failed entry against
     its lead's merges), so an item's entries go all at once or not at all. A body that does not read, or an
-    item with no row, keeps every entry that names it. Read under the caller's write lock.
+    item with no row, keeps every entry that names it. `metrics_screen.person_merged` reads the repositories
+    the lane serves from the entries, each `repository` without case, so the entry written last for each
+    stays at any age: without one, that repository's manual merges leave the share. By row id, not by
+    stamp: a skewed clock orders nothing here. Read under the caller's write lock.
     """
     from .reads import lane_delivered
 
     rows = connection.execute(
         "SELECT newest.key, newest.timestamp, newest.body FROM state AS newest WHERE newest.id IN ("
-        " SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key)",
-        _key_range(FIRST_AND_NEWEST_CHECKPOINTS[0])).fetchall()
+        " SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key)"
+        " ORDER BY newest.id", _key_range(FIRST_AND_NEWEST_CHECKPOINTS[0])).fetchall()
     ended = {row[0] for row in connection.execute("SELECT id FROM item WHERE status IN ('done', 'cancelled')")}
     names: dict[str, set] = {}
     candidates: set[str] = set()
     kept: set = set()
+    serving: dict[str, str] = {}  # each repository's entry written last: rows come oldest first
     for key, stamp, body in rows:
         try:
             entry = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             entry = None
+        if isinstance(entry, dict) and isinstance(entry.get("repository"), str):
+            serving[entry["repository"].lower()] = key
         try:
             named = {item for item in lane_delivered(entry) if item is not None} if isinstance(entry, dict) else None
         except TypeError:  # a `closes` that is not a list
@@ -971,6 +978,9 @@ def _closed_lanes(connection, cutoff: str) -> list[str]:
             candidates.add(key)
         else:
             kept |= named
+    for key in candidates.intersection(serving.values()):
+        candidates.discard(key)
+        kept |= names[key]
     # A kept entry keeps every entry naming one of its items, and those keep theirs in turn.
     changed = True
     while changed:
