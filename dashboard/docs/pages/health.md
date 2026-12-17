@@ -21,8 +21,11 @@ and Service status. Machine also draws `GET /api/health/toolbox`, this Mac's
 launchd jobs, other agents and drift (Management's Machine view until
 sd:11202), less its Containers table. Missing checkouts (sd:13614) lists a
 registered repo no host holds: this Mac read live, each other host from the
-`checkouts` list in its `machine-health:<host>` reading; a host whose reading
-lists none, or is older than its interval, makes the area unknown. Its row's
+`checkouts` list in its `machine-health:<host>` reading. The other hosts are
+every host the database names: a repo's lane host, and a host with a machine
+reading, a build dispatcher's beat or a slot mirror. One with no reading, or
+whose reading lists none or is older than its interval, makes the area
+unknown. Its row's
 Prune registration copies `sd db repo remove ... --who --reason`, which
 previews first and refuses an open item (P3) and a host that holds the
 checkout or has no fresh reading (P8); an open item withholds the line. Protection and Security moved to the

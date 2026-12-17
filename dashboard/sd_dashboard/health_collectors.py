@@ -72,7 +72,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sd_db import checkouts, paths, reads, repos, usage
+from sd_db import checkouts, paths, reads, repos
 from sd_db.config import system_checkout
 
 from . import documents
@@ -724,15 +724,16 @@ PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checko
 
 def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[dict]:
     """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
-    previews, or why none is offered. Only a repository missing on every host is listed; a host whose reading lists
-    no checkouts, or is older than its interval, makes the area unknown rather than guessed. The remove refuses an
+    previews, or why none is offered. Only a repository missing on every host is listed; a host the database names
+    (`checkouts.known_hosts`) with no reading, or one that lists no checkouts or is older than its interval, makes
+    the area unknown rather than guessed. The remove refuses an
     open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
     neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
     the other.
     """
     held, unread = checkouts.checkout_hosts(connection, here, now)
     gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
-    hosts = [here, *sorted(set(usage.newest_heartbeats(connection, MACHINE_PREFIX)) - {here})]
+    hosts = [here, *sorted(checkouts.known_hosts(connection) - {here})]
     if unread:
         names = sorted(unread)
         return [{"id": "missing:unread", "state": "unknown", "type": "check",

@@ -1759,6 +1759,49 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
+    def test_a_known_host_with_no_reading_leaves_the_area_unknown(self):
+        """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
+        a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and a repo it may hold
+        was offered for removal. Such a host is unknown here and a P8 refusal there, until it records a reading;
+        this machine's own name in those places asks for none, as its disk is read live."""
+        from sd_db import removal, ship
+
+        def p8():
+            with patch.object(ship, "this_host", lambda: "hub-a"), patch.object(removal, "now", lambda: NOW):
+                plan = removal.plan_repo(self.connection, self.gone, with_items=True, home=Path(self.tmp.name))
+            return [refusal["message"] for refusal in plan["refusals"] if refusal["code"] == "P8"]
+
+        self.reading("sat-a", [self.sat])
+        self.connection.execute("UPDATE repo SET lane_host = 'hub-a' WHERE path = ?", (self.here,))
+        record_state(self.connection, "heartbeat", key="slots:Hub-A.example.test", body={})
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.connection.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (self.sat,))
+        self.connection.commit()
+        record_state(self.connection, "heartbeat", key="build-dispatch@sat-c", body={})
+        record_state(self.connection, "heartbeat", key="slots:Sat-D.example.test", body={})
+        unread, = self.rows()
+        self.assertEqual((unread["id"], unread["state"], unread["facts"]["Hosts"]),
+                         ("missing:unread", "unknown", "sat-b, sat-c, sat-d"))
+        self.assertEqual(len(p8()), 3)
+        for host in ("sat-b", "sat-c", "sat-d"):
+            self.reading(host, [])
+        rows = {row["repo_path"]: row for row in self.rows()}
+        self.assertEqual(rows[self.gone]["facts"]["Hosts"], "hub-a, sat-a, sat-b, sat-c, sat-d")
+        self.assertEqual(p8(), [])
+
+    def test_an_odd_host_name_is_unknown_and_an_empty_one_names_no_host(self):
+        """A heartbeat key is free text: a name that is long, not ASCII or carries markup is still a host that
+        may hold a checkout, so it is unknown, never dropped; a key with no name after its prefix names none."""
+        self.reading("sat-a", [self.sat])
+        for key in ("build-dispatch@", "slots:", "slots:.example.test"):
+            record_state(self.connection, "heartbeat", key=key, body={})
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        odd = ["<b>sat</b>", "s\u00e4t-\u00e9", "x" * 300]
+        for name in odd:
+            record_state(self.connection, "heartbeat", key="build-dispatch@" + name, body={})
+        unread, = self.rows()
+        self.assertEqual((unread["state"], unread["facts"]["Hosts"]), ("unknown", ", ".join(sorted(odd))))
+
     def test_the_summary_reads_the_area_afresh_before_and_after_checkouts_opens(self):
         """Review round 4: the summary read this area from neither list, so its lamp was unread until Checkouts
         opened, and then kept that answer for good. It reads only the database and this disk, so it is read now."""

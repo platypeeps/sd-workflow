@@ -52,13 +52,30 @@ def unlisted_since(connection: sqlite3.Connection, read_at: Any) -> set[str]:
     return keys
 
 
+def known_hosts(connection: sqlite3.Connection) -> set[str]:
+    """Every host the database names (sd:13614 lane review): each repo's lane host, and each host a machine reading,
+    a build dispatcher's beat (`build-dispatch@<host>`) or a slot mirror (`slots:<host>`) is keyed by. Any of them
+    may hold a checkout, whether or not it has recorded a reading. The slot mirror keys by the raw host name, so
+    `ship.this_host`'s rule makes it the lane host name; a key with no name names no host.
+    """
+    from .build_base import HEARTBEAT
+    from .reads import slot_heartbeats
+    from .usage import newest_heartbeats
+
+    hosts = {row[0] for row in connection.execute("SELECT DISTINCT lane_host FROM repo WHERE lane_host IS NOT NULL")}
+    hosts.update(newest_heartbeats(connection, MACHINE_PREFIX), newest_heartbeats(connection, f"{HEARTBEAT}@"))
+    hosts.update(str(key).partition(":")[2].split(".")[0].lower() for key, _, _ in slot_heartbeats(connection))
+    return hosts - {""}
+
+
 def checkout_readings(connection: sqlite3.Connection, now: str
                       ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]]:
     """`({host: [repo key, ...]}, {host: why}, {host: stamp})`: the checkouts each host's newest machine reading
     lists, at any age, then the hosts that cannot answer for a checkout they leave out, and why, then when each
     listing host read. A reading that lists none (one from before sd:13614, or one not parsed) cannot answer, nor
     can one older than its interval: the host may have cloned since, so its silence proves no absence. Nor can a
-    reading answer for a repo registered after it (`unlisted_since`).
+    reading answer for a repo registered after it (`unlisted_since`). A host the database names with no reading
+    (`known_hosts`) cannot answer either: the hosts are never taken from the readings alone.
     """
     from .usage import newest_heartbeats
 
@@ -82,6 +99,8 @@ def checkout_readings(connection: sqlite3.Connection, now: str
             continue
         if age > interval:
             unread[host] = f"{host}'s machine reading of {stamp} is older than its interval of {interval} s"
+    for host in known_hosts(connection) - {*listed, *unread}:
+        unread[host] = f"{host} has recorded no machine reading"
     return listed, unread, read_at
 
 

@@ -733,6 +733,22 @@ class RepoRefusals(Store):
         refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("predates the repo's registration", refusal["message"])
 
+    def test_p8_a_known_host_with_no_reading_keeps_the_repo(self):
+        """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
+        a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and the remove took a
+        repo that host may hold. A known host with no reading cannot answer: the remove refuses until it has one."""
+        self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (self.source,))
+        self.db.commit()
+        record_state(self.db, "heartbeat", key="build-dispatch@sat-c", body={})
+        record_state(self.db, "heartbeat", key="slots:Sat-D.example.test", body={})
+        refusals = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertEqual([refusal["message"].partition(" has recorded no machine reading")[0] for refusal in refusals],
+                         ["sat-b", "sat-c", "sat-d"])
+        for host in ("sat-b", "sat-c", "sat-d"):
+            record_state(self.db, "heartbeat", key=f"machine-health:{host}",
+                         body={"interval_seconds": 3600, "checkouts": []})
+        self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
+
     def test_a_repo_with_no_items_lists_itself_and_its_protection(self):
         self.db.execute("INSERT INTO repo_protection (repo, observed_at, status) VALUES (?, ?, 'unknown')",
                         (self.source, STAMP))
