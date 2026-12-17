@@ -9,11 +9,8 @@ installed on the machine running the suite.
 
 from __future__ import annotations
 
-import argparse
-import contextlib
 import importlib.machinery
 import importlib.util
-import io
 import json
 import os
 import pathlib
@@ -743,373 +740,35 @@ class PurityTests(CheckFixture):
         )
 
 
-#: A fake eslint: any argument file with a line past 80 columns fails, as `max-len` does.
-FAKE_ESLINT = """import os, sys
-if not os.path.isdir("node_modules"):
-    sys.exit("eslint: no node_modules to resolve its config from")
-long = [f"{path}:{number}" for path in sys.argv[1:]
-        for number, line in enumerate(open(path, encoding="utf-8"), 1) if len(line.rstrip("\\n")) > 80]
-print("max-len", *long) if long else None
-sys.exit(1 if long else 0)
-"""
-#: A fake commitlint: a commit after `--from` with no body fails, as `body-empty` does.
-FAKE_COMMITLINT = """import subprocess, sys
-base = sys.argv[sys.argv.index("--from") + 1]
-bodies = subprocess.run(["git", "log", "--format=%b%x00", f"{base}..HEAD"], capture_output=True, text=True,
-                        check=True).stdout.split("\\0")[:-1]
-empty = [body for body in bodies if not body.strip()]
-print("body-empty") if empty else None
-sys.exit(1 if empty else 0)
-"""
-#: `sd-check` on a scratch install whose eslint ignores SIGTERM and records its pid beside the install (sd:14004).
-DEAF_LINT = """import importlib.machinery, importlib.util, os, pathlib, sys
-loader = importlib.machinery.SourceFileLoader("sd_check_module", sys.argv[1])
-check = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(check)
-def install(scratch, packages, timeout):
-    tools = scratch / "node_modules" / ".bin"
-    tools.mkdir(parents=True)
-    pid = pathlib.Path(os.environ["TMPDIR"]) / "eslint.pid"
-    for name in ("eslint", "commitlint"):
-        (tools / name).write_text(f'#!/bin/sh\\ntrap "" TERM\\necho $$ > "{pid}"\\nexec sleep 60\\n', encoding="utf-8")
-        (tools / name).chmod(0o755)
-    return ""
-check.install_node_packages = install
-check.node_policy = lambda root: {"ci": {"provider": "github"}}
-sys.exit(check.main(["--base", "main"]))
-"""
+class NoScratchLintTests(CheckFixture):
+    """sd:14452. sd-check runs the repository's own entrypoints and nothing beside them: no install of
+    its own and no lint row of its own. A Node repository's lint runs from its own `npm ci`."""
 
-
-def linted(result: dict[str, Any]) -> bool:
-    """Whether the run reported a scratch-lint row (sd:13223)."""
-    return any(record["name"] == "node-lint" for record in result["checks"])
-
-
-class NodeLintTests(CheckFixture):
-    """sd:13223. A repository whose CI is GitHub's, with no node_modules, ran no lint before a push."""
-
-    def node_repo(self, line: str, body: str, seeded: str = "") -> pathlib.Path:
-        """`seeded` names a source the base commit already holds: the branch's own diff never lists it."""
-        root = self.make_repo()
-        if seeded:
-            (root / seeded).write_text("const seeded = 1;\n", encoding="utf-8")
-        (root / "package.json").write_text(json.dumps({"devDependencies": {
-            "eslint": "^10.16.0", "eslint-config-example": "^8.0.1", "@private/commitlint-config": "^1.1.1",
-            "@example/commitlint-config": "^1.0.0", "eslint-plugin-local": "file:../plugin", "left-pad": "^1"}}),
-            encoding="utf-8")
-        (root / ".npmrc").write_text("@private:registry=https://npm.example.test/\n", encoding="utf-8")
-        for args in (("add", "-A"), ("commit", "-q", "-m", "seed\n\nbody"), ("checkout", "-q", "-b", "topic")):
-            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
-                           env=clean_environment())
-        (root / "app.js").write_text(line + "\n", encoding="utf-8")
-        for args in (("add", "app.js"), ("commit", "-q", "-m", body)):
-            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
-                           env=clean_environment())
-        return root
-
-    def check(self, root: pathlib.Path, *extra: str, policy: dict | None = None, tools: tuple[str, ...] = (
-            "eslint", "commitlint"), environ: dict[str, str] | None = None,
-              install_error: str = "") -> tuple[dict[str, Any], list[list[str]]]:
-        installed: list[list[str]] = []
-        fakes = {"eslint": FAKE_ESLINT, "commitlint": FAKE_COMMITLINT}
-
-        def install(scratch: pathlib.Path, packages: list[str], timeout: int) -> str:
-            installed.append(packages)
-            if install_error:
-                return install_error
-            bin_dir = scratch / "node_modules" / ".bin"
-            bin_dir.mkdir(parents=True)
-            for name, text in ((name, fakes[name]) for name in tools):
-                (bin_dir / name).write_text(f"#!{sys.executable}\n{text}", encoding="utf-8")
-                (bin_dir / name).chmod(0o755)
-            return ""
-
-        out, here, rendered = io.StringIO(), os.getcwd(), []
-        self.addCleanup(os.chdir, here)
-        declared = policy if policy is not None else {"ci": {"provider": "github"}}
-        with unittest.mock.patch.object(SD_CHECK_MODULE, "node_policy", lambda root: declared), \
-                unittest.mock.patch.object(SD_CHECK_MODULE, "install_node_packages", install), \
-                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", "SD_LOCAL_GATE": "0",
-                                                      **(environ or {})}), \
-                unittest.mock.patch.object(SD_CHECK_MODULE, "render",
-                                           lambda result, stream: rendered.append(result)), \
-                contextlib.redirect_stdout(out):
-            SD_CHECK_MODULE.main(["-C", str(root), *(extra or ("--base", "main"))])
-        return (rendered[0] if rendered else json.loads(out.getvalue())), installed
-
-    def test_a_long_line_and_an_empty_body_fail_the_scratch_lint(self) -> None:
-        root = self.node_repo("const value = '" + "x" * 80 + "';", "fix: the change")
-        result, installed = self.check(root)
-        self.assertEqual(result["status"], "fail", result)
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertIn("max-len ./app.js:1", check["stdout"])
-        self.assertIn("body-empty", check["stdout"])
-        # Public packages only: the private scope, a file: spec and a non-lint package are left out.
-        self.assertEqual(installed, [["eslint@^10.16.0", "eslint-config-example@^8.0.1",
-                                      "@example/commitlint-config@^1.0.0"]])
-        self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the run")
-        self.assertIn(SD_CHECK_MODULE.NODE_LINT_WARNING, result["warnings"])
-
-    def test_the_lint_tests_run_the_lint_inside_the_local_gate(self) -> None:
-        """sd:14024. The gate exports SD_LOCAL_GATE=1, which turns the scratch lint off; `check` read it from
-        the suite's own environment, so every lint test failed, or tested nothing, where the gate passed it on."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        with unittest.mock.patch.dict(os.environ, {"SD_LOCAL_GATE": "1"}):
-            result, installed = self.check(root)
-        self.assertEqual((len(installed), linted(result)), (1, True), result)
-
-    def test_a_terminated_lint_leaves_no_scratch_link(self) -> None:
-        """sd:14004. An eslint that ignores SIGTERM outlives the group's grace, so the SIGKILL takes the
-        lint's shell before its trap ran; `sd-check` then ended itself before its own removal ran."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        scratch = root.parent / "scratch"
-        scratch.mkdir()
-        runner = subprocess.Popen(
-            [sys.executable, "-c", DEAF_LINT, str(SD_CHECK)], cwd=str(root), stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE, text=True,
-            env=clean_environment(SD_GATE_SLOTS="0", SD_LOCAL_GATE="0", TMPDIR=str(scratch)))
-        self.addCleanup(ProcessGroupTests.kill, runner.pid)
-        started = scratch / "eslint.pid"
-        deadline = time.monotonic() + PROCESS_BOUND_SECONDS
-        while not (started.is_file() and started.read_text(encoding="utf-8").endswith("\n")):
-            self.assertLess(time.monotonic(), deadline, "the lint never started")
-            time.sleep(0.05)
-        eslint = int(started.read_text(encoding="utf-8"))
-        self.addCleanup(ProcessGroupTests.kill, eslint)
-        self.assertTrue((root / "node_modules").is_symlink(), "the lint ran without its link")
-        runner.send_signal(signal.SIGTERM)
-        _, errors = runner.communicate(timeout=PROCESS_BOUND_SECONDS)
-        self.assertEqual(runner.returncode, -signal.SIGTERM, errors)
-        self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the SIGTERM")
-        self.assertEqual(list(scratch.glob("sd-check-node-*")), [], "the scratch install outlived the SIGTERM")
-
-    def test_the_local_gate_and_a_receipt_never_take_the_scratch_lint(self) -> None:
-        """Review of sd:13223: the gate's clean worktree has no node_modules, so the lint replaced the
-        whole suite and a failing repository passed its gate."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        result, installed = self.check(root, environ={"SD_LOCAL_GATE": "1"})
-        self.assertEqual((installed, linted(result)), ([], False))
-        args = argparse.Namespace(only=None, scope=None, record_receipt=True, json=False)
-        with unittest.mock.patch.object(SD_CHECK_MODULE, "node_policy", lambda root: {"ci": {"provider": "github"}}):
-            self.assertEqual(SD_CHECK_MODULE.node_lint_applies(root, args), ([], {}))
-
-    def test_no_machine_caller_takes_the_scratch_lint(self) -> None:
-        """Review of sd:13223, round 3. Every tool that runs sd-check reads `--json`: the gate, the
-        receipt, the runner, and sd-review's worktree check, whose argv this is (no --base, no
-        SD_LOCAL_GATE). Each got the lint as its pass; only a hand run that reads the text takes it."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        for argv in (("--timeout", "300", "--slot-timeout", "5", "--json"), ("--json", "--base", "main"),
-                     ("--json", "--dry-run")):
-            with self.subTest(argv=argv):
-                result, installed = self.check(root, *argv)
-                self.assertEqual((installed, linted(result), result["warnings"]), ([], False, []))
-
-    def test_a_named_tool_the_install_did_not_provide_fails(self) -> None:
-        """Review of sd:13223: an install that gave no commitlint ran eslint alone and passed."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        result, _ = self.check(root, tools=("eslint",))
-        self.assertEqual(result["status"], "fail", result)
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertIn("gave no commitlint command", check["stderr"])
-
-    def test_a_dry_run_plans_the_lint_beside_the_repository_check(self) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text("check:\n\t@true\ntest:\n\t@true\n", encoding="utf-8")
-        result, installed = self.check(root, "--dry-run")
-        self.assertEqual(installed, [])
-        self.assertIn(SD_CHECK_MODULE.NODE_LINT_WARNING, result["warnings"])
-        planned = {record["name"]: record["command"] for record in result["checks"]}
-        self.assertEqual((planned["check"], planned["test"], planned["node-lint"][:2]),
-                         (["make", "check"], ["make", "test"], ["npm", "install"]), planned)
-
-    def test_with_no_base_and_no_origin_head_the_lint_reads_local_main(self) -> None:
-        """Review of sd:13223, round 4: a clone with a local main and no `origin/HEAD`, no --base and no
-        policy.base failed with "no merge base", though `sd_lib.branch_base` would name main."""
-        root = self.node_repo("const value = '" + "x" * 80 + "';", "fix: the change\n\nWhy it changed.")
-        result, _ = self.check(root, "--timeout", "300")
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertIn("max-len ./app.js:1", check["stdout"], check["stderr"])
-
-    def test_the_fallback_never_takes_the_current_branch_as_its_base(self) -> None:
-        """Review of sd:13223, round 7: on main with no --base, no policy.base and no origin/HEAD the
-        fallback named main itself, so the fork was HEAD, nothing was linted and the run passed."""
-        root = self.node_repo("const value = '" + "x" * 80 + "';", "fix: the change")
-        for args in (("checkout", "-q", "main"), ("merge", "-q", "--ff-only", "topic"), ("branch", "-q", "-D", "topic")):
-            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
-        result, _ = self.check(root, "--timeout", "300")
-        self.assertEqual(result["status"], "fail", result)
-
-    def test_with_no_base_given_the_lint_reads_the_declared_base(self) -> None:
-        """Review of sd:13223: with no --base the lint read `origin/HEAD`, which this clone lacks; the
-        row's policy.base names the branch."""
-        root = self.node_repo("const value = '" + "x" * 80 + "';", "fix: the change\n\nWhy it changed.")
-        result, _ = self.check(root, "--timeout", "300", policy={"ci": {"provider": "github"}, "base": "main"})
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertIn("max-len ./app.js:1", check["stdout"], check)
-
-    def uncommitted_long_line(self, edited: str, stage: bool) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.", seeded="seeded.js")
-        (root / edited).write_text("const value = '" + "x" * 80 + "';\n", encoding="utf-8")
-        if stage:
-            subprocess.run(["git", "add", edited], cwd=root, check=True, capture_output=True,
-                           env=clean_environment())
-        result, _ = self.check(root)
-        self.assertEqual(result["status"], "fail", result)
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertIn(f"max-len ./{edited}:1", check["stdout"], check)
-
-    def test_a_staged_edit_is_linted(self) -> None:
-        """Review of sd:13223, ruling on the scratch check: its source diff compared two commits, so an
-        edit not yet committed was never linted and the check passed where the configured one failed."""
-        self.uncommitted_long_line("seeded.js", stage=True)
-
-    def test_an_unstaged_edit_is_linted(self) -> None:
-        self.uncommitted_long_line("seeded.js", stage=False)
-
-    def test_an_untracked_source_is_linted(self) -> None:
-        self.uncommitted_long_line("new.js", stage=False)
-
-    def test_a_file_deleted_in_the_working_tree_is_not_linted(self) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "app.js").unlink()
-        result, _ = self.check(root)
-        self.assertEqual(result["status"], "pass", result)
-
-    def test_a_failed_change_listing_fails_the_check(self) -> None:
-        """A failed git read is an unknown result, never a pass."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        real = SD_CHECK_MODULE.sd_lib.git_output
-        broken = lambda args, where: None if args[:1] == ["diff"] else real(args, where)  # noqa: E731
-        with unittest.mock.patch.object(SD_CHECK_MODULE.sd_lib, "git_output", broken):
-            result, _ = self.check(root)
-        self.assertEqual(result["status"], "fail", result)
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertIn("could not list", check["stderr"])
-
-    def test_the_repository_check_keeps_its_verdict_beside_the_lint(self) -> None:
-        """Review of sd:13223, round 5, and the lane review at d15c929263b1. Class: the lint answering
-        for an entrypoint the repository owns. It replaced `check`, so a failing repository check
-        passed on a clean lint. It runs beside the check, and the precheck still runs first."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text(
-            "precheck:\n\t@touch prechecked\ncheck:\n\t@exit 1\ntest:\n\t@true\n", encoding="utf-8")
-        result, _ = self.check(root, "--timeout", "300")
-        by_name = {record["name"]: record for record in result["checks"]}
-        self.assertEqual((result["status"], by_name["check"]["command"], by_name["check"]["status"],
-                          by_name["node-lint"]["status"]), ("fail", ["make", "check"], "fail", "pass"), by_name)
-        self.assertTrue((root / "prechecked").exists(), "the precheck never ran")
-
-    def test_the_lint_takes_no_slot_the_repository_owns(self) -> None:
-        """Review of sd:13223, round 6. The lint sat in `lint`, then in `check`; each time a slot the
-        repository owns answered with the lint. Every slot now plans as it would with no lint."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text("test:\n\t@true\nlint:\n\t@exit 1\n", encoding="utf-8")
-        result, _ = self.check(root, "--timeout", "300")
-        by_name = {record["name"]: record for record in result["checks"]}
-        self.assertEqual((result["status"], by_name["check"]["status"], by_name["test"]["status"],
-                          by_name["lint"]["command"], by_name["lint"]["status"], by_name["node-lint"]["status"]),
-                         ("fail", "absent", "pass", ["make", "lint"], "fail", "pass"), by_name)
-        for name, status in (("lint", "fail"), ("test", "pass")):
-            with self.subTest(only=name):
-                result, installed = self.check(root, "--only", name)
-                [named] = [record for record in result["checks"] if record["name"] == name]
-                self.assertEqual((installed, linted(result), named["command"], named["status"]),
-                                 ([], False, ["make", name], status), result)
-
-    def test_the_repository_checks_never_see_the_scratch_install(self) -> None:
-        """Lead review of sd:13223 at 4e62d4c4d: the scratch link stood for the whole run, so a
-        repository check `test -d node_modules` passed on an install it never made. The link stands
-        for the lint alone; the fake eslint fails without it."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text("check:\n\t@test -d node_modules\n", encoding="utf-8")
-        result, _ = self.check(root, "--timeout", "300")
-        by_name = {record["name"]: record for record in result["checks"]}
-        self.assertEqual((result["status"], by_name["check"]["status"], by_name["node-lint"]["status"]),
-                         ("fail", "fail", "pass"), by_name)
-        self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the run")
-
-    def test_the_lint_refuses_a_node_modules_that_appeared(self) -> None:
-        """An entry made after the run began is never replaced or removed by the lint."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text("check:\n\t@mkdir node_modules\n", encoding="utf-8")
-        result, _ = self.check(root, "--timeout", "300")
-        by_name = {record["name"]: record for record in result["checks"]}
-        self.assertEqual((result["status"], by_name["node-lint"]["status"]), ("fail", "fail"), by_name)
-        self.assertIn("node_modules", by_name["node-lint"]["stderr"])
-        self.assertTrue((root / "node_modules").is_dir() and not (root / "node_modules").is_symlink())
-
-    def test_a_failed_install_fails_the_lint_and_the_check_still_runs(self) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text("check:\n\t@touch checked\n", encoding="utf-8")
-        result, _ = self.check(root, "--timeout", "300", install_error="npm install exited 1: E404")
-        by_name = {record["name"]: record for record in result["checks"]}
-        self.assertEqual((result["status"], by_name["check"]["status"], by_name["node-lint"]["status"]),
-                         ("fail", "pass", "fail"), by_name)
-        self.assertIn("E404", by_name["node-lint"]["stderr"])
-        self.assertTrue((root / "checked").exists(), "the repository check never ran")
-
-    def test_no_merge_base_fails_the_lint(self) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        result, _ = self.check(root, "--timeout", "300", policy={"ci": {"provider": "github"}, "base": "nowhere"})
-        [check] = [record for record in result["checks"] if record["name"] == "node-lint"]
-        self.assertEqual((result["status"], check["status"]), ("fail", "fail"), check)
-        self.assertIn("no merge base", check["stderr"])
-
-    def test_no_lint_package_or_another_provider_runs_no_lint(self) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        (root / "Makefile").write_text("check:\n\t@exit 1\n", encoding="utf-8")
-        result, installed = self.check(root, "--timeout", "300", policy={"ci": {"provider": "local"}})
-        self.assertEqual((installed, linted(result), result["status"]), ([], False, "fail"), result)
-        (root / "package.json").write_text(json.dumps({"devDependencies": {"left-pad": "^1"}}), encoding="utf-8")
-        result, installed = self.check(root, "--timeout", "300")
-        self.assertEqual((installed, linted(result), result["status"]), ([], False, "fail"), result)
-
-    def test_a_clean_branch_passes_and_a_present_node_modules_runs_the_repository_check(self) -> None:
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        result, _ = self.check(root)
-        self.assertEqual(result["status"], "pass", result)
-        (root / "node_modules").mkdir()
-        result, installed = self.check(root)
-        self.assertEqual(installed, [])
-        self.assertFalse(linted(result), result)
-
-
-    def test_an_existing_node_modules_link_is_never_replaced(self) -> None:
-        """Ruling #129933, blocker 2: a link to a shared install that is absent for now dangles; the scratch
-        lint unlinked it and the checkout lost its target. It is kept, and a line says why no lint ran."""
-        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
-        shared = root.parent / "shared-install" / "node_modules"
-        (root / "node_modules").symlink_to(shared, target_is_directory=True)
-        result, installed = self.check(root)
-        self.assertEqual(os.readlink(root / "node_modules"), str(shared), "the operator's link was replaced")
-        self.assertEqual(installed, [])
-        self.assertFalse(linted(result), result)
-        self.assertTrue(any("node_modules" in line and "scratch lint skipped" in line for line in result["warnings"]),
-                        result["warnings"])
-
-    def json_only_repo(self, makefile: str) -> pathlib.Path:
-        """A branch that changes only a JSON file, under eslint alone: no source and no commitlint."""
+    def test_a_node_repository_with_no_node_modules_gets_no_lint_of_its_own(self) -> None:
         root = self.make_repo()
         (root / "package.json").write_text(json.dumps({"devDependencies": {"eslint": "^10.16.0"}}), encoding="utf-8")
-        (root / "Makefile").write_text(makefile, encoding="utf-8")
+        (root / "Makefile").write_text("check:\n\t@true\n", encoding="utf-8")
         for args in (("add", "-A"), ("commit", "-q", "-m", "seed\n\nbody"), ("checkout", "-q", "-b", "topic")):
             subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
-        (root / "data.json").write_text("{}\n", encoding="utf-8")
-        for args in (("add", "data.json"), ("commit", "-q", "-m", "fix: data\n\nWhy.")):
-            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
-        return root
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        (tools / "npm").write_text(f'#!/bin/sh\ntouch "{self.tmp}/npm-ran"\n', encoding="utf-8")
+        (tools / "npm").chmod(0o755)
+        here, rendered = os.getcwd(), []
+        self.addCleanup(os.chdir, here)
+        with unittest.mock.patch.object(SD_CHECK_MODULE.sd_lib, "repo_declaration",
+                                        lambda root, kind: {"ci": {"provider": "github"}}
+                                        if kind == "policy" else None), \
+                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", "SD_LOCAL_GATE": "0",
+                                                      "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}), \
+                unittest.mock.patch.object(SD_CHECK_MODULE, "render", lambda result, stream: rendered.append(result)):
+            code = SD_CHECK_MODULE.main(["-C", str(root), "--base", "main"])
+        [result] = rendered
+        self.assertEqual(([record["name"] for record in result["checks"]], result["warnings"], code),
+                         (list(sd_lib.CHECK_NAMES), [], 0))
+        self.assertFalse((self.tmp / "npm-ran").exists(), "sd-check ran npm itself")
+        self.assertFalse(os.path.lexists(root / "node_modules"))
 
-    def test_a_lint_that_runs_no_tool_never_passes_a_failing_repository_check(self) -> None:
-        """Lane review of sd:13223 at d15c929263b1: eslint only, no changed source, no commitlint;
-        the lint replaced the repository's failing check, ran nothing and passed."""
-        root = self.json_only_repo("check:\n\t@exit 1\n")
-        result, installed = self.check(root, "--timeout", "300", tools=("eslint",))
-        by_name = {record["name"]: record for record in result["checks"]}
-        self.assertEqual((result["status"], by_name["check"]["command"], by_name["check"]["status"]),
-                         ("fail", ["make", "check"], "fail"), by_name)
-        self.assertEqual(installed, [["eslint@^10.16.0"]])
-        self.assertNotIn(SD_CHECK_MODULE.NODE_LINT_SOURCE, by_name, "a lint that ran no tool reported a row")
-        self.assertTrue(any("ran no tool" in line for line in result["warnings"]), result["warnings"])
 
 if __name__ == "__main__":
     unittest.main()

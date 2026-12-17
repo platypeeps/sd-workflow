@@ -72,7 +72,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import dataclasses
 import json
 import os
 import pathlib
@@ -80,7 +79,6 @@ import re
 import signal
 import socket
 import sys
-import tempfile
 import time
 from typing import Mapping, TextIO
 
@@ -285,10 +283,6 @@ def plan(
             )
             continue
         entries.append({"name": name, "command": command, "status": None, "reason": ""})
-    # The scratch lint runs beside the repository's own entrypoints, never in one's place: both must pass (sd:13223).
-    lint = commands.get(NODE_LINT_SOURCE)
-    if lint is not None and only is None:
-        entries.append({"name": NODE_LINT_SOURCE, "command": lint, "status": None, "reason": ""})
     if scope is not None and scope.mode == sd_check_scope.DOCS_ONLY:
         entries.append({"name": "docs", "command": list(scope.command), "status": None, "reason": ""})
     return entries
@@ -748,248 +742,6 @@ def read_requirements(root: pathlib.Path, args: argparse.Namespace) -> None:
             {"test": args.recipe}, os.environ, sd_lib.local_block(root)))
 
 
-#: sd:13223. A repository whose checks run on GitHub or Jenkins, checked out with no `node_modules`
-#: (its private packages do not install here), had only `node --check`: a 93-column line and an
-#: empty commit body reached the remote. Its eslint and commitlint run from public packages instead.
-NODE_CI_PROVIDERS = ("github", "jenkins")
-NODE_PACKAGE_NAME = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
-#: A semver range only: a `file:`, `git+` or `workspace:` spec, or anything starting `-`, is left out.
-NODE_PACKAGE_RANGE = re.compile(r"^[0-9A-Za-z.^~<>=|*][0-9A-Za-z.^~<>=|* -]{0,63}$")
-NODE_SOURCES = (".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx")
-NODE_PUBLIC_REGISTRY = "registry.npmjs.org"
-#: The lint's one command. It links the scratch modules into the checkout, runs eslint on the changed
-#: files and commitlint from the base, both always, and removes the link on exit: the link stands for
-#: the lint alone, so no repository check sees a scratch install (lead review of sd:13223 at 4e62d4c4d).
-#: An entry already there is never replaced or removed.
-NODE_LINT_SCRIPT = ('status=0; modules=$1; eslint=$2; commitlint=$3; base=$4; shift 4; '
-                    'if [ -e node_modules ] || [ -L node_modules ]; then '
-                    'echo "sd-check: node_modules appeared; the scratch lint never replaces it" >&2; exit 1; fi; '
-                    'trap \'if [ "$(readlink node_modules)" = "$modules" ]; then rm -f node_modules; fi\' EXIT; '
-                    "trap 'exit 1' HUP INT TERM; "
-                    'ln -s "$modules" node_modules || exit 1; '
-                    'if [ -n "$eslint" ] && [ "$#" -gt 0 ]; then "$eslint" "$@" || status=1; fi; '
-                    'if [ -n "$commitlint" ]; then "$commitlint" --from "$base" || status=1; fi; exit $status')
-#: Set to "1" by the local gate in its child (`sd_gate_run.GATE_VARIABLE`): the gate never takes the lint.
-NODE_GATE_VARIABLE = "SD_LOCAL_GATE"
-#: Every run with the lint says so. Its row is its own; the repository's check keeps its verdict (sd:13223).
-NODE_LINT_WARNING = "a scratch eslint and commitlint ran beside the repository's own check"
-NODE_LINT_SOURCE = "node-lint"
-NODE_LINT_FAILED = 'printf "%s\\n" "$1" >&2; exit 1'
-
-
-def node_policy(root: pathlib.Path) -> dict:
-    """The row's policy, `{}` when it declares none or the row cannot be read (`make check` then runs)."""
-    try:
-        policy = sd_lib.repo_declaration(root, "policy")
-    except Exception:  # noqa: BLE001 -- unread declares nothing; `make check` runs as before
-        return {}
-    return policy if isinstance(policy, dict) else {}
-
-
-def node_ci_provider(policy: dict) -> str | None:
-    """`policy.ci.provider`, None when it names none."""
-    ci = policy.get("ci")
-    provider = ci.get("provider") if isinstance(ci, dict) else None
-    return provider if isinstance(provider, str) else None
-
-
-def node_lint_base(root: pathlib.Path, args: argparse.Namespace, policy: dict) -> str:
-    """The ref the lint compares with: `--base`, else the row's `policy.base`, else `origin/HEAD`, else the
-    first of `main` and `master` this clone holds.
-
-    A declared base is read at `origin/<base>` when this clone holds it, else as a local branch
-    (review of sd:13223: `origin/HEAD` alone named the wrong branch, or none).
-    """
-    if args.base:
-        return str(args.base)
-    declared = sd_lib.base_of(policy)
-    if declared:
-        remote = f"refs/remotes/origin/{declared}"
-        return remote if sd_lib.git_output(["rev-parse", "--verify", "--quiet", remote], root) else declared
-    # As `sd_lib.branch_base` falls back: a clone that never set `origin/HEAD` still has a main (round 4).
-    # The branch checked out is never its own base: its fork would be HEAD and nothing linted (round 7).
-    current = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
-    for candidate in ("origin/HEAD", "main", "master"):
-        if candidate != current and sd_lib.git_output(
-                ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], root):
-            return candidate
-    return "origin/HEAD"
-
-
-def private_scopes(root: pathlib.Path) -> set[str]:
-    """The `@scope`s the checkout's `.npmrc` maps to a registry other than the public one."""
-    try:
-        lines = (root / ".npmrc").read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return set()
-    scopes = set()
-    for line in lines:
-        key, _, value = line.strip().partition("=")
-        scope, _, setting = key.strip().partition(":")
-        if scope.startswith("@") and setting == "registry" and NODE_PUBLIC_REGISTRY not in value:
-            scopes.add(scope)
-    return scopes
-
-
-def node_lint_packages(root: pathlib.Path) -> list[str]:
-    """The eslint and commitlint packages `package.json` names, as `name@range`, public ones only.
-
-    A name is taken when it contains `eslint` or `commitlint`: the tools, their configs and plugins
-    (`eslint-config-*`, `@scope/commitlint-config`). A scope `.npmrc` maps elsewhere, a name or range
-    of another shape (a path, a URL, an option) and a manifest that does not parse are left out.
-    """
-    try:
-        manifest = json.loads((root / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    private = private_scopes(root)
-    wanted: list[str] = []
-    for field in ("devDependencies", "dependencies"):
-        held = manifest.get(field) if isinstance(manifest, dict) else None
-        for name, spec in (held.items() if isinstance(held, dict) else ()):
-            if (("eslint" in name or "commitlint" in name) and isinstance(spec, str)
-                    and NODE_PACKAGE_NAME.match(name) and NODE_PACKAGE_RANGE.match(spec)
-                    and name.partition("/")[0] not in private):
-                wanted.append(f"{name}@{spec}")
-    return list(dict.fromkeys(wanted))
-
-
-def node_lint_applies(root: pathlib.Path, args: argparse.Namespace) -> tuple[list[str], dict]:
-    """The packages to install when the scratch lint runs beside the repository's check, with the policy read.
-
-    A hand run only, told by what it reads: the rendered text, which prints the substitution's warning.
-    Every tool that runs sd-check reads `--json` (the gate, the receipt, the runner, sd-review's worktree
-    check), and its pass must be the repository's own check, so `--json` never takes the lint. That is the
-    rule; the gate variable and `--record-receipt` are refused as well (review of sd:13223, rounds 1 and 3:
-    a list of callers to leave out missed sd-review's, which sets neither and names no base).
-    A full run only: `--only NAME` asks for the repository's own entrypoint and gets it (round 6).
-    """
-    scope = getattr(args, "scope", None)
-    if (args.only is not None or (scope is not None and scope.mode == sd_check_scope.DOCS_ONLY)
-            or args.json or args.record_receipt or os.environ.get(NODE_GATE_VARIABLE) == "1"
-            or not (root / "package.json").is_file() or (root / "node_modules").exists()):
-        return [], {}  # a dangling link reads as missing here; `node_lint_entered` keeps it
-    policy = node_policy(root)
-    if node_ci_provider(policy) not in NODE_CI_PROVIDERS:
-        return [], {}
-    return node_lint_packages(root), policy
-
-
-def install_node_packages(scratch: pathlib.Path, packages: list[str], timeout: int) -> str:
-    """`npm install` of `packages` into `scratch`; "" on success, else why it failed.
-
-    It runs in `scratch`, outside the checkout, so the checkout's `.npmrc` and its private
-    registries are not read, and with `--ignore-scripts`, so no package runs code at install.
-    """
-    (scratch / "package.json").write_text('{"private": true}\n', encoding="utf-8")
-    argv = ["npm", "install", "--no-save", "--no-package-lock", "--ignore-scripts", "--no-audit", "--no-fund",
-            *packages]
-    try:
-        done = sd_lib.run_group(argv, cwd=scratch, env=dict(os.environ), timeout=timeout)
-    except sd_lib.GroupTimeout:
-        return f"npm install of {' '.join(packages)} ran past {timeout}s"
-    except OSError as error:
-        return f"npm could not start: {error}"
-    if done.returncode != 0:
-        return f"npm install of {' '.join(packages)} exited {done.returncode}: {_tail(done.stderr)[0].strip()}"
-    return ""
-
-
-def node_changed_sources(root: pathlib.Path, fork: str) -> list[str] | None:
-    """The sources to lint as `./path`: the working tree against the fork (committed, staged and
-    unstaged edits) plus untracked ones; None when git cannot list them.
-
-    The lead's ruling on sd:13223: a diff of two commits left an uncommitted syntax error unlinted.
-    """
-    listings = [["diff", "--name-only", "--diff-filter=ACMR", "-z", fork],
-                ["ls-files", "--others", "--exclude-standard", "-z"]]
-    found = [sd_lib.git_output(listing, root) for listing in listings]
-    if any(names is None for names in found):
-        return None
-    paths = sorted({path for names in found for path in (names or "").split("\0")})
-    return [f"./{path}" for path in paths if path.endswith(NODE_SOURCES) and (root / path).is_file()]
-
-
-def node_lint_command(root: pathlib.Path, modules: pathlib.Path, base: str, packages: list[str]) -> list[str] | None:
-    """The lint's argv: `NODE_LINT_SCRIPT` with eslint, commitlint, the fork point and the changed sources;
-    None when it would run no tool (no changed source and no commitlint).
-
-    A tool `packages` names whose command the install did not provide fails the lint: a lint that ran
-    nothing is no pass (review of sd:13223). Lane review at d15c929263b1: a lint with no tool to run
-    passed in place of a failing repository check; it now reports no row, and the check decides.
-    """
-    fork = sd_lib.git_output(["merge-base", base, "HEAD"], root)
-    if not fork:
-        return ["sh", "-c", NODE_LINT_FAILED, "sd-check",
-                f"no merge base with {base}; name the branch's base with --base or the row's policy.base"]
-    tools = modules / ".bin"
-    eslint = tools / "eslint"
-    named = sorted(tools.glob("commitlint*"))
-    commitlint = tools / "commitlint" if (tools / "commitlint").exists() else (named[0] if named else None)
-    missing = [tool for tool, found in (("eslint", eslint.exists()), ("commitlint", commitlint is not None))
-               if not found and any(tool in package.rpartition("@")[0] for package in packages)]
-    if missing or not (eslint.exists() or commitlint is not None):
-        return ["sh", "-c", NODE_LINT_FAILED, "sd-check",
-                f"the scratch install gave no {' or '.join(missing or ['eslint', 'commitlint'])} command"]
-    files = node_changed_sources(root, fork)
-    if files is None:  # an unread listing is an unknown, never a pass
-        return ["sh", "-c", NODE_LINT_FAILED, "sd-check", f"git could not list the changes since {fork}"]
-    if not files and commitlint is None:
-        return None
-    return ["sh", "-c", NODE_LINT_SCRIPT, "sd-check", str(modules), str(eslint) if eslint.exists() else "",
-            str(commitlint or ""), fork, *files]
-
-
-@contextlib.contextmanager
-def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.Namespace, policy: dict,
-                        detection: sd_lib.Detection):
-    """The detection the scratch lint runs under (sd:13223): its modules linked into `root`.
-
-    The lint is a row of its own beside the repository's entrypoints, which run as they would without
-    it: it never takes a slot the repository owns (review of sd:13223, rounds 5 and 6, and the lane
-    review at d15c929263b1). The lint's own command links the modules in and out (`NODE_LINT_SCRIPT`);
-    a link a killed lint left is removed when the run ends. An existing node_modules, even a dangling
-    link, is never replaced (ruling #129933): the caller skips the lint for it. A failed install is a
-    failing lint, never a pass. `term_ends_group` is the outermost block: a SIGTERM that has to kill a
-    linter that ignores it unwinds through the removals below before it ends this process (sd:14004).
-    """
-    def with_lint(lint: list[str] | None) -> sd_lib.Detection:
-        if lint is None:
-            return dataclasses.replace(detection, warnings=(*detection.warnings, (
-                "scratch lint ran no tool: no changed source and no commitlint package")))
-        return dataclasses.replace(detection, commands={**detection.commands, NODE_LINT_SOURCE: lint},
-                                   warnings=(*detection.warnings, NODE_LINT_WARNING))
-
-    if args.dry_run:
-        yield with_lint(["npm", "install", *packages])
-        return
-    link = root / "node_modules"
-    with sd_lib.term_ends_group(), tempfile.TemporaryDirectory(prefix="sd-check-node-") as held:
-        scratch = pathlib.Path(held)
-        failed = install_node_packages(scratch, packages, args.timeout)
-        if failed:
-            yield with_lint(["sh", "-c", NODE_LINT_FAILED, "sd-check", failed])
-            return
-        try:
-            command = node_lint_command(root, scratch / "node_modules", node_lint_base(root, args, policy), packages)
-            yield with_lint(command)
-        finally:
-            if link.is_symlink() and os.readlink(link) == str(scratch / "node_modules"):
-                link.unlink()
-
-
-def node_lint_entered(outputs: contextlib.ExitStack, root: pathlib.Path, detection: sd_lib.Detection,
-                      args: argparse.Namespace) -> sd_lib.Detection:
-    """The scratch lint's detection, held open on `outputs`, where it applies; else `detection` (sd:13223)."""
-    packages, policy = node_lint_applies(root, args)
-    link = root / "node_modules"
-    if packages and link.is_symlink():  # dangling: its target may come back, so it is never replaced (ruling #129933)
-        return dataclasses.replace(detection, warnings=(*detection.warnings, (
-            f"scratch lint skipped: node_modules links to the missing {os.readlink(link)!r}; "
-            "restore its target or remove the link")))
-    return outputs.enter_context(node_lint_detection(root, packages, args, policy, detection)) if packages else detection
-
-
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -1024,7 +776,6 @@ def main(argv: list[str] | None = None) -> int:
                     before = sd_check_receipts.prepare_check_receipt(root, os.environ, args.database)
                 except Exception as error:
                     raise UsageError(f"receipt unavailable: {error}") from None
-            detection = node_lint_entered(outputs, root, detection, args)
             result = gated_execute(root, detection, args, controlled)
             if before is not None:
                 try:
