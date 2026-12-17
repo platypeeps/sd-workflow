@@ -30,9 +30,9 @@ from .recurrence import (
     next_after,
 )
 from .recurrence import parse as parse_rule
+from .status_notes import reblocked
 from .writes import (
     PARKED,
-    STATUS_CHANGE,
     STATUSES,
     TransitionRefused,
     add_note,
@@ -1485,13 +1485,6 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
         return [note for note in answered if resolve_note(connection, note)]
 
 
-def _block_reason(state: dict) -> str | None:
-    """The reason the latest status note gives, as `sd store items` reads it, or None."""
-    latest = [note["body"] for note in state["notes"] if note["kind"] == STATUS_CHANGE][-1:]
-    found = re.fullmatch(r"\S+ -> \S+ by [^:\n]*: (.*)", latest[0], re.DOTALL) if latest else None
-    return found[1] if found else None
-
-
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
@@ -1569,17 +1562,7 @@ def change_status(
         # map's answer to its stage, so no status write is its own (sd:3972).
         refuse_base_status(row)
         if row["status"] == target:
-            if target == "blocked" and reason and _block_reason(state) != reason:
-                # sd:13971: a new reason on a blocked item was dropped unsaid. It goes in a status note, which
-                # Today and `status_reason` read the latest of; the same reason again writes nothing.
-                # The note is no move, so it carries the stamp the block began at, `status_since`: the newest
-                # status note's stamp is when the item entered its status, to every reader of it (lane review).
-                connection.execute(
-                    "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
-                    (item, row["status_since"], STATUS_CHANGE, f"blocked -> blocked by {who}: {reason}",
-                     session or who))
-                return item_state(connection, item)
-            return state
+            return item_state(connection, item) if reblocked(connection, state, target, reason, who, session) else state
         if target == "ready":
             # A ready item is always buildable: an open question a draft run
             # asked is answered first (pack sd:6361, ruling #31097). Questions
