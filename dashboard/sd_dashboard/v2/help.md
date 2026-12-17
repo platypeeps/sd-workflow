@@ -238,8 +238,8 @@ What an agent can still read:
 
 ## Pauses and exemptions
 
-- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH`, claims them.
-- `sd builds pickup off`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on` turns auto-pickup back on.
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH --reason TEXT` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH --reason TEXT`, claims them. Resume builds says on hover who paused the repository, since when and why.
+- `sd builds pickup off --reason TEXT`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on --reason TEXT` turns auto-pickup back on.
 - Say "queue after the batch" to make an item wait on the open batch (blocked-by).
 
 # Troubleshooting

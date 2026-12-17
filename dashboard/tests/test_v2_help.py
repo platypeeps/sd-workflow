@@ -182,8 +182,10 @@ class TheSetup(unittest.TestCase):
     def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
         text = section("Pauses and exemptions")
         self.assertNotIn("{item:10848}", text)
-        self.assertIn("`sd builds pickup off --belongs-to PATH`", text)
-        self.assertIn("`sd builds pickup off`", text)
+        # Review advisory of sd:12628: a pause or resume takes --reason, so the page's commands carry it.
+        self.assertIn("`sd builds pickup off --belongs-to PATH --reason TEXT`", text)
+        self.assertIn("`sd builds pickup on --belongs-to PATH --reason TEXT`", text)
+        self.assertNotRegex(text, r"`sd builds pickup (on|off)( --belongs-to PATH)?`")
         load = section("Load and capacity")
         self.assertIn("`sd builds pickup on|off`", load)
         self.assertIn("bare `sd builds pickup`", load.lower())

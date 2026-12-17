@@ -1124,7 +1124,8 @@ class OperationsCLI(unittest.TestCase):
             self.assertRegex(output, rf"paused {re.escape(repo)} since \S+ by \S+: fixture hold")
             with self.assertRaises(cli.WorkRefusal):
                 self.call("builds", "pickup", "off", "--belongs-to", "/fixture/not-registered", "--reason", "x")
-            with self.assertRaises(cli.WorkRefusal):
+            # Review advisory of sd:12628: the command the refusal shows is one the CLI takes.
+            with self.assertRaisesRegex(cli.WorkRefusal, r"`sd builds pickup off --belongs-to PATH --reason TEXT`"):
                 self.call("builds", "pickup", "--belongs-to", repo)
             code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--reason", "done", "--json")
             self.assertEqual((code, json.loads(output)["paused"], json.loads(output)["on"]), (0, {}, False))

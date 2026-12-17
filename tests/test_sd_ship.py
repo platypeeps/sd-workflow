@@ -188,7 +188,8 @@ class ShipDouble(GitHubDouble):
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 # GitHub's pull rows always carry merged_at: null until a merge (lane review of sd:13020).
-                "merged_at": (getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z") if pull.state == "MERGED" else None,
+                "merged_at": ((pull.merged_at or getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z")
+                              if pull.state == "MERGED" else None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head,
                          "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
@@ -2121,16 +2122,17 @@ roles:
             set_freeze,
         )
         repository, old, new = "example/pack", "a" * 40, "b" * 40
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        at = "2098-12-31T12:00:00Z"  # inside the window by the pull request's clock: the rows decide here
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old, at))
         record_state(self.connection, "verified", key=delivery_key(7, old), body={})
         set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
                    except_item=7)
         for other, commit in ((8, new), (None, new), (7, new), (7, old)):
             record_state(self.connection, "verified", key=delivery_key(8, new), body={})
-            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit, at), (other, commit))
         self.assertIsNotNone(freeze_window(self.connection, repository))
         record_state(self.connection, "verified", key=delivery_key(7, new), body={})
-        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new, at))
         self.assertIsNone(freeze_window(self.connection, repository))
 
     def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
@@ -2152,7 +2154,29 @@ roles:
         self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
         self.assertEqual(self.prepare()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"],
+                                                "2098-12-31T12:00:00Z"), "a late merge time does not date an old delivery row")
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_merge_done_before_the_window_and_reconciled_after_it_leaves_the_window_up(self):
+        """Review advisory of sd:12628. The pull request merges on GitHub, by hand, before the window is set;
+        the reconcile that first records it runs inside the window. Its delivery row is newer than the window,
+        but the merge is not: the pull request's own merge time decides, and the window stays."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        head = self.remote.pull(1).head_sha(self.remote)
+        self.remote.merge(1, sha=head)
+        self.remote.pull(1).merged_head = head
+        self.remote.pull(1).merged_at = "2020-01-01T00:00:00Z"
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertEqual((freeze_window(self.connection, repository) or {}).get("except"), self.item,
+                         "a merge done before the window lifted it")
+        # A merge time that does not read lifts nothing either: the window is left to its end time.
+        self.remote.pull(1).merged_at = "soon"
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository))
 
     def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
