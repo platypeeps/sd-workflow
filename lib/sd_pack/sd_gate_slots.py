@@ -197,10 +197,6 @@ def try_lock(fd: int) -> bool:
     return True
 
 
-#: A gate's folder, `sd_gate_cache.GATE_FOLDER`'s shape, so a held folder names its placement (sd:13836).
-GATE_FOLDER = re.compile(r"sd-local-gate-[0-9]{1,9}-[a-z0-9_]+")
-
-
 def slot_repo(cwd: str) -> str:
     """The repository a holder's `cwd` belongs to: the main checkout of the worktree it is in, or "" outside
     git (sd:13836). A gate's `tree` is a worktree of the repository it checks, so its common git dir names that."""
@@ -214,14 +210,14 @@ def slot_repo(cwd: str) -> str:
 def placement_of(cwd: str) -> str:
     """Where a gate's folder sits (sd:13836): `ram disk`, or `off disk`, which names a Docker head that kept it off
     the disk (sd:13435); "" when `cwd` is in no gate folder. Read from the folder, so it says where it is."""
-    path = pathlib.Path(cwd)
-    folder = next((p for p in (path, *path.parents) if GATE_FOLDER.fullmatch(p.name)), None)
-    if folder is None:
-        return ""
-    try:  # only for a gate folder; sd_gate_cache imports this module
+    try:  # here, not at the top: sd_gate_cache imports this module
         import sd_gate_cache
         import sd_tmpdisk
     except ImportError:  # a lone copy of this file, as the harness fixtures make: a hint, so unknown
+        return ""
+    path = pathlib.Path(cwd)
+    folder = next((p for p in (path, *path.parents) if sd_gate_cache.GATE_FOLDER.fullmatch(p.name)), None)
+    if folder is None:
         return ""
     if sd_tmpdisk.within(folder):
         return "ram disk"
