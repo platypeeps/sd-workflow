@@ -1572,9 +1572,12 @@ def change_status(
             if target == "blocked" and reason and _block_reason(state) != reason:
                 # sd:13971: a new reason on a blocked item was dropped unsaid. It goes in a status note, which
                 # Today and `status_reason` read the latest of; the same reason again writes nothing.
+                # The note is no move, so it carries the stamp the block began at, `status_since`: the newest
+                # status note's stamp is when the item entered its status, to every reader of it (lane review).
                 connection.execute(
                     "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
-                    (item, now(), STATUS_CHANGE, f"blocked -> blocked by {who}: {reason}", session or who))
+                    (item, row["status_since"], STATUS_CHANGE, f"blocked -> blocked by {who}: {reason}",
+                     session or who))
                 return item_state(connection, item)
             return state
         if target == "ready":
