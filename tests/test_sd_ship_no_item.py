@@ -1421,17 +1421,21 @@ class NoItemContracts(unittest.TestCase):
                 self.assertRaises(no_item.sd_lib.ConfigError):
             no_item.committed_facts(self.root)  # allocating still refuses an unread base
 
-    def test_allocation_reads_the_policy_of_the_database_the_command_opened(self):
-        """Advisory of the declared-base review: allocation read `policy.base` from the machine's default
-        store, not the `--database` the command opened. Only the opened store holds the row here, and the
-        topic is on `main` already, so a base read from anywhere else finds no diff."""
-        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
-        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+    def test_an_identity_read_asks_the_store_publication_asks_for_the_base(self):
+        """Review of the declared-base advisories: a no-item command read `policy.base` from its `--database`
+        store while publication read the machine's, so a record and its pull request could name two bases.
+        Only the opened store declares one here, `nightly` at the head; each identity read still measures
+        against main, where publication opens the pull request."""
+        review_id = self.create()
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.head)
         upsert_repo(self.connection, str(self.root), remote=self.remote_url, managed=1)
         set_declaration(self.connection, str(self.root), "policy", {"base": "nightly"})
-        review_id = self.create()
-        _key, (_revision, state) = self.record(review_id)
-        self.assertEqual(state["allocation"]["merge_base"], self.base)
+        args = types.SimpleNamespace(command="review", review_id=review_id)
+        with patch.dict(os.environ, self.environment):
+            for read in (no_item.selected_record, no_item.any_record):  # review and prepare; close, reopen, rebind
+                with self.subTest(read=read.__name__):
+                    facts = read(self.connection, receipts, self.root, args)[1]
+                    self.assertEqual((facts.base, facts.commits), (self.base, (self.head,)))
 
     def test_a_base_deleted_on_the_remote_is_not_read_from_its_stale_tracking_ref(self):
         """Advisory of the declared-base review: a fetch prunes nothing, so a base deleted on the remote left

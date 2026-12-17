@@ -1743,24 +1743,23 @@ def repo_ci(connection: Any, root: pathlib.Path | str) -> str:
 DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy", "generated")
 
 
-def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None, *, connection: Any = None) -> Any:
+def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None) -> Any:
     """`kind`'s object on the repository row `root` is a checkout of, or None when the row declares none (sd:5109).
 
     Resolved through `registered_base`, as `repo_ci` is, so a linked worktree, a runner clone and a gate's
-    detached worktree read their repository's row. `connection` is the store a command opened: it answers and
-    stays open. Without one the machine's own store answers, and a machine with none (`fleet_connection`)
-    declares nothing. A store before 37 holds none, and reads so. Every other fault raises `DatabaseUnreadable`,
-    never None: no library, an open or read that fails, and a clone whose origin two rows share, since a
-    guessed row would apply another repository's policy.
+    detached worktree read their repository's row. The machine's own store answers, for every reader: a
+    command's `--database` is not asked, so two readers of one declaration never ask two stores. A machine
+    with no workflow database (`fleet_connection`) declares nothing. A store before 37 holds none, and reads
+    so. Every other fault raises `DatabaseUnreadable`, never None: no library, an open or read that fails,
+    and a clone whose origin two rows share, since a guessed row would apply another repository's policy.
     """
     if kind not in DECLARATION_KINDS:
         raise ValueError(f"{kind!r} is not a declaration kind")
-    own = connection is None
-    connection = fleet_connection(environ) if own else connection
+    connection = fleet_connection(environ)
     if connection is None:
         return None
     try:
-        from sd_db import repos  # noqa: PLC0415 - fleet_connection, or the caller's connection, imported the library
+        from sd_db import repos  # noqa: PLC0415 - fleet_connection imported the library
 
         here = pathlib.Path(root).resolve()
         path = registered_base(here, import_sd_db().module, connection)
@@ -1778,8 +1777,7 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
         raise DatabaseUnreadable(f"the {kind} declaration was not read from the workflow database: "
                                  f"{type(error).__name__}: {error}") from None
     finally:
-        if own:
-            connection.close()
+        connection.close()
     return held.get(kind)
 
 
@@ -1835,14 +1833,14 @@ def gate_clears(check: Any, provider: str | None) -> bool:
     return status == "pass" or (status == SKIPPED_CHECK and provider is not None and check.get("skipped") == provider)
 
 
-def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None, *, connection: Any = None) -> str | None:
+def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
     """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
 
     None when the row declares none, so the reader keeps GitHub's default
     branch. A read that fails raises as `repo_declaration` does, never None:
-    a guessed base would open and merge against the wrong branch. `connection` is as it takes it.
+    a guessed base would open and merge against the wrong branch.
     """
-    return base_of(repo_declaration(root, "policy", environ, connection=connection))
+    return base_of(repo_declaration(root, "policy", environ))
 
 
 def base_of(policy: Any) -> str | None:
@@ -3445,13 +3443,13 @@ def upstream(root: pathlib.Path) -> tuple[str, str]:
     return remote, remote_default(root, remote)
 
 
-def landing_branches(root: pathlib.Path, default: str, *, connection: Any = None) -> tuple[list[str], str]:
+def landing_branches(root: pathlib.Path, default: str) -> tuple[list[str], str]:
     """Every branch a delivery may sit on: the row's `policy.base` (sd:13040), then `default`; and `""`, or why
     the policy did not read. Both, since a delivery made before the base was declared stays one. An unread
     policy leaves `default` alone, so a reader answers yes from it and never no (`delivered`, which lets
-    git say no when the library is absent: the revision-history path). `connection` is as `policy_base` takes it."""
+    git say no when the library is absent: the revision-history path)."""
     try:
-        declared = policy_base(root, connection=connection)
+        declared = policy_base(root)
     except ConfigError as error:
         return [default], str(error)
     return list(dict.fromkeys(name for name in (declared, default) if name)), ""
