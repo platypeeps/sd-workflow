@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
 import sd_ship_cli as ship  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
@@ -187,7 +188,8 @@ class ShipDouble(GitHubDouble):
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 # GitHub's pull rows always carry merged_at: null until a merge (lane review of sd:13020).
-                "merged_at": (getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z") if pull.state == "MERGED" else None,
+                "merged_at": ((pull.merged_at or getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z")
+                              if pull.state == "MERGED" else None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head,
                          "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
@@ -2120,16 +2122,17 @@ roles:
             set_freeze,
         )
         repository, old, new = "example/pack", "a" * 40, "b" * 40
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        at = "2098-12-31T12:00:00Z"  # inside the window by the pull request's clock: the rows decide here
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old, at))
         record_state(self.connection, "verified", key=delivery_key(7, old), body={})
         set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
                    except_item=7)
         for other, commit in ((8, new), (None, new), (7, new), (7, old)):
             record_state(self.connection, "verified", key=delivery_key(8, new), body={})
-            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit, at), (other, commit))
         self.assertIsNotNone(freeze_window(self.connection, repository))
         record_state(self.connection, "verified", key=delivery_key(7, new), body={})
-        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new, at))
         self.assertIsNone(freeze_window(self.connection, repository))
 
     def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
@@ -2151,7 +2154,29 @@ roles:
         self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
         self.assertEqual(self.prepare()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"],
+                                                "2098-12-31T12:00:00Z"), "a late merge time does not date an old delivery row")
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_merge_done_before_the_window_and_reconciled_after_it_leaves_the_window_up(self):
+        """Review advisory of sd:12628. The pull request merges on GitHub, by hand, before the window is set;
+        the reconcile that first records it runs inside the window. Its delivery row is newer than the window,
+        but the merge is not: the pull request's own merge time decides, and the window stays."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        head = self.remote.pull(1).head_sha(self.remote)
+        self.remote.merge(1, sha=head)
+        self.remote.pull(1).merged_head = head
+        self.remote.pull(1).merged_at = "2020-01-01T00:00:00Z"
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertEqual((freeze_window(self.connection, repository) or {}).get("except"), self.item,
+                         "a merge done before the window lifted it")
+        # A merge time that does not read lifts nothing either: the window is left to its end time.
+        self.remote.pull(1).merged_at = "soon"
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository))
 
     def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
@@ -2197,6 +2222,11 @@ roles:
         (self.root / "src.py").write_text("value = 2\n")
         _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
         return _git(self.root, "rev-parse", "origin/main")
+
+    def changed(self, name="tip.py"):
+        """Stage one new file: a rebase prepare refuses a commit that changes none (sd:14074)."""
+        (self.root / name).write_text("tip = 1\n")
+        _git(self.root, "add", name)
 
     def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
         """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default
@@ -2282,7 +2312,8 @@ roles:
         a builder wrote becomes `Refs:`; only the trailers prepare composes close anything."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
         _git(self.root, "commit", "--amend", "-q", "-m", "change\n\nDelivers: sd:43\nAuthored-with: human")
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", "fix: tip\n\nCloses: sd:42\nAuthored-with: human")
+        self.changed()
+        _git(self.root, "commit", "-q", "-m", "fix: tip\n\nCloses: sd:42\nAuthored-with: human")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         self.prepare()
         base = _git(self.root, "rev-parse", "origin/main")
@@ -2309,7 +2340,8 @@ roles:
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
         _git(self.root, "commit", "--amend", "-q", "--cleanup=verbatim", "-m",
              "change\n\t\nDelivers: sd:43\nAuthored-with: human")
-        _git(self.root, "commit", "--allow-empty", "-q", "--cleanup=verbatim", "-m",
+        self.changed()
+        _git(self.root, "commit", "-q", "--cleanup=verbatim", "-m",
              "fix: tip\n \nCloses: sd:42\nAuthored-with: human")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         self.prepare()
@@ -2354,7 +2386,8 @@ roles:
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance), "--item", str(other))
         self.assertIn(f"Delivers: sd:{other}", _git(self.root, "show", "-s", "--format=%B", "HEAD"))
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.changed("third.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
         with self.assertRaises(ship.Refusal) as caught:
             self.prepare()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "reviewed_head_orphaned")
@@ -2370,7 +2403,8 @@ roles:
         """sd:6790. A rebase lands every commit on main as it is, so one that names no item refuses before
         the review or a push."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", "fix: tip\n\nAuthored-with: human")
+        self.changed()
+        _git(self.root, "commit", "-q", "-m", "fix: tip\n\nAuthored-with: human")
         with self.assertRaisesRegex(ship.Refusal, r"commit [0-9a-f]{12} \('change'\) names no item") as caught:
             self.prepare()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
@@ -2430,8 +2464,9 @@ roles:
              "Authored-with: human\nSigned-off-by: Fixture <fixture@example.invalid>")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         self.prepare()
-        _git(self.root, "-c", "user.name=Second", "-c", "user.email=second@example.test", "commit", "--allow-empty",
-             "-q", "-m", f"fix: third\n\nWhy.\n\nRefs: sd:{self.item}\nAuthored-with: human\n"
+        self.changed()
+        _git(self.root, "-c", "user.name=Second", "-c", "user.email=second@example.test", "commit", "-q", "-m",
+             f"fix: third\n\nWhy.\n\nRefs: sd:{self.item}\nAuthored-with: human\n"
              "Signed-off-by: Second <second@example.test>")
         self.prepare()
         tip = _git(self.root, "show", "-s", "--format=%an|%B", "HEAD")
@@ -2512,7 +2547,8 @@ roles:
         merge refuses that head, and the next prepare writes the trailers on the new tip."""
         self.rebase_branch()
         self.delivering()
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.changed("third.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
         with patch.object(ship.time, "sleep"):
             with self.assertRaises(ship.Refusal):
                 self.merge()
@@ -2523,6 +2559,82 @@ roles:
         pull.checks = [{**row, "head_sha": head} for row in pull.checks]
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_a_rebase_refuses_an_empty_commit_before_it_writes_or_pushes(self):
+        """sd:14074. GitHub's rebase merge drops a commit that was empty to begin with, so the `Delivers:`
+        prepare amended onto an empty tip never landed, and an empty commit below the tip made `~N` count
+        one too many. Prepare refuses, and the command it names drops the commit."""
+        self.rebase_branch()
+        full = _git(self.root, "rev-parse", "HEAD")
+        empty = ("commit", "--allow-empty", "-q", "-m", f"fix: nothing\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        for place in ("tip", "below the tip"):
+            with self.subTest(place=place):
+                _git(self.root, "reset", "-q", "--hard", full)
+                _git(self.root, *empty)
+                if place != "tip":
+                    self.changed()
+                    _git(self.root, "commit", "-q", "-m", f"fix: third\n\nRefs: sd:{self.item}\nAuthored-with: human")
+                queued = _git(self.root, "rev-parse", "HEAD")
+                _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+                with self.assertRaisesRegex(ship.Refusal, "'fix: nothing' changes no file") as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "empty_commit")
+                self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
+                self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+                self.assertEqual(self.remote.pull_requests, {})
+        self.run_named(caught.exception.workflow["next_action"])
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+        self.delivering()
+        base = _git(self.root, "rev-parse", "origin/main")
+        landing = _git(self.root, "log", "--format=%s", f"{base}..HEAD").splitlines()
+        self.assertNotIn("fix: nothing", landing)
+        self.assertIn(f"Delivers: sd:{self.item}\nReviewed-base: {base} ~{len(landing)}",
+                      _git(self.root, "show", "-s", "--format=%B", "HEAD"))
+
+    def run_named(self, action):
+        """Run, in order, each `git …` command a refusal's next action names."""
+        commands = re.findall(r"`(?:GIT_SEQUENCE_EDITOR=true )?git ([^`]+)`", action)
+        self.assertTrue(commands, action)
+        with patch.dict(os.environ, {"GIT_SEQUENCE_EDITOR": "true"}):
+            for command in commands:
+                _git(self.root, *command.split())
+
+    def test_a_rebase_empty_commit_recovery_keeps_a_pending_reword(self):
+        """sd:14074 review. `--no-keep-empty` dropped the empty `amend!` reword with the empty commit;
+        the named recovery folds the reword first, then drops only what is still empty."""
+        self.rebase_branch()
+        message = f"amend! fix: second\n\nfix: second, reworded\n\nCloses: sd:{self.item}\nAuthored-with: human"
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", message)
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: nothing\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "'fix: nothing' changes no file") as caught:
+            self.prepare()
+        self.run_named(caught.exception.workflow["next_action"])
+        subjects = _git(self.root, "log", "--format=%s", "origin/main..HEAD").splitlines()
+        self.assertIn("fix: second, reworded", subjects)
+        self.assertNotIn("fix: nothing", subjects)
+
+    def test_a_rebase_empty_commit_refuses_a_remote_head_this_checkout_never_held(self):
+        """sd:14074 review. The empty-commit refusal named a bare `--force-with-lease`, which accepts a
+        fetched remote head and drops its commit; it now refuses that head as the push lease does."""
+        self.rebase_branch()
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: nothing\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held") as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "head_moved")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
+
+    def test_a_rebase_folds_an_empty_reword_and_refuses_no_branch_for_it(self):
+        """sd:14074. `git commit --fixup=reword:` writes an empty `amend!` commit; the fold takes it."""
+        self.rebase_branch()
+        second = _git(self.root, "rev-parse", "HEAD~1")
+        message = f"amend! fix: second\n\nfix: second, reworded\n\nCloses: sd:{self.item}\nAuthored-with: human"
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", message)
+        self.prepare()
+        self.assertEqual(_git(self.root, "show", "-s", "--format=%s", "HEAD"), "fix: second, reworded")
+        self.assertNotEqual(_git(self.root, "rev-parse", "HEAD"), second)
 
     def test_a_rebase_push_refuses_a_remote_head_this_checkout_never_held(self):
         """sd:6790. The force push is leased to a head this branch had; another writer's push refuses."""
@@ -5902,6 +6014,96 @@ roles:
         self.assertTrue(result["delivery_pending"])
         self.assertIn("without delivery evidence", result["delivery_error"])
 
+    def test_a_close_that_names_a_commit_inside_its_reason_is_no_delivery(self):
+        """Lane review of build/sd-13732-split at e4ea441f2 (sd:14472): `duplicate, never delivered at <sha>`
+        read as a delivery receipt, so a later merge recorded a second delivery of an item never delivered."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"duplicate, never delivered at {'a' * 40}")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertTrue(result["delivery_pending"], result)
+        self.assertIn("without delivery evidence", result["delivery_error"])
+
+    def test_an_operator_copy_of_the_receipt_does_not_stop_sd_ship_writing_it(self):
+        """Lead review of build/sd-13732-split at 2d4bbfbd8: reconcile skipped its receipt when a comment with the
+        same text existed, while the lane takes only sd-ship's own; the close stayed owed however often it ran."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        commit = result["merge_commit"]
+        self.connection.execute("UPDATE note SET session = 'operator' WHERE item = ? AND kind = 'comment' "
+                                "AND body LIKE 'Delivered again at %'", (self.item,))
+        self.connection.commit()
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        mine = self.connection.execute(
+            "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment' AND session = 'sd-ship' AND body = ?",
+            (self.item, f"Delivered again at {commit} on origin/main: sd:{self.item} was already done")).fetchone()[0]
+        self.assertEqual(mine, 1)
+
+    def test_a_close_that_names_the_merge_inside_its_reason_is_not_that_delivery(self):
+        """Lead review of build/sd-13732-split at 2d4bbfbd8: `delivered_at` found `delivered at <sha> on ` anywhere,
+        so `duplicate, never delivered at <sha> on origin/main` read as that delivery while the lane's reader did
+        not: reconcile reported success and the lane kept the close owed."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        commit = result["merge_commit"]
+        self.assertEqual(self.status_of(self.item), "done")
+        change_status(self.connection, self.item, "ready", who="operator", reason="reopen")
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"duplicate, never delivered at {commit} on origin/main")
+        again = self.merge()
+        self.assertTrue(again["delivery_pending"], again)
+        self.assertIn("without delivery evidence", again["delivery_error"])
+
+    def test_a_second_delivery_of_a_delivered_done_task_records_the_merge(self):
+        """sd:13776: an item done at its first delivery takes a second PR's merge as more evidence, not
+        delivery_pending; the item stays done and a replayed reconcile writes the record once."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        first = "f" * 40
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {first} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        commit = result["merge_commit"]
+        self.assertEqual(self.status_of(self.item), "done")
+        wanted = f"Delivered again at {commit} on origin/main"
+        count = "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ?"
+        self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
+
+    def test_a_second_delivery_then_an_item_edit_asks_for_no_hand_delivery(self):
+        """Lead ruling #137880 on sd:13776: `delivered_at` read only the first delivery, so after a second one an
+        edit of the item made a replayed reconcile ask for that merge to be delivered by hand."""
+        from sd_db.workflow import change_status
+        from sd_db.writes import set_item_fields
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        self.assertTrue(self.operation().delivered_at(result["merge_commit"]))
+        set_item_fields(self.connection, self.item, title="retitled after the merge")
+        self.connection.commit()
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        self.assertEqual(self.status_of(self.item), "done")
+
     # -- sd:1913: an associate-only merge is repaired by `sd work deliver` ---
 
     def associated_merge(self) -> str:
@@ -8476,8 +8678,11 @@ roles:
         # empty diff, so the merge itself is not driven here.
         self.assertIsNone(self.operation().check_review(head))
         _git(self.root, "commit", "--allow-empty", "-m", "moved\n\nAuthored-with: human")
-        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
+        # sd:13137: the refusal named no verb, and `sd-ship review --item` then refused too.
+        self.assertIn(f"run `sd-ship prepare --item {self.item}`", str(caught.exception))
+        self.assertIn(f"sd-ship prepare --item {self.item}", caught.exception.workflow["next_action"])
         self.assertFalse(calls.exists())
 
     def tiered_branch(self, files: dict[str, str], *, check: str = "true", policy: str | None = None) -> pathlib.Path:
@@ -8589,6 +8794,44 @@ roles:
         _git(self.root, "commit", "--allow-empty", "-q", "-m", "moved\n\nAuthored-with: human")
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
+
+    def test_the_missing_receipt_refusal_names_the_whole_bundle(self):
+        """Review of sd:13137: the refusal's prepare named only the first item, and a prepare run as printed
+        rebuilds the closing set from no --item and leaves the co-delivered items open."""
+        calls = self.tiered_branch({".sd-pack-rev": "0" * 40 + "\n"})
+        first, second = self.closes_items()[:2]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--deliver", "--item", str(first), "--item", str(second))
+        self.assertFalse(calls.exists())
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", "moved\n\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
+            head = _git(self.root, "rev-parse", "HEAD")
+            self.operation("merge", "--manual", "--expected-head", head).check_review(head)
+        command = f"sd-ship prepare --item {self.item} --item {first} --item {second}"
+        self.assertIn(f"run `{command}`", str(caught.exception))
+        self.assertIn(command, caught.exception.workflow["next_action"])
+
+    def test_the_missing_receipt_command_keeps_the_stored_waiver(self):
+        """Review of sd:13137: the refusal's prepare added `--deliver`, which rebuilds the claim from no
+        acceptance file, so a waiver the receipt held was gone at merge. The receipt supplies the claim."""
+        self.tiered_branch({".sd-pack-rev": "0" * 40 + "\n"})
+        note = self.decision("Waive: runs offline")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--deliver", "--acceptance-file",
+                         str(self.waiver_file(self.waived_row("runs offline", note))))
+        claim = self.operation().state["acceptance"]["claim"]
+        self.assertIsNotNone(claim)
+        _git(self.root, "commit", "--allow-empty", "-q", "-m", "moved\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as caught:
+            self.operation("merge", "--manual", "--expected-head", head).check_review(head)
+        command = shlex.split(re.search(r"run `(sd-ship [^`]*)`", str(caught.exception))[1])
+        self.assertNotIn("--deliver", command)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare(*command[2:])
+        state = self.operation().state
+        self.assertTrue(state["deliver"])
+        self.assertEqual(state["acceptance"]["claim"], claim)
 
     LEAD_KEY = "review:v1:fixture/repo:tiered"
 
@@ -13937,7 +14180,7 @@ class DeclaredGapCase(unittest.TestCase):
         head = self.commit(files)
         api = self.adapter()
         self.assertIsNone(api.declared_gap(head))
-        self.assertEqual(api.declaration_faults, [f"{ship.sd_lib.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
+        self.assertEqual(api.declaration_faults, [f"{sd_workflow_files.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
                                                   "pinning branch_protection: false"])
         set_declaration(self.connection, str(self.operator), "status", self.DECLARATION)
         self.assertEqual(self.adapter().declared_gap(head), {"declared_gap": "unprotected", "until": "a second account with push or merge rights exists"})

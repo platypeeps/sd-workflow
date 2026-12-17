@@ -592,6 +592,15 @@ class BranchItemClose(WorkflowCase):
             change_status(self.db, item, "done", who="dashboard")
         self.assertEqual(item_state(self.db, item), before)
 
+    def test_an_earlier_close_that_names_a_commit_records_no_merge(self):
+        """pack sd:14488: the guard read `delivered at <sha>` anywhere in a status note, so a reopened row whose
+        earlier hand close said "never delivered at <sha>" closed again with no merge recorded."""
+        item = self.on_branch("fleet/fixture-sd1")
+        change_status(self.db, item, "done", who="operator", reason=f"duplicate, never delivered at {self.SHA} on origin/main")
+        change_status(self.db, item, "ready", who="operator", reason="reopened")
+        with self.assertRaisesRegex(TransitionRefused, "no merge of it is recorded"):
+            change_status(self.db, item, "done", who="dashboard")
+
     def in_checkout(self, branch, *, keep, owner="build-dispatch"):
         """An item worked on `branch` in a real checkout that holds it only when `keep`, by a build run `owner`
         dispatched; None for a branch no build made (sd:11623)."""

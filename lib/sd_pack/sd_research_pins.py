@@ -299,7 +299,10 @@ def workflow_sites(text):
     """
     sites, repository, by_env = [], None, {}
     # A commented-out `uses:` pins nothing, so comments go before matching (sd:1000).
-    lines = [_sd_lib().yaml_uncommented(line) for line in text.splitlines()]
+    _sd_lib()  # puts the pack's helper folder on `sys.path`
+    import sd_workflow_files  # noqa: PLC0415 - found through the path `_sd_lib` sets
+
+    lines = [sd_workflow_files.yaml_uncommented(line) for line in text.splitlines()]
     for line in lines:
         found = REPOSITORY.match(line)
         if found:
