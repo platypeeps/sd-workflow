@@ -154,6 +154,8 @@ A task a commit delivered closes with that commit named:
 reachable from the checkout's default branch and carrying a
 `Delivers: sd:42` trailer in the block `git interpret-trailers` reads — and
 is recorded on the transition, so the history answers "what delivered this".
+A `Closes: sd:42` trailer counts the same on the branch's first-parent line,
+unless the merge was held for a moved base.
 A fix that landed in another registered checkout adds
 `--delivered-in <path>`: the commit is verified there, the transition names
 that checkout, and the task keeps the checkout it was filed in.
