@@ -270,4 +270,5 @@ What an agent can still read:
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
 - Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
+- Skill study: a run of `sd skill intake --study` reads one watched repository in depth, never-studied first, then the one studied longest ago that changed, and files one question of adoption ideas on its watch item, starting `Studied at`; it moves no pin.
 - [Reports](/reports): the job reports and alerts.

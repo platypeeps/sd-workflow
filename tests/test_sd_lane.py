@@ -12575,6 +12575,70 @@ class CancelMerged(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def item_at(self, status: str, fields: dict | None = None) -> None:
+        """Item 1's row at `status`, with `fields` as its JSON fields."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, fields, created_at, updated_at) "
+                               "VALUES (1, 'task', 'one', ?, ?, '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')",
+                               (status, json.dumps(fields or {})))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def lane_rows(self) -> tuple[list[int], list[int]]:
+        """Item ids Landing now lists, and the ids of the Queues panel's lane rows."""
+        import sd_db
+        from sd_db import today
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return ([entry["id"] for entry in today.landing(connection)["entries"]],
+                    [row["id"] for row in today.queues(connection) if row["queue"] == "lane"])
+        finally:
+            connection.close()
+
+    def test_a_set_aside_items_prepared_entry_is_cancelled_and_leaves_landing(self) -> None:
+        """sd:14539: a parked or cancelled item's stale prepared entry, with no merge proof, is cancelled;
+        Landing now and Queues drop it, and the branch on origin stays for a later retry."""
+        cancelled = {"completion": {"outcome": "cancelled", "item": 1, "reason": "not needed"}}
+        for status, fields, word in (("parked", None, "parked"), ("done", cancelled, "cancelled")):
+            with self.subTest(status=word):
+                self.setUp()
+                head = self.prepared()
+                self.item_at(status, fields)
+                # A done item's prepared entry already leaves Landing; a parked one's lists until the cancel.
+                self.assertEqual(self.lane_rows(), ([], []) if status == "done" else ([1], [1]))
+                self.git_verbs.clear()
+                row = sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual((row["status"], [each["status"] for each in self.entries()]),
+                                 ("cancelled", ["cancelled"]))
+                self.assertIn(f"sd:1 is {word}", row["reason"])
+                self.assertEqual(self.lane_rows(), ([], []))
+                self.assertEqual((self.remote_tip("topic-1"), "push" in self.git_verbs), (head, False))
+
+    def test_an_open_items_prepared_entry_without_proof_still_refuses(self) -> None:
+        """sd:14539: only parking or a cancel sets the entry aside; an in_progress or done item refuses."""
+        self.prepared()
+        for status in ("in_progress", "blocked", "done"):
+            with self.subTest(status=status):
+                self.item_at(status, {"completion": {"outcome": "delivered"}} if status == "done" else None)
+                before = self.rows()
+                with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                    sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual(self.rows(), before)
+
+    def test_a_parked_items_cancelled_entry_is_queued_again_by_a_manual_retry(self) -> None:
+        """sd:14539: the cancel keeps the branch, so `lane retry --manual` at the head queues the work again."""
+        head = self.prepared()
+        self.item_at("parked")
+        sd_lane.cancel(self.repo, 1, self.environ)
+        self.item_at("in_progress")  # unparked
+        retried = sd_lane.retry(self.repo, 1, self.environ, manual=True, expected_head=head)
+        self.assertEqual((retried["status"], retried["expected_head"], retried["authority"]),
+                         ("pending", head, "manual"))
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "pending"])
+
     def github(self, answer: Any) -> Any:
         """GitHub answering every pull-request read with `answer`, an exception raising."""
         import sd_ship_remote
