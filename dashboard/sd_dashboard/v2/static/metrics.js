@@ -293,13 +293,28 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     $('prs-note').textContent = [`${plural(P.open, 'pull request')} open now; waiting in all: ${dur(P.on_you + P.on_reviewers)}.`, unknown].filter(Boolean).join(' ');
   }
   // pack sd:7208: each of the six months by bill. A month with no ledger row says so, never $0; a window bill is not a zero.
+  // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0.
+  const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
+  // Waste (sd:12594): one line beside the three headlines (sd:11196); each kind closed under it. The rounds are the shares line's count (sd:12591); a round records no cost: its spend is unknown.
+  function waste() {
+    const W = DOC?.waste;
+    if (!W || W.error) { $('waste-line').textContent = `Waste not read: ${W ? W.error : 'the Metrics document did not arrive'}`; put($('waste-body'), html``); $('waste-note').textContent = ''; return; }
+    const T = W.total, R = W.rounds, L = W.retries, spent = s => costUnknown(s.usd, s.unknown);
+    $('waste-line').textContent = [T.runs ? `${spent(T)} spent on ${plural(T.runs, 'run')} of cancelled builds and items in ${W.days} days` : `No cancelled build or item ran in ${W.days} days`,
+      R.of ? `${R.count} of ${plural(R.of, 'blocking round')} repeated an earlier blocker` : 'no blocking round',
+      plural(L.count, 'lane retry', 'lane retries')].join('; ') + '.';
+    const row = (kind, count, runs, usd) => html`<tr><td class="what">${kind}</td><td class="num">${count}</td><td class="num">${runs}</td><td class="num">${usd}</td></tr>`;
+    put($('waste-body'), html`${[row('Cancelled builds', String(W.builds.count), String(W.builds.runs), spent(W.builds)),
+      row('Items cancelled after spend', String(W.items.count), String(W.items.runs), spent(W.items)),
+      row('Blocking rounds that repeated a blocker', `${R.count} of ${R.of}`, '—', 'unknown'),
+      row('Lane retries', String(L.count), '—', '—')]}`);
+    $('waste-note').textContent = L.unread ? `${plural(L.unread, 'lane entry', 'lane entries')} named no repository, branch or enqueue time, so ${L.unread === 1 ? 'it is' : 'they are'} in no count.` : '';
+  }
   // Areas (sd:11194): one headline line over the weeks read; per week and area, items · dollars, closed under it.
   function areas() {
     const A = DOC?.areas;
     if (!A || A.error) { $('area-line').textContent = `Areas not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('area-body'), html``); $('area-note').textContent = ''; return; }
     const sum = (area, k) => A.weeks.reduce((n, w) => n + (w.areas[area][k] || 0), 0);
-    // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0.
-    const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
     $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${costUnknown(sum(a, 'usd'), sum(a, 'unknown'))}`).join(' · ')}.`;
     put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${costUnknown(w.areas[a].usd, w.areas[a].unknown)}</td>`)}</tr>`)}`);
     const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0), looseUnknown = A.weeks.reduce((n, w) => n + (w.unplaced_unknown || 0), 0);
@@ -503,6 +518,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     asks();
     accuracy();
     areas();
+    waste();
     phases();
     const o = DOC?.observed;
     put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
