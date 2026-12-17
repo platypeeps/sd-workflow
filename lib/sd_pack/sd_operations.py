@@ -122,8 +122,10 @@ def watch_builds(args: argparse.Namespace) -> int:
     place of session-written poll scripts (pack sd:8793). One line per state change, flushed; once every build
     has ended, one JSON line `{ok, builds: [{id, item, state, worktree, report}]}`. Exit 0 when each ended,
     with `--until merged` only when each one's lane entry merged too (pack sd:8798, sd:9923); 1 at `--timeout`
-    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). An `--item` follows
-    the item's newest build at the start."""
+    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). With `--until merged`
+    a lane entry the circuit breaker holds ends the watch at once, exit 1, though another build still runs: that
+    build's `state` in the last line says so (pack sd:13997). An `--item` follows the item's newest build at the
+    start."""
     if not (args.identity or args.items):
         raise WorkRefusal("name the builds to watch: build IDs, or --item N")
     if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
@@ -156,7 +158,12 @@ def watch_builds(args: argparse.Namespace) -> int:
 
 def watch_ended(states: list[dict], *, merged: bool) -> bool:
     """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
-    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
+    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279).
+    A lane entry the circuit breaker holds ends the watch after the read that found it, whatever the other
+    builds do: it runs only once the lead releases it, and a watch that waited on a build still running kept
+    the hold unseen (pack sd:13997), as `lane watch` ends on a failure (sd:11184)."""
+    if any((state.get("lane") or {}).get("breaker") for state in states):
+        return True
     lanes = [(state.get("lane") or {}).get("status") for state in states]
     unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
                               and not state.get("off_lane") and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
