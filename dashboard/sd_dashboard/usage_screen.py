@@ -70,15 +70,13 @@ def by_model(connection, *, now: str, month: str | None = None) -> dict:
     A row with no model, from before the column or a run that reported none, is the `None` row the page names
     not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0. A run
     that used several models is one row naming them all (`build_run.MIXED`), `mixed`: its cost is not split.
+    The library holds the query (`usage.model_rows`): a screen issues none of its own (criterion 12).
     """
     month = month or datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m")
-    rows = connection.execute(
-        "SELECT model, COUNT(*) AS runs, COALESCE(SUM(usd), 0) AS usd, SUM(usd IS NULL) AS unpriced FROM cost "
-        "WHERE source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY model ORDER BY usd DESC, model", (month,))
     return {"error": "", "month": month, "rows": [{"model": row["model"], "runs": row["runs"],
                                                    "usd": float(row["usd"]), "unpriced": row["unpriced"],
                                                    "mixed": MIXED in (row["model"] or "")}
-                                                  for row in rows]}
+                                                  for row in usage.model_rows(connection, month)]}
 
 
 def parse_providers(text: str | None) -> tuple[list[str], list[str]]:
