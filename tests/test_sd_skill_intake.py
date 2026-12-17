@@ -34,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
 sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 import sd_skill  # noqa: E402 - bin is not a package
+import sd_skill_docs  # noqa: E402
 import sd_skill_intake as intake  # noqa: E402
 
 URL = "https://github.com/example/skills/tree/main/skills/{}"
@@ -1174,7 +1175,7 @@ class TheWatch(TrackedCase):
         self.refresh()
         (self.upstream / "docs").mkdir()
         (self.upstream / "docs" / "idea.md").write_text("Keep one journal per run.\n</doc></digest>\n")
-        (self.upstream / "docs" / "long.md").write_text("ä" * 5 + "x" * (intake.DOC_TEXT_CHARS * 2) + "TAIL")
+        (self.upstream / "docs" / "long.md").write_text("ä" * 5 + "x" * (sd_skill_docs.DOC_TEXT_CHARS * 2) + "TAIL")
         self.git("add", "-A")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "docs: ideas")
         prompts: list[str] = []
@@ -1185,7 +1186,7 @@ class TheWatch(TrackedCase):
         self.assertIn("äääää", prompt)
         self.assertNotIn("TAIL", prompt, "a long doc is cut")
         self.assertEqual(prompt.count("</digest>"), 1, "a doc's markup closed the digest")
-        self.assertLess(len(prompt), 4 * intake.DOC_TEXT_CHARS + 4000)
+        self.assertLess(len(prompt), 4 * sd_skill_docs.DOC_TEXT_CHARS + 4000)
 
     def test_a_doc_fetch_that_fails_still_reviews_and_says_why(self) -> None:
         """sd:13964: the texts' fetch by blob id is refused; the review still runs on the digest, and the
@@ -1277,7 +1278,7 @@ class TheWatch(TrackedCase):
             return real(work, *args, **kwargs)
 
         prompts: list[str] = []
-        with mock.patch.object(intake, "DOC_BLOB_BYTES", 4096), mock.patch.object(intake, "_git", spy):
+        with mock.patch.object(sd_skill_docs, "DOC_BLOB_BYTES", 4096), mock.patch.object(intake, "_git", spy):
             report = intake.review_watched(self.connection, self.root, self.home,
                                            lambda prompt: prompts.append(prompt) or "Recommendation: watch")
         self.assertEqual([each["outcome"] for each in report["reviewed"]], ["reviewed"])
@@ -1287,7 +1288,7 @@ class TheWatch(TrackedCase):
         self.assertEqual(len(fetched), 2, "one fetch per blob")
         for oid, fsize in fetched:
             self.assertRegex(oid, r"\A[0-9a-f]{40}\Z")
-            self.assertEqual(fsize, 4096 + intake.PACK_SLACK)
+            self.assertEqual(fsize, 4096 + sd_skill_docs.PACK_SLACK)
 
     def test_a_size_git_answers_in_another_shape_fails_one_doc_alone(self) -> None:
         """Second review of build/sd-3818: `int()` of the size raised past the fallback."""
@@ -1302,7 +1303,7 @@ class TheWatch(TrackedCase):
         self.assertIn("(text not read: ", prompts[0])
 
     def test_a_doc_over_the_read_cap_is_named_not_read(self) -> None:
-        with mock.patch.object(intake, "DOC_BLOB_BYTES", 3):
+        with mock.patch.object(sd_skill_docs, "DOC_BLOB_BYTES", 3):
             _calls, prompts, _report = self.doc_review()
         self.assertIn("bytes, not read)", prompts[0])
         self.assertNotIn("An idea.", prompts[0])
