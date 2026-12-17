@@ -26,6 +26,7 @@ import html
 import json
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -38,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import home_screen, server, v2
+from sd_dashboard import home_screen, run_actions, server, v2
 from sd_db import writes
 from support import NOW, ScreenCase
 from test_v2_read import READ_SHELL
@@ -909,7 +910,8 @@ shellRun(cmd('sensor.read'), C.get('binary_sensor.water_leak')); await flush(); 
 R.read = [read.executes, read.cli(C.get('binary_sensor.water_leak'))];
 R.lines = []; OBJ.forEach(o => REG.filter(c => c.on === o.type).forEach(c => R.lines.push(c.cli(o))));
 open('binary_sensor.wan_degraded'); R.det = ELS.details.html; R.groups = ELS.groups.html;""", answer=f"() => [200, {json.dumps(doc)}]")
-        self.assertEqual(out["R"]["read"], [True, 'curl -H "Authorization: Bearer $HA_TOKEN" "$HA_URL/api/states/binary_sensor.water_leak"'])
+        self.assertEqual(out["R"]["read"], [True, "printf 'Authorization: Bearer %s\\n' \"$HA_TOKEN\" | "
+                                            'curl -H @- "$HA_URL/api/states/binary_sensor.water_leak"'])
         self.assertTrue(out["R"]["lines"])
         for line in out["R"]["lines"]:
             self.assertIn("$HA_TOKEN", line)
@@ -1088,6 +1090,88 @@ open('binary_sensor.wan_degraded'); R.det = ELS.details.html; R.groups = ELS.gro
         self.assertNotRegex(HOME_JS, r"e\.key !?== '[jk]'")
         self.assertIn("window.PAGE_LIST", HOME_JS)
 
+
+
+class TheCommandLines(ScreenCase):
+    """sd:13907: `curl -H "Authorization: Bearer $HA_TOKEN"` put the token in curl's argument list, which any process
+    on the machine reads (system sd:13896). Each line a tile offers to copy is run here as it would be pasted, by
+    each shell, with the real curl against a stub Home Assistant; `curl` and `printf` on PATH record their arguments
+    first, so a token in either's list, or a shell whose printf is no builtin, fails.
+
+    No run may reach a real Home Assistant. A shell's startup file can set `HA_URL`, `HA_TOKEN` and `PATH` again
+    (`zsh -c` reads `~/.zshenv`): no shell here reads the user's (`zsh -f`, no `BASH_ENV` or `ENV`), the three are
+    assigned in the command text, after any startup file, and the recording curl starts the real one, without
+    `~/.curlrc`, only for the stub's URL."""
+
+    #: How each shell is started.
+    SHELLS = {"sh": ["sh"], "dash": ["dash"], "bash": ["bash"], "zsh": ["zsh", "-f"]}
+
+    run_page = TheScript.run_page
+
+    def setUp(self):
+        super().setUp()
+        self.doc = home_screen.document(self.connection, now=NOW, config=EXAMPLE)
+        self.ha = Stub(lambda path, method="GET": (200, {}, {}))
+        self.addCleanup(self.ha.close)
+        self.bin = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.log = self.bin / "arguments"
+        real = {name: shutil.which(name) for name in ("curl", "printf")}
+        self.assertTrue(all(real.values()), f"curl and printf must be on PATH: {real}")
+        record = '#!/bin/sh\necho "{name} $*" >> "{log}"\n'
+        (self.bin / "printf").write_text(record.format(name="printf", log=self.log) + f'exec "{real["printf"]}" "$@"\n', encoding="utf-8")
+        (self.bin / "curl").write_text(
+            record.format(name="curl", log=self.log)
+            + f'for a; do case $a in "{self.ha.url}"/*) exec "{real["curl"]}" -q "$@";; esac; done\n'
+            + 'echo "curl: no argument is a URL of the stub; nothing sent" >&2\nexit 97\n', encoding="utf-8")
+        for name in real:
+            (self.bin / name).chmod(0o755)
+
+    def paste(self, line, shell, url=None):
+        """Run `line` in `shell`: (exit, every argument list curl and printf were started with, what the stub got)."""
+        self.log.write_text("", encoding="utf-8")
+        del self.ha.calls[:]
+        settings = f'PATH="{self.bin}:$PATH"; HA_TOKEN="{HA_TOKEN}"; HA_URL="{url or self.ha.url}"; '
+        env = {name: value for name, value in os.environ.items() if name not in ("BASH_ENV", "ENV", "HA_TOKEN", "HA_URL")}
+        env.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        done = subprocess.run([*self.SHELLS[shell], "-c", settings + line], capture_output=True, text=True, env=env,
+                              timeout=30, check=False)
+        return done.returncode, self.log.read_text(encoding="utf-8"), list(self.ha.calls)
+
+    def lines(self):
+        """Each command's line for each tile, as (object id, command id, line), and the server's own Read state line."""
+        out = self.run_page("R.lines = []; OBJ.forEach(o => REG.filter(c => c.on === o.type).forEach(c => R.lines.push([o.id, c.id, c.cli(o)])));")
+        with mock.patch.object(home_screen, "CONFIG", EXAMPLE):
+            step = run_actions.sensor_read(self.connection, {"entity_id": "binary_sensor.water_leak"})
+        return out["R"]["lines"], step.line
+
+    def test_no_line_puts_the_token_in_an_argument_list_and_home_assistant_still_gets_it(self):
+        lines, served = self.lines()
+        self.assertIn(["binary_sensor.water_leak", "sensor.read", served], lines, "the page and the server show one Read state line")
+        self.assertTrue({"lock.unlock", "alarm_control_panel.alarm_disarm", "input_boolean.toggle"} <= {c for _, c, _ in lines})
+        shells = [shell for shell in self.SHELLS if shutil.which(shell)]
+        for entity_id, command, line in lines:
+            # every line in sh; the two shapes, a read and a service call, in each other shell too
+            for shell in shells if command in ("sensor.read", "lock.unlock") else shells[:1]:
+                with self.subTest(shell=shell, command=command, entity=entity_id):
+                    code, arguments, calls = self.paste(line, shell)
+                    self.assertEqual(code, 0)
+                    self.assertIn("curl ", arguments, "the recording curl ran")
+                    self.assertNotIn(HA_TOKEN, arguments)
+                    if command == "sensor.read":
+                        self.assertEqual(calls, [(f"/api/states/{entity_id}", f"Bearer {HA_TOKEN}")])
+                    else:
+                        self.assertEqual(calls, [("POST /api/services/" + command.replace(".", "/"), f"Bearer {HA_TOKEN}",
+                                                  {"entity_id": entity_id})])
+
+    def test_the_recording_curl_sends_nothing_to_a_host_that_is_not_the_stub(self):
+        """The guard this class runs behind: a line whose URL is any other host ends 97 and the real curl never starts."""
+        other = Stub(lambda path, method="GET": (200, {}, {}))
+        self.addCleanup(other.close)
+        for shell in [shell for shell in self.SHELLS if shutil.which(shell)]:
+            with self.subTest(shell=shell):
+                code, arguments, calls = self.paste('curl -s "$HA_URL/api/states/sensor.example"', shell, url=other.url)
+                self.assertEqual((code, calls, other.calls), (97, [], []))
+                self.assertEqual(arguments, f"curl -s {other.url}/api/states/sensor.example\n")
 
 
 class TheReader(TheScript):
