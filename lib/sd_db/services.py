@@ -324,12 +324,14 @@ def _capabilities(observed, request, restoring):
 
 def _service_state(connection, identifier, backend, *, observed=None):
     observed = backend.inspect(identifier) if observed is None else observed
-    request = _last_request(connection, observed["id"])
-    restoring = _restoring(connection)
+    return _public_state(observed, _last_request(connection, observed["id"]), _restoring(connection)), observed
+
+
+def _public_state(observed, request, restoring):
     public = {key: observed[key] for key in _PUBLIC}
     public.update(capabilities=_capabilities(observed, request, restoring), last_request=_public_request(request),
                   control_note=_STOP_NOTE, revision=_digest({"observed": observed["_observation"], "request": request, "restore": restoring}))
-    return public, observed
+    return public
 
 
 def service_state(connection: sqlite3.Connection, identifier: str, *, backend=None) -> dict:
@@ -337,15 +339,25 @@ def service_state(connection: sqlite3.Connection, identifier: str, *, backend=No
 
 
 def inventory(connection: sqlite3.Connection, *, backend=None) -> dict:
+    return inventory_read(connection, backend=backend)()
+
+
+def inventory_read(connection: sqlite3.Connection, *, backend=None):
+    """`inventory` in two steps: this call reads the database on the caller's thread, and the call it returns runs
+    launchctl and touches no connection, so another thread may run it (pack sd:14502: Health's background scan)."""
     backend = backend or ServiceBackend()
-    rows = []
     names = backend.names()
-    # A test's backend may have no `one_read`; it inspects as before.
-    reader = backend.one_read() if hasattr(backend, "one_read") else backend
-    for identifier, observed in zip(names, _inspect_all(reader, names), strict=True):
-        if observed is not None:  # A plist can disappear between enumeration and inspection.
-            rows.append(_service_state(connection, identifier, backend, observed=observed)[0])
-    return {"services": rows, "revision": _digest(rows)}
+    requests = {identifier: _last_request(connection, identifier) for identifier in names}
+    restoring = _restoring(connection)
+
+    def observe() -> dict:
+        # A test's backend may have no `one_read`; it inspects as before.
+        reader = backend.one_read() if hasattr(backend, "one_read") else backend
+        rows = [_public_state(observed, requests[identifier], restoring)
+                for identifier, observed in zip(names, _inspect_all(reader, names), strict=True)
+                if observed is not None]  # A plist can disappear between enumeration and inspection.
+        return {"services": rows, "revision": _digest(rows)}
+    return observe
 
 
 def _save_request(connection, identifier, request):
