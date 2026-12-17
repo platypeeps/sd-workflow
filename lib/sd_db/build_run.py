@@ -554,7 +554,10 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         self.once("target-size", lambda: add_note(self.db, self.lead, "comment", body))
 
     def claude(self, prompt: str, *, session: str | None, then: str, role: str,
-               model: str | None = None) -> str | dict:
+               model: str | None = None, fallback: str | None = None) -> str | dict:
+        """One builder call and where the walk goes next. A usage limit on a call that ran on another model than
+        `fallback` runs it once more on `fallback` (operator 2026-12-17, sd:14590): Fable's allowance can run
+        out on every account while Opus still answers."""
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
                 "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
@@ -608,6 +611,14 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if verdict["state"] == "max_turns":
             return self.finish("error_max_turns", verdict["why"])
         if verdict["state"] == "rate_limited":
+            # The model the answering child ran on, not `model`: a replay answers from the held record,
+            # which may be the fallback's own call, and that one is not run a third time.
+            ran = self.last["argv"] if self.last is not None else argv
+            ran_on = ran[ran.index("--model") + 1] if "--model" in ran else None
+            if fallback is not None and ran_on != fallback:
+                self.note(self.lead, f"Build run {self.ident}: fix round ran on {fallback}: {ran_on}'s allowance "
+                                     f"is used up ({role})")
+                return self.claude(prompt, session=session, then=then, role=role, model=fallback)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {self.log}")
         return self.finish("blocked", f"{verdict['why']}; log {self.log}")
 
