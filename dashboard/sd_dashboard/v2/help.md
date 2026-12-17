@@ -212,5 +212,5 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
-- Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
+- Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question. The run exits non-zero, and names the repository and why, when a step fails, a watch is lost (its pin left the branch) or a pin write is refused.
 - [Reports](/reports): the job reports and alerts.
