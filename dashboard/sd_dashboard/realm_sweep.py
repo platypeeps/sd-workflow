@@ -610,8 +610,9 @@ WAIT_QUESTION = SWEEP_WAIT_QUESTION  # the pack's text: the library acts on its 
 def wait_shown(digits: str) -> tuple[dict, str]:
     """`sd task show` of a named wait id: `(reply, "")`; `({}, "")` for a name that is no id or no item; else
     `({}, why)`: a read sd could not answer is unknown, never "no wait", so it fails the run (review of
-    build/sd-3728 at dc9ec1cb2), and the next run names the wait again."""
-    if not (digits.isascii() and digits.isdigit() and len(digits) < 12):
+    build/sd-3728 at dc9ec1cb2), and the next run names the wait again. Zero is no id (sd:14037): sd refuses
+    it in other words than `no item`, which read as a failed lookup and ended the run before its brief."""
+    if not (digits.isascii() and digits.isdigit() and len(digits) < 12 and int(digits)):
         return {}, ""
     try:
         shown = sd("task", "show", digits, "--json")

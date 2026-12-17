@@ -20,12 +20,12 @@ from sd_ship_cli_base import (
     ShipState,
     steers_agents,
 )
+from sd_ship_kind import declared_lens
 from sd_ship_remote import Refusal, git
 from sd_ship_review import (
     DEFERRED,
     HOTFIX_REUSED,
     UNRULED_BLOCKERS,
-    declared_lens,
     failing_check_tails,
     gate_code,
     gate_failed_words,
@@ -151,10 +151,14 @@ class GateSteps(ShipState):
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
             tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
-        elif lens := declared_lens(self.root)[0]:
+        elif (declared := declared_lens(self.root))[1] is None:
+            # sd:14037: a declaration that read for the skip lists and not for the lens is unknown, never one
+            # that names no lens: the branch is reviewed, and the review names the fault.
+            tier, reason = "code", f"the review declaration did not read ({declared[3]}), so its prose is read"
+        elif lens := declared[0]:
             # sd:13401: a declared lens is a request to be read, as in sd-review: docs_skip does not answer it.
             # No branch is docs-only there, so none falls between the lens rule and this tier: the lens reads
-            # what it covers (`research_lens`), the plain review the rest (round 3 of build/sd-3728).
+            # what it covers (`branch_lens`), the plain review the rest (round 3 of build/sd-3728).
             tier, reason = "code", f"the repository declares the {lens} lens, so its prose is read"
         return {"tier": tier, "reason": reason, "base": fork}
 

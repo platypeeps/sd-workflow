@@ -1337,12 +1337,12 @@ class ReviewKindSwitch(unittest.TestCase):
     def switched(self, before, after, history=None):
         first, _process = self.context(report_changes={"lens": before})
         first.history = history or first.history
-        with unittest.mock.patch("sd_ship_review.research_lens", return_value=before):
+        with unittest.mock.patch("sd_ship_kind.branch_lens", return_value=(True, before, "")):
             first.review(HEAD)
         fixed = "c" * 40
         second, process = self.context(state=first.state, head=fixed, report_changes={"lens": after})
         second.history = history or second.history
-        with unittest.mock.patch("sd_ship_review.research_lens", return_value=after), \
+        with unittest.mock.patch("sd_ship_kind.branch_lens", return_value=(True, after, "")), \
                 unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True):
             second.review(fixed)
         argv = process.call_args_list[-1].args[1]
@@ -1376,19 +1376,19 @@ class ReviewKindSwitch(unittest.TestCase):
         before any kind check, and `review_inputs` took the carried lens report, so src.py cleared with no
         plain review. The kind check runs first, in reuse, carry and the merge's read alike."""
         reviewed, _process = self.context(report_changes={"lens": "research-brief"})
-        with unittest.mock.patch("sd_ship_review.research_lens", return_value="research-brief"):
+        with unittest.mock.patch("sd_ship_kind.branch_lens", return_value=(True, "research-brief", "")):
             reviewed.review(HEAD)
         fixed = "c" * 40
         later, _process = self.context(state=reviewed.state, head=fixed)
         carry = unittest.mock.Mock(return_value=True)
-        with unittest.mock.patch("sd_ship_review.research_lens", return_value=None), \
+        with unittest.mock.patch("sd_ship_kind.branch_lens", return_value=(True, None, "")), \
                 unittest.mock.patch.object(later, "carried_review", carry):
             self.assertFalse(later.reusable_review(fixed, later.history.prior(later.state), False, False))
             self.assertFalse(later.reusable_review(HEAD, later.history.prior(later.state), False, False))
         carry.assert_not_called()
         later.state["review_carry_forward"] = {"from": HEAD, "to": fixed}
         later.state["reviewed_head"] = fixed
-        with unittest.mock.patch("sd_ship_review.research_lens", return_value=None), \
+        with unittest.mock.patch("sd_ship_kind.branch_lens", return_value=(True, None, "")), \
                 self.assertRaisesRegex(sd_ship_review.Refusal, "review kind"):
             later.review_inputs(fixed)
 
@@ -1396,6 +1396,49 @@ class ReviewKindSwitch(unittest.TestCase):
         review, argv = self.switched("research-brief", "research-brief")
         self.assertIn("--verify-report", argv)
         self.assertNotIn("review_kind_switch", review.state["passes"][-1])
+
+    @contextlib.contextmanager
+    def no_item_review(self, merge_base):
+        """A no-item record's review in a repository that declares the lens: its state names no base branch.
+        Yields the review, its process and each `git diff --name-only` argv the kind read ran."""
+        review, process = self.context(state={"passes": [], "allocation": {"merge_base": merge_base}},
+                                       report_changes={"lens": "research-brief"})
+        review.history = importlib.import_module("sd_ship_no_item").NoItemHistory()
+        real, listed = sd_ship_review.sd_lib.git_output, []
+
+        def git(argv, *more, **named):
+            if argv[:2] == ["diff", "--name-only"]:
+                listed.append(argv)
+                return "briefs/brief.md\0"
+            return real(argv, *more, **named)
+        with unittest.mock.patch.object(sd_ship_review.sd_lib, "repo_declaration",
+                                        return_value={"docs_skip": [], "lens": "research-brief"}), \
+                unittest.mock.patch.object(sd_ship_review.sd_lib, "git_output", side_effect=git):
+            yield review, process, listed
+
+    def test_a_no_item_review_reads_its_branch_from_the_allocation_s_merge_base(self):
+        """Review of sd:13023, filed as sd:14037: a no-item record names no base branch, so the kind read found
+        no fork, and `sd-ship review --no-item` of a declared lens repository's prose never passed `--lens`."""
+        fork = "b" * 40
+        with self.no_item_review(fork) as (review, process, listed):
+            review.review(HEAD)
+            argv = process.call_args_list[-1].args[1]
+            self.assertEqual(argv[argv.index("--lens") + 1] if "--lens" in argv else None, "research-brief")
+            self.assertEqual(review.asked_kind(), (True, "research-brief", ""))
+            self.assertEqual(review.other_kind(HEAD), "")
+        self.assertTrue(listed and all(row[-2] == fork for row in listed), listed)
+        self.assertEqual(review.state["passes"][-1]["report"]["lens"], "research-brief")
+
+    def test_a_no_item_fork_that_is_no_commit_name_reaches_no_git_command(self):
+        """sd:14037: the fork is a stored value. Anything but a commit name is no fork: the kind is unknown, the
+        review refuses before it reserves a pass, and git is handed nothing."""
+        for stored in ("--output=escaped", "main", "b" * 39, "B" * 40, "b" * 40 + "\n", "", None, 7, ["b" * 40]):
+            with self.subTest(stored=stored), self.no_item_review(stored) as (review, process, listed):
+                with self.assertRaisesRegex(sd_ship_review.Refusal, "is unknown: git could not list the branch"):
+                    review.review(HEAD)
+                process.assert_not_called()
+                self.assertEqual(review.asked_kind()[:2], (False, None))
+                self.assertEqual((listed, review.state["passes"]), ([], []))
 
 from tests import test_sd_local_gate as local_gate_tests  # noqa: E402 -- after the fixtures put lib on the path
 
