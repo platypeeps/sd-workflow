@@ -73,6 +73,7 @@ from .build_base import (
     waiting_on,
     work_kind,
 )
+from .build_closed import hold_closed, leads_pass
 from .build_queue import (
     _alone,
     _answered,
@@ -465,6 +466,9 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
 
     Another item's open pull request that is not moving through the lane holds every row of its repository
     (`open_pulls`, sd:12895): it is the repository's open bundle though no run is live, as a hand merge waits.
+
+    A closed press waits whole (`hold_closed`, sd:14119): a row of one of several leads no pass, and one
+    held row holds the rest.
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
     held: dict[int, str] = {}
@@ -477,7 +481,7 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
         item = connection.execute("SELECT priority, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
-        if item is not None and (item["priority"] == 1 or item_hotfix(item)):
+        if item is not None and (item["priority"] == 1 or item_hotfix(item)) and leads_pass(row):
             firsts[row["id"]] = item  # passes below, as `passed` says (sd:13585)
         repo = row["repo"]
         if repo not in crowds:
@@ -557,7 +561,7 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
     leads = passed(connection, rows, held, firsts)
     if passing is not None:
         passing.update(leads)  # the claim asks it of each ride, which is no row here (`takes_ride`)
-    return held
+    return hold_closed(rows, held)  # last: it holds no row that leads a pass (`leads_pass`)
 
 
 def takes_ride(connection, lead, bundle: list, ride) -> bool:

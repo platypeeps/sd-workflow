@@ -106,7 +106,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
-from .build_closed import closed_with, hold_closed
+from .build_closed import closed_with
 from .build_lane import lane_holds, takes_ride
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
@@ -344,8 +344,8 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         "FROM build JOIN item ON item.id = build.item "
         "LEFT JOIN repo ON repo.path = item.repo WHERE build.status = 'queued' AND build.scope = ?",
         (SCOPE,)).fetchall()
-    held = hold_closed(queued, lane_holds(connection, [
-        row for row in queued if row["parent"] is None and not row["run_count"] and not _rides(connection, row)]))
+    held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
+                                   and not _rides(connection, row)])
     # A paused repository's press waits for Resume, so it holds no pickup elsewhere (sd:11820).
     halted = paused_repos(connection)["paused"]
     if any(not is_paused(halted, row["repo"]) and _route(connection, row["lane_host"], _lead(row)) in hosts
@@ -1262,9 +1262,8 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A fresh item that touches what a bundle in the lane changes waits for that merge (sd:11408).
         passing: dict[str, tuple[int, Any]] = {}
-        held_back = hold_closed(queued, lane_holds(connection, [
-            row for row in queued if row["parent"] is None and not row["run_count"]
-            and not _rides(connection, row)], passing))
+        held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
+                                            and not _rides(connection, row)], passing)
         for row in queued:
             if row["id"] in held_back:
                 note_once(connection, row["item"], held_back[row["id"]])

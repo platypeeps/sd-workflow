@@ -61,17 +61,29 @@ def queued_fresh(connection, repo: str) -> list[dict]:
         (SCOPE, repo)) if not closed_with({"id": row["build"], "fields": row["fields"]})]
 
 
+def press_of(row) -> frozenset[int]:
+    """`closed_with` for a queued build row, and none for any other row a hold reads: auto-pickup asks
+    `lane_holds` about ready items, rows whose `id` is an item's and could be a number in a stale mark."""
+    return closed_with(row) if "run_count" in row.keys() else frozenset()
+
+
+def leads_pass(row) -> bool:
+    """Whether the queued row may lead a priority pass of a lane hold (`passed`): no row of a closed press
+    of several may. The pass builds its row past the hold with its own area alone and holds the repository's
+    other rows for it; a press builds whole, so its row would never go, and those rows waited for nothing."""
+    return len(press_of(row)) < 2
+
+
 def hold_closed(rows: list, held: dict[int, str]) -> dict[int, str]:
-    """`held` (`lane_holds`) with each fresh row of a closed press one of whose rows it holds: the press
-    claims as one bundle, so it waits as one. The claim and auto-pickup both read it, or pickup waited on
-    the rows the claim holds."""
+    """`held` with each row of a closed press one of whose rows it holds: the press claims as one bundle, so
+    it waits as one. `lane_holds` ends on it, after the priority pass, so the claim and auto-pickup read one
+    table; no row it adds leads a pass (`leads_pass`), so it changes no wait the pass gave."""
     items = {row["id"]: row["item"] for row in rows}
     out = dict(held)
     for row in rows:
-        waits = sorted(closed_with(row) & held.keys())
-        if waits and row["id"] not in held and row["parent"] is None and not row["run_count"]:
-            out[row["id"]] = (f"Build waits with its closed bundle: sd:{items.get(waits[0], '?')} waits for a "
-                              f"bundle in the lane (sd:14119)")
+        waits = sorted(press_of(row) & held.keys())
+        if waits and row["id"] not in held:
+            out[row["id"]] = f"Build waits with its closed bundle: sd:{items.get(waits[0], '?')} waits (sd:14119)"
     return out
 
 

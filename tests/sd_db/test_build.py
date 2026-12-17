@@ -1533,27 +1533,6 @@ class ClosedBundle(Case):
                     build.BuildRefused, f"item {item}'s fields are no JSON object"):
                 build_queue._close(self.db, [item], [1])
 
-    def test_a_closed_press_waits_whole_while_the_lane_holds_one_of_its_rows(self):
-        """A bundle in the lane holds a row that names its files (sd:11408). A closed press claims as one
-        bundle, so it waits as one, and auto-pickup does not wait on its other rows."""
-        three = [self.item(fields=self.LOW) for _ in range(3)]
-        rows = build.queue(self.db, three, who="operator", closed=True)
-        held = {rows[2]["id"]: "Build waits for a bundle in the lane"}
-        with patch_family(build, "lane_holds", lambda connection, queued, passing=None: {
-                ident: why for ident, why in held.items() if ident in {row["id"] for row in queued}}):
-            self.assertIsNone(self.claim())
-            self.assertEqual(self.statuses(three), ["ready"] * 3)
-            said = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id", (three[0],))]
-            self.assertIn(f"Build waits with its closed bundle: sd:{three[2]} waits", said[-1])
-            self.assertIsNone(self.claim())
-            self.assertEqual(self.count("SELECT COUNT(*) FROM note WHERE item = ?", three[0]), len(said),
-                             "the wait is noted once, not each tick")
-            other = self.item(repo=B)
-            build.set_pickup(self.db, True, who="operator", reason="fixture")
-            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other],
-                             "pickup waits on no row the claim holds")
-        self.assertEqual(self.members(self.claim()), three)
-
 
 class OpenQuestion(Case):
     def test_an_open_question_holds_the_build_before_any_worktree(self):
@@ -5719,6 +5698,85 @@ class OpenPullBundle(Case):
         draft = self.item(fields={"work_kind": "design"})
         with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             self.assertEqual(build.lane_holds(self.db, self.rows(first, second, draft)), {})
+
+    def test_a_closed_press_waits_whole_while_the_lane_holds_one_of_its_rows(self):
+        """sd:14119: a bundle in the lane holds a row that names its files (sd:11408). A closed press claims
+        as one bundle, so it waits as one, and auto-pickup does not wait on its other rows."""
+        self.lane("pending")
+        three = [self.item(), self.item(), create_item(self.db, kind="task", title="Fix", repo=A, status="ready",
+                                                       body={"text": "Files: dashboard/sd_dashboard/health_screen.py"})]
+        build.queue(self.db, three, who="operator", closed=True)
+        with patch_family(build, "changed_paths", return_value={"dashboard/sd_dashboard/health_screen.py"}):
+            self.assertIsNone(self.claim())
+            self.assertEqual(self.statuses(three), ["ready"] * 3)
+            said = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id", (three[0],))]
+            self.assertIn(f"Build waits with its closed bundle: sd:{three[2]} waits", said[-1])
+            self.assertIsNone(self.claim())
+            self.assertEqual(self.count("SELECT COUNT(*) FROM note WHERE item = ?", three[0]), len(said),
+                             "the wait is noted once, not each tick")
+            other = self.item(repo=B)
+            build.set_pickup(self.db, True, who="operator", reason="fixture")
+            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other],
+                             "pickup waits on no row the claim holds")
+        with patch_family(build, "changed_paths", return_value=set()):
+            self.assertEqual([member["item"] for member in self.claim()["members"]], three)
+
+    def pass_press(self):
+        """A closed press of a P1 the lane holds and a mate it does not, and an open row apart from both."""
+        self.lane("pending")
+        p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
+                         body={"text": "Files: dashboard/sd_dashboard/health_screen.py"})
+        mate, apart = self.item(), self.item()
+        build.queue(self.db, [p1, mate], who="operator", closed=True)
+        build.queue(self.db, [apart], who="operator")
+        return p1, mate, apart
+
+    def test_a_closed_press_the_lane_holds_keeps_no_row_outside_it_waiting(self):
+        """Review of build/sd-4294, class "a hold laid over a finished hold table": the closed hold ran after
+        the priority pass. A P1 the pass let through was held again with its press, and every other row of
+        the repository kept the wait the pass gave it, for a pass that never came. A row of a closed press of
+        several leads no pass: its press waits whole on the hold, and the other rows build."""
+        p1, mate, apart = self.pass_press()
+        with patch_family(build, "changed_paths", return_value={"dashboard/sd_dashboard/health_screen.py"}):
+            claimed = self.claim()
+            self.assertEqual(claimed and [member["item"] for member in claimed["members"]], [apart])
+            waits = {item: [row[0] for row in self.db.execute(
+                "SELECT body FROM note WHERE item = ? AND body LIKE 'Build waits%' ORDER BY id", (item,))]
+                for item in (p1, mate, apart)}
+            self.assertEqual((len(waits[p1]), len(waits[mate]), waits[apart]), (1, 1, []))
+            self.assertIn("in the lane: it names dashboard/sd_dashboard/health_screen.py", waits[p1][0])
+            self.assertIn(f"Build waits with its closed bundle: sd:{p1} waits", waits[mate][0])
+            build.end(self.db, claimed["id"], "cancelled", "the operator cancelled it")
+            self.assertIsNone(self.claim(), "the press still waits whole on the hold")
+        with patch_family(build, "changed_paths", return_value=set()):
+            self.assertEqual([member["item"] for member in self.claim()["members"]], [p1, mate])
+
+    def test_auto_pickup_reads_the_holds_of_a_closed_press_as_the_claim_does(self):
+        """Same class, the other reader of the hold table: auto-pickup waits while a queued row may claim.
+        It read the row outside the press as held for the pass that never came, and queued more work."""
+        self.pass_press()
+        ready = self.item(repo=B)
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        with patch_family(build, "changed_paths", return_value={"dashboard/sd_dashboard/health_screen.py"}):
+            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [],
+                             "it waits on the queued row that may claim")
+            self.claim()
+            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [ready],
+                             "and on no row of the press, which the hold keeps")
+
+    def test_a_closed_press_of_one_p1_still_passes_the_hold(self):
+        """The control: a press of one item has no member to leave behind, so its P1 passes the hold as an
+        open one does, and the repository's other rows wait for its pass (sd:13585)."""
+        self.lane("pending")
+        p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
+                         body={"text": "Files: dashboard/sd_dashboard/health_screen.py"})
+        apart = self.item()
+        build.queue(self.db, [p1], who="operator", closed=True)
+        build.queue(self.db, [apart], who="operator")
+        with patch_family(build, "changed_paths", return_value={"dashboard/sd_dashboard/health_screen.py"}):
+            self.assertEqual([member["item"] for member in self.claim()["members"]], [p1])
+        self.assertIn(f"P1 sd:{p1} builds past the lane hold", self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE 'Build waits%'", (apart,)).fetchone()[0])
 
     def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):
         """Lead review of build/sd-3388 at 26c307d2d: a forwarded entry may exist only as origin/<branch> on
