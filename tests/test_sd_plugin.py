@@ -1921,19 +1921,20 @@ class LifecycleTests(PluginFixture):
         kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertIn("kept 2 settings for aa", kept.stdout)
-        self.assertIn("no later remove deletes them", kept.stdout)
-        self.assertIn("`sd config unset aa.<key>`", kept.stdout)
-        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"drive_writing_folder": "", "google_account": ""}})
         self.manifest(self.alpha, {"prefix": "aa", "interface": 1,
                                    "config": {"drive_writing_folder": {"description": "another plugin's folder"}}})
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(self.config().get("config"), {"aa": {"google_account": "alias", "drive_writing_folder": "mine"}},
+                         "the plugin at alpha's path deleted the settings alpha kept")
+        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"drive_writing_folder": "", "google_account": ""}})
         self.assertNotIn("[y/N]", removed.stderr)
         for key in ("google_account", "drive_writing_folder"):
             self.assertIn(f"remove keeps aa.{key}: this registration did not write it; "
                           f"`sd config unset aa.{key}` deletes it", removed.stderr)
-        self.assertEqual(self.config()["config"], {"aa": {"google_account": "alias", "drive_writing_folder": "mine"}})
+        self.assertIn("no later remove deletes them", kept.stdout)
+        self.assertIn("`sd config unset aa.<key>`", kept.stdout)
 
     def test_an_add_reclaims_no_key_an_earlier_remove_recorded_as_its_root_s(self) -> None:
         """sd:13217: a remove before the ruling recorded each kept key as its root's, for the re-add to
