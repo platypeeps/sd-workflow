@@ -2180,6 +2180,28 @@ class PostSlotTimeout(Repository):
         self.assertIn("--slot-timeout", done.stdout)
         self.assertIn(str(sd_gate_slots.RUN_NO_SLOT), done.stdout)
 
+    def test_the_help_names_the_default_wait(self) -> None:
+        """sd:14014. The help said the default wait is as long as it takes; it is `GATE_SLOT_SECONDS`."""
+        done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", "--help"],
+                              capture_output=True, text=True, timeout=600, env=clean_environment())
+        told = " ".join(done.stdout.split())
+        self.assertNotIn("as long as it takes", told)
+        self.assertIn(f"default: {sd_lib.GATE_SLOT_SECONDS}", told)
+        reference = " ".join((REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("the wait is as long as it takes", reference)
+
+    def test_a_wait_that_ran_out_after_the_precheck_says_the_precheck_ran(self) -> None:
+        """sd:14014. `sd-check` runs a precheck before it waits for a slot, so exit 75 can follow one;
+        the message said the gate did not run."""
+        before = self.root.parent / "prechecked"
+        head = self.commit(f"precheck:\n\t@touch {before}\ncheck:\n\t@touch {self.marker}\n")
+        self.hold_the_only_slot()
+        done = self.sd("--head", head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual((done.returncode, done.stdout), (sd_gate_slots.RUN_NO_SLOT, ""), done.stderr)
+        self.assertEqual((before.exists(), self.marker.exists(), self.log.exists()), (True, False, False))
+        self.assertIn("the precheck passed, the checks after it did not run", done.stderr)
+        self.assertNotIn("the gate did not run", done.stderr)
+
     def test_every_slot_held_exits_75_in_seconds_and_runs_no_check(self) -> None:
         self.hold_the_only_slot()
         started = time.monotonic()
@@ -2187,7 +2209,7 @@ class PostSlotTimeout(Repository):
         self.assertEqual(done.returncode, sd_gate_slots.RUN_NO_SLOT, done.stderr)
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(done.stdout, "")
-        self.assertIn("no gate slot came free within --slot-timeout 1s", done.stderr)
+        self.assertIn("no gate slot came free within --slot-timeout 1s; no check ran", done.stderr)
         self.assertFalse(self.marker.exists(), "no check may run without a slot")
         self.assertFalse(self.log.exists(), "no status is posted for a gate that did not run")
 

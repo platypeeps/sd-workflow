@@ -168,8 +168,9 @@ After the switch:
 - Protection for such a repository should require `sd/local-gate`; `sd ci local` sets that.
   A merge path of the repository's own (a Dependabot merge, a script that merges) gets no status from `sd-ship merge`.
   Have it run `sd gate post --head SHA` first, or its required check never reports.
-  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, runs no check and posts no status.
-  A slot once held is never taken back, so a running check ends on its own; with no flag the wait is as long as it takes.
+  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, and posts no status.
+  A precheck runs before the wait, so it may have run and passed by then; no other check ran.
+  A slot once held is never taken back, so a running check ends on its own; with no flag the wait ends after 14400 seconds and the gate posts `failure`.
   After a switch, grep the repository for such automation, such as a script that polls check runs.
   `sd-status` reports it as the one produced context, so a required workflow context shows as not produced.
 - Under a declared gap, a head that already carries a failed check run still refuses: a workflow that ran before the switch, or a billing-blocked one.
