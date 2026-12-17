@@ -184,8 +184,13 @@ class TheSetup(unittest.TestCase):
     def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
         text = section("Pauses and exemptions")
         self.assertNotIn("{item:10848}", text)
+        # Review advisory of sd:12628: a pause or resume takes --reason, so the page's commands carry it.
         self.assertIn("`sd builds pickup off --belongs-to PATH --reason TEXT`", text)
+        self.assertIn("`sd builds pickup on --belongs-to PATH --reason TEXT`", text)
         self.assertIn("`sd builds pickup off --reason TEXT`", text)
+        self.assertNotRegex(text, r"`sd builds pickup (on|off)( --belongs-to PATH)?`")
+        # Both sides of a merge rewrote this bullet: the reason forms and the hover line stay together.
+        self.assertIn("Resume builds says on hover who paused the repository, since when and why.", text)
         load = section("Load and capacity")
         self.assertIn("`sd builds pickup on|off --reason TEXT`", load)
         self.assertIn("bare `sd builds pickup`", load.lower())
@@ -347,11 +352,37 @@ class TheSetup(unittest.TestCase):
                                   if flag not in shown.stdout], [])
 
 
+class TheSecurity(unittest.TestCase):
+    """Help's Security section: the one store, the read order, the target selectors and a worked example."""
+
+    def test_security_names_the_store_the_read_order_and_the_selectors(self):
+        text = section("Security")
+        for word in ("1Password is the one store", "`VAR=@secret:NAME`", "`st_secret`", "environment variable first",
+                     "hidden prompt", "`MEZMO_TARGET`", "`AWS_PROFILE`", "Production is never a default",
+                     "`<system>-<target>-<purpose>[-<access>]`", "`credential_process`", "`secrets cache`",
+                     "`scan-for-secrets mask --apply`", "`critical`", "rotate-by", "What an agent can still read"):
+            self.assertIn(word, text, word)
+
+    def test_security_works_the_purpose_user_example_through(self):
+        # The test-dev owner signing in headless: why its own user, where the password lives, how the browser
+        # gets it, the mailed code, the saved session and how to add another.
+        text = section("Security")
+        example = text.split("A worked example", 1)[1].split("Rotation, leaks and scans", 1)[0]
+        for word in ("`test-dev` owner", "headless Chromium", "Playwright", "`<system>-test-dev-password`",
+                     "never an argument", "6-digit code", "mode 0600", "Delete the file", "To add another"):
+            self.assertIn(word, example, word)
+
+    def test_security_names_no_account_address_or_employer(self):
+        # The page is generic: ids, addresses and the demo target's name come from the config repository.
+        text = section("Security")
+        self.assertIsNone(re.search(r"@[a-z0-9-]+\.[a-z]|\b[0-9a-f]{10}\b|-demo\b", text), text)
+
+
 #: sd:12649: Help's top-level groups, in order, and the sections each holds.
 HELP_GROUPS = {
     "Getting started": ["Say this to a session", "Pages", "Item kinds"],
     "Installation": ["Machines", "The repositories", "Plugins"],
-    "Configuration": ["Hub and satellites", "Load and capacity", "Local models"],
+    "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security"],
     "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
     "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions"],
     "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],

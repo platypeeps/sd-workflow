@@ -2632,8 +2632,22 @@ class Runner(Lane):
 
     def test_a_freeze_except_one_item_claims_that_item_alone_until_it_merges(self) -> None:
         """sd:13166: frozen except item 1, the runner claims 1 alone, though 2 was queued first and 3 comes after;
-        with 1 not pending it claims nothing. Once 1 merges the window ends, and 2 then 3 run in order."""
+        with 1 not pending it claims nothing. Once 1 merges the window ends, and 2 then 3 run in order. The
+        verified merge ends it, as `sd-ship merge` does; the lane's merged row alone ends nothing."""
         import sd_db
+        from sd_db.ship import delivery_key
+        from sd_db.writes import end_freeze_after_merge, now
+
+        def lifting(argv: list[str], log: pathlib.Path) -> dict:
+            answer = self.ship(argv, log)
+            if (argv[2], argv[argv.index("--item") + 1]) == ("merge", "1"):
+                connection = sd_db.connect(home=self.tmp)
+                try:
+                    sd_db.record_state(connection, "verified", key=delivery_key(1, answer["merge_commit"]), body={})
+                    end_freeze_after_merge(connection, self.store().repository, 1, answer["merge_commit"], now())
+                finally:
+                    connection.close()
+            return answer
         sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
                               claim="deliver")
         connection = sd_db.connect(home=self.tmp)
@@ -2649,10 +2663,30 @@ class Runner(Lane):
                               claim="deliver")
         sd_lane.enqueue_entry(self.worktree("third"), 3, "fix: three", self.body, self.environ, manual=True,
                               claim="deliver")
-        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        sd_lane.run_lane(self.repo, self.environ, lifting)
         self.assertEqual([(c[2], c[4]) for c in self.calls],
                          [("prepare", "1"), ("merge", "1"), ("prepare", "2"), ("merge", "2"),
                           ("prepare", "3"), ("merge", "3")])
+
+    def test_a_merged_lane_row_alone_ends_no_freeze(self) -> None:
+        """Review advisory of sd:12628. The lane writes its merged row when it finishes, which can be after a
+        window that excepts the item was set over a merge verified before it. No verified merge inside the
+        window lifted it here, so the row ends nothing: 2 stays pending."""
+        import sd_db
+        sd_lane.enqueue_entry(self.worktree("topic"), 1, "fix: one", self.body, self.environ, manual=True,
+                              claim="deliver")
+        sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
+                              claim="deliver")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(([(c[2], c[4]) for c in self.calls], [row["status"] for row in self.entries()]),
+                         ([("prepare", "1"), ("merge", "1")], ["merged", "pending"]))
+        self.assertIn("except sd:1", answer["stopped"])
 
     def test_a_later_row_of_an_entry_merged_before_the_freeze_releases_nothing(self) -> None:
         """Lane review of sd:13166. Item 1's first slice merged, then a freeze excepts 1 for its next slice. A later
