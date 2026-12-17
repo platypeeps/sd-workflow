@@ -1737,9 +1737,8 @@ def record_cost(
     repo = paths.key(repo)
     with transaction(connection):
         cursor = connection.execute(
-            "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, "
-            "build, pass, owner_pid, tokens_in, tokens_out, usd, "
-            "window_minutes, used_percent, source, model) "
+            "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, build, pass, "
+            "owner_pid, tokens_in, tokens_out, usd, window_minutes, used_percent, source, model) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (call_id, now(), provider, bill, role, repo, build, pass_,
              owner_pid, tokens_in, tokens_out, usd, window_minutes,

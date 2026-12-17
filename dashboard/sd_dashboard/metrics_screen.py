@@ -71,13 +71,13 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from sd_db import build, provider_controls, reads, registry, reporting, usage
-from sd_db.build_run import MIXED
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
 from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
+from .usage_screen import by_model
 
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "WINDOW",
            "AREAS", "AREA_WEEKS", "area_weeks", "by_model", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
@@ -188,23 +188,6 @@ def _trend(connection, today):
         series.setdefault(row["provider"], {"provider": row["provider"], "bill": row["bill"], "points": []})["points"].append(
             [row["day"], row["used_percent"], row["timestamp"]])
     return {"error": "", "window": WINDOW, "days": days, "series": list(series.values())}
-
-
-def by_model(connection, *, now: str, month: str | None = None) -> dict:
-    """`month`'s run cost rows (this month's when None) per model the run reported (sd:12593), most spent first.
-
-    A row with no model, from before the column or a run that reported none, is the `None` row the page names
-    not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0. A run
-    that used several models is one row naming them all (`build_run.MIXED`), `mixed`: its cost is not split.
-    """
-    month = month or _stamp(now).strftime("%Y-%m")
-    rows = connection.execute(
-        "SELECT model, COUNT(*) AS runs, COALESCE(SUM(usd), 0) AS usd, SUM(usd IS NULL) AS unpriced FROM cost "
-        "WHERE source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY model ORDER BY usd DESC, model", (month,))
-    return {"error": "", "month": month, "rows": [{"model": row["model"], "runs": row["runs"],
-                                                   "usd": float(row["usd"]), "unpriced": row["unpriced"],
-                                                   "mixed": MIXED in (row["model"] or "")}
-                                                  for row in rows]}
 
 
 def _numbers(connection, now):
