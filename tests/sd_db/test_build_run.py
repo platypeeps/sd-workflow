@@ -37,6 +37,7 @@ from unittest import mock
 
 from sd_db import (
     build,
+    build_asked,
     build_run,
     build_run_base,
     build_run_heart,
@@ -5794,7 +5795,7 @@ class Supervise(Case):
                 assert again is not None
                 self.assertEqual([row["item"] for row in again["members"]], [member])
                 prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
-                self.assertRegex(prompt, rf"- sd:{lead}, ruling #\d+: Ruling on note #{asked}: Fix it - guard the "
+                self.assertRegex(prompt, rf"- sd:{lead}, carried ruling #\d+: Ruling on note #{asked}: Fix it - guard the "
                                          r"a\.py:2 check \(question: Build run \S+ cannot rule on: a\.py:2 check\)")
 
     QUESTION = " cannot rule on: a.py:2 check\nOption: Fix it (Recommended)\nOption: No"
@@ -5866,6 +5867,148 @@ class Supervise(Case):
         asked, so each carries the lead's answer; the brief lists a ruling once, by its note."""
         self.leave_apart(self.QUESTION, "Fix the check", members=2)
         self.assertEqual(self.apart_brief().count(": Fix the check"), 1)
+
+    def parks(self, ident: str, detail: str, *, question: str = "", step: str = "building") -> None:
+        """Run `ident` ends blocked at `step` with `detail`, asking `question` when one is given, and is released
+        as the reap releases it."""
+        build.write(self.db, ident, step=step)
+        build.end(self.db, ident, "blocked", detail, question=f"Build run {ident}{question}" if question else None)
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (ident,))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (ident, ident))
+
+    def asked_then_ran_again(self) -> tuple[int, int]:
+        """A bundle of two whose first run asks, the lead answers `Fix the check`, and whose Retry's run then
+        blocks before its builder with no question of its own. (the question's note id, the answer's)."""
+        self.press(2)
+        lead = self.items[0]
+        self.parks(self.bundle["id"], "the ruling round left 1 blocker(s): a.py:2", question=self.QUESTION)
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (lead,)).fetchone()[0]
+        answer = add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix the check")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([row["item"] for row in again["members"]], self.items)
+        self.parks(again["id"], "git fetch failed", step="worktree")
+        return asked, answer
+
+    def test_a_ruling_is_carried_past_a_later_run_of_the_bundle_that_asked_nothing(self):
+        """Blocker 2 of the round-cap ruling #138947 on sd:13852: the carried path read the newest run the member
+        rode in. The bundle's Retry ran once more and blocked at its worktree, with no question, so the member
+        the lead then waited on built apart without the answer to the first run's question."""
+        asked, _ = self.asked_then_ran_again()
+        workflow.edit_item(self.db, self.items[0], {"blocked_by": self.items[1:]}, who="operator")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.assertRegex(self.apart_brief(), rf"- sd:{self.items[0]}, carried ruling #\d+: Ruling on note "
+                                             rf"#{asked}: Fix the check")
+
+    def test_a_question_asked_again_holds_the_bundle_past_a_later_run(self):
+        """Blocker 2 of the round-cap ruling #138947 on sd:13852, its sibling readers: the hold read the newest
+        run alone too. The lead took its answer back after the bundle's Retry had run and blocked with no
+        question, so the question waited again and nothing held: not the member built apart, not a Retry."""
+        asked, answer = self.asked_then_ran_again()
+        lead, member = self.items
+        self.assertEqual(build_asked.bundle_asked(self.db, member), "")
+        add_note(self.db, lead, "decision", f"Reversed ruling #{answer}: question #{asked} asks again.")
+        self.assertEqual(build_asked.bundle_asked(self.db, member),
+                         f"waits on question note #{asked} on its bundle's lead sd:{lead}")
+        with self.assertRaisesRegex(build.BuildRefused, f"Retry refused: its lead sd:{lead} waits on question "
+                                                        f"note #{asked}; answer it, then Retry"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+        # A Build of the blocked member is a Retry of its bundle, so it is refused as one.
+        with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{lead} waits on question note #{asked}"):
+            build.queue_again(self.db, [member], who="operator")
+
+    def test_a_delivered_item_built_again_carries_no_ruling_of_the_bundle_that_shipped_it(self):
+        """Class pass of the round-cap ruling #138947 on sd:13852: every run an item rode in is read, so the
+        read needs an end. A run that ended done with the item's row done landed its work: the answer ruled
+        work that shipped, and a later build of the item is new work that carries none of it. The question
+        of that bundle holds it no more either, whatever the lead does with its answer since."""
+        self.press(2)
+        lead, member = self.items
+        self.parks(self.bundle["id"], "the ruling round left 1 blocker(s): a.py:2", question=self.QUESTION)
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (lead,)).fetchone()[0]
+        answer = add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix the check")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([note["id"] for note in build.carried_rulings(self.db, member, 0)], [answer])
+        self.assertTrue(build.enqueued(self.db, again["id"]))
+        build.end(self.db, again["id"], "done", "landed")
+        self.assertEqual(build.carried_rulings(self.db, member, 0), [])
+        add_note(self.db, lead, "decision", f"Reversed ruling #{answer}: question #{asked} asks again.")
+        self.assertEqual(build_asked.bundle_asked(self.db, member), "")
+        # The member is built again, alone, and that run asks: read as the newest though every run here shares
+        # one second, where the delivered run's higher number had sorted it first and ended the read.
+        for item in self.items:
+            writes.transition(self.db, item, "done", who="operator", reason="landed", unpark=True)
+        writes.transition(self.db, member, "ready", who="operator", reason="built again")
+        build.queue(self.db, [member], who="operator")
+        fresh = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert fresh is not None
+        self.assertEqual([row["item"] for row in fresh["members"]], [member])
+        self.parks(fresh["id"], "the ruling round left 1 blocker(s): b.py:2", question=self.QUESTION)
+        self.db.execute("UPDATE runner_run SET created_at = '2026-01-01T00:00:00+00:00'")
+        again_asked = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'question'",
+                                      (member,)).fetchone()[0]
+        self.assertEqual(build_asked.bundle_asked(self.db, member), f"waits on question note #{again_asked}")
+        self.assertEqual(build.carried_rulings(self.db, member, fresh["build"]), [])
+
+    def test_a_former_lead_carries_its_own_run_s_ruling_into_another_bundle(self):
+        """Blocker 1 of the round-cap ruling #138947 on sd:13852, the role test: the carried path left out the
+        run's own lead, and the brief left out a carried note on an item the bundle holds. A former lead's
+        answer predates its new build's window, so once it built under another lead, or under a new build of
+        its own, neither path briefed the ruling: it was read through no path at all."""
+        orders = {"under its former member": lambda lead, member: [member, lead],
+                  "under a new build of its own": lambda lead, member: [lead, member],
+                  "alone": lambda lead, member: [lead]}
+        for name, order in orders.items():
+            with self.subTest(name):
+                self.setUp()
+                self.press(2)
+                lead, member = self.items
+                self.parks(self.bundle["id"], "the ruling round left 1 blocker(s): a.py:2", question=self.QUESTION)
+                asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'",
+                                        (lead,)).fetchone()[0]
+                add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix the check")
+                # The operator cancels the blocked bundle and builds its items again, fresh.
+                self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ? OR parent = ?",
+                                (self.bundle["build"], self.bundle["build"]))
+                fresh = order(lead, member)
+                for item in self.items:
+                    writes.transition(self.db, item, "ready", who="operator", reason="built again", unpark=True)
+                build.queue(self.db, fresh, who="operator")
+                again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                    root=self.root / "worktrees")
+                assert again is not None
+                self.assertEqual([row["item"] for row in again["members"]], fresh)
+                prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+                self.assertEqual(len(re.findall(rf"- sd:{lead}, carried ruling #\d+: Ruling on note #{asked}: "
+                                                r"Fix the check", prompt)), 1, prompt)
+
+    def test_the_brief_says_what_a_carried_ruling_rules(self):
+        """Blocker 1 of the round-cap ruling #138947 on sd:13852, the dropped side: a carried ruling answered a
+        bundle's question, so it may rule another item's work, and the brief told the builder to carry out each
+        ruling. It is marked `carried`, and the brief says to carry out only what rules its own items' work;
+        a ruling of the bundle's own is not marked, and without a carried one the brief does not say so."""
+        self.leave_apart(self.QUESTION, "Fix lead.py")
+        add_note(self.db, self.items[1], "decision", "Lead ruling: keep the member's check")
+        prompt = self.apart_brief()
+        self.assertRegex(prompt, rf"- sd:{self.items[0]}, carried ruling #\d+: Ruling on note #\d+: Fix lead\.py")
+        self.assertRegex(prompt, rf"- sd:{self.items[1]}, ruling #\d+: Lead ruling: keep the member's check")
+        self.assertIn("A carried ruling answered the question of a bundle", prompt)
+        self.assertIn("carry out only what\nrules the work of this build's items", prompt)
+        self.setUp()
+
+        def ruled(item: int) -> None:
+            add_note(self.db, item, "decision", "Lead ruling: FIX the pin")
+
+        own = self.retried_brief(ruled)
+        self.assertIn("Lead ruling: FIX the pin", own)
+        self.assertNotIn("carried ruling", own)
 
     def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
                       claimed: Callable[[int], None] = lambda item: None) -> str:

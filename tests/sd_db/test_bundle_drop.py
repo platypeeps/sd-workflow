@@ -1850,6 +1850,31 @@ class DropMemberReads(LaneFailedRepo):
                 add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
                 self.assertEqual([row["item"] for row in build.retry(self.db, ids[0], who="operator")["queued"]], items)
 
+    def test_a_drop_carries_the_bundles_ruling_to_each_side(self):
+        """Blocker 1 of the round-cap ruling #138947 on sd:13852: the run's question sat on the lead, and its
+        answer with it. A drop queues the kept items under a new build, whose window opens after the answer, and
+        the carried path left out a run's own lead: the kept lead's brief lost the ruling, and the dropped
+        member alone read it. Each item of the bundle that was asked carries it, whichever item is dropped."""
+        for at in (0, 1):
+            with self.subTest(dropped=at):
+                self.setUp()
+                items, ids, run = self.bundle(asks=True)
+                asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+                answer = add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A - fix a.txt")
+                queued = DROP.drop_item(self.db, build, items[at], who="operator")
+                self.assertEqual(queued[-1]["item"], items[at])
+                for entry in queued:
+                    bundle = queued[-1 if entry["item"] == items[at] else 0]["id"]
+                    self.assertEqual([note["id"] for note in build.carried_rulings(self.db, entry["item"], bundle)],
+                                     [answer], f"sd:{entry['item']} under build {bundle}")
+                again = self.claim()
+                self.assertEqual(again["build"], queued[0]["id"])
+                supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"]),
+                                                  log_root=self.root / "logs", cited=mock.Mock(), environ={})
+                findings = supervisor.brief()["findings"]
+                self.assertEqual(findings.count(f"- sd:{items[0]}, carried ruling #{answer}: Ruling on note "
+                                                f"#{asked}: A - fix a.txt"), 1, findings)
+
     def test_a_drop_of_a_done_lead_waits_on_the_runs_question_too(self):
         """sd:13852 class pass: a done lead drops out and queues nothing of its own, so no check of the dropped
         item stopped the kept members."""

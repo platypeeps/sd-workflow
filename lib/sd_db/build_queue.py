@@ -12,7 +12,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from . import paths, reads, sessions, writes
-from .build_asked import asked, bundle_asked, run_question
+from .build_asked import asked, bundle_asked
 from .build_base import (
     _REPO,
     AGAIN,
@@ -542,12 +542,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         ahead, behind = _inside(connection, current["item"],
                                 [member for member in members if _current(connection, member)] + back)
         ahead = [member for member in ahead if only is None or member["item"] in only]
-        # The run's own question, asked once on the lead (sd:13852), holds the whole bundle: refused here, before
-        # the first write, so no member the lead waits on leaves, parks or queues ahead of the answer. Any other
+        # A run's own question, asked once on the lead (sd:13852), holds the whole bundle: refused here, before
+        # the first write, so no member the lead waits on leaves, parks or queues ahead of the answer. Each run's
+        # (`bundle_asked`): one the lead answered and then took back waits again, whatever ran since. Any other
         # question on the lead is the lead's alone, read below, after the members it waits on went on.
-        if (waits := run_question(connection, current["item"], ran, since)) is not None:
-            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on question note "
-                               f"#{waits}{cap_waits(connection, waits)}; answer it, then Retry")
+        if waiting := bundle_asked(connection, current["item"]):
+            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} {waiting}; answer it, then Retry")
         if ahead:
             if finding:  # these build fresh, with no builder to send it to; the lane-failed path refuses it too
                 names = ", ".join("sd:" + str(member["item"]) for member in ahead)
@@ -690,12 +690,10 @@ def drop_plan(connection, item: int) -> dict:
             raise BuildRefused(f"Drop refused: {refused}") from None
     elif not state["allowed"]:
         raise BuildRefused(f"Drop refused: {state['reason']}")
-    # As Retry: the run's own question on the lead holds the whole bundle, the dropped item and the kept ones
+    # As Retry: a run's own question on the lead holds the whole bundle, the dropped item and the kept ones
     # (sd:13852). Refused here, before the split, and again as `drop_writes` reads the plan before its first write.
-    if last and (waits := run_question(connection, current["item"], last["id"],
-                                       run(connection, last["id"])["asked_since"])) is not None:
-        raise BuildRefused(f"Drop refused: its lead sd:{current['item']} waits on question note "
-                           f"#{waits}{cap_waits(connection, waits)}; answer it, then Drop")
+    if waiting := bundle_asked(connection, current["item"]):
+        raise BuildRefused(f"Drop refused: its lead sd:{current['item']} {waiting}; answer it, then Drop")
     # A lane entry on another branch holds the item's work (`held_elsewhere`, a hand split's own entry): that
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
     if held_elsewhere(connection, item, last["branch"]):
