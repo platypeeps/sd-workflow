@@ -759,32 +759,91 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
 
 
 #: A word of a finding's prose that may name a file, `Makefile` as well as `bin/sd-review` (sd:14424).
-NAMED_WORD = re.compile(r"[\w./-]+")
+NAMED_WORD = re.compile(r"[\w./\\-]+")
 
 
-def evidence_files(tracked: list[str], text: Any) -> list[set[str]]:
-    """For each word of `text` that names a tracked file, as `path`, `./path`, `path:line` or a bare
-    basename, the tracked files it may mean; a word no tracked file matches names none."""
-    words = {word.rstrip(".").removeprefix("./") for word in NAMED_WORD.findall(text if isinstance(text, str) else "")}
-    by_name: dict[str, set[str]] = {}
-    for path in tracked:  # indexed by basename: a long evidence against a large tree stays linear
-        by_name.setdefault(posixpath.basename(path), set()).add(path)
-    found = ({path for path in by_name.get(posixpath.basename(word), ()) if path == word or path.endswith("/" + word)}
-             for word in words if word)
+def finding_text(value: Any) -> str:
+    """Every string a finding holds, whatever key holds it: `family` is free text as `evidence` is."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    return "\n".join(filter(None, map(finding_text, value))) if isinstance(value, list) else value if isinstance(value, str) else ""
+
+
+def path_names(word: str, by_name: dict[str, set[tuple[str, str]]]) -> set[str]:
+    """The tracked files `word` is the path of, a shorter path of (down to the basename) or a longer one."""
+    return {path for one, path in by_name.get(posixpath.basename(word), ())
+            if one == word or one.endswith("/" + word) or word.endswith("/" + one)}
+
+
+def folder_names(word: str, under: dict[str, set[str]]) -> set[str]:
+    """The tracked files under the directory `word` names, by the same three spellings as a file's path."""
+    place = word.rstrip("/")
+    return {path for folder, paths in under.items() for path in paths
+            if place == folder or place.endswith("/" + folder) or folder.endswith("/" + place)}
+
+
+def module_names(word: str, by_stem: dict[str, set[tuple[str, str]]]) -> set[str]:
+    """The tracked files a dotted name may mean: `pkg.mod.run` is `pkg`, `pkg/mod` or `pkg/mod/run`."""
+    parts, named = word.split("."), set()
+    for index, part in enumerate(parts if len(parts) > 1 else ()):
+        module = "/".join(parts[:index + 1])
+        named |= {path for one, path in by_stem.get(part, ()) if part
+                  if (stem := posixpath.join(posixpath.dirname(one), part)) == module or stem.endswith("/" + module)}
+    return named
+
+
+def evidence_files(tracked: list[str], text: Any, wide: bool = True) -> list[set[str]]:
+    """For each name in `text` that may mean a tracked file, the tracked files it may mean (sd:14424).
+
+    Narrow, a word names a file as its path, a shorter path down to the basename, or a longer one (an
+    absolute path, a URL). Wide adds every other spelling: another case, backslashes, a dotted module
+    name (`pkg.mod.run`), a directory for the files under it, and a basename the word pattern cannot
+    hold (a space) anywhere in the text. The two sides of a carry read opposite ways (`claims_answered`).
+
+    shortcut: a module named by its bare stem in prose (`reads`, for `reads.py`) names nothing: stems
+    here are common words, so every reworded evidence would block; read them if a review shows a miss.
+    """
+    text = text if isinstance(text, str) else ""
+    fold = str.casefold if wide else str
+    by_name: dict[str, set[tuple[str, str]]] = {}
+    by_stem: dict[str, set[tuple[str, str]]] = {}
+    under: dict[str, set[str]] = {}
+    for path in tracked:  # indexed: a long evidence against a large tree stays linear
+        folded = fold(path)
+        name = posixpath.basename(folded)
+        by_name.setdefault(name, set()).add((folded, path))
+        by_stem.setdefault(name.split(".")[0], set()).add((folded, path))
+        for depth in range(1, folded.count("/") + 1):
+            under.setdefault(folded.rsplit("/", depth)[0], set()).add(path)
+    found = []
+    for raw in set(NAMED_WORD.findall(text)):
+        word = fold(raw.replace("\\", "/") if wide else raw).rstrip(".-").removeprefix("./")
+        other = set() if not wide else folder_names(word, under) if "/" in word else module_names(word, by_stem)
+        found.append(path_names(word, by_name) | other)
+    if wide:
+        found += [{path for _, path in paths} for name, paths in by_name.items()
+                  if not NAMED_WORD.fullmatch(name) and name in fold(text)]
     return [paths for paths in found if paths]
 
 
 def evidence_answered(root: pathlib.Path, head: str, fresh: dict, match: dict, cited: list[str]) -> bool:
-    """Whether every tracked file the fresh finding's evidence names at `head` is one the ruled finding
-    cited or named, or its rebuttal's reason named: a caller named in the evidence alone is a new
-    reproduction the rebuttal never answered (sd:14424 lane review). A tree that does not list is not."""
+    """`claims_answered` over the files `head` tracks; a tree that does not list answers nothing."""
     listed = sd_lib.git_output(["ls-tree", "-r", "-z", "--name-only", head], root)
-    if listed is None:
-        return False
-    tracked = [path for path in listed.split("\0") if path]
-    answered = set(cited).union(*evidence_files(tracked, (match.get("raw_finding") or {}).get("evidence")),
-                                *evidence_files(tracked, match.get("reason")))
-    return all(paths & answered for paths in evidence_files(tracked, fresh.get("evidence")))
+    return listed is not None and claims_answered([path for path in listed.split("\0") if path], fresh, match, cited)
+
+
+def claims_answered(tracked: list[str], fresh: dict, match: dict, cited: list[str]) -> bool:
+    """Whether the ruled finding and its rebuttal saw every tracked file the fresh finding names: a
+    caller named only in its prose is a new reproduction the rebuttal never answered (sd:14424).
+
+    The sides read opposite ways, so a doubt blocks. The fresh finding is read wide: every string it
+    holds, every spelling, and a name that may mean two files needs both answered. The ruled side is
+    read narrow: the files it cited, and a name in its text or the rebuttal's reason that means
+    exactly one tracked file; a name two files share answers neither.
+    """
+    seen = finding_text([match.get("raw_finding"), match.get("reason")])
+    answered = set(cited).union(*(paths for paths in evidence_files(tracked, seen, wide=False) if len(paths) == 1))
+    return all(paths <= answered for paths in evidence_files(tracked, finding_text(fresh)))
 
 
 def carried_reason(old: str, reason: str) -> str:

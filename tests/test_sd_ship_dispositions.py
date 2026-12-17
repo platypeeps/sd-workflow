@@ -1460,7 +1460,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
 
-    def test_named_files_reads_extreme_evidence(self):
+    def test_evidence_files_reads_extreme_evidence(self):
         """`evidence_files` over empty, absent, markup, newline, non-ASCII and long evidence (sd:14424)."""
         tracked = ["Makefile", "src.py", "a/b/caller.py", "bin/sd-review", ".gitignore"]
         cases = {
@@ -1476,6 +1476,60 @@ class DispositionTests(unittest.TestCase):
                 self.assertCountEqual([sorted(paths) for paths in found], [sorted(paths) for paths in expected])
         many = [f"d{index}/f{index}.py" for index in range(20_000)]
         self.assertEqual(sd_ship_dispositions.evidence_files(many, "f7.py " * 10_000), [{"d7/f7.py"}])
+
+    #: sd:14424 lane review, round 3. The tree every row below reads; `lib/caller.py` and `app/caller.py` share a name.
+    TRACKED = ["Makefile", "src.py", "lib/caller.py", "app/caller.py", "lib/pkg/mod.py", "bin/tool", "docs/my notes.md"]
+
+    def answered(self, fresh, ruled="src.py:1 raises", reason="src.py:1 reads the value", cited=("src.py",)):
+        finding = fresh if isinstance(fresh, dict) else {"path": "src.py", "summary": "s", "evidence": fresh}
+        match = {"raw_finding": {"path": "src.py", "summary": "s", "evidence": ruled}, "reason": reason}
+        return sd_ship_dispositions.claims_answered(self.TRACKED, finding, match, list(cited))
+
+    def test_every_spelling_of_an_unreviewed_file_is_a_new_claim(self):
+        """The fresh side reads wide: each spelling of a tracked file the rebuttal never saw blocks the carry."""
+        for fresh in (
+            "/home/operator/checkout/bin/tool:3 calls it",            # an absolute path
+            "file:///home/operator/checkout/lib/pkg/mod.py",          # a URL
+            "checkout/bin/tool calls it",                             # a longer path than the tracked one
+            "pkg/mod.py:9 calls it", "mod.py calls it",               # a shorter one, down to the basename
+            "lib\\pkg\\mod.py calls it",                             # backslashes
+            "LIB/PKG/MOD.PY calls it", "makefile:2 runs it",          # another case
+            "pkg.mod.run() calls it", "mod.run calls it",             # a dotted module name
+            "see docs/my notes.md, section 2",                        # a name the word pattern cannot hold
+            "everything under lib/pkg/ calls it", "lib/pkg calls it",  # a directory
+            "`bin/tool`", "(bin/tool)", "<b>bin/tool</b>", "bin/tool.", "a\nbin/tool\nb", "bin/tool:10-20",
+        ):
+            with self.subTest(fresh=fresh):
+                self.assertFalse(self.answered(fresh))
+
+    def test_a_file_named_outside_the_evidence_is_a_new_claim(self):
+        """Every string of the fresh finding is read, not `evidence` alone: `family` is free text too."""
+        base = {"path": "src.py", "line": 1, "summary": "s", "evidence": "src.py:1 raises"}
+        self.assertTrue(self.answered(base))
+        for extra in ({"family": "bin/tool"}, {"trigger": "bin/tool"}, {"later": {"nested": ["bin/tool"]}}):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.answered(dict(base, **extra)))
+
+    def test_an_ambiguous_name_answers_nothing_and_must_be_answered_whole(self):
+        """The ruled side reads narrow: a name two tracked files share answers neither, and a fresh name
+        that may mean either needs both answered."""
+        self.assertFalse(self.answered("app/caller.py:3 calls it", ruled="caller.py calls it"))
+        self.assertFalse(self.answered("app/caller.py:3 calls it", reason="caller.py is guarded"))
+        self.assertFalse(self.answered("caller.py:3 calls it", ruled="lib/caller.py calls it"))
+        self.assertFalse(self.answered("caller.py:3 calls it", ruled="caller.py calls it"))
+        self.assertTrue(self.answered("caller.py:3 calls it", ruled="lib/caller.py and app/caller.py call it"))
+        self.assertTrue(self.answered("app/caller.py:3 calls it", cited=("src.py", "app/caller.py")))
+        self.assertFalse(self.answered("pkg.mod calls it", ruled="mod.run calls it"), "a module name answers nothing")
+
+    def test_reworded_evidence_at_the_ruled_files_still_carries(self):
+        """The bound of the three above: what names no tracked file, or only answered ones, is no new claim."""
+        for fresh in ("", None, "src.py still raises", "./src.py:1, SRC.PY and /home/operator/checkout/src.py",
+                      "e.g. v1.5 of gone/away.py; see example.test/page.html", "é ü 中文 " * 1000,
+                      "the run reads and writes paths", "a .py file, a ... gap, -- and / or \\ alone"):
+            with self.subTest(fresh=fresh):
+                self.assertTrue(self.answered(fresh))
+        self.assertTrue(self.answered("bin/tool:3 calls it", reason="bin/tool:3 is guarded"))
+        self.assertTrue(self.answered("bin/tool:3 calls it", ruled="/home/operator/checkout/bin/tool calls it"))
 
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
