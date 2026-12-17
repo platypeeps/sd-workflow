@@ -1506,6 +1506,59 @@ class TheStudy(TrackedCase):
         self.assertIn("=== docs/long.md (cut) ===", prompt)
         self.assertLess(prompt.index("=== README.md ==="), prompt.index("=== skills/"))
 
+    def readme(self, name: str, data: bytes) -> None:
+        """The upstream's README.md replaced by `name` holding `data`."""
+        (self.upstream / "README.md").unlink()
+        (self.upstream / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.upstream / name).write_bytes(data)
+
+    def test_a_readme_of_any_suffix_is_read(self) -> None:
+        """Review of sd:14595: a README the doc suffixes missed was never read, and its head was marked studied."""
+        for name in ("README", "README.markdown", "README.org", "docs-site/README"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.readme(name, b"readme-marker\n")
+                self.commit()
+                _report, [prompt] = self.run_once()
+                self.assertIn(f"=== {name} ===\nreadme-marker", prompt)
+
+    def test_a_utf16_readme_is_read(self) -> None:
+        """Review of sd:14595: a UTF-16 README holds NUL bytes and was skipped as binary."""
+        for bom, codec in (("\ufeff", "utf-16-le"), ("\ufeff", "utf-16-be")):
+            with self.subTest(codec=codec):
+                self.setUp()
+                self.readme("README.md", (bom + "wide-marker é\n").encode(codec))
+                self.commit()
+                _report, [prompt] = self.run_once()
+                self.assertIn("wide-marker é", prompt)
+
+    def test_a_linked_readme_reads_its_target_in_the_tree(self) -> None:
+        """Review of sd:14595: a README that links into the tree reads its target; one leaving the tree reads
+        nothing, and the note names the README it did not read."""
+        (self.upstream / "site").mkdir()
+        (self.upstream / "site" / "index.html").write_text("<p>linked-marker</p>\n")
+        (self.upstream / "README.md").unlink()
+        os.symlink("site/index.html", self.upstream / "README.md")
+        self.commit()
+        _report, [prompt] = self.run_once()
+        self.assertIn("=== README.md ===\n<p>linked-marker</p>", prompt)
+        for target in ("../../outside.md", "/etc/hosts", "site"):
+            with self.subTest(target=target):
+                self.setUp()
+                (self.upstream / "README.md").unlink()
+                os.symlink(target, self.upstream / "README.md")
+                self.commit()
+                _report, [prompt] = self.run_once()
+                self.assertNotIn("=== README.md ===", prompt)
+                self.assertIn("README.md not read", self.studies(self.REPO)[0].splitlines()[0])
+
+    def test_an_unread_readme_is_named_in_the_note(self) -> None:
+        """Review of sd:14595: a root README the study could not read is named, not passed off as studied."""
+        self.readme("README.md", b"MZ\0\0binary")
+        self.commit()
+        self.run_once()
+        self.assertIn("README.md not read", self.studies(self.REPO)[0].splitlines()[0])
+
     def test_the_verb_runs_alone(self) -> None:
         root = argparse.ArgumentParser()
         sd_skill.register_extra(root.add_subparsers(dest="verb"))

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import posixpath
 import tempfile
 from typing import Any
 
@@ -65,26 +66,68 @@ def _study_rank(path: str) -> tuple[int, int, str]:
     return rank, path.count("/"), path
 
 
-def study_material(work: pathlib.Path) -> dict[str, Any]:
-    """What a study reads at the fetched commit: every path, and the bounded text of its prose files.
+#: Prose the watch digest's suffixes miss; and any file named README, whatever its suffix (review of sd:14595).
+PROSE_SUFFIXES = (".markdown", ".org")
+LINK, SUBMODULE = "120000", "160000"
+BOMS = (b"\xff\xfe", b"\xfe\xff")
 
-    Blobs only, as `fetch_skill` reads them: a link, a submodule and a binary file are never read.
+
+def _prose(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return intake._doc(path) or name.endswith(PROSE_SUFFIXES) or name.startswith("readme")
+
+
+def _root_readme(path: str) -> bool:
+    return "/" not in path and path.lower().startswith("readme")
+
+
+def _linked(work: pathlib.Path, name: str, oid: str, blobs: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
+    """`(oid, size)` of the file the link `name` names inside the tree; None for one that leaves it, or names a
+    folder, a link or a submodule. One hop, read as a path only: nothing on disk is followed."""
+
+    target = intake._git(work, "cat-file", "blob", oid, text=False).decode("utf-8", "replace")
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+    if target.startswith("/") or joined == ".." or joined.startswith("../"):
+        return None
+    return blobs.get(joined)
+
+
+def _text(data: bytes) -> str | None:
+    """`data` as text: UTF-16 by its byte-order mark, else UTF-8; None for a binary file."""
+
+    if data.startswith(BOMS):
+        return data.decode("utf-16", "replace")
+    return None if b"\0" in data else data.decode("utf-8", "replace")
+
+
+def study_material(work: pathlib.Path) -> dict[str, Any]:
+    """What a study reads at the fetched commit: every path, the bounded text of its prose files, and each root
+    README it could not read, which the note names (review of sd:14595).
+
+    Blobs only, as `fetch_skill` reads them: a submodule and a binary file are never read, and a link only when
+    it is a root README, as the path of a file in the tree whose blob is read in its place.
     """
 
     listing = intake._listing(work, "")
+    blobs = {name: (oid, size) for mode, oid, size, name in listing if mode not in (LINK, SUBMODULE)}
     texts: list[tuple[str, str]] = []
     used = 0
-    for mode, oid, size, name in sorted((entry for entry in listing if intake._doc(entry[3])),
+    for mode, oid, size, name in sorted((entry for entry in listing if _prose(entry[3])),
                                         key=lambda entry: _study_rank(entry[3])):
-        if mode in ("120000", "160000") or not size.isdigit() or used >= STUDY_BYTES:
+        if mode == LINK:  # a root README alone: any other link's target is read under its own name
+            oid, size = (_linked(work, name, oid, blobs) if _root_readme(name) else None) or ("", "")
+        if mode == SUBMODULE or not oid or not size.isdigit() or used >= STUDY_BYTES:
             continue
         data = intake._git(work, "cat-file", "blob", oid, text=False)[:min(STUDY_FILE, STUDY_BYTES - used)]
-        if b"\0" in data:
+        text = _text(data)
+        if text is None:
             continue
         cut = " (cut)" if int(size) > len(data) else ""
-        texts.append((name + cut, data.decode("utf-8", "replace")))
+        texts.append((name + cut, text))
         used += len(data)
-    return {"paths": [entry[3] for entry in listing], "texts": texts}
+    read = {name.removesuffix(" (cut)") for name, _text_ in texts}
+    unread = [name for _m, _o, _s, name in listing if _root_readme(name) and name not in read]
+    return {"paths": [entry[3] for entry in listing], "texts": texts, "unread": unread}
 
 
 def study_prompt(url: str, material: dict[str, Any]) -> str:
@@ -160,8 +203,10 @@ def study(connection: Any, root: pathlib.Path, home: pathlib.Path, reviewer: Any
                 "paths": len(material["paths"]), "passed": passed, "unfetched": unfetched}
         if head in _studied(connection, item, url)[1]:
             return {**done, "outcome": "current", "unstudied": unstudied}
+        unread = material.get("unread") or []
         line = intake._printable(f"{study_head(url, head)} ({branch}): {len(material['texts'])} prose files "
-                                 f"read of {len(material['paths'])} paths.")
+                                 f"read of {len(material['paths'])} paths."
+                                 + (f" {', '.join(unread)} not read." if unread else ""))
         try:
             note = intake._writes().add_note(connection, item, "question", study_note(line, reply),
                                              session=intake.REVIEW_SESSION)
