@@ -33,7 +33,7 @@ BIN = sd_lib.BIN_ROOT
 # `sd_opencode.py` for longer (sd:1834).
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
-    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_opencode.py",
+    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
@@ -62,10 +62,10 @@ CHECK_FILES = (
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,
-#: `opencode_answer`, `url_response`). An unchanged review request does not
+#: `url_response`). An unchanged review request does not
 #: make an unchanged verdict when one of these moved, so a moved binding that
 #: names one re-reviews instead of replaying `--explain` (sd:1397, option A).
-FINDING_FILES = ("sd-review", "sd_opencode.py", "sd_registry.py")
+FINDING_FILES = ("sd-review", "sd_registry.py")
 #: Imported by a review tool but never on the review path.
 IMPORT_EXEMPT = {
     "sd_setup_github.py": "sd-review imports it only for the `setup-github` subcommand",
