@@ -1295,19 +1295,29 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
 
-    def reviewed_again_at_the_rejected_head(self):
-        """The fixture's blocker rejected at its head, then a review policy move: the next prepare reviews that
-        head again in full, and the reader repeats the finding in other evidence words, a new digest."""
-        self.blocked()
-        self.accepted()
+    def policy_moved(self):
+        """A review policy move since the last pass: the next prepare reviews its head again, in full."""
         operation = self.operation()
         operation.state["binding"] = "the review declaration changed on the default branch"
         name = next(iter(operation.state["binding_manifest"]["policy"]))
         operation.state["binding_manifest"]["policy"][name] = "policy before"
         operation.save()
+
+    def reviewed_again_at_the_rejected_head(self, test=None):
+        """The fixture's blocker rejected at its head, then a review policy move: the next prepare reviews that
+        head again in full, and the reader repeats the finding in other evidence words, a new digest."""
+        self.blocked()
+        self.accepted(self.with_test(test) if test else None)
+        self.policy_moved()
         provider = self.programs / "review-fixture"
         provider.write_text(provider.read_text().replace("python3 src.py: Traceback",
                                                          "Open as rebutted: src.py still raises on start"))
+
+    def ruling(self):
+        """The accepted adjudication's revision and proposal."""
+        revision, value = self.operation().store.read(
+            self.connection, sd_ship_review.sd_ship_dispositions.key(self.operation()))
+        return revision, value["proposal"]
 
     def test_a_rejection_holds_when_the_rejected_head_is_reviewed_again(self):
         """sd:14424: the lead rejected the lane's blocker at H through adjudicate and released the entry; the
@@ -1323,21 +1333,26 @@ class DispositionTests(unittest.TestCase):
                          "the policy move reviews the rejected head again")
         self.assertIn("review_binding_change", state["passes"][-1])
         self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
-        [row] = self.carried_proposal()["findings"]
+        revision, proposal = self.ruling()
+        [row] = proposal["findings"]
         self.assertNotEqual(row["finding_digest"], ruled, "the repeat is the reworded finding, a new digest")
         self.assertEqual(row["response_disposition"], "rebutted")
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertEqual(sd_lane.ruled(self.connection, self.remote.slug, self.item, "topic", self.head),
                          (self.head, True), "the lane reads the repeat at the rejected head as unruled")
+        # A second prepare at the head reuses the cleared pass: no review, and the carry is not recorded again.
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual((self.ruling()[0], len(self.operation().state["passes"])), (revision, 2))
         # The rejection then rides the lane's catch-up merge of main as any cleared one does: no provider called.
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
         with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertNotEqual(fixture._git(self.root, "rev-parse", "HEAD"), self.head)
 
-    def test_a_rejection_at_the_rejected_head_does_not_carry_to_another_finding(self):
-        """sd:14424: only the ruled finding carries at its own head: a new blocker beside the repeat still
-        blocks, named alone, and one at another line is another place."""
+    def test_a_rejection_at_the_rejected_head_does_not_carry_to_another_line(self):
+        """sd:14424: only the ruled finding carries at its own head: one at another line is another place in
+        the same code, so it blocks and no ruling is recorded."""
         self.reviewed_again_at_the_rejected_head()
         provider = self.programs / "review-fixture"
         provider.write_text(provider.read_text().replace('"line": 1,', '"line": 2,'))
@@ -1346,6 +1361,64 @@ class DispositionTests(unittest.TestCase):
         self.assertNotIn("carried", str(caught.exception))
         self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
                          "a repeat at another line recorded a ruling")
+
+    def test_a_new_blocker_beside_a_repeat_at_the_rejected_head_blocks_alone(self):
+        """sd:14424: the review of the rejected head repeats the ruled finding and adds one. The refusal names
+        the new one alone, and a rebuttal of it records the whole proposal, the repeat's row filled in."""
+        self.findings_reviewed("fixture repeat one")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.policy_moved()
+        self.findings_reviewed("fixture repeat one", "fixture new finding")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        message, details = str(caught.exception), caught.exception.details
+        self.assertEqual(details["reviewed_head"], self.head)
+        self.assertIn("fixture new finding", message)
+        self.assertNotIn("fixture repeat", message)
+        self.assertIn("1 carried", message)
+        result = self.command("--reject", details["finding_digests"][1], "the new one is wrong")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = self.carried_proposal()["findings"]
+        self.assertEqual([row["reason"].startswith("Carried from the review of") for row in rows], [True, False])
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttals")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+
+    def test_a_carry_at_the_rejected_head_cut_short_recovers_on_the_next_prepare(self):
+        """sd:14424: a prepare stopped after the carry is recorded, before its gate clears, saves no clearance;
+        the next prepare reuses the pass and the recorded carry, runs the gate, and asks no review."""
+        self.reviewed_again_at_the_rejected_head()
+        with self.gate_spy(side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.prepare("--catch-up")
+        state, (revision, proposal) = self.operation().state, self.ruling()
+        self.assertEqual((len(state["passes"]), state.get("review_clearance")), (2, None))
+        self.assertEqual(proposal["bindings"]["passes_digest"], ship.digest(state["passes"]))
+        with self.assertRaises(ship.Refusal):  # recorded, not cleared: no gate has passed at the head
+            self.merge()
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")), \
+                self.gate_spy() as gate:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual([call.args[1] for call in gate.call_args_list], [self.head])
+        self.assertEqual((self.ruling()[0], len(self.operation().state["passes"])), (revision, 2))
+        self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
+
+    def test_a_carry_at_the_rejected_head_whose_test_now_fails_records_no_ruling(self):
+        """sd:14424, as sd:12738 at a moved head: the rebuttal's test passed when the lead recorded it and
+        fails when the head is reviewed again. It runs before the record, so the repeat blocks unruled."""
+        import sd_lane  # noqa: PLC0415 -- `fixture` puts bin/ on sys.path
+        flag, test = self.failing_rebuttal()
+        self.reviewed_again_at_the_rejected_head(test)
+        provider = self.programs / "review-fixture"  # reworded, so sd-review blocks and the carry decides
+        provider.write_text(provider.read_text().replace("fixture disputed finding", "Fixture  disputed finding."))
+        flag.write_text("x")
+        with self.assertRaisesRegex(ship.Refusal, "Fixture disputed finding"):
+            self.prepare("--catch-up")
+        self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw))
+        self.assertEqual(sd_lane.ruled(self.connection, self.remote.slug, self.item, "topic", self.head),
+                         (self.head, False), "a rebuttal whose test fails at the head rules its review")
 
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
