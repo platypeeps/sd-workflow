@@ -744,10 +744,14 @@ def kept_citations(operation: Any) -> list[dict]:
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
     """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
     It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
-    rests on, and the next carry reads only what this row records (sd:13044)."""
+    rests on, and the next carry reads only what this row records (sd:13044). A fresh finding that
+    cites a file the match never cited is a new claim, a reproduction the rebuttal did not answer,
+    so it takes a new ruling (sd:14424 lane review)."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     cited = ruled_files([match]) if match is not None else None
-    if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+    fresh = ruled_files([row]) if cited is not None else None
+    if (match is None or cited is None or fresh is None or not set(fresh) <= set(cited)
+            or not same_blob(root, old, new, row["raw_finding"]["path"])):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)

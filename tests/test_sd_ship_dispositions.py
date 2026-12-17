@@ -1420,6 +1420,20 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(sd_lane.ruled(self.connection, self.remote.slug, self.item, "topic", self.head),
                          (self.head, False), "a rebuttal whose test fails at the head rules its review")
 
+    def test_a_repeat_that_cites_a_new_file_is_a_new_claim_and_blocks(self):
+        """sd:14424 lane review: the repeat at the rejected head named a caller the rebuttal never cited, a
+        fresh reproduction on the same path, line and summary. The rebuttal answered none of it, so it
+        takes a new ruling; reworded evidence at the cited places still carries (the test above)."""
+        self.reviewed_again_at_the_rejected_head()
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace('["src.py:1"]', '["src.py:1", "caller.py:3"]'))
+        self.assertIn("caller.py:3", provider.read_text(), "the fixture names the new caller")
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
+            self.prepare("--catch-up")
+        self.assertNotIn("carried", str(caught.exception))
+        self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
+                         "a repeat with a new caller recorded a ruling")
+
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
         rebuttal test ran there; the test then failed, but the lane's `ruled` read that record as the
