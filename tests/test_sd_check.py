@@ -761,6 +761,23 @@ empty = [body for body in bodies if not body.strip()]
 print("body-empty") if empty else None
 sys.exit(1 if empty else 0)
 """
+#: `sd-check` on a scratch install whose eslint ignores SIGTERM and records its pid beside the install (sd:14004).
+DEAF_LINT = """import importlib.machinery, importlib.util, os, pathlib, sys
+loader = importlib.machinery.SourceFileLoader("sd_check_module", sys.argv[1])
+check = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(check)
+def install(scratch, packages, timeout):
+    tools = scratch / "node_modules" / ".bin"
+    tools.mkdir(parents=True)
+    pid = pathlib.Path(os.environ["TMPDIR"]) / "eslint.pid"
+    for name in ("eslint", "commitlint"):
+        (tools / name).write_text(f'#!/bin/sh\\ntrap "" TERM\\necho $$ > "{pid}"\\nexec sleep 60\\n', encoding="utf-8")
+        (tools / name).chmod(0o755)
+    return ""
+check.install_node_packages = install
+check.node_policy = lambda root: {"ci": {"provider": "github"}}
+sys.exit(check.main(["--base", "main"]))
+"""
 
 
 def linted(result: dict[str, Any]) -> bool:
@@ -812,7 +829,8 @@ class NodeLintTests(CheckFixture):
         declared = policy if policy is not None else {"ci": {"provider": "github"}}
         with unittest.mock.patch.object(SD_CHECK_MODULE, "node_policy", lambda root: declared), \
                 unittest.mock.patch.object(SD_CHECK_MODULE, "install_node_packages", install), \
-                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", **(environ or {})}), \
+                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", "SD_LOCAL_GATE": "0",
+                                                      **(environ or {})}), \
                 unittest.mock.patch.object(SD_CHECK_MODULE, "render",
                                            lambda result, stream: rendered.append(result)), \
                 contextlib.redirect_stdout(out):
@@ -831,6 +849,39 @@ class NodeLintTests(CheckFixture):
                                       "@example/commitlint-config@^1.0.0"]])
         self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the run")
         self.assertIn(SD_CHECK_MODULE.NODE_LINT_WARNING, result["warnings"])
+
+    def test_the_lint_tests_run_the_lint_inside_the_local_gate(self) -> None:
+        """sd:14024. The gate exports SD_LOCAL_GATE=1, which turns the scratch lint off; `check` read it from
+        the suite's own environment, so every lint test failed, or tested nothing, where the gate passed it on."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        with unittest.mock.patch.dict(os.environ, {"SD_LOCAL_GATE": "1"}):
+            result, installed = self.check(root)
+        self.assertEqual((len(installed), linted(result)), (1, True), result)
+
+    def test_a_terminated_lint_leaves_no_scratch_link(self) -> None:
+        """sd:14004. An eslint that ignores SIGTERM outlives the group's grace, so the SIGKILL takes the
+        lint's shell before its trap ran; `sd-check` then ended itself before its own removal ran."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        scratch = root.parent / "scratch"
+        scratch.mkdir()
+        runner = subprocess.Popen(
+            [sys.executable, "-c", DEAF_LINT, str(SD_CHECK)], cwd=str(root), stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True,
+            env=clean_environment(SD_GATE_SLOTS="0", SD_LOCAL_GATE="0", TMPDIR=str(scratch)))
+        self.addCleanup(ProcessGroupTests.kill, runner.pid)
+        started = scratch / "eslint.pid"
+        deadline = time.monotonic() + PROCESS_BOUND_SECONDS
+        while not (started.is_file() and started.read_text(encoding="utf-8").endswith("\n")):
+            self.assertLess(time.monotonic(), deadline, "the lint never started")
+            time.sleep(0.05)
+        eslint = int(started.read_text(encoding="utf-8"))
+        self.addCleanup(ProcessGroupTests.kill, eslint)
+        self.assertTrue((root / "node_modules").is_symlink(), "the lint ran without its link")
+        runner.send_signal(signal.SIGTERM)
+        _, errors = runner.communicate(timeout=PROCESS_BOUND_SECONDS)
+        self.assertEqual(runner.returncode, -signal.SIGTERM, errors)
+        self.assertFalse(os.path.lexists(root / "node_modules"), "the scratch link outlived the SIGTERM")
+        self.assertEqual(list(scratch.glob("sd-check-node-*")), [], "the scratch install outlived the SIGTERM")
 
     def test_the_local_gate_and_a_receipt_never_take_the_scratch_lint(self) -> None:
         """Review of sd:13223: the gate's clean worktree has no node_modules, so the lint replaced the
