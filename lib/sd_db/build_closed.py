@@ -1,0 +1,109 @@
+"""Open and closed presses: which queued builds one claim bundles together (sd:14119).
+
+`sd builds build A B C --closed` names its items a closed bundle: one claim takes exactly their rows, and no
+other queued row joins them. Every other press is open, and bundles with any open row of its repository.
+
+Part of `build`, split by verb (pack sd:11310); it imports `build_base` only, and `build_claim` late, for the
+plan a closed press asks before it queues.
+"""
+
+from __future__ import annotations
+
+import json
+
+from .build_base import DESIGN_KIND, SCOPE, paused, work_kind
+from .runner import OWNING
+
+#: An item's `fields` key that names its closed press: the build ids `sd builds build --closed` queued
+#: together, the same list on each of its items. A build row is closed while its own id is among them
+#: (`closed_with`), so a later press of the item, a new row, reads open: no path that ends a build has a mark
+#: to clear.
+CLOSED = "closed_bundle"
+
+
+def closed_with(row) -> frozenset[int]:
+    """The build ids of the closed press the build row `row` (`id`, and its item's `fields`) is of, or none:
+    one claim bundles those rows with each other and with no other. `fields` is free JSON an edit can change,
+    so any mark but a list of build ids that holds the row's own reads open."""
+    try:
+        fields = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError, KeyError, IndexError):
+        return frozenset()
+    named = fields.get(CLOSED) if isinstance(fields, dict) else None
+    if not isinstance(named, list) or not all(type(ident) is int for ident in named) or row["id"] not in named:
+        return frozenset()
+    return frozenset(named)
+
+
+def closed_items(connection, ident: int) -> list[int]:
+    """The items of the closed press build `ident` is of, in press order, or [] for an open row: each whose
+    build of that press still owns it, so one cancelled since is not named. What Queue shows."""
+    read = ("SELECT build.id, build.item, item.fields FROM build JOIN item ON item.id = build.item "
+            "WHERE build.scope = ? AND ")
+    row = connection.execute(read + "build.id = ?", (SCOPE, ident)).fetchone()
+    named = closed_with(row) if row else frozenset()
+    # The ids bind as one JSON text: a hand-edited mark may hold an id no SQLite integer holds, or more ids
+    # than a statement binds.
+    return [peer["item"] for peer in connection.execute(
+        read + f"build.id IN (SELECT value FROM json_each(?)) AND build.status IN {OWNING} "  # nosec B608 - a constant
+        "ORDER BY build.id", (SCOPE, json.dumps(sorted(named)))) if closed_with(peer) == named]
+
+
+def queued_fresh(connection, repo: str) -> list[dict]:
+    """`repo`'s queued fresh builds (no parent, never run), as `{id, title, priority, fields}` in queue order: the
+    rows a claim bundles with a new press, for the Build dialog's plan (pack sd:9484). A closed press's rows
+    bundle with no new press, so they are none of these."""
+    return [{key: row[key] for key in ("id", "title", "priority", "fields")} for row in connection.execute(
+        "SELECT item.id, item.title, item.priority, item.fields, build.id AS build "
+        "FROM build JOIN item ON item.id = build.item "
+        "WHERE build.status = 'queued' AND build.scope = ? AND build.parent IS NULL "
+        "AND build.run_count = 0 AND item.repo = ? ORDER BY build.queued_at, build.id",
+        (SCOPE, repo)) if not closed_with({"id": row["build"], "fields": row["fields"]})]
+
+
+def hold_closed(rows: list, held: dict[int, str]) -> dict[int, str]:
+    """`held` (`lane_holds`) with each fresh row of a closed press one of whose rows it holds: the press
+    claims as one bundle, so it waits as one. The claim and auto-pickup both read it, or pickup waited on
+    the rows the claim holds."""
+    items = {row["id"]: row["item"] for row in rows}
+    out = dict(held)
+    for row in rows:
+        waits = sorted(closed_with(row) & held.keys())
+        if waits and row["id"] not in held and row["parent"] is None and not row["run_count"]:
+            out[row["id"]] = (f"Build waits with its closed bundle: sd:{items.get(waits[0], '?')} waits for a "
+                              f"bundle in the lane (sd:14119)")
+    return out
+
+
+def closed_refusal(connection, items: list[int]) -> str | None:
+    """Why one claim would not take the closed press `items` whole as one bundle, or None.
+
+    The press asks before it queues, so no closed bundle is split by a rule its presser did not see: one
+    repository; code items only, as a design rides whichever bundle leads its repository, and a closed one
+    takes no ride, nor a member that waits on one; one slot (`bundle_of`: an urgent item leads its own bundle,
+    with items of its area only, sd:9700); and what `bundle_plan` gives one bundle: its caps, the state-code
+    and mechanism rules and the shared-file groups. Both read the items in the claim's order, priority and
+    then the press's own. The claim reads them again: a rule that moved since splits the press into closed
+    bundles of its own rows, and still no other row joins one.
+    """
+    from .build_claim import bundle_of, bundle_plan  # noqa: PLC0415 -- build_claim imports this module
+
+    rows = [connection.execute("SELECT id, repo, priority, fields FROM item WHERE id = ?", (item,)).fetchone()
+            for item in items]
+    repos = sorted({row["repo"] or "no repository" for row in rows})
+    if len(repos) > 1:
+        return f"a closed bundle builds in one repository; these items are in {', '.join(repos)}"
+    for row in rows:
+        if work_kind(connection, row["id"]) == DESIGN_KIND:
+            return f"item {row['id']} is a design item; a closed bundle takes code items only, and no design ride"
+        if waiting := paused(connection, row["id"]):
+            return f"item {row['id']} {waiting}; a closed bundle takes no design ride"
+    rows.sort(key=lambda row: (row["priority"] is None, row["priority"] or 0))
+    slot = bundle_of(connection, rows, (), item=lambda row: row["id"])
+    apart = next((row for row in rows if slot[row["id"]] != slot[rows[0]["id"]]), None)
+    if apart is not None:
+        return (f"sd:{apart['id']} would build in another bundle than sd:{rows[0]['id']}: an urgent item leads "
+                f"its own bundle, with items of its area only (sd:9700)")
+    left = next(((item, why) for item, joined, why in bundle_plan(connection, [row["id"] for row in rows])
+                 if not joined), None)
+    return f"sd:{left[0]} would be left out of the bundle: {left[1]}" if left else None

@@ -106,6 +106,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
+from .build_closed import closed_with, hold_closed
 from .build_lane import lane_holds, takes_ride
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
@@ -343,8 +344,8 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         "FROM build JOIN item ON item.id = build.item "
         "LEFT JOIN repo ON repo.path = item.repo WHERE build.status = 'queued' AND build.scope = ?",
         (SCOPE,)).fetchall()
-    held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
-                                   and not _rides(connection, row)])
+    held = hold_closed(queued, lane_holds(connection, [
+        row for row in queued if row["parent"] is None and not row["run_count"] and not _rides(connection, row)]))
     # A paused repository's press waits for Resume, so it holds no pickup elsewhere (sd:11820).
     halted = paused_repos(connection)["paused"]
     if any(not is_paused(halted, row["repo"]) and _route(connection, row["lane_host"], _lead(row)) in hosts
@@ -1261,8 +1262,9 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A fresh item that touches what a bundle in the lane changes waits for that merge (sd:11408).
         passing: dict[str, tuple[int, Any]] = {}
-        held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
-                                            and not _rides(connection, row)], passing)
+        held_back = hold_closed(queued, lane_holds(connection, [
+            row for row in queued if row["parent"] is None and not row["run_count"]
+            and not _rides(connection, row)], passing))
         for row in queued:
             if row["id"] in held_back:
                 note_once(connection, row["item"], held_back[row["id"]])
@@ -1279,9 +1281,14 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             # their own (sd:9700), split as pickup split them (`bundle_of`, review of sd:11327).
             # A ride never leads and takes no slot, so it joins either, or an urgent one waited on an urgent lead forever
             # (review of sd:10096).
+            # A closed press's rows bundle with each other and with no other row, a ride too; an open bundle
+            # takes none of them (sd:14119).
+            shut = closed_with(best)
+            others = [row for row in others if closed_with(row) == shut]
             slot = bundle_of(connection, [row for row in queued if row["repo"] == repo and row["parent"] is None
-                                      and not row["run_count"] and not _rides(connection, row)],
-                             _riding(connection, repo))
+                                      and not row["run_count"] and not _rides(connection, row)
+                                      and closed_with(row) == shut],
+                             () if shut else _riding(connection, repo))
             others = [row for row in others if _rides(connection, row) or (
                 row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
             # The ordinary bundle a P1 leads past a lane hold takes only its own rides (sd:13585).
@@ -1399,16 +1406,6 @@ def note_once(connection, item: int, body: str) -> None:
     if connection.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'comment' AND body = ? LIMIT 1",
                           (item, body)).fetchone() is None:
         add_note(connection, item, "comment", body)
-
-
-def queued_fresh(connection, repo: str) -> list[dict]:
-    """`repo`'s queued fresh builds (no parent, never run), as `{id, title, priority, fields}` in queue order: the
-    rows a claim bundles with a new press, for the Build dialog's plan (pack sd:9484)."""
-    return [dict(row) for row in connection.execute(
-        "SELECT item.id, item.title, item.priority, item.fields FROM build JOIN item ON item.id = build.item "
-        "WHERE build.status = 'queued' AND build.scope = ? AND build.parent IS NULL "
-        "AND build.run_count = 0 AND item.repo = ? ORDER BY build.queued_at, build.id",
-        (SCOPE, repo))]
 
 
 def _bundle(connection, rows: list, past=None) -> tuple[list, list[tuple[int, bool, str]]]:
