@@ -1434,6 +1434,49 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
                          "a repeat with a new caller recorded a ruling")
 
+    def test_a_repeat_whose_evidence_names_a_new_file_is_a_new_claim_and_blocks(self):
+        """sd:14424 lane review, round 2: the repeat at the rejected head kept its path, line, summary and
+        instances but named an unreviewed caller in its evidence alone. The rebuttal answered none of it."""
+        self.reviewed_again_at_the_rejected_head()
+        caller = next(name for name in fixture._git(self.root, "ls-tree", "-r", "--name-only", self.head).split("\n")
+                      if name and name != "src.py")
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace("src.py still raises on start",
+                                                         f"src.py still raises; {caller}:1 calls it"))
+        self.assertIn(caller, provider.read_text(), "the fixture names the new caller")
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
+            self.prepare("--catch-up")
+        self.assertNotIn("carried", str(caught.exception))
+        self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
+                         "a repeat naming a new caller in its evidence recorded a ruling")
+
+    def test_a_repeat_whose_evidence_names_only_ruled_or_untracked_files_still_carries(self):
+        """The bound of the rule above: a name the rebuttal's finding cited (`src.py`), a path no tracked file
+        has, a dotted name and non-ASCII text are no new claim, so the rejection still carries."""
+        self.reviewed_again_at_the_rejected_head()
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace(
+            "src.py still raises on start", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS; gone/away.py:3 \\u00e9"))
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
+
+    def test_named_files_reads_extreme_evidence(self):
+        """`evidence_files` over empty, absent, markup, newline, non-ASCII and long evidence (sd:14424)."""
+        tracked = ["Makefile", "src.py", "a/b/caller.py", "bin/sd-review", ".gitignore"]
+        cases = {
+            None: [], "": [], 7: [], "\n\n": [], "é ü 中文": [], "e.g. sd_lib.X gone/away.py:3": [],
+            "<code>a/b/caller.py</code>\nMakefile:2.": [{"a/b/caller.py"}, {"Makefile"}],
+            "./src.py:1, caller.py:3 bin/sd-review:20-30 .gitignore": [
+                {"src.py"}, {"a/b/caller.py"}, {"bin/sd-review"}, {".gitignore"}],
+            "word " * 50_000 + "src.py": [{"src.py"}],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=str(text)[:40]):
+                found = sd_ship_dispositions.evidence_files(tracked, text)
+                self.assertCountEqual([sorted(paths) for paths in found], [sorted(paths) for paths in expected])
+        many = [f"d{index}/f{index}.py" for index in range(20_000)]
+        self.assertEqual(sd_ship_dispositions.evidence_files(many, "f7.py " * 10_000), [{"d7/f7.py"}])
+
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
         rebuttal test ran there; the test then failed, but the lane's `ruled` read that record as the

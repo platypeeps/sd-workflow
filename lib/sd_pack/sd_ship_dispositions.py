@@ -751,10 +751,40 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     cited = ruled_files([match]) if match is not None else None
     fresh = ruled_files([row]) if cited is not None else None
     if (match is None or cited is None or fresh is None or not set(fresh) <= set(cited)
-            or not same_blob(root, old, new, row["raw_finding"]["path"])):
+            or not same_blob(root, old, new, row["raw_finding"]["path"])
+            or not evidence_answered(root, new, row["raw_finding"], match, cited)):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
+
+
+#: A word of a finding's prose that may name a file, `Makefile` as well as `bin/sd-review` (sd:14424).
+NAMED_WORD = re.compile(r"[\w./-]+")
+
+
+def evidence_files(tracked: list[str], text: Any) -> list[set[str]]:
+    """For each word of `text` that names a tracked file, as `path`, `./path`, `path:line` or a bare
+    basename, the tracked files it may mean; a word no tracked file matches names none."""
+    words = {word.rstrip(".").removeprefix("./") for word in NAMED_WORD.findall(text if isinstance(text, str) else "")}
+    by_name: dict[str, set[str]] = {}
+    for path in tracked:  # indexed by basename: a long evidence against a large tree stays linear
+        by_name.setdefault(posixpath.basename(path), set()).add(path)
+    found = ({path for path in by_name.get(posixpath.basename(word), ()) if path == word or path.endswith("/" + word)}
+             for word in words if word)
+    return [paths for paths in found if paths]
+
+
+def evidence_answered(root: pathlib.Path, head: str, fresh: dict, match: dict, cited: list[str]) -> bool:
+    """Whether every tracked file the fresh finding's evidence names at `head` is one the ruled finding
+    cited or named, or its rebuttal's reason named: a caller named in the evidence alone is a new
+    reproduction the rebuttal never answered (sd:14424 lane review). A tree that does not list is not."""
+    listed = sd_lib.git_output(["ls-tree", "-r", "-z", "--name-only", head], root)
+    if listed is None:
+        return False
+    tracked = [path for path in listed.split("\0") if path]
+    answered = set(cited).union(*evidence_files(tracked, (match.get("raw_finding") or {}).get("evidence")),
+                                *evidence_files(tracked, match.get("reason")))
+    return all(paths & answered for paths in evidence_files(tracked, fresh.get("evidence")))
 
 
 def carried_reason(old: str, reason: str) -> str:
