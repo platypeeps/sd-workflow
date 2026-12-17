@@ -678,8 +678,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // selected row's Details draw again then, as no Details read follows (TD.adopt reads again on a revision alone).
   const rowMoved = (a, b) => a.revision !== b.revision || JSON.stringify(a.external ?? null) !== JSON.stringify(b.external ?? null);
   // sd:13977 review: a filter press or a Today read compares the same, older tasks read again; only a newer one moves it.
-  const freshRows = () => [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && (QV.tasksAt || 0) > (SAT.get(k) || 0)
-    && rowMoved(listedTask(k), t))).forEach(([k]) => { SROW.delete(k); SAT.delete(k); if (k === row() && isItem(k) && TD) TD.renderDetails(); });
+  // Lane review: a dropped row left the selected item no row to compare, so its next sync (the owner changed back) drew
+  // nothing. The selected item takes its tasks row whenever it holds none (it moved, its Details read failed, or it
+  // left the lists and came back) and its Details draw; any other item is read again when it is selected (pickItem).
+  const freshRows = () => {
+    [...SROW].filter(([k, t]) => !isItem(k) || (listedTask(k) && (QV.tasksAt || 0) > (SAT.get(k) || 0)
+      && rowMoved(listedTask(k), t))).forEach(([k]) => { SROW.delete(k); SAT.delete(k); });
+    const k = row(), t = TD && isItem(k) && !SROW.has(k) && listedTask(k);
+    if (t) { SROW.set(k, t); SAT.set(k, QV.tasksAt || 0); TD.renderDetails(); }
+  };
   // sd:9078: the items with a lane entry not yet ended.
   const lanedItems = () => new Set((QV.lanes ? QV.lanes.lanes : []).flatMap(l => l.rows)
     .filter(r => r.item != null && !['cancelled', 'landed'].includes(r.state)).map(r => Number(r.item)));

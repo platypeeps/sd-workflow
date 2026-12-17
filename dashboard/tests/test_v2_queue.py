@@ -3454,23 +3454,36 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(rows[made["Jira one"]]["external"], {"by": "unknown", "owner": "unknown"})
 
+    TICKS = "var TICKS = []; setInterval = f => TICKS.push(f);\n"  # the 30 s read: the tasks read alone
+
+    @staticmethod
+    def tick(doc, key, status=200):
+        return (f" window.shell.view.current = () => 'queue'; QDOCS['/api/tasks'] = [{status}, {json.dumps(doc)}];"
+                f" TICKS[0](); await flush(); await flush(); await flush(); R.{key} = ELS.details.html;")
+
     def test_details_owner_follows_a_tracker_sync_at_the_same_revision(self):
         """sd:13977: a tracker sync writes the shadow row, not the item, so the revision holds. The row the
-        Details read kept (SROW) was dropped only at another revision: Details still named the old owner."""
+        Details read kept (SROW) was dropped only at another revision: Details still named the old owner.
+        Lane review: the first owner change dropped SROW, so the next tasks read had no row to compare and
+        the change back was missed. The 30 s read is the tasks read alone: no Details read draws for it."""
         from sd_dashboard import tasks_screen
         made, answers = self.external_answers()
         n = made["Jira one"]
         answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
-        self.connection.execute("UPDATE shadow SET assignee = 'owner-b' WHERE url LIKE '%/ABC-1'")
-        synced = tasks_screen.document(self.connection, now=NOW)
-        rows = {r["id"]: r for r in synced["rows"]}
-        self.assertEqual(rows[n]["revision"], answers["/api/tasks"][1]["rows"][
-            [r["id"] for r in answers["/api/tasks"][1]["rows"]].index(n)]["revision"], "the sync moves no revision")
+        first, synced = {r["id"]: r for r in answers["/api/tasks"][1]["rows"]}[n]["revision"], {}
+        for owner in ("owner-b", "owner-a", "owner-c"):
+            self.connection.execute("UPDATE shadow SET assignee = ? WHERE url LIKE '%/ABC-1'", (owner,))
+            synced[owner] = tasks_screen.document(self.connection, now=NOW)
+            self.assertEqual({r["id"]: r for r in synced[owner]["rows"]}[n]["revision"], first, "the sync moves no revision")
         out = self.run_view(self.PICK.replace("ID", str(n)) + " R.before = ELS.details.html;"
-                            f" QDOCS['/api/tasks'] = [200, {json.dumps(synced)}]; refresh(); await flush(); await flush();"
-                            " await flush(); R.after = ELS.details.html;", search="?show=open,external", answers=answers)
+                            f" QDOCS['/api/tasks'] = [200, {json.dumps(synced['owner-b'])}]; refresh(); await flush(); await flush();"
+                            " await flush(); R.after = ELS.details.html;" + self.tick(synced["owner-a"], "back")
+                            + self.tick(synced["owner-c"], "third"), search="?show=open,external", answers=answers,
+                            before=self.TICKS)
         self.assertIn("owner owner-a", out["R"]["before"])
         self.assertIn("owner owner-b", out["R"]["after"])
+        self.assertIn("owner owner-a", out["R"]["back"], "the second sync, back to the first owner")
+        self.assertIn("owner owner-c", out["R"]["third"])
 
     def test_a_details_read_newer_than_the_tasks_read_keeps_its_owner(self):
         """sd:13977 review, class: a kept Details row dropped against an older tasks read. The list read says
@@ -3491,6 +3504,50 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                     search="?show=open,external", answers=answers)
                 self.assertIn("owner owner-b", out["R"]["details"])
                 self.assertIn("owner owner-b", out["R"]["after"])
+
+    def test_a_selected_row_that_holds_no_read_row_follows_the_next_tasks_reads(self):
+        """sd:13977 lane review, class: the selected row held no row to compare, so a tasks read that moved its
+        owner drew nothing. Each way it comes to hold none: the tasks read failed and the row left the lists,
+        its Details read failed, All items went off and on. Each later sync draws."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n, synced = made["Jira one"], {}
+        details = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        for owner in ("owner-b", "owner-c"):
+            self.connection.execute("UPDATE shadow SET assignee = ? WHERE url LIKE '%/ABC-1'", (owner,))
+            synced[owner] = tasks_screen.document(self.connection, now=NOW)
+        again = " press('open'); await flush(); await flush(); await flush();"
+        for name, read, lost in (
+                ("tasks read failed", details, self.tick({"error": "down"}, "lost", 500) + self.tick(synced["owner-b"], "back")),
+                ("Details read failed", [500, {"error": "down"}], self.tick(synced["owner-b"], "back")),
+                ("All items off, then on", details, f"{again} QDOCS['/api/tasks'] = [200, {json.dumps(synced['owner-b'])}];"
+                                                    f"{again} R.back = ELS.details.html;")):
+            with self.subTest(path=name):
+                out = self.run_view(self.PICK.replace("ID", str(n)) + lost + self.tick(synced["owner-c"], "next"),
+                                    search="?show=open,external", answers={**answers, f"/api/tasks/{n}": read}, before=self.TICKS)
+                self.assertIn("owner owner-a", out["R"]["details"])
+                self.assertIn("owner owner-b", out["R"]["back"])
+                self.assertIn("owner owner-c", out["R"]["next"])
+
+    def test_a_suggested_rows_details_follow_each_revision_its_tasks_row_moves_to(self):
+        """sd:13977 lane review, class: no Details read follows a suggested row's new revision (TD.adopt reads
+        All items', Parked's and Advisories' rows), so its kept row was dropped at the first one and the
+        second drew nothing."""
+        from sd_dashboard import tasks_screen
+        item, answers = self.suggested()
+        answers["/api/tasks"], moved = [200, tasks_screen.document(self.connection, now=NOW)], []
+        for title in ("Title two", "Title three"):
+            self.connection.execute("UPDATE item SET title = ? WHERE id = ?", (title, item))
+            moved.append(tasks_screen.document(self.connection, now=NOW))
+        revisions = [{r["id"]: r for r in doc["rows"]}[item]["revision"] for doc in (answers["/api/tasks"][1], *moved)]
+        self.assertEqual(len(set(revisions)), 3, "each title is another revision")
+        out = self.run_view(self.PICK.replace("ID", str(item)) + self.tick(moved[0], "one") + self.tick(moved[1], "two")
+                            + " R.reads = OUT.gets.filter(p => p.startsWith('/api/tasks/')).length;",
+                            search="?show=suggested", answers=answers, before=self.TICKS)
+        self.assertEqual(out["R"]["reads"], 1, "no Details read follows the tasks reads")
+        self.assertIn("<h2>Ship the pickup</h2>", out["R"]["details"])
+        self.assertIn("<h2>Title two</h2>", out["R"]["one"])
+        self.assertIn("<h2>Title three</h2>", out["R"]["two"])
 
     def test_a_pull_request_task_is_no_external_issue_row(self):
         """sd:13784 re-review: GitHub Merge files a pull request's task under github:owner/repo#N, the form an
