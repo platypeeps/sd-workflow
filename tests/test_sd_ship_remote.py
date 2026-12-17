@@ -408,7 +408,7 @@ class PathStubbedGitHub(sd_ship_remote.GitHub):
 
     def declared_gap(self, head: str) -> dict | None:
         self.declaration_faults = [] if self.declaration else [
-            f"{sd_ship_remote.sd_lib.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry pinning branch_protection: false"]
+            f"{sd_ship_remote.sd_workflow_files.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry pinning branch_protection: false"]
         return self.declaration
 
     def accepted_gaps(self, head: str) -> list[dict]:

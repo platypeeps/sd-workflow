@@ -91,6 +91,7 @@ import sd_lib
 import sd_protection
 import sd_setup_github
 import sd_setup_guard
+import sd_workflow_files
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -743,7 +744,7 @@ def pull_request_workflows(tree: Tree, *, besides: Iterable[str]) -> list[str]:
         text = tree.text_at(path)
         if text is None:  # a listed entry that is no file, such as a gitlink
             continue
-        if "pull_request" in sd_lib.workflow_triggers(sd_lib.yaml_lines(text)):
+        if "pull_request" in sd_workflow_files.workflow_triggers(sd_workflow_files.yaml_lines(text)):
             found.append(path)
     return found
 
@@ -818,7 +819,7 @@ def tracked_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None],
     gap is declared. A declaration that does not read refuses the tracked half:
     an unknown answer neither forbids CI nor permits proposing it.
     """
-    gaps, problems = sd_lib.load_acknowledgements(tree.root)
+    gaps, problems = sd_workflow_files.load_acknowledgements(tree.root)
     if problems:
         plan.refused.append(f"tracked files: the {STATUS_DECLARATION} does not read ({'; '.join(problems)}); "
                             "fix it, then re-run")

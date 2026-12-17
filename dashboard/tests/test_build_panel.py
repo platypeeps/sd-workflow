@@ -509,6 +509,23 @@ class BuildsPanel(Fixture):
         self.assertEqual((row["step"], row["state"], row["why"]), ("enqueued", "merging", "waits on review"))
         self.assertEqual(queue_screen.runner(self.connection)["blocked"], [])
 
+    def test_a_closed_bundle_names_its_items_on_its_queued_rows_and_on_its_run(self):
+        """sd:14119: the Queue reads a closed press from each queued build and from its run; an open build names none."""
+        from sd_dashboard import queue_screen
+
+        items, joiner = [self.ready(), self.ready()], self.ready()
+        build.queue(self.connection, items, who="fixture", closed=True)
+        build.queue(self.connection, [joiner], who="fixture")
+        self.assertEqual({row["item"]: row["closed"] for row in queue_screen.runner(self.connection)["live"]},
+                         {items[0]: items, items[1]: items, joiner: []})
+        run = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual(builds.panel(self.connection, now=run["created_at"])["runs"][0]["closed"], items)
+        build.end(self.connection, run["id"], "cancelled", "the operator cancelled it")
+        later = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual([member["item"] for member in later["members"]], [joiner])
+        self.assertEqual([row["closed"] for row in builds.panel(self.connection, now=later["created_at"])["runs"]
+                          if row["run"] == later["id"]], [[]])
+
     def test_a_satellite_run_names_its_host_and_reads_no_log_here(self):
         """Pack sd:7933, failure table Report back: the hub reads no log path a satellite's run names."""
         run = self.claimed([self.ready()])

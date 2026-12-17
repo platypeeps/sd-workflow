@@ -53,7 +53,6 @@ Provenance names the same repository, with the commits that added it.
 
 - `~/.claude/skills/sd-*/SKILL.md`
 - `~/.codex/skills/sd-*/SKILL.md`
-- `~/.config/opencode/commands/sd-*.md`
 - `~/.claude/agents/sd-*.md` — `sd-slice-builder`'s
   frontmatter runs the `sd-builder-guard` hook by name, before Bash and at
   Stop, through the link below.
@@ -159,6 +158,8 @@ A task a commit delivered closes with that commit named:
 reachable from the checkout's default branch and carrying a
 `Delivers: sd:42` trailer in the block `git interpret-trailers` reads — and
 is recorded on the transition, so the history answers "what delivered this".
+A `Closes: sd:42` trailer counts the same on the branch's first-parent line,
+unless the merge was held for a moved base.
 A fix that landed in another registered checkout adds
 `--delivered-in <path>`: the commit is verified there, the transition names
 that checkout, and the task keeps the checkout it was filed in.

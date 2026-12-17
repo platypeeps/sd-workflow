@@ -182,8 +182,10 @@ class TheSetup(unittest.TestCase):
     def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
         text = section("Pauses and exemptions")
         self.assertNotIn("{item:10848}", text)
-        self.assertIn("`sd builds pickup off --belongs-to PATH`", text)
-        self.assertIn("`sd builds pickup off`", text)
+        # Review advisory of sd:12628: a pause or resume takes --reason, so the page's commands carry it.
+        self.assertIn("`sd builds pickup off --belongs-to PATH --reason TEXT`", text)
+        self.assertIn("`sd builds pickup on --belongs-to PATH --reason TEXT`", text)
+        self.assertNotRegex(text, r"`sd builds pickup (on|off)( --belongs-to PATH)?`")
         load = section("Load and capacity")
         self.assertIn("`sd builds pickup on|off`", load)
         self.assertIn("bare `sd builds pickup`", load.lower())
@@ -221,16 +223,108 @@ class TheSetup(unittest.TestCase):
         # The active hub is the `sd.hub_name` setting; a local fence answers for its own machine.
         self.assertIn("`sd config get sd.hub_name`", text)
 
+    def test_local_models_name_each_server_its_setup_and_what_the_workflow_uses(self):
+        # sd:12653: what runs locally, how to set it up, and what the workflow can and cannot use.
+        text = section("Local models")
+        for word in ("`brew install ollama`", "`ollama serve`", "`ollama pull", "http://127.0.0.1:11434/v1",
+                     "`omlx serve", "http://127.0.0.1:8000/v1", "`llama-server", "--port",
+                     "~/.cache/huggingface/hub", "`url` entry", "`env`", "`local`", "reviewer", "fallback",
+                     "author", "machine-setup", "`sd providers list`"):
+            self.assertIn(word, text, word)
+
+    def registry_text(self, entry: str, lists: dict[str, list[str]], bills: list[str]) -> str:
+        """A registry holding `entry` beside an author, the `bills` lines and the role `lists`."""
+        roles = "".join(f"  {role}: [{', '.join(names)}]\n" for role, names in lists.items())
+        return ("bills:\n  anthropic: { cost: subscription }\n" + "".join(f"  {bill}\n" for bill in bills)
+                + f"providers:\n  {entry}\n"
+                "  claude: { start: \"claude -p\", vendor: anthropic, bill: anthropic, roles: [author],"
+                " reader: claude-json, env: [] }\n"
+                "roles:\n  author: [claude]\n" + roles)
+
+    def readers(self):
+        import importlib
+        import sys
+        sys.path.insert(0, str(help_screen.HELP.parents[3] / "lib" / "sd_pack"))
+        from sd_db import registry
+        return importlib.import_module("sd_registry").parse, registry.parse
+
+    def test_every_setup_local_models_describes_reads_in_both_readers(self):
+        # Reviews of sd:12653, class: a setup Help describes yields a registry a reader refuses. Round 1: the
+        # recipe left out `vendor`. Round 2: the examples declared `roles: [reviewer]`, and the section also says
+        # to list an entry under fallback, which a reader refuses for an entry that does not declare that role.
+        # Each example entry, with the bill lines the section gives, reads on each list the section names.
+        text = section("Local models")
+        found = re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", text)
+        entries = [entry for entry in found if "url:" in entry]
+        bills = [line for line in found if "cost:" in line]
+        self.assertEqual(len(entries), 2, "a loopback and a remote example")
+        self.assertEqual([line.split(":", 1)[0] for line in bills], ["local", "example"], "each example's bill")
+        for entry in entries:
+            name = entry.split(":", 1)[0]
+            for lists in ({"reviewer": [name], "fallback": []}, {"reviewer": [], "fallback": [name]},
+                          {"reviewer": [name], "fallback": [name]}):
+                for reader in self.readers():
+                    with self.subTest(entry=name, lists=lists, reader=reader.__module__):
+                        read = reader(self.registry_text(entry, lists, bills)).providers[name]
+                        self.assertEqual({"reviewer", "fallback"}, set(read.roles))
+
+    def test_local_models_names_what_a_reader_refuses(self):
+        # The same class from the refusal side: each thing the section says a reader refuses, it refuses, so
+        # the section's warnings are the readers' own rules and not prose beside them.
+        text = section("Local models")
+        found = re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", text)
+        entry = next(entry for entry in found if "url:" in entry and "bill: local" in entry)
+        name, bills = entry.split(":", 1)[0], [line for line in found if "cost:" in line]
+        lists = {"reviewer": [name], "fallback": []}
+        cases = {"vendor": (re.sub(r" vendor: [a-z]+,", "", entry), lists, bills, "has no 'vendor'"),
+                 "bill": (entry, lists, [], "'bills' section does not name"),
+                 "roles": (entry.replace("roles: [reviewer, fallback]", "roles: [reviewer]"),
+                           {"reviewer": [], "fallback": [name]}, bills, "do not declare that role")}
+        for word, phrase in (("vendor", "`vendor`"), ("bill", "add that line to the bills section"),
+                             ("roles", "`roles` names each list")):
+            self.assertIn(phrase, text, word)
+        for word, (changed, listed, lines, why) in cases.items():
+            self.assertNotEqual(changed, entry if word != "bill" else "", word)
+            for reader in self.readers():
+                with self.subTest(case=word, reader=reader.__module__), self.assertRaisesRegex(Exception, why):
+                    reader(self.registry_text(changed, listed, lines))
+
     def test_auto_pickup_stop_counts_only_its_own_builds(self):
         # sd:13683: hand-queued builds do not count toward the two blocked in a row.
         self.assertIn("hand-queued builds do not count", section("Load and capacity"))
+
+
+class TheSecurity(unittest.TestCase):
+    """Help's Security section: the one store, the read order, the target selectors and a worked example."""
+
+    def test_security_names_the_store_the_read_order_and_the_selectors(self):
+        text = section("Security")
+        for word in ("1Password is the one store", "`VAR=@secret:NAME`", "`st_secret`", "environment variable first",
+                     "hidden prompt", "`MEZMO_TARGET`", "`AWS_PROFILE`", "Production is never a default",
+                     "`<system>-<target>-<purpose>[-<access>]`", "`credential_process`", "`secrets cache`",
+                     "`scan-for-secrets mask --apply`", "`critical`", "rotate-by", "What an agent can still read"):
+            self.assertIn(word, text, word)
+
+    def test_security_works_the_purpose_user_example_through(self):
+        # The test-dev owner signing in headless: why its own user, where the password lives, how the browser
+        # gets it, the mailed code, the saved session and how to add another.
+        text = section("Security")
+        example = text.split("A worked example", 1)[1].split("Rotation, leaks and scans", 1)[0]
+        for word in ("`test-dev` owner", "headless Chromium", "Playwright", "`<system>-test-dev-password`",
+                     "never an argument", "6-digit code", "mode 0600", "Delete the file", "To add another"):
+            self.assertIn(word, example, word)
+
+    def test_security_names_no_account_address_or_employer(self):
+        # The page is generic: ids, addresses and the demo target's name come from the config repository.
+        text = section("Security")
+        self.assertIsNone(re.search(r"@[a-z0-9-]+\.[a-z]|\b[0-9a-f]{10}\b|-demo\b", text), text)
 
 
 #: sd:12649: Help's top-level groups, in order, and the sections each holds.
 HELP_GROUPS = {
     "Getting started": ["Say this to a session", "Pages", "Item kinds"],
     "Installation": ["Machines", "The repositories", "Plugins"],
-    "Configuration": ["Hub and satellites", "Load and capacity"],
+    "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security"],
     "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
     "Tips and tricks": ["Status of the fixes", "Pauses and exemptions"],
     "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],

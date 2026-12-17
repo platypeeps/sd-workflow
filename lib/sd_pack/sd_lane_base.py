@@ -105,7 +105,10 @@ class Stop(LaneError):
 
 
 class BuildRefused(LaneError):
-    """A `hub_unavailable` refusal no retry in this process can pass (`sd_ship_workflow.BUILD_FAULTS`, sd:3359)."""
+    """A `hub_unavailable` refusal no retry in this process can pass (`sd_ship_workflow.BUILD_FAULTS`, sd:3359).
+    `fault` is the `sd_db` refusal `on_hub` read it from: a watch asks it which build the hub runs (sd:14471)."""
+
+    fault: BaseException | None = None
 
 
 #: The refusal code of a cancel, move, hold or release whose `--expected-revision` no longer matches (sd:2717).
@@ -345,10 +348,13 @@ def on_hub(queue: Queue, work: Callable[[Any], Any], *, write: bool = True) -> A
         finally:
             connection.close()
     except (SdDbError, sqlite3.Error, OSError, EOFError) as error:
-        refusal = BuildRefused if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS) else LaneError
-        raise refusal(f"The hub database did not answer: {type(error).__name__}: {error}. A write may have "
-                      "landed; `sd-ship lane list` shows the queue once the hub answers.",
-                      code=HUB_UNAVAILABLE) from None
+        text = (f"The hub database did not answer: {type(error).__name__}: {error}. A write may have "
+                "landed; `sd-ship lane list` shows the queue once the hub answers.")
+        if not sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
+            raise LaneError(text, code=HUB_UNAVAILABLE) from None
+        refused = BuildRefused(text, code=HUB_UNAVAILABLE)
+        refused.fault = error
+        raise refused from None
 
 
 def _key_range(prefix: str) -> tuple[str, str]:

@@ -29,6 +29,7 @@ from .reads import (
     _unparked_clause,
     backlog_items,
     breaker_hold,
+    done_delivered_at,
     lane_reviewers,
     open_notes,
     repo_in,
@@ -50,7 +51,6 @@ ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered
 OPTION_LINE = re.compile(r"^[ \t]*Option:[ \t]*\S", re.MULTILINE)
 #: Kinds that are not work to schedule: ideas wait for promotion, reports for acknowledgement.
 _UNSCHEDULED_SKIPS = (*IDEA_KINDS, "report")
-_DELIVERED_AT = re.compile(r"\bdelivered at ([0-9a-f]{40,64})\b")
 _CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 _PULL = re.compile(r"/pull/([0-9]+)\b")
 _BLOCKED_BECAUSE = re.compile(r"-> blocked by [^:\n]*: *(.*)")
@@ -380,8 +380,8 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
             pull = _PULL.search(merge.group(1))
             entry["pr"] = entry["pr"] or (int(pull.group(1)) if pull else None)
             entry["commit"] = entry["commit"] or merge.group(2)
-        elif done := _DELIVERED_AT.search(row["body"]):
-            entry["commit"] = entry["commit"] or done.group(1)
+        elif done := done_delivered_at(row["body"]):  # the sentence leads the close's reason (pack sd:14488)
+            entry["commit"] = entry["commit"] or done
     return list(found.values())
 
 
