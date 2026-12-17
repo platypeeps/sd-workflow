@@ -1476,7 +1476,8 @@ class ClosedBundle(Case):
 
     def test_a_closed_mark_binds_only_the_builds_of_its_press(self):
         """The mark names build rows, so nothing has to clear it: a member cancelled and pressed again is a
-        new row and reads open, and the rest of the press still claims together, with no other row."""
+        new row and reads open. The rest of the press, short of one, builds nothing: no other row joins it,
+        and it does not build without the member."""
         three = [self.item(fields=self.LOW) for _ in range(3)]
         rows = build.queue(self.db, three, who="operator", closed=True)
         self.assertEqual(json.loads(item_state(self.db, three[0])["item"]["fields"])[build.CLOSED],
@@ -1488,9 +1489,12 @@ class ClosedBundle(Case):
         self.assertEqual(build.closed_items(self.db, rows[1]["id"]), three[1:])
         self.assertEqual([row["id"] for row in build.queued_fresh(self.db, A)], [three[0]],
                          "the Build dialog's plan bundles a new press with open rows only")
-        first = self.claim()
-        self.assertEqual(self.members(first), three[1:], "the closed rows sort first and take no open row")
-        build.end(self.db, first["id"], "cancelled", "the operator cancelled it")
+        self.assertIsNone(self.claim(), "the closed rows rank first, and build nothing short of their press")
+        for row in rows[1:]:
+            ended = self.db.execute("SELECT status, result FROM build WHERE id = ?", (row["id"],)).fetchone()
+            self.assertEqual(ended["status"], "blocked")
+            self.assertIn(f"its closed bundle builds whole or not at all: sd:{three[0]}'s build {rows[0]['id']} "
+                          f"is cancelled", ended["result"])
         self.assertEqual(self.members(self.claim()), [three[0]])
 
     def test_a_mark_of_another_shape_reads_open(self):
@@ -1532,6 +1536,111 @@ class ClosedBundle(Case):
             with self.subTest(fields=fields), self.assertRaisesRegex(
                     build.BuildRefused, f"item {item}'s fields are no JSON object"):
                 build_queue._close(self.db, [item], [1])
+
+    def press(self, size=2):
+        """A closed press of `size` items, the last one the member that leaves: its items and its build rows."""
+        items = [self.item() for _ in range(size)]
+        return items, build.queue(self.db, items, who="operator", closed=True)
+
+    def short(self, items, rows, why):
+        """No run took part of the press: each build of it ended, the ones the claim ended say `why`, and each
+        item a refusal left ready is parked."""
+        runs = self.count("SELECT COUNT(*) FROM runner_run")
+        self.assertIsNone(self.claim())
+        self.assertIsNone(self.claim(), "the claim after a member's own refusal takes no rest of the press")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), runs, "no run took part of the press")
+        ended = [self.db.execute("SELECT status, result FROM build WHERE id = ?", (row["id"],)).fetchone()
+                 for row in rows]
+        self.assertEqual({row["status"] for row in ended} - {"blocked", "cancelled"}, set())
+        self.assertEqual(ended[0]["status"], "blocked")
+        self.assertIn("its closed bundle builds whole or not at all: ", ended[0]["result"])
+        self.assertIn(why, ended[0]["result"])
+        self.assertEqual(self.count("SELECT status FROM item WHERE id = ?", items[0]), "parked")
+
+    def test_a_closed_press_builds_whole_or_not_at_all(self):
+        """Review of build/sd-4294, class "a closed press claimed short": the claim matched the marks of the
+        rows still queued, never the whole press, so a member that left between the press and the claim let
+        the rest build without it. Each way one leaves ends every build of the press and starts no run."""
+        waited = self.item(repo=B)
+
+        def asks(item):
+            return f"item {item} waits on question note #" + str(
+                add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B"))
+
+        def depends(item):
+            self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json(?)) WHERE id = ?",
+                            (json.dumps([waited]), item))
+            return f"item {item} waits on sd:{waited}"
+
+        def parks(item):
+            workflow.edit_item(self.db, item, {"parked": True}, who="operator")
+            return f"item {item} is parked: Parked by operator"
+
+        def moves_on(item):
+            transition(self.db, item, "in_progress", who="hand")
+            return f"sd:{item}'s build "
+
+        def is_cancelled(item):
+            self.db.execute("UPDATE build SET status = 'cancelled', ended = ? WHERE item = ?", (build.clock(), item))
+            return f"sd:{item}'s build "
+
+        def changes_repository(item):
+            self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, item))
+            return f"sd:{item}'s build "
+
+        def turns_urgent(item):
+            self.db.execute("UPDATE item SET fields = json_set(fields, '$.urgent', json('true')) WHERE id = ?", (item,))
+            return "would build apart from it"
+
+        for leaves in (asks, depends, parks, moves_on, is_cancelled, changes_repository, turns_urgent):
+            with self.subTest(leaves.__name__):
+                items, rows = self.press()
+                self.short(items, rows, leaves(items[-1]))
+
+    def test_a_closed_press_a_moved_cap_would_split_builds_nothing(self):
+        """Same class: the plan sizes a bundle again at the claim, so a cap lowered since the press left a
+        member out and the rest built. The press ends whole, and says which member the plan would leave."""
+        items, rows = self.press(3)
+        folder = self.root / "config" / "sd-ai-command-pack"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"config": {"sd": {"bundle_max": "2"}}}))
+        self.short(items, rows, f"sd:{items[2]}'s build {rows[2]['id']} would build apart from it")
+
+    def test_a_refused_closed_press_builds_no_item_open_and_builds_whole_when_pressed_again(self):
+        """Same class, the way out: the refusal parks the items it left ready, so auto-pickup builds none of
+        them in an open bundle with whatever else is ready; pressed again, closed, they build together."""
+        items, rows = self.press()
+        asked = add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        joiner = self.item()
+        self.assertIsNone(self.claim())
+        self.assertEqual([self.count("SELECT status FROM item WHERE id = ?", item) for item in items],
+                         ["parked", "parked"])
+        self.assertIn("Parked: build", self.db.execute(
+            "SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (items[0],)).fetchone()[0])
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [joiner])
+        self.assertEqual(self.members(self.claim()), [joiner])
+        build.end(self.db, build.run(self.db, self.count("SELECT id FROM runner_run ORDER BY created_at DESC"))["id"],
+                  "cancelled", "the operator cancelled it")
+        add_note(self.db, items[1], "decision", f"Ruling on note #{asked}: A")
+        again = build.queue_again(self.db, items, who="operator", closed=True)
+        self.assertEqual([row["status"] for row in again], ["queued", "queued"])
+        self.assertEqual(self.members(self.claim()), items)
+
+    def test_a_mark_that_names_a_build_of_no_press_ends_its_own_row_alone(self):
+        """Same class, over a trust line: a mark is free JSON. One edited to name another item's build
+        neither pulls that build into a bundle nor ends it; its own row builds nothing short."""
+        mine, theirs = self.item(), self.item()
+        own, other = (build.queue(self.db, [item], who="operator")[0]["id"] for item in (mine, theirs))
+        for mark in ([own, other], [own, other + 100]):
+            with self.subTest(mark=mark):
+                self.db.execute("UPDATE build SET status = 'queued', ended = NULL, result = NULL WHERE id = ?", (own,))
+                self.db.execute("UPDATE item SET status = 'ready', fields = ? WHERE id = ?",
+                                (json.dumps({build.CLOSED: mark}), mine))
+                self.assertIsNone(self.claim())
+                self.assertEqual([self.count("SELECT status FROM build WHERE id = ?", ident) for ident in (own, other)],
+                                 ["blocked", "queued"])
+        self.assertEqual(self.members(self.claim()), [theirs])
 
 
 class OpenQuestion(Case):

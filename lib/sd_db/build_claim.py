@@ -106,7 +106,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
-from .build_closed import closed_with
+from .build_closed import closed_with, refuse_short
 from .build_lane import lane_holds, takes_ride
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
@@ -1345,7 +1345,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 # Parked, as a blocked run parks its items: auto-pickup takes unparked items only, so no member is
                 # built alone on a new branch; Retry unparks them onto this one (review of sd:9570).
                 park(connection, row["item"], ("ready",), stamp, WAIT_PARKED.format(lead=bundle[0]["id"], held=held))
-        if waiting:
+        if refuse_short(connection, best, bundle, held) or waiting:  # a closed press builds whole (sd:14119)
             return None
         lead = bundle[0]["id"]
         ids = [row["id"] for row in bundle]

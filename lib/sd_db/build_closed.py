@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 
-from .build_base import DESIGN_KIND, SCOPE, paused, work_kind
+from .build_base import DESIGN_KIND, SCOPE, park, paused, work_kind
 from .runner import OWNING
+from .writes import now as clock
 
 #: An item's `fields` key that names its closed press: the build ids `sd builds build --closed` queued
 #: together, the same list on each of its items. A build row is closed while its own id is among them
@@ -35,18 +36,25 @@ def closed_with(row) -> frozenset[int]:
     return frozenset(named)
 
 
+_READ = ("SELECT build.id, build.item, build.status, item.fields FROM build JOIN item ON item.id = build.item "
+         "WHERE build.scope = ? AND ")
+
+
+def _press(connection, shut: frozenset[int]) -> list:
+    """The build rows of the closed press `shut`, in press order: each build it names whose own mark is
+    `shut`, so a mark edited to name another item's build takes that build into no press. The ids bind as one
+    JSON text: a hand-edited mark may hold an id no SQLite integer holds, or more ids than a statement binds."""
+    return [peer for peer in connection.execute(
+        _READ + "build.id IN (SELECT value FROM json_each(?)) ORDER BY build.id",
+        (SCOPE, json.dumps(sorted(shut)))) if closed_with(peer) == shut]
+
+
 def closed_items(connection, ident: int) -> list[int]:
     """The items of the closed press build `ident` is of, in press order, or [] for an open row: each whose
     build of that press still owns it, so one cancelled since is not named. What Queue shows."""
-    read = ("SELECT build.id, build.item, item.fields FROM build JOIN item ON item.id = build.item "
-            "WHERE build.scope = ? AND ")
-    row = connection.execute(read + "build.id = ?", (SCOPE, ident)).fetchone()
-    named = closed_with(row) if row else frozenset()
-    # The ids bind as one JSON text: a hand-edited mark may hold an id no SQLite integer holds, or more ids
-    # than a statement binds.
-    return [peer["item"] for peer in connection.execute(
-        read + f"build.id IN (SELECT value FROM json_each(?)) AND build.status IN {OWNING} "  # nosec B608 - a constant
-        "ORDER BY build.id", (SCOPE, json.dumps(sorted(named)))) if closed_with(peer) == named]
+    row = connection.execute(_READ + "build.id = ?", (SCOPE, ident)).fetchone()
+    return [peer["item"] for peer in _press(connection, closed_with(row) if row else frozenset())
+            if peer["status"] in OWNING]
 
 
 def queued_fresh(connection, repo: str) -> list[dict]:
@@ -87,6 +95,44 @@ def hold_closed(rows: list, held: dict[int, str]) -> dict[int, str]:
     return out
 
 
+#: The note on an item whose closed press the claim ended short: auto-pickup takes unparked items only, so it
+#: builds none of them in an open bundle; a press lifts the park (`queue`).
+SHORT_PARKED = "Parked: build {build}'s closed bundle did not build whole; Build its items again to unpark them"
+
+
+def refuse_short(connection, best, bundle: list, held: str) -> bool:
+    """End the fresh closed press of `best` when the claim cannot take it whole; whether it did.
+
+    `bundle` is what the claim takes with `best`, and `held` why members of it wait, or "". A closed bundle
+    builds whole or not at all: when a build of the press is not in `bundle` (it ended, was cancelled, moved
+    to another repository or slot, or the plan left it out) or a member waits, every build of the press
+    still queued ends `blocked`, naming the member, and no run starts. Each item a refusal left ready is
+    parked, a member the claim refused for its own wait too, so auto-pickup builds none of them in an open
+    bundle; pressed again they build fresh. A build the mark names that is no build of the press (a mark
+    edited by hand) is short too, and ends this press's own rows alone.
+    """
+    from .build_claim import _refuse  # noqa: PLC0415 -- build_claim imports this module
+
+    shut = closed_with(best) if best["parent"] is None and not best["run_count"] else frozenset()
+    gone = sorted(shut - {row["id"] for row in bundle})
+    if not shut or not (gone or held):
+        return False
+    peers = _press(connection, shut)
+    if not held:
+        left = next((peer for peer in peers if peer["id"] == gone[0]), None)
+        held = (f"build {gone[0]} is no build of its press" if left is None else f"sd:{left['item']}'s build "
+                f"{left['id']} " + ("would build apart from it" if left["status"] == "queued"
+                                    else f"is {left['status']}"))
+    for peer in peers:
+        _refuse(connection, peer, f"its closed bundle builds whole or not at all: {held}; press its items "
+                                  f"again with --closed")
+    # After every refusal: `park` leaves an item a queued build still owns.
+    for peer in _press(connection, shut):
+        if peer["status"] == "blocked":
+            park(connection, peer["item"], ("ready",), clock(), SHORT_PARKED.format(build=peer["id"]))
+    return True
+
+
 def closed_refusal(connection, items: list[int]) -> str | None:
     """Why one claim would not take the closed press `items` whole as one bundle, or None.
 
@@ -95,8 +141,8 @@ def closed_refusal(connection, items: list[int]) -> str | None:
     takes no ride, nor a member that waits on one; one slot (`bundle_of`: an urgent item leads its own bundle,
     with items of its area only, sd:9700); and what `bundle_plan` gives one bundle: its caps, the state-code
     and mechanism rules and the shared-file groups. Both read the items in the claim's order, priority and
-    then the press's own. The claim reads them again: a rule that moved since splits the press into closed
-    bundles of its own rows, and still no other row joins one.
+    then the press's own. The claim reads them again, and ends the press whole when a rule that moved since
+    would split it (`refuse_short`).
     """
     from .build_claim import bundle_of, bundle_plan  # noqa: PLC0415 -- build_claim imports this module
 
