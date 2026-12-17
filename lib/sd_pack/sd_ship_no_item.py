@@ -281,6 +281,16 @@ class GitFacts:
     base_tree: str = ""
 
 
+def base_on_remote(root: pathlib.Path, remote: str, branch: str) -> bool:
+    """Whether `remote` has `branch` now, by the remote's own answer and the exact ref.
+
+    A fetch prunes nothing, so `refs/remotes/<remote>/<branch>` outlives a branch deleted there and proves
+    nothing. A remote that does not answer raises, as the fetch before it does.
+    """
+    ref = f"refs/heads/{branch}"
+    return any(line.split("\t")[-1] == ref for line in git(root, "ls-remote", "--heads", remote, ref).splitlines())
+
+
 def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFacts:
     """Resolve canonical identity from Git alone, after refreshing the base.
 
@@ -290,6 +300,9 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     reopen and rebind still have to run on it. `require_diff=False` reads the
     identity without that rule, so a finished record can be closed and its
     branch alias released instead of staying active forever.
+
+    The base is the one publication reads (`sd_lib.policy_base`, the machine's store): a record is measured
+    against the branch its pull request targets, whatever `--database` the command opened.
     """
     # Canonical identity is the configured remote, never the URL a local
     # `insteadOf` rewrite resolves for transport.
@@ -319,8 +332,12 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
         if require_diff:
             raise
         declared = None
-    if declared and (require_diff or sd_lib.git_output(
-            ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{declared}"], root) is not None):
+    if declared and not base_on_remote(root, remote, declared):
+        if require_diff:
+            raise Refusal(f"the declared base {declared} is not a branch of {remote}; push it, or declare the "
+                          "branch pull requests target with `sd db repo declare PATH policy`, then allocate")
+        declared = None
+    if declared:
         default = declared
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", head, f"refs/remotes/{remote}/{default}")

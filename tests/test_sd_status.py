@@ -728,7 +728,7 @@ class AcknowledgementTests(unittest.TestCase):
 
     def written(self, body: str) -> tuple[list[dict[str, Any]], list[str]]:
         """`body` as a declaration's value, through the parser both readers share."""
-        return status.sd_lib.parse_acknowledgements(json.loads(body))
+        return status.sd_workflow_files.parse_acknowledgements(json.loads(body))
 
     def test_an_enforce_admins_off_acknowledgement_still_accepts_a_known_off(self) -> None:
         """sd:2755's other half: keeping unknown apart from `False` must not
@@ -3506,6 +3506,31 @@ class RowWorkItemInventoryTests(InventoryFixture):
                            "branch": "main", "archived": False}]}
         with mock.patch.object(status.sd_lib, "policy_base", return_value="nightly"):
             rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
+    def test_a_branch_commit_closes_nothing_its_landing_merge_did_not(self) -> None:
+        """Advisory of the declared-base review: the closing scan walked every parent, so a branch commit's
+        trailer reported an open item as merged though its landing merge closed nothing. Delivery reads the
+        first-parent line alone (`sd_lib._closed_by`), and the scan now asks the same commits."""
+        self.git("checkout", "-q", "-b", "slice")
+        self.git("commit", "-q", "--allow-empty", "-m", "Slice work\n\nCloses: item-0")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge the slice (#1)\n\nCloses: item-1", "slice")
+        work = {"items": [{"path": f"docs/work/item-{index}", "slug": f"item-{index}", "status": "in_progress",
+                           "branch": "main", "archived": False} for index in range(2)]}
+        rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-1"])
+
+    def test_a_rebase_merge_tip_closes_its_item_in_the_scan_as_in_delivery(self) -> None:
+        """The same parity for a rebase merge: its tip names the reviewed base `~N` commits back, which only
+        the commit's own ancestor answers; without it the scan held every such tip."""
+        base = self.git("rev-parse", "HEAD").strip()
+        self.git("commit", "-q", "--allow-empty", "-m", "One of two")
+        self.git("commit", "-q", "--allow-empty", "-m", f"Two of two\n\nCloses: item-0\nReviewed-base: {base} ~2")
+        self.git("commit", "-q", "--allow-empty", "-m", f"Moved base\n\nCloses: item-1\nReviewed-base: {base} ~2")
+        work = {"items": [{"path": f"docs/work/item-{index}", "slug": f"item-{index}", "status": "in_progress",
+                           "branch": "main", "archived": False} for index in range(2)]}
+        rows = status._work_rows(self.repo, work, self.TODAY)
         self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
 
     def test_an_unread_policy_base_does_not_abort_the_work_rows(self) -> None:

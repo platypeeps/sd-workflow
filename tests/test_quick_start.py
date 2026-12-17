@@ -289,8 +289,18 @@ class PythonVersionTests(unittest.TestCase):
             "quick start": (re.findall(r"allows (\d+\.\d+) or later", quick_start()) or ["none"])[0],
             **{name: (re.findall(r"--python-version (\d+\.\d+)", (ROOT / name).read_text(encoding="utf-8")) or ["none"])[0]
                for name in ("requirements-dev.txt", "requirements-security.txt")},
+            **{f"{name} requires-python": tomllib.loads((ROOT / name).read_text(encoding="utf-8"))
+               ["project"]["requires-python"].removeprefix(">=")
+               for name in ("lib/pyproject.toml", "dashboard/pyproject.toml")},
+            **{name: (re.findall(r'^REQUIRES_PYTHON = ">=(\d+\.\d+)"$', (ROOT / name).read_text(encoding="utf-8"), re.M)
+                      or ["none"])[0]
+               for name in ("lib/_build.py", "dashboard/_build.py")},
+            "sd-db version guard": ".".join(re.findall(r"sys\.version_info < \((\d+), (\d+)\)",
+                                                       (ROOT / "lib/sd_pack/sd_db_verbs.py").read_text(encoding="utf-8"))[0]),
         }
         self.assertEqual(len(set(found.values())), 1, found)
+        # The backup's snapshots are zstd, which the stdlib has from 3.14 (sd:13615).
+        self.assertGreaterEqual(tuple(map(int, found["pyproject requires-python"].split("."))), (3, 14), found)
 
     def test_the_tested_version_is_one_version(self) -> None:
         found = {

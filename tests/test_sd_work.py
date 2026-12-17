@@ -594,6 +594,17 @@ class TaskCLI(unittest.TestCase):
         result = self.call("task", "note", item, "--body", "Late note")
         self.assertIn(f"delivered by commit {sha[:12]}", result.stderr)
 
+    def test_a_hand_close_that_names_a_commit_names_no_delivery(self):
+        """pack sd:14488: the advisory read `delivered at <sha>` anywhere in a status note."""
+        sha = "b" * 40
+        item = json.loads(self.call("task", "add", "--priority", "3", "Duplicate", "--json").stdout)["item"]["id"]
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            workflow.change_status(connection, item, "done", who="fixture",
+                                   reason=f"duplicate, never delivered at {sha} on origin/main")
+        result = self.call("task", "note", item, "--body", "Late note")
+        self.assertNotIn("delivered by commit", result.stderr)
+        self.assertIn("no delivery is recorded", result.stderr)
+
     def question(self, item, body="Which store?\nOption: Pack store (Recommended)\nOption: Database rows"):
         return json.loads(self.call("task", "note", item, body, "--kind", "question", "--json").stdout)["note"]["id"]
 
