@@ -2531,7 +2531,8 @@ class Supervise(Case):
 
     def test_fix_rounds_past_the_third_escalate(self):
         """Pack sd:9264: early fix rounds run on the bundle's model; the class-pass round runs on the strongest
-        model at medium effort (sd:10192), its brief naming the blockers' class; the park stays."""
+        model (sd:10192), its brief naming the blockers' class; every call runs at high effort (sd:14540)
+        and the park stays."""
         R = build_run.REVIEW_ROUNDS
         self.press()
         self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), self.fixed_ruling()],
@@ -2539,13 +2540,15 @@ class Supervise(Case):
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertEqual(len(self.calls("sd-review")), R + 2, "the park moved")
-        fixes = [call["argv"] for call in self.calls("claude")][1:]
-        models = [(argv[argv.index("--model") + 1], "--effort" in argv) for argv in fixes]
+        calls = [call["argv"] for call in self.calls("claude")]
+        self.assertEqual([argv[argv.index("--effort") + 1] if "--effort" in argv else None for argv in calls],
+                         ["high"] * len(calls), "a builder call does not run at high effort")
+        fixes = calls[1:]
+        models = [argv[argv.index("--model") + 1] for argv in fixes]
         E = build_run.ESCALATE_AFTER
         self.assertLess(E, R, "no fix escalates before the park (sd:10111)")
-        self.assertEqual(models[:E], [("opus", False)] * E, "an early round escalated")
-        self.assertEqual(models[E:], [(build_run.STRONGEST, True)] * (R + 1 - E), "a late round did not escalate")
-        self.assertEqual(fixes[E][fixes[E].index("--effort") + 1], "medium", "sd:10192")
+        self.assertEqual(models[:E], ["opus"] * E, "an early round escalated")
+        self.assertEqual(models[E:], [build_run.STRONGEST] * (R + 1 - E), "a late round did not escalate")
         prompts = [argv[argv.index("-p") + 1] for argv in fixes]
         self.assertNotIn("These blockers repeat", prompts[E - 1])
         self.assertIn("These blockers repeat", prompts[E])

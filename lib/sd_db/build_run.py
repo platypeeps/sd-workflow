@@ -66,6 +66,7 @@ from .build_run_base import (
     CHILD_MARKS,
     DESIGN,
     DRAFT,
+    EFFORT,
     GATE,
     GRACE_SECONDS,
     HUB_FAULTS,
@@ -552,11 +553,11 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 f"so move out any file you keep first")
         self.once("target-size", lambda: add_note(self.db, self.lead, "comment", body))
 
-    def claude(self, prompt: str, *, session: str | None, then: str, role: str, model: str | None = None,
-               effort: str | None = None) -> str | dict:
+    def claude(self, prompt: str, *, session: str | None, then: str, role: str,
+               model: str | None = None) -> str | dict:
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
-                "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
+                "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
         if session:
             argv += ["--resume", session]
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in

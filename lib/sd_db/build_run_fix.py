@@ -19,9 +19,9 @@ from .build_run_base import (
     CAP_ASKED,
     CLASS_PASS,
     CONFLICT_FIX,
+    EFFORT,
     ESCALATE_AFTER,
     ESCALATED,
-    ESCALATED_EFFORT,
     FIX,
     ITEM_ROUNDS,
     PRECHECK_FIX,
@@ -290,7 +290,7 @@ class FixSteps:
         # The ruling round rules, then fixes only its FIX rulings: no class enumeration (sd:10286).
         suffix = "" if brief is RULING else ESCALATED.format(rounds=rounds)
         return self.claude(prompt + suffix, session=session, then="reviewing",
-                           role=self.fix_role(), model=STRONGEST, effort=ESCALATED_EFFORT)
+                           role=self.fix_role(), model=STRONGEST)
 
     def escalate(self, rounds: int) -> None:
         """Record on the lead item that this run's fix rounds now escalate (pack sd:9264).
@@ -298,4 +298,4 @@ class FixSteps:
         A note, not the run's `model`: a retry copies that column, and its first build should not escalate.
         """
         add_note(self.db, self.lead, "comment", f"Build run {self.ident}: fix rounds escalated to {STRONGEST} at "
-                                                f"{ESCALATED_EFFORT} effort after {rounds} review rounds with blockers")
+                                                f"{EFFORT} effort after {rounds} review rounds with blockers")
