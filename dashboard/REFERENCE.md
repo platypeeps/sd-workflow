@@ -175,7 +175,7 @@ It was the Queue page.
 The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not; a repo with no row is not drawn.
 The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ.
 Today's Gate lamp shows the gate slots in use and the load.
-Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
+Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, the lane's early review verdict once one ran, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
 Blocked and cancelled entries show for three days; older ones drop off.
 Metrics' Lane times view (pack sd:7233, Queue's Last 7 days until then) shows each lane's median wait (enqueue to claim), median gate time (the speculative gate plus prepare) and slowest entry, enqueue to end, read from the entries' history rows.
 When a lane's median wait passes 30 min over at least 5 entries, two of them overlapping, the hosted lane run files the parallel-lanes question on that repository's `Decide: parallel lanes` item, once a week at most.
