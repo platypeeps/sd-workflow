@@ -1305,13 +1305,13 @@ class DispositionTests(unittest.TestCase):
 
     def reviewed_again_at_the_rejected_head(self, test=None):
         """The fixture's blocker rejected at its head, then a review policy move: the next prepare reviews that
-        head again in full, and the reader repeats the finding, its evidence in another case and spacing and
+        head again in full, and the reader repeats the finding, its evidence in another spacing and
         another family: a new digest, the same claim (operator ruling on sd:14608)."""
         self.blocked()
         self.accepted(self.with_test(test) if test else None)
         self.policy_moved()
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "Python3  SRC.PY:   traceback")
+        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "python3  src.py:   Traceback")
                             .replace('"family": "correctness"', '"family": "error handling"'))
 
     def ruling(self):
@@ -1442,8 +1442,8 @@ class DispositionTests(unittest.TestCase):
         caller = next(name for name in fixture._git(self.root, "ls-tree", "-r", "--name-only", self.head).split("\n")
                       if name and name != "src.py")
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("SRC.PY:   traceback",
-                                                         f"SRC.PY:   traceback; {caller}:1 calls it"))
+        provider.write_text(provider.read_text().replace("src.py:   Traceback",
+                                                         f"src.py:   Traceback; {caller}:1 calls it"))
         self.assertIn(caller, provider.read_text(), "the fixture names the new caller")
         with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
             self.prepare("--catch-up")
@@ -1457,7 +1457,7 @@ class DispositionTests(unittest.TestCase):
         self.reviewed_again_at_the_rejected_head()
         provider = self.programs / "review-fixture"
         provider.write_text(provider.read_text().replace(
-            "Python3  SRC.PY:   traceback", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS \\u00e9"))
+            "python3  src.py:   Traceback", "./src.py:1 raises, e.g. via sd_lib.GIT_TIMEOUT_SECONDS \\u00e9"))
         with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
             self.prepare("--catch-up")
         self.assertNotIn("carried", str(caught.exception))
@@ -1475,14 +1475,14 @@ class DispositionTests(unittest.TestCase):
         return sd_ship_dispositions.carried_row(self.root, head, head, row, [match]) is not None
 
     def test_an_identical_repeat_at_the_ruled_head_carries(self):
-        """sd:14424: the repeat of the ruled claim carries, whatever case, spacing, severity, family, reader
-        or instance order it is written in."""
+        """sd:14424: the repeat of the ruled claim carries, whatever spacing, severity, family, reader or
+        instance order it is written in."""
         self.assertTrue(self.carries())
-        self.assertTrue(self.carries({"evidence": " PYTHON3\tsrc.py:\n Traceback ", "family": "other",
+        self.assertTrue(self.carries({"evidence": " python3\tsrc.py:\n Traceback ", "family": "other",
                                       "backend": "reader-b", "instances": [" src.py:1 "]}))
         self.assertTrue(self.carries({"instances": ["b.py:2", "src.py:1"]}, {"instances": ["src.py:1", "b.py:2"]}))
         self.assertTrue(self.carries({"evidence": None, "instances": None}, {"evidence": "", "instances": []}))
-        self.assertTrue(self.carries({"evidence": "é ü 中文"}, {"evidence": "É Ü 中文"}))
+        self.assertTrue(self.carries({"evidence": "é ü 中文"}, {"evidence": "é  ü 中文"}))
 
     def test_a_repeat_that_is_not_the_ruled_claim_does_not_carry(self):
         """Operator ruling on sd:14608: the prose file-name matcher missed spellings, so each repro of sd:14424
@@ -1506,6 +1506,11 @@ class DispositionTests(unittest.TestCase):
             "evidence not a string": {"evidence": ["python3 src.py: Traceback"]},
             "instances not a list": {"instances": {"src.py:1": True}},
             "instances nested": {"instances": [["src.py:1"]]},
+            "another case, a force delete (lead review at bd2068498)": (
+                {"evidence": "git branch -D topic"}, {"evidence": "git branch -d topic"}),
+            "another case, another git option (lane round 7)": (
+                {"evidence": "git -c . rev-parse --git-dir"}, {"evidence": "git -C . rev-parse --git-dir"}),
+            "another case, non-ASCII": ({"evidence": "É Ü 中文"}, {"evidence": "é ü 中文"}),
         }
         for name, changes in cases.items():
             fresh, ruled = changes if isinstance(changes, tuple) else (changes, None)
@@ -1530,7 +1535,7 @@ class DispositionTests(unittest.TestCase):
         short = review._evidence("src.py:1 raises... sha256:" + "0" * 64)  # cut again, under the bound
         self.assertLess(len(short), review.EVIDENCE_CHARS)
         self.assertTrue(self.carries({"evidence": "x" * (review.EVIDENCE_CHARS - 1)},
-                                     {"evidence": "X" * (review.EVIDENCE_CHARS - 1)}), "under the bound is whole")
+                                     {"evidence": "x" * (review.EVIDENCE_CHARS - 1)}), "under the bound is whole")
         for name, changes in {
             "marked cut (lead review, bin/sd-review:1422)": {"evidence": marked},
             "unmarked cut (round 6, bin/sd-review:2164)": {"evidence": unmarked, "prior_blocker": "B1"},

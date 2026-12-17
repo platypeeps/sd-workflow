@@ -764,9 +764,10 @@ CUT_EVIDENCE = re.compile(r"\.\.\. sha256:[0-9a-f]{64}")
 
 
 def whole_evidence(finding: dict) -> str | None:
-    """`finding`'s evidence, whitespace collapsed and case folded, or None when part of it may be out of
-    sight: cut at the bound with a mark (`_evidence`) or without one (`shared`), or joined from several
-    readers (`distinct_findings`) or passes (`carried`). Absent is empty; another type is None."""
+    """`finding`'s evidence, whitespace collapsed and case kept (`git branch -d` is not `-D`), or None
+    when part of it may be out of sight: cut at the bound with a mark (`_evidence`) or without one
+    (`shared`), or joined from several readers (`distinct_findings`) or passes (`carried`). Absent is
+    empty; another type is None."""
     text = finding.get("evidence")
     text = "" if text is None else text
     if not isinstance(text, str) or len(text.strip()) >= EVIDENCE_CHARS or CUT_EVIDENCE.search(text):
@@ -774,7 +775,7 @@ def whole_evidence(finding: dict) -> str | None:
     backends = finding.get("backends")
     if "\n" in text.strip() and (isinstance(backends, list) and len(backends) > 1 or "prior_blocker" in finding):
         return None
-    return " ".join(text.split()).casefold()
+    return " ".join(text.split())
 
 
 def finding_places(finding: dict) -> frozenset[str] | None:
