@@ -1301,8 +1301,29 @@ class PluginSettingRowTests(PluginFixture):
         self.assertEqual(self.row(), "row")
         self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
         self.assertEqual(self.run_sd("config", "get", "pp.google_account").stdout.strip(), "row")
-        self.assertEqual(self.run_sd("config", "unset", "pp.google_account").returncode, 0)
+        for _ in range(2):  # the file line first, then the row
+            self.assertEqual(self.run_sd("config", "unset", "pp.google_account").returncode, 0)
         self.assertIsNone(self.row())
+
+    def test_unset_deletes_the_file_line_before_the_shared_row(self) -> None:
+        """Lane review of sd:13217: a remove that keeps a file key names `sd config unset` to delete it. With
+        a database, unset cleared the shared row and kept the file line; with no row it refused, `not set`."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        first = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.row(), "row")
+        self.assertIn("`sd config unset pp.google_account` again", first.stdout)
+        second = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIsNone(self.row())
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        alone = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(alone.returncode, 0, alone.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertNotIn("again", alone.stdout)
 
     def test_a_row_the_pattern_refuses_is_named_not_returned(self) -> None:
         self.configured()

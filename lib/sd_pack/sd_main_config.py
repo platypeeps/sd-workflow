@@ -167,7 +167,12 @@ def config_set(args: argparse.Namespace) -> int:
 def config_unset(args: argparse.Namespace) -> int:
     prefix, key = split_setting(args.key)
     declared_config(prefix)
-    if is_fleet(prefix, key):
+    config_path = sd_lib.machine_config_path()
+    config = sd_lib.machine_config(config_path)
+    mine = dict(settings(config, prefix))
+    # This machine's line goes first, the shared row only once none is left: a remove names this command for
+    # the line it kept, and one run cleared another machine's row and kept the line (lane review of sd:13217).
+    if is_fleet(prefix, key) and key not in mine:
         # A cleared row, so a file value the row hid cannot come back (sd:3989).
         if sourced_value(prefix, key)[0] in (None, ""):
             raise Refusal(f"{args.key} is not set")
@@ -175,9 +180,6 @@ def config_unset(args: argparse.Namespace) -> int:
         if written:
             print(f"unset {args.key} (workflow database)")
             return 0
-    config_path = sd_lib.machine_config_path()
-    config = sd_lib.machine_config(config_path)
-    mine = dict(settings(config, prefix))
     if key not in mine:
         raise Refusal(f"{args.key} is not set")
     mine.pop(key)
@@ -197,6 +199,9 @@ def config_unset(args: argparse.Namespace) -> int:
         config.pop(SETTINGS_KEY, None)
     write_config(config, config_path)
     print(f"unset {args.key}")
+    if is_fleet(prefix, key) and sourced_value(prefix, key)[0] not in (None, ""):
+        print(f"the workflow database still holds {args.key}, which every machine reads; "
+              f"`sd config unset {args.key}` again unsets it")
     return 0
 
 
