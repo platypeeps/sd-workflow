@@ -9155,7 +9155,12 @@ roles:
                 with self.subTest(kind=kind):
                     self.assertIn("the review declaration did not read",
                                   module.sd_ship_kind.other_review_kind(self.root, "main", "HEAD", kind) or "")
-        self.assertEqual(module.sd_ship_kind.branch_lens(self.root, None, "HEAD", "not a commit")[:2], (False, None))
+        # A record that names no base branch is measured against the reviewer base, read now (lead review of
+        # build/sd-4289); while that base does not read, its kind is unknown too.
+        self.assertEqual(module.sd_ship_kind.branch_lens(self.root, None)[:2], (True, "research-brief"))
+        with patch.object(module.sd_lib, "branch_base", side_effect=module.sd_lib.ConfigError("no base")):
+            self.assertEqual(module.sd_ship_kind.branch_lens(self.root, None),
+                             (False, None, "the base it is measured against did not read (no base)"))
 
     def test_a_docs_branch_is_never_docs_only_while_the_declaration_does_not_read(self):
         """sd:14037: the docs-only tier read its skip lists, then the lens. A declaration that read for the

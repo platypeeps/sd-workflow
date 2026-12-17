@@ -1727,12 +1727,10 @@ class SharedReview:
                 and self.tools_only_change() is not None)
 
     def asked_kind(self, head: str = "HEAD") -> tuple[bool, str | None, str]:
-        """`sd_ship_kind.branch_lens` of this record's branch. An item's receipt names its base branch. A no-item record names
-        none, so its branch is listed from its allocation's merge base (sd:14037): with no fork a declared lens
-        was never read there, and `sd-ship review --no-item` passed no `--lens`."""
-        allocation = self.state.get("allocation")
-        return sd_ship_kind.branch_lens(self.root, self.state.get("base"), head,
-                           allocation.get("merge_base") if isinstance(allocation, dict) else None)
+        """`sd_ship_kind.branch_lens` of this record's branch at `head`. An item's receipt names its base branch; a
+        no-item record names none and is measured against the reviewer's base, read now (sd:14037): with no fork
+        a declared lens was never read there, and `sd-ship review --no-item` passed no `--lens`."""
+        return sd_ship_kind.branch_lens(self.root, self.state.get("base"), head)
 
     def other_kind(self, head: str) -> str:
         """Why the last pass does not stand for `head`, "" when it does: `head` asks for another review kind,
@@ -1751,7 +1749,7 @@ class SharedReview:
         """The lens this pass reviews through, None for the plain review. A kind that did not read refuses
         here, before a pass is reserved (sd:14037): no pass of either kind would stand for `head`, so a
         retry while it does not read spends none."""
-        known, lens, why = self.asked_kind()
+        known, lens, why = self.asked_kind(head)
         if not known:
             raise Refusal(f"the review kind {head[:12]} asks for (plain or a declared lens) is unknown: {why}; "
                           "no review pass was spent", boundary="review", state="retryable_failure",

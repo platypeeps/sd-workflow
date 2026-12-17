@@ -6,7 +6,6 @@ Gate code: prepare, the reuse of a recorded pass and the merge's read call it li
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import Any
 
 import sd_lib
@@ -26,12 +25,7 @@ def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any, str]:
     return policy.get("lens"), policy, review.sd_route, ""
 
 
-#: A commit name, as a record stores a fork: nothing else reaches git as a revision (sd:14037).
-COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-
-
-def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD",
-                fork: Any = None) -> tuple[bool, str | None, str]:
+def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> tuple[bool, str | None, str]:
     """`(known, lens, why)`: the lens the review declaration names when it stands for this branch's review
     (sd:13401), else None; whether that read; and why it did not.
 
@@ -40,17 +34,22 @@ def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD",
     `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
     list (round 3 of build/sd-3728). A declaration that did not read, or a declared lens whose branch diff did
     not list, is unknown, never plain: no receipt of either kind stands for it (round 5 there; sd:14037).
-    `fork` is the commit the branch left its base at, for a record that names no base branch (a no-item
-    record's allocation): only a commit name is taken."""
+
+    The kind is judged over the change the reviewer reads, so the fork is read now. A record that names no base
+    branch (a no-item record) is measured against the ref `sd-review --scope branch` measures a branch against
+    (`sd_lib.branch_base`), never a fork it stored: once the base moves and the branch catches up, a code file
+    the branch puts back as it was at the stored fork lists nothing from there, and the lens read a branch that
+    changes code (lead review of build/sd-4289). A base that does not read is unknown too."""
     lens, policy, route, unread = declared_lens(root)
     if policy is None:
         return False, None, f"the review declaration did not read ({unread})"
     if not lens:
         return True, None, ""
-    if base:
-        fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root)
-    elif not (isinstance(fork, str) and COMMIT.fullmatch(fork)):
-        fork = None
+    try:
+        against = f"refs/remotes/origin/{base}" if base else sd_lib.branch_base(root)
+    except sd_lib.ConfigError as error:
+        return False, None, f"the base it is measured against did not read ({' '.join(str(error).split())[:300]})"
+    fork = sd_lib.git_output(["merge-base", head, against], root)
     changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", fork, head], root) if fork else None
     if changed is None:
         return False, None, "git could not list the branch to tell which review it asks for"
