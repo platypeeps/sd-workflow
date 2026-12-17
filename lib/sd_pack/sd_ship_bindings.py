@@ -44,6 +44,8 @@ GATE_FILES = (
     "sd_ship_cli.py", "sd_ship_cli_base.py", "sd_ship_cli_renewal.py", "sd_ship_cli_copilot.py",
     "sd_ship_cli_gate.py", "sd_ship_cli_prepare.py", "sd_ship_cli_close.py", "sd_ship_cli_merge.py",
     "sd_ship_cli_observe.py",
+    # sd:13625: the workflow and acknowledgement reader merge decides with, split out of sd_lib.py.
+    "sd_workflow_files.py",
     # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
     # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
     "sd_repo_policy.py",

@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
 import sd_ship_cli as ship  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
@@ -14155,7 +14156,7 @@ class DeclaredGapCase(unittest.TestCase):
         head = self.commit(files)
         api = self.adapter()
         self.assertIsNone(api.declared_gap(head))
-        self.assertEqual(api.declaration_faults, [f"{ship.sd_lib.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
+        self.assertEqual(api.declaration_faults, [f"{sd_workflow_files.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
                                                   "pinning branch_protection: false"])
         set_declaration(self.connection, str(self.operator), "status", self.DECLARATION)
         self.assertEqual(self.adapter().declared_gap(head), {"declared_gap": "unprotected", "until": "a second account with push or merge rights exists"})
