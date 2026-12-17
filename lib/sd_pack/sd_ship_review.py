@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import sd_lib
+import sd_review_lenses
 import sd_review_material
 import sd_review_request
 import sd_ship_bindings
@@ -474,7 +475,7 @@ def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> s
     """The lens the review declaration names, when it stands for this branch's review (sd:13401), else None.
 
     Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
-    (`sd_lib.lens_covers`: no design record, nothing that steers agents) and outside the policy's
+    (`sd_review_lenses.lens_covers`: no design record, nothing that steers agents) and outside the policy's
     `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
     list (round 3 of build/sd-3728). A policy or a git that does not read is no lens: the code review runs.
     """
@@ -492,8 +493,7 @@ def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> tup
     if changed is None:
         return False, None
     paths = sorted(set(filter(None, changed.split("\0"))))
-    return True, (lens if (sd_lib.lens_covers(policy, lens, paths)
-                           and route._first_match(paths, policy.get("never_skip")) is None) else None)
+    return True, lens if sd_review_lenses.lens_covers(policy, lens, paths) and route._first_match(paths, policy.get("never_skip")) is None else None
 
 
 def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> str | None:
