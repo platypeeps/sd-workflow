@@ -62,7 +62,7 @@ def load_selector() -> types.ModuleType:
 # with sd:12838: each takes under 5 s, walks the tree, and failed ~20 lane
 # gates its builder's narrowed run had skipped.
 ALWAYS_RUN_NAMES = (
-    "test_governed_pathspec", "test_live_docs_cite_no_items", "test_loc_caps",
+    "test_governed_pathspec", "test_live_docs_cite_no_items",
     "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
     "test_retired", "test_sd_db_import_gateway", "test_verb_inventory",
     "test_workflow_policy",

@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
 import sd_ship_cli as ship  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
@@ -187,7 +188,8 @@ class ShipDouble(GitHubDouble):
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 # GitHub's pull rows always carry merged_at: null until a merge (lane review of sd:13020).
-                "merged_at": (getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z") if pull.state == "MERGED" else None,
+                "merged_at": ((pull.merged_at or getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z")
+                              if pull.state == "MERGED" else None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head,
                          "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
@@ -2120,16 +2122,17 @@ roles:
             set_freeze,
         )
         repository, old, new = "example/pack", "a" * 40, "b" * 40
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        at = "2098-12-31T12:00:00Z"  # inside the window by the pull request's clock: the rows decide here
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old, at))
         record_state(self.connection, "verified", key=delivery_key(7, old), body={})
         set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
                    except_item=7)
         for other, commit in ((8, new), (None, new), (7, new), (7, old)):
             record_state(self.connection, "verified", key=delivery_key(8, new), body={})
-            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit, at), (other, commit))
         self.assertIsNotNone(freeze_window(self.connection, repository))
         record_state(self.connection, "verified", key=delivery_key(7, new), body={})
-        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new, at))
         self.assertIsNone(freeze_window(self.connection, repository))
 
     def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
@@ -2151,7 +2154,29 @@ roles:
         self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
         self.assertEqual(self.prepare()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"],
+                                                "2098-12-31T12:00:00Z"), "a late merge time does not date an old delivery row")
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_merge_done_before_the_window_and_reconciled_after_it_leaves_the_window_up(self):
+        """Review advisory of sd:12628. The pull request merges on GitHub, by hand, before the window is set;
+        the reconcile that first records it runs inside the window. Its delivery row is newer than the window,
+        but the merge is not: the pull request's own merge time decides, and the window stays."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        head = self.remote.pull(1).head_sha(self.remote)
+        self.remote.merge(1, sha=head)
+        self.remote.pull(1).merged_head = head
+        self.remote.pull(1).merged_at = "2020-01-01T00:00:00Z"
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertEqual((freeze_window(self.connection, repository) or {}).get("except"), self.item,
+                         "a merge done before the window lifted it")
+        # A merge time that does not read lifts nothing either: the window is left to its end time.
+        self.remote.pull(1).merged_at = "soon"
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository))
 
     def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
@@ -5988,6 +6013,96 @@ roles:
             result = self.merge()
         self.assertTrue(result["delivery_pending"])
         self.assertIn("without delivery evidence", result["delivery_error"])
+
+    def test_a_close_that_names_a_commit_inside_its_reason_is_no_delivery(self):
+        """Lane review of build/sd-13732-split at e4ea441f2 (sd:14472): `duplicate, never delivered at <sha>`
+        read as a delivery receipt, so a later merge recorded a second delivery of an item never delivered."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"duplicate, never delivered at {'a' * 40}")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertTrue(result["delivery_pending"], result)
+        self.assertIn("without delivery evidence", result["delivery_error"])
+
+    def test_an_operator_copy_of_the_receipt_does_not_stop_sd_ship_writing_it(self):
+        """Lead review of build/sd-13732-split at 2d4bbfbd8: reconcile skipped its receipt when a comment with the
+        same text existed, while the lane takes only sd-ship's own; the close stayed owed however often it ran."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        commit = result["merge_commit"]
+        self.connection.execute("UPDATE note SET session = 'operator' WHERE item = ? AND kind = 'comment' "
+                                "AND body LIKE 'Delivered again at %'", (self.item,))
+        self.connection.commit()
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        mine = self.connection.execute(
+            "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment' AND session = 'sd-ship' AND body = ?",
+            (self.item, f"Delivered again at {commit} on origin/main: sd:{self.item} was already done")).fetchone()[0]
+        self.assertEqual(mine, 1)
+
+    def test_a_close_that_names_the_merge_inside_its_reason_is_not_that_delivery(self):
+        """Lead review of build/sd-13732-split at 2d4bbfbd8: `delivered_at` found `delivered at <sha> on ` anywhere,
+        so `duplicate, never delivered at <sha> on origin/main` read as that delivery while the lane's reader did
+        not: reconcile reported success and the lane kept the close owed."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        commit = result["merge_commit"]
+        self.assertEqual(self.status_of(self.item), "done")
+        change_status(self.connection, self.item, "ready", who="operator", reason="reopen")
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"duplicate, never delivered at {commit} on origin/main")
+        again = self.merge()
+        self.assertTrue(again["delivery_pending"], again)
+        self.assertIn("without delivery evidence", again["delivery_error"])
+
+    def test_a_second_delivery_of_a_delivered_done_task_records_the_merge(self):
+        """sd:13776: an item done at its first delivery takes a second PR's merge as more evidence, not
+        delivery_pending; the item stays done and a replayed reconcile writes the record once."""
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        first = "f" * 40
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {first} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        commit = result["merge_commit"]
+        self.assertEqual(self.status_of(self.item), "done")
+        wanted = f"Delivered again at {commit} on origin/main"
+        count = "SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ?"
+        self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        self.assertEqual(self.connection.execute(count, (self.item, len(wanted), wanted)).fetchone()[0], 1)
+
+    def test_a_second_delivery_then_an_item_edit_asks_for_no_hand_delivery(self):
+        """Lead ruling #137880 on sd:13776: `delivered_at` read only the first delivery, so after a second one an
+        edit of the item made a replayed reconcile ask for that merge to be delivered by hand."""
+        from sd_db.workflow import change_status
+        from sd_db.writes import set_item_fields
+        self.task_item("task")
+        self.unanswered("--deliver").prepare()
+        change_status(self.connection, self.item, "done", who="operator",
+                      reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        self.assertTrue(self.operation().delivered_at(result["merge_commit"]))
+        set_item_fields(self.connection, self.item, title="retitled after the merge")
+        self.connection.commit()
+        again = self.merge()
+        self.assertFalse(again["delivery_pending"], again)
+        self.assertEqual(self.status_of(self.item), "done")
 
     # -- sd:1913: an associate-only merge is repaired by `sd work deliver` ---
 
@@ -14065,7 +14180,7 @@ class DeclaredGapCase(unittest.TestCase):
         head = self.commit(files)
         api = self.adapter()
         self.assertIsNone(api.declared_gap(head))
-        self.assertEqual(api.declaration_faults, [f"{ship.sd_lib.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
+        self.assertEqual(api.declaration_faults, [f"{sd_workflow_files.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
                                                   "pinning branch_protection: false"])
         set_declaration(self.connection, str(self.operator), "status", self.DECLARATION)
         self.assertEqual(self.adapter().declared_gap(head), {"declared_gap": "unprotected", "until": "a second account with push or merge rights exists"})

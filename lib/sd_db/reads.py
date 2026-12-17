@@ -109,6 +109,69 @@ BOARD_COLUMNS = ("planning", "ready", "in_progress", "ready_to_send", "blocked",
 #: Days in a status, bucketed. The last bucket is open-ended.
 AGE_EDGES = (1, 3, 7, 14, 30, 45)
 
+
+# -- delivery receipts: the one rule every reader and writer on the close and lane path uses (sd:13776) --------
+
+#: The session `sd-ship` writes its delivery receipts from.
+RECEIPT_SESSION = "sd-ship"
+#: A move to `done` whose reason leads with the delivery sentence: `transition` writes `<from> -> done by <who>:
+#: <reason>`, and every delivering writer leads the reason with `delivered at <sha>`. Text that names a commit later
+#: in the reason, such as `duplicate, never delivered at <sha>`, is no receipt (sd:14472).
+_DONE_DELIVERED_AT = re.compile(r"[a-z_]+ -> done by [^:\n]*: delivered at ([0-9a-f]{40,64})\b")
+
+
+def done_delivered_at(body: str) -> str:
+    """The commit a status note's move to `done` delivers, `""` for none."""
+    found = _DONE_DELIVERED_AT.match(body or "")
+    return found.group(1) if found else ""
+
+
+def again_receipt(commit: str, ref: str, item: int) -> str:
+    """The comment `sd-ship` writes, from `RECEIPT_SESSION`, when a done item is delivered again."""
+    return f"Delivered again at {commit} on {ref}: sd:{item} was already done"
+
+
+#: `again_receipt`'s line, its commit and item read back.
+_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:[1-9][0-9]* was already done")
+
+
+def _field(note: Any, name: str) -> Any:
+    """A note row's or mapping's `name`, None where it has none (a query that read no session)."""
+    try:
+        return note[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def deliveries(notes: Iterable[Any]) -> list[str]:
+    """The commits an item's deliveries name, newest first; `notes` are one item's, oldest first (sd:13776).
+
+    Its latest move to `done` delivers when its reason leads with the sentence (`done_delivered_at`); each
+    `again_receipt` sd-ship wrote since then delivers too, a second merge of a done item. Older ones, before that
+    move, are history a later close replaced. `[]` when the latest move to done names no commit, or none was made.
+    Every reader on the close and lane path asks this one list, so none reads one delivery for the latest.
+    """
+    later: list[str] = []
+    for note in reversed(list(notes)):
+        kind, body = _field(note, "kind"), str(_field(note, "body") or "")
+        if kind == "comment" and _field(note, "session") == RECEIPT_SESSION and (found := _AGAIN.fullmatch(body)):
+            later.append(found.group(1))
+        elif kind == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
+            commit = done_delivered_at(body)
+            return [*later, commit] if commit else []
+    return []
+
+
+def is_again_receipt(kind: str, body: str, session: str | None, commit: str, item: int) -> bool:
+    """Whether a note is `sd-ship`'s own `again_receipt` for `commit` and `item`, on any ref: the exact line from
+    `RECEIPT_SESSION`. A copy from another session, or text that only starts like it, is not."""
+    if kind != "comment" or session != RECEIPT_SESSION:
+        return False
+    head, sep, tail = (body or "").partition(" on ")
+    return bool(sep) and head == f"Delivered again at {commit}" and bool(re.fullmatch(
+        rf"\S+: sd:{item} was already done", tail))
+
+
 def _now(now: str | None) -> str:
     return now if now is not None else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
