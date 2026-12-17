@@ -21,7 +21,7 @@ child runs: the child waits on a pipe and execs only once that write landed,
 so a supervisor lost between the spawn and the write leaves nothing running.
 A write that changes no row stops the supervisor before its next child.
 
-The builder is judged by its last stream line, never its exit code (probe
+The builder is judged by its result line, never its exit code (probe
 #28947). Nothing before `enqueuing` pushes: `sd-ship lane enqueue` publishes
 the head, behind the enqueuing compare-and-set that a requested cancel fails.
 An unmanaged repository's run (pack sd:7868) runs the repository's own checks

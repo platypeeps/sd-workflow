@@ -812,6 +812,19 @@ class Judge(unittest.TestCase):
         self.assertEqual(build_run.judge(self.lines(is_error=True) + [tail, tail])["state"], "failed")
         self.assertEqual(build_run.judge(self.lines()[:1] + [tail])["state"], "unknown")
 
+    def test_judge_reads_the_result_line_past_a_trailing_system_line(self):
+        """pack sd:14593: a plugin's system line after the result read as unknown and blocked the build."""
+        status = json.dumps({"type": "system", "subtype": "ui_status", "session_id": "s1"})
+        tail = json.dumps({"type": "command_lifecycle", "state": "completed", "session_id": "s1"})
+        self.assertEqual(build_run.judge(self.lines() + [status])["state"], "pass")
+        self.assertEqual(build_run.judge(self.lines() + [status, tail, status])["state"], "pass")
+        self.assertEqual(build_run.judge(self.lines(is_error=True) + [status])["state"], "failed")
+        for after in ("not json", json.dumps({"type": "assistant"}), json.dumps(["system"]),
+                      json.dumps({"type": "system\nresult"}), json.dumps({"type": "systems"})):
+            with self.subTest(after=after):
+                self.assertEqual(build_run.judge(self.lines() + [status, after])["state"], "unknown",
+                                 "only a system or lifecycle line may follow the result")
+
     def test_judge_refuses_another_sessions_line(self):
         """A judge pass is tied to the run's own session: a result of another session is unknown."""
         self.assertEqual(build_run.judge(self.lines(session_id="s2"))["state"], "unknown")
