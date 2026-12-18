@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1815,13 +1816,15 @@ class StatusTests(InstallerHarness):
         """sd:3494: the registry is seeded once, so a shipped entry stayed unseen until merged by hand."""
         self.install()
         shipped = (REPO_ROOT / sd_install.REGISTRY_NAME).read_text(encoding="utf-8")
-        # An entry no role list names, so the renamed copy still parses.
+        # One entry renamed, in its definition and in the role lists, so the copy still parses.
         providers = sd_install.sibling("sd_registry").parse(shipped).providers
-        name = sorted(key for key, entry in providers.items() if not entry.ranks)[0]
+        name = sorted(providers)[0]
         target = self.home / sd_install.REGISTRY_RELATIVE
         head, _, tail = shipped.partition("\nproviders:")
-        target.write_text(head + "\nproviders:" + tail.replace(f"\n  {name}:", f"\n  {name}-local:", 1),
-                          encoding="utf-8")
+        entries, _, roles = tail.partition("\nroles:")
+        roles = re.sub(rf"(?<=[\[ ]){re.escape(name)}(?=[,\]])", f"{name}-local", roles)
+        target.write_text(head + "\nproviders:" + entries.replace(f"\n  {name}:", f"\n  {name}-local:", 1)
+                          + "\nroles:" + roles, encoding="utf-8")
         _, output = self.run_cli("--status")
         self.assertIn(f"registry: shipped, not in {target}: {name}; merge by hand, --user never overwrites it",
                       output)

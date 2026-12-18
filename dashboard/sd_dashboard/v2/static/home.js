@@ -90,8 +90,10 @@ addEventListener('DOMContentLoaded', () => {
   // scene, script and button run once with no Undo. Lock, alarm and cover run at once too, with no Undo: the operator
   // ruled out every confirm on Home (sd:5479). Each posts /api/home/service with the tile list's digest; the
   // answer carries the tile's state read again, which the tile shows at once; any failure but a 400 reads the tiles again. The CLI line is the same REST call; it names
-  // $HA_TOKEN and $HA_URL, never a value.
-  const svcCli = svc => o => `curl -X POST -H "Authorization: Bearer $HA_TOKEN" "$HA_URL/api/services/${svc(o).replace('.', '/')}" -d '{"entity_id":"${o.id}"}'`;
+  // $HA_TOKEN and $HA_URL, never a value. sd:13907: the token reaches curl on stdin (-H @-), never in its argument list,
+  // which any process on the machine reads; printf is a shell builtin, so it starts no process that holds the token.
+  const AUTH = `printf 'Authorization: Bearer %s\\n' "$HA_TOKEN" | curl`;
+  const svcCli = svc => o => `${AUTH} -X POST -H @- "$HA_URL/api/services/${svc(o).replace('.', '/')}" -d '{"entity_id":"${o.id}"}'`;
   // build: a tile's configured type wins for how it reads (a virtual switch says toggle); otherwise the domain decides.
   const TYPE = { alarm_control_panel: 'alarm', lock: 'lock', input_boolean: 'toggle' };
   const typeOf = id => E[id]?.type || TYPE[domain(id)] || 'sensor';
@@ -138,7 +140,7 @@ addEventListener('DOMContentLoaded', () => {
       safe('cover', 'open_cover', 'Open', 'o', 'Opens the cover or garage door. No Undo.', ['closed']),
       safe('cover', 'close_cover', 'Close', 'x', 'Closes the cover or garage door. No Undo.', ['open']),
       // Read-only sensors: the one command is the state read a reader makes.
-      { id: 'sensor.read', on: 'sensor', label: 'Read state', key: 's', risk: 'safe', executes: true, does: 'Reads this state from Home Assistant now and shows it in Details.', cli: o => `curl -H "Authorization: Bearer $HA_TOKEN" "$HA_URL/api/states/${o.id}"`,
+      { id: 'sensor.read', on: 'sensor', label: 'Read state', key: 's', risk: 'safe', executes: true, does: 'Reads this state from Home Assistant now and shows it in Details.', cli: o => `${AUTH} -H @- "$HA_URL/api/states/${o.id}"`,
         sends: o => `POST /api/actions/run {action: sensor.read, entity_id: ${o.id}}`, run: o => window.commands.runAction(o, 'sensor.read', { entity_id: o.id }) },
     );
   }

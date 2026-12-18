@@ -65,3 +65,9 @@ and writes as Books does.
 A row `sd db records documents` moved (pack sd:6262) carries
 `fields.document-type`, `books` or `videos`. It shows in that view and in
 no other, whatever its content type, and it leaves Tasks and Today.
+
+A `pin|<key>|<file>|<label>` line in `documents.conf` (sd:14637) pins one
+served `*.app.html` to Today as a view of its own. Only that page's response
+carries `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, plus its
+`Last-Modified`; every other response, a 404 under the same key included,
+keeps `'none'` and `DENY`. A pinned file that is skipped or gone is no view.

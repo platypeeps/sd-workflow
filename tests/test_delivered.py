@@ -547,6 +547,15 @@ class PolicyBaseTests(GitFixture):
             with self.assertRaisesRegex(sd_work.WorkRefusal, "could not fetch origin nightly"):
                 sd_work._landing_ref(work, side)
 
+    def test_a_deleted_base_does_not_hide_a_mark_on_the_current_branch(self) -> None:
+        """Advisory of the declared-base review: a base that failed to fetch answered `unknown` before the
+        checkout's own branch and `HEAD` were asked, so a branch-only mark there went unread."""
+        work = self.stale_base()
+        self.git(work, "checkout", "--quiet", "-b", "side", "origin/main")
+        self.git(work, "commit", "--quiet", "--allow-empty", "-m", f"chore: cancelled\n\nCloses: {OTHER}")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, OTHER), "yes")
+
     def test_a_merge_on_the_declared_base_answers_yes(self) -> None:
         work = self.nightly_delivery()
         with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):

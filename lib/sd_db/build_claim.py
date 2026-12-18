@@ -106,6 +106,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
+from .build_closed import closed_with, refuse_short
 from .build_lane import lane_holds, takes_ride
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
@@ -267,7 +268,7 @@ def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
 
     A resume removes its entry, so the entry no longer says who held it; the row that removed it names who
     lifted it and why. Each: `repo`, `at`, `who`, `reason`, and the lifted entry's `paused_since` and `paused_by`.
-    Only the last `rows` writes are read; a row that does not read breaks the comparison, never invents a lift.
+    Only the last `rows` writes are read; an unread row, or one whose value is not None or text, lifts nothing.
     """
     found: list[dict] = []
     newer = None  # (row, held) of the row after this one
@@ -275,7 +276,7 @@ def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
                                   "ORDER BY id DESC LIMIT ?", (PAUSED, rows)):
         try:
             body = json.loads(row["body"] or "")
-            held = json.loads(body["value"]) if body.get("value") else {}
+            held = json.loads(body["value"]) if body["value"] is not None else {}
             if not isinstance(held, dict) or not all(isinstance(entry, dict) for entry in held.values()):
                 raise ValueError(PAUSED)
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -916,7 +917,7 @@ def state_code(named: set[str], patterns: tuple[str, ...] = STATE_CODE) -> list[
     ponytail: a bare `*.js` name in any repository reads as state code; it only keeps that item alone."""
     def hit(name: str) -> bool:
         parts = name.split("/")
-        return any(len(parts) <= len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern[-len(parts):]))
+        return any(len(parts) <= len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern[-len(parts):], strict=False))
                    for pattern in (pattern.split("/") for pattern in patterns))
     return sorted(name for name in named if hit(name))
 
@@ -1128,7 +1129,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
     then queue time) gives up to `BUNDLE_MAX` of its queued builds. A member
     whose item moved after the press fails the re-check: the claim's writes
     roll back, that member ends `blocked` with the reason, and nothing else
-    changes, so the next claim takes the rest.
+    changes, so the next claim takes the rest, or ends a closed press it leaves short (`refuse_short`).
 
     Each member's `item.branch` becomes the run's branch, so a design-only
     build is not left with an empty one (pack sd:6756).
@@ -1279,9 +1280,14 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             # their own (sd:9700), split as pickup split them (`bundle_of`, review of sd:11327).
             # A ride never leads and takes no slot, so it joins either, or an urgent one waited on an urgent lead forever
             # (review of sd:10096).
+            # A closed press's rows bundle with each other and with no other row, a ride too; an open bundle
+            # takes none of them (sd:14119).
+            shut = closed_with(best)
+            others = [row for row in others if closed_with(row) == shut]
             slot = bundle_of(connection, [row for row in queued if row["repo"] == repo and row["parent"] is None
-                                      and not row["run_count"] and not _rides(connection, row)],
-                             _riding(connection, repo))
+                                      and not row["run_count"] and not _rides(connection, row)
+                                      and closed_with(row) == shut],
+                             () if shut else _riding(connection, repo))
             others = [row for row in others if _rides(connection, row) or (
                 row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
             # The ordinary bundle a P1 leads past a lane hold takes only its own rides (sd:13585).
@@ -1339,7 +1345,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                 # Parked, as a blocked run parks its items: auto-pickup takes unparked items only, so no member is
                 # built alone on a new branch; Retry unparks them onto this one (review of sd:9570).
                 park(connection, row["item"], ("ready",), stamp, WAIT_PARKED.format(lead=bundle[0]["id"], held=held))
-        if waiting:
+        if refuse_short(connection, best, bundle, held) or waiting:  # a closed press builds whole (sd:14119)
             return None
         lead = bundle[0]["id"]
         ids = [row["id"] for row in bundle]
@@ -1399,16 +1405,6 @@ def note_once(connection, item: int, body: str) -> None:
     if connection.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'comment' AND body = ? LIMIT 1",
                           (item, body)).fetchone() is None:
         add_note(connection, item, "comment", body)
-
-
-def queued_fresh(connection, repo: str) -> list[dict]:
-    """`repo`'s queued fresh builds (no parent, never run), as `{id, title, priority, fields}` in queue order: the
-    rows a claim bundles with a new press, for the Build dialog's plan (pack sd:9484)."""
-    return [dict(row) for row in connection.execute(
-        "SELECT item.id, item.title, item.priority, item.fields FROM build JOIN item ON item.id = build.item "
-        "WHERE build.status = 'queued' AND build.scope = ? AND build.parent IS NULL "
-        "AND build.run_count = 0 AND item.repo = ? ORDER BY build.queued_at, build.id",
-        (SCOPE, repo))]
 
 
 def _bundle(connection, rows: list, past=None) -> tuple[list, list[tuple[int, bool, str]]]:

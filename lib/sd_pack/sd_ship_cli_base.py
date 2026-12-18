@@ -135,8 +135,8 @@ DELIVERING_KINDS = ("task", "followup")
 #: fails less. Judging whether a test is strong enough is the reviewer's job
 #: and is exactly what CI cannot do, so the exemption would let a branch get
 #: reviewed and then gut the test pinning the defect with the gate none the
-#: wiser. And in this pack several tests *are* the product: `test_loc_caps.py`
-#: and `test_sd_review_boundary.py` cap what the review lane may grow to and
+#: wiser. And in this pack several tests *are* the product:
+#: `test_sd_review_boundary.py` caps what the review lane may grow to and
 #: `test_no_shipped_shell.py` keeps shell out of `bin/`, so changing them
 #: changes what the pack permits.
 #:

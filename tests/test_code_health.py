@@ -1,9 +1,10 @@
 """What `bin/` may not become, measured instead of asserted.
 
 This replaces one check, not one file: `BIN_CAP` in `tests/test_loc_caps.py`,
-which capped total lines under `bin/`. That file survives and still enforces
-the `migrate-*` ceiling; the `bin/` total was retired here, and the dashboard
-ceilings went with `dashboard/` at sd:719 step 7.
+which capped total lines under `bin/`. That file is deleted (sd:13587);
+`tests/test_sd_review_boundary.py` still enforces the `migrate-*` ceiling;
+the `bin/` total was retired here, and the dashboard ceilings went with
+`dashboard/` at sd:719 step 7.
 
 That cap was raised eighteen times in eleven days and lowered never, while
 `bin/` grew from 8,000 lines to the 20,803 it was retired at -- so it never
@@ -171,7 +172,7 @@ def _is_migration_tool(path: pathlib.Path) -> bool:
     """`bin/migrate-*`, and only there, because that is what still has a cap.
 
     The exception is inherited from `MIGRATE_CAP`, which governs `bin/migrate-*`
-    alone (`tests/test_loc_caps.py`). The corpus has been `bin/` alone since
+    alone (`tests/test_sd_review_boundary.py`). The corpus has been `bin/` alone since
     sd:719 step 7, so `sources()` and `expected` never see a `migrate-*` file
     from another tree; the directory stays part of the predicate because it
     states the cap's own scope rather than borrowing the caller's. Keyed on
@@ -1398,7 +1399,7 @@ FILE_CEILING = 1_500
 #: to a pinned file meets its pin on every run; a file that first passes the
 #: ceiling waits for the full run.
 OVERSIZED: dict[str, int] = {
-    "bin/sd-review": 3_618,
+    "bin/sd-review": 3_578,
     "bin/sd-status": 3_858,
     "bin/sd_install.py": 2_863,
     "dashboard/sd_dashboard/health_screen.py": 1_600,
@@ -1406,18 +1407,18 @@ OVERSIZED: dict[str, int] = {
     "dashboard/sd_dashboard/server.py": 1_896,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_646,
-    "lib/sd_db/build_claim.py": 1_567,
+    "lib/sd_db/build_claim.py": 1_563,
     "lib/sd_db/contributions.py": 1_829,
     "lib/sd_db/protection.py": 2_224,
     "lib/sd_db/reads.py": 2_653,
     "lib/sd_db/repos.py": 1_673,
     "lib/sd_db/workflow.py": 1_933,
-    "lib/sd_db/writes.py": 1_891,
+    "lib/sd_db/writes.py": 1_890,
     "lib/sd_db/writing.py": 1_599,
     "lib/sd_pack/sd_lane_checks.py": 1_565,
     "lib/sd_pack/sd_lane_train.py": 1_691,
-    "lib/sd_pack/sd_lib.py": 4_703,
-    "lib/sd_pack/sd_registry.py": 1_972,
+    "lib/sd_pack/sd_lib.py": 4_701,
+    "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_research_publish_hook.py": 1_821,
     "lib/sd_pack/sd_ship_review.py": 2_945,
     "lib/sd_pack/sd_skill_intake.py": 1_776,
@@ -1581,7 +1582,7 @@ class LintPaths(unittest.TestCase):
 
     `LINT_RUFF_PATHS` and `LINT_MYPY_PATHS` named `dashboard` until the
     directory was deleted; a literal left behind fails `make check` on a path
-    Ruff cannot open. The module docstring of `tests/test_loc_caps.py` called
+    Ruff cannot open. The module docstring of the deleted `tests/test_loc_caps.py` called
     the hand-kept lint list the trap this repository still carries, and this
     is the check that a name in it is at least a name in the tree. A variable
     with no literal at all -- `LINT_MYPY_PATHS` is `$(LINT_BIN)` alone now --
@@ -1731,7 +1732,6 @@ UNSHIELDED = {
     "test_home_relative.py": 2,
     "test_installer_coverage_gate.py": 2,
     "test_lane_chdir.py": 4,
-    "test_loc_caps.py": 4,
     "test_ls_files_form.py": 4,
     "test_mode_detection.py": 1,
     "test_no_root_walk.py": 3,
