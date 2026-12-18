@@ -407,6 +407,34 @@ class TheUnread(ReportsCase):
         self.assertEqual(self.dark(doc), {"dark:lane": ("broken", "lane", "lane not read for pack", "pack: no reason given")})
 
 
+class ThePullAttentionGroup(ReportsCase):
+    """sd:14703: the open pr-attention reports fold into one look group row, as the flaky heads do; one stays a row."""
+
+    def pull(self, repo, number):
+        return self.report("pr-attention", f"r{repo}{number}",
+                           basis=f"review_requested https://github.com/{repo}/pull/{number}")
+
+    def test_three_pull_reports_are_one_group_and_another_report_stays_a_row(self):
+        pulls = [self.pull("example/alpha", 1), self.pull("example/beta", 2), self.pull("example/alpha", 3)]
+        other = self.report("nas-prune", "r1")
+        doc = self.today()
+        reports = [row for row in doc["needs"] if row.get("source") == "reports"]
+        self.assertEqual(sorted(row["id"] for row in reports), sorted(["group:pr-attention", f"report:{other}"]))
+        [group] = [row for row in reports if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["kind"], group["band"], group["lamp"], group["what"], group["detail"]),
+                         ("group", "look", "reports", "3 pull requests need attention",
+                          "example/alpha 2 · example/beta 1"))
+        self.assertEqual(sorted(m["id"] for m in group["members"]), sorted(f"report:{n}" for n in pulls))
+        self.assertTrue(all(m["pr_url"] and m["kind"] == "report" for m in group["members"]))
+        # The badge counts a group as one row, as the flaky group does.
+        self.assertEqual(doc["attention"], {"state": "caution", "n": 2, "what": "rows to look at"})
+
+    def test_one_pull_report_is_its_own_row(self):
+        item = self.pull("example/alpha", 1)
+        reports = [row["id"] for row in self.today()["needs"] if row.get("source") == "reports"]
+        self.assertEqual(reports, [f"report:{item}"])
+
+
 class TheFlakyHeads(ReportsCase):
     """pack sd:7663: a head the gate failed and then passed at that head is a look row on Today, not a Metrics table.
 

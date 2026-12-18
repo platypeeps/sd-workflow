@@ -691,6 +691,27 @@ def flaky_needs(rows: list[dict]) -> list[dict]:
                    ATTENTION, rows, source="lane")]
 
 
+def report_needs(rows: list[dict]) -> list[dict]:
+    """The report rows (sd:14703): two or more open pr-attention reports fold into one look group row that opens to
+    them, as the flaky heads do; a lone one, and every other report, is its own row. The detail names each pull's
+    repo by count; a report whose basis names no pull counts under no repo."""
+    from collections import Counter
+
+    from sd_db.pr_attention import JOB
+
+    from .places import PULL
+
+    pulls = [row for row in rows if row.get("job") == JOB]
+    if len(pulls) < 2:
+        return rows
+    found = (PULL.fullmatch(row.get("pr_url") or "") for row in pulls)
+    repos = Counter(f"{match[1]}/{match[2]}" for match in found if match)
+    detail = " · ".join(f"{repo} {n}" for repo, n in sorted(repos.items(), key=lambda pair: (-pair[1], pair[0])))
+    return [*(row for row in rows if row.get("job") != JOB),
+            _group("group:pr-attention", f"{len(pulls)} pull requests need attention", detail, ATTENTION, pulls,
+                   source="reports")]
+
+
 def grill_rows(connection: sqlite3.Connection) -> list[dict]:
     """Each weekly grill the KISS audit filed with questions open, as one queued Needs you row (pack sd:6022).
 
@@ -1221,7 +1242,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     stuck = stranded_rows(connection, now)
     # A stranded item is its own look row, not one of the quiet "in progress, no session" (pack sd:10167).
     held_items = {member["item"] for row in stuck for member in row.get("members") or [row] if member.get("item")}
-    listed = needs([*shown, *dark, *reports, *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *stuck],
+    listed = needs([*shown, *dark, *report_needs(reports), *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *stuck],
                    work=[row for row in work if row.get("item") not in held_items], live=live, today=now[:10], lanes=queue.get("lanes") or [], briefs=reported["briefs"])
     summary = lane_summary(queue)
     motion(connection, active, queue.get("lanes") or [])
