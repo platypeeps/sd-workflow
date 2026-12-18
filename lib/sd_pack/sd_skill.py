@@ -86,10 +86,11 @@ def skill_intake(args: argparse.Namespace) -> int:
 
     import sd_skill_intake  # noqa: PLC0415 - loads sd-skill-adopt as a sibling
 
-    listing = [name for name in ("tracked", "track", "untrack", "refresh", "review_watched") if getattr(args, name)]
+    listing = [name for name in ("tracked", "track", "untrack", "refresh", "review_watched", "study")
+               if getattr(args, name)]
     if len(listing) + bool(args.source) != 1:
-        raise SkillRefusal("give one of a source, --tracked, --track URL, --untrack URL, --refresh URL "
-                           "or --review-watched")
+        raise SkillRefusal("give one of a source, --tracked, --track URL, --untrack URL, --refresh URL, "
+                           "--review-watched or --study")
     if args.rollback and (listing or args.source.startswith("https://")):
         raise SkillRefusal("--rollback takes the name of an installed skill, as the report printed it")
     if listing and args.approve:
@@ -107,6 +108,10 @@ def skill_intake(args: argparse.Namespace) -> int:
     except (sd_skill_intake.IntakeError, sd_handoff_rows.RowsRefusal, OSError) as error:
         raise SkillRefusal(str(error)) from error
     try:
+        if args.study:
+            import sd_skill_study  # noqa: PLC0415 - split from sd_skill_intake (sd:14595)
+
+            return sd_skill_study.run_study(args, connection, checkout(), pathlib.Path.home())
         return sd_skill_intake.run_tracking(args, connection, checkout(), pathlib.Path.home())
     except (sd_skill_intake.IntakeError, database_error, sqlite3.Error, OSError) as error:
         raise SkillRefusal(str(error)) from error
@@ -143,6 +148,10 @@ def register_extra(verbs: Any) -> None:
                           help="the weekly step (sd:13302): each watched repository that changed since its pin "
                                "gets one read-only review and one question note, adopt, watch or untrack; "
                                "its pin moves after the note")
+    tracking.add_argument("--study", action="store_true",
+                          help="study one watched repository in depth (sd:14595): the one never studied, else "
+                               "the one studied longest ago that changed; one question note of adoption ideas, "
+                               "starting 'Studied at', on its watch item")
     intake.add_argument("--scope", choices=("pack", "user"),
                         help="pack: contrib/ with the sd- prefix (default for a URL); user: ~/.claude/skills")
     intake.add_argument("--approve", metavar="REVISION",

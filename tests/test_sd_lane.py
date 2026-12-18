@@ -1123,6 +1123,34 @@ class Enqueue(Lane):
         self.requeue_claimed(queue, claimed, "put_back")
         self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (a, None), (c, None)])
 
+    def test_a_hotfix_moved_down_while_the_entry_ran_stays_behind_it(self) -> None:
+        """sd:14050: A was moved ahead of hot B and runs; D is marked Hot meanwhile, and the operator moves B down,
+        below D. The move recorded B as set ahead of A, so the requeue gave [D, B, A, C]: a move down promoted B.
+        A keeps its move ahead of B and goes behind D alone: [D, A, B, C]. A move to the top taken back by a
+        move down ends the same way."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            for moves in (("down",), ("down", "top", "down")):
+                self.cancel_all()  # a failed subtest leaves its entries
+                with self.subTest(how=how, moves=moves):
+                    queue, claimed, items = self.hot_ran_ahead(how, f"d{len(moves)}")
+                    a, b, c, d = items
+                    for where in moves:
+                        sd_lane.move(self.repo, b, where, self.environ)
+                    self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (c, None)])
+                    self.requeue_claimed(queue, claimed, how)
+                    self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+
+    def test_a_hotfix_marked_while_the_entry_ran_then_moved_down_keeps_the_operators_order(self) -> None:
+        """sd:14050: D was marked Hot while A ran, so it goes ahead of A whatever its move. Moved to the top and
+        back down behind B, it stays behind B: [B, D, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "k")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, d, "down", self.environ)
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (a, None), (c, None)])
+
     def test_a_requeue_marked_hot_while_it_ran_keeps_the_operators_order(self) -> None:
         """Review of sd:13593 (requeue with a mark change): A marked Hot while it ran goes behind the leading
         hot entries in the order the operator set: [B, D, A, C]."""
@@ -10591,7 +10619,7 @@ class ClaimAndLease(SharedQueue):
             answer = sd_lane.run_lane(self.repo, self.environ, prepare_then_upgrade)
         self.assertEqual(clock.sleep.call_count, 0)
         self.assertIn("BuildMismatch", answer["stopped"])
-        self.assertIn("repo-sync.sh", answer["stopped"])
+        self.assertIn("`repo-sync follow`", answer["stopped"])
         with open(self.store().lock_file, "a", encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free for `follow`
         self.assertEqual((self.entries()[0]["status"], self.entries()[0]["step"]), ("running", "prepare"))
@@ -12547,6 +12575,70 @@ class CancelMerged(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def item_at(self, status: str, fields: dict | None = None) -> None:
+        """Item 1's row at `status`, with `fields` as its JSON fields."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, fields, created_at, updated_at) "
+                               "VALUES (1, 'task', 'one', ?, ?, '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')",
+                               (status, json.dumps(fields or {})))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def lane_rows(self) -> tuple[list[int], list[int]]:
+        """Item ids Landing now lists, and the ids of the Queues panel's lane rows."""
+        import sd_db
+        from sd_db import today
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return ([entry["id"] for entry in today.landing(connection)["entries"]],
+                    [row["id"] for row in today.queues(connection) if row["queue"] == "lane"])
+        finally:
+            connection.close()
+
+    def test_a_set_aside_items_prepared_entry_is_cancelled_and_leaves_landing(self) -> None:
+        """sd:14539: a parked or cancelled item's stale prepared entry, with no merge proof, is cancelled;
+        Landing now and Queues drop it, and the branch on origin stays for a later retry."""
+        cancelled = {"completion": {"outcome": "cancelled", "item": 1, "reason": "not needed"}}
+        for status, fields, word in (("parked", None, "parked"), ("done", cancelled, "cancelled")):
+            with self.subTest(status=word):
+                self.setUp()
+                head = self.prepared()
+                self.item_at(status, fields)
+                # A done item's prepared entry already leaves Landing; a parked one's lists until the cancel.
+                self.assertEqual(self.lane_rows(), ([], []) if status == "done" else ([1], [1]))
+                self.git_verbs.clear()
+                row = sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual((row["status"], [each["status"] for each in self.entries()]),
+                                 ("cancelled", ["cancelled"]))
+                self.assertIn(f"sd:1 is {word}", row["reason"])
+                self.assertEqual(self.lane_rows(), ([], []))
+                self.assertEqual((self.remote_tip("topic-1"), "push" in self.git_verbs), (head, False))
+
+    def test_an_open_items_prepared_entry_without_proof_still_refuses(self) -> None:
+        """sd:14539: only parking or a cancel sets the entry aside; an in_progress or done item refuses."""
+        self.prepared()
+        for status in ("in_progress", "blocked", "done"):
+            with self.subTest(status=status):
+                self.item_at(status, {"completion": {"outcome": "delivered"}} if status == "done" else None)
+                before = self.rows()
+                with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                    sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual(self.rows(), before)
+
+    def test_a_parked_items_cancelled_entry_is_queued_again_by_a_manual_retry(self) -> None:
+        """sd:14539: the cancel keeps the branch, so `lane retry --manual` at the head queues the work again."""
+        head = self.prepared()
+        self.item_at("parked")
+        sd_lane.cancel(self.repo, 1, self.environ)
+        self.item_at("in_progress")  # unparked
+        retried = sd_lane.retry(self.repo, 1, self.environ, manual=True, expected_head=head)
+        self.assertEqual((retried["status"], retried["expected_head"], retried["authority"]),
+                         ("pending", head, "manual"))
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "pending"])
+
     def github(self, answer: Any) -> Any:
         """GitHub answering every pull-request read with `answer`, an exception raising."""
         import sd_ship_remote
@@ -13247,7 +13339,7 @@ class Watch(Lane):
         self.assertEqual((held, pauses), ([], [1]))
         self.assertEqual(len(self.said), 2, self.said)
         self.assertIn("BuildMismatch", self.said[0])
-        self.assertIn("repo-sync.sh follow", self.said[0])
+        self.assertIn("`repo-sync follow`", self.said[0])
         self.assertIn("1111bbbb", self.said[1])
         # The command it became, parsed as `sd-ship` parses it, in the folder its `-C` names.
         args = sd_ship_cli.parser().parse_args(again[1:])

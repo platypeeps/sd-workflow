@@ -21,7 +21,7 @@ child runs: the child waits on a pipe and execs only once that write landed,
 so a supervisor lost between the spawn and the write leaves nothing running.
 A write that changes no row stops the supervisor before its next child.
 
-The builder is judged by its last stream line, never its exit code (probe
+The builder is judged by its result line, never its exit code (probe
 #28947). Nothing before `enqueuing` pushes: `sd-ship lane enqueue` publishes
 the head, behind the enqueuing compare-and-set that a requested cancel fails.
 An unmanaged repository's run (pack sd:7868) runs the repository's own checks
@@ -67,6 +67,7 @@ from .build_run_base import (
     CHILD_MARKS,
     DESIGN,
     DRAFT,
+    EFFORT,
     GATE,
     GRACE_SECONDS,
     HUB_FAULTS,
@@ -576,11 +577,14 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 f"so move out any file you keep first")
         self.once("target-size", lambda: add_note(self.db, self.lead, "comment", body))
 
-    def claude(self, prompt: str, *, session: str | None, then: str, role: str, model: str | None = None,
-               effort: str | None = None) -> str | dict:
+    def claude(self, prompt: str, *, session: str | None, then: str, role: str,
+               model: str | None = None, fallback: str | None = None) -> str | dict:
+        """One builder call and where the walk goes next. A usage limit on a call that ran on another model than
+        `fallback` runs that call once more on `fallback` (operator 2026-12-17, sd:14590): Fable's allowance
+        can run out on every account while Opus still answers."""
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
-                "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
+                "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
         if session:
             argv += ["--resume", session]
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
@@ -631,6 +635,20 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if verdict["state"] == "max_turns":
             return self.finish("error_max_turns", verdict["why"])
         if verdict["state"] == "rate_limited":
+            # The call the answering child got, not this one's arguments: a replay answers from the held
+            # record, and `walk` reaches it through a `fix` that rebuilds a plain brief (a replayed child reads
+            # none). So the record names the model, which may be the fallback's own, not run a third time,
+            # and the brief the fallback is given: the refused call's.
+            ran = (self.last or {}).get("argv") or argv
+            ran_on, asked = ran[ran.index("--model") + 1], ran[ran.index("-p") + 1]
+            if fallback is not None and ran_on != fallback:
+                self.note(self.lead, f"Build run {self.ident}: fix round ran on {fallback}: {ran_on}'s allowance "
+                                     f"is used up ({role})")
+                # A brief that names the rulings file asked for it, and what the refused call wrote there is
+                # not the fallback's: `fix` deletes an earlier child's before a ruling round's child, as here.
+                if f"`{self.rulings}`" in asked:
+                    self.rulings.unlink(missing_ok=True)
+                return self.claude(asked, session=session, then=then, role=role, model=fallback)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {self.log}")
         return self.finish("blocked", f"{verdict['why']}; log {self.log}")
 

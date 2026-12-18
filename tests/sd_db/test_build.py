@@ -1312,6 +1312,16 @@ class Claim(Case):
         build.set_paused(self.db, B, False, by="dashboard", reason="Resume on the Queue panel")
         self.assertEqual([x["repo"] for x in build.lifted_pauses(self.db)], [B, A], "newest first")
 
+    def test_an_unreadable_pause_history_entry_records_no_resume(self):
+        """sd:14407: a row with no readable value says nothing about what was held, so it lifts no pause."""
+        bad: dict[str, Any]
+        for bad in ({}, {"value": ""}, {"value": False}, {"value": []}, {"value": 0}, {"value": "[]"}):
+            with self.subTest(entry=bad):
+                self.db.execute("DELETE FROM state WHERE kind = 'setting'")
+                build.set_paused(self.db, A, True, by="operator", reason="lane hold")
+                record_state(self.db, "setting", key=build.PAUSED, body={**bad, "who": "x", "reason": "y"})
+                self.assertEqual(build.lifted_pauses(self.db), [], f"unreadable entry {bad} lifted a pause")
+
     def test_pickup_queues_an_unmanaged_task(self):
         """Pack sd:7868: auto-pickup, once on, picks what a press takes."""
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)

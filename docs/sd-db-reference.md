@@ -114,7 +114,7 @@ The refusal of the hub's own addresses keeps a second account on the hub out.
 The hub refuses a satellite whose `sd_db` build differs, with `BuildMismatch`.
 Nothing installs a build: the pack's `lib/` is the one copy (sd:3280).
 The satellite stage reports the build as `DIFFERS`, with both sides' values.
-It names the `repo-sync.sh follow` verb that moves the pack to the hub's commit.
+It names the `repo-sync follow` verb that moves the pack to the hub's commit.
 
 ### A lost `COMMIT`: `request_outcome`
 

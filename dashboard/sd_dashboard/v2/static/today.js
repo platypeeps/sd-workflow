@@ -22,6 +22,26 @@ window.PAGE_FILTER = { '': 'Needs you' };
 // pack sd:7218: what runs now comes second, after Needs you; pack sd:7234: the Queue view holds it, In motion folded in.
 window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue', label: 'Queue', key: 'q' },
   { id: 'digest', label: 'Since yesterday', key: 'y' }, { id: 'timeline', label: 'Timeline', key: 't' }];
+// sd:14637: each documents.conf pin| line served now (TODAY_PINS, /ui/sections.js) is one more view, after the four: a
+// panel with its label and a link, made here before shell.js reads the panels. Its frame goes in on its first show.
+window.TODAY_PINNED = [];
+{
+  const { html, put } = window.markup;
+  const main = document.querySelector('main'), used = new Set(window.PAGE_VIEWS.map(v => v.key));
+  const pins = Array.isArray(window.TODAY_PINS) ? window.TODAY_PINS : [];
+  pins.forEach(p => {
+    if (!main || !p || !/^pin-[a-z0-9-]+$/.test(p.id) || typeof p.label !== 'string' || !p.label
+      || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
+    const key = [...p.label.toLowerCase()].find(c => /[a-z]/.test(c) && !used.has(c));
+    used.add(key);
+    window.PAGE_VIEWS.push({ id: p.id, label: p.label, key });
+    window.TODAY_PINNED.push({ id: p.id, label: p.label, href: p.href });
+    put(main, html`<section class="pinned" id="view-${p.id}" aria-labelledby="${p.id}-h" hidden>
+      <h2 id="${p.id}-h">${p.label}</h2>
+      <p class="why"><span id="${p.id}-at"></span> <a href="${p.href}" target="_blank" rel="noopener noreferrer">Open in its own tab</a></p>
+      <div class="frame" id="${p.id}-frame"></div></section>`, 'append');
+  });
+}
 (() => {
   // The rail's map (built sections, and the old screen each unported one opens) is /ui/sections.js, loaded before this.
   // Capture (n) and the field's task mode file through the shell's default capture (sd:3520): POST /api/items.
@@ -1366,7 +1386,24 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     attend();
   }
   function load() {
+    PINNED.forEach(p => { if (FRAMED.has(p.id)) frame(p); });
     return reading.load();
+  }
+  // sd:14637: a pinned view's frame, put in on its first show and again on each read of Today, so a reload brings the
+  // file as it is now. Its time is the document's Last-Modified, read by HEAD: a frame's own page cannot be read here.
+  // AT counts each pin's HEADs: only the newest may write its time, so a slow older answer never replaces a newer one.
+  const PINNED = window.TODAY_PINNED, FRAMED = new Set(), AT = new Map();
+  const WRITTEN = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  function frame(p) {
+    FRAMED.add(p.id);
+    put($(`${p.id}-frame`), html`<iframe src="${p.href}" sandbox="allow-scripts allow-downloads" title="${p.label}" referrerpolicy="no-referrer" loading="lazy"></iframe>`);
+    const at = $(`${p.id}-at`), n = (AT.get(p.id) || 0) + 1, say = text => { if (AT.get(p.id) === n) at.textContent = text; };
+    AT.set(p.id, n);
+    at.textContent = 'Reading when it was written…';
+    return fetch(p.href, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' }).then(r => {
+      const t = r.ok && r.headers && r.headers.get('Last-Modified'), d = t ? new Date(t) : null;
+      say(d && !isNaN(d) ? `Written ${WRITTEN.format(d)}.` : r.ok ? 'When it was written is not known.' : `The document did not answer: ${r.status}.`);
+    }, err => say(`When it was written was not read: ${err.message}.`));
   }
 
   function clearSource() { srcFilter = null; intent = null; document.querySelectorAll('.cell[data-src]').forEach(x => x.setAttribute('aria-pressed', 'false')); if (DOC) { intents(); applyFilter(); } }
@@ -1663,6 +1700,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     document.addEventListener('shell:view', e => { if (e.detail.id === 'queue' && !QV.seen) loadQueue(); });
     // pack sd:7681: the Timeline reads its Activity lanes when it first shows; the tiles pick its window, kept in ?range=.
     document.addEventListener('shell:view', e => { if (e.detail.id === 'timeline' && !AV.seen) loadActivity(); });
+    document.addEventListener('shell:view', e => { const p = PINNED.find(x => x.id === e.detail.id); if (p && !FRAMED.has(p.id)) frame(p); });
     $('track-range').addEventListener('click', e => {
       const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
       span = b.dataset.range;
