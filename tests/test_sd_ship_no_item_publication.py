@@ -14,7 +14,7 @@ from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
 from sd_db.repos import set_declaration
 from sd_db.testing.family import patch_family  # noqa: E402
-from sd_db.testing.remote import _git
+from sd_db.testing.remote import RemoteRefusal, _git
 
 from tests import test_sd_ship as fixture
 from tests import test_sd_ship_no_item as review_fixture
@@ -168,6 +168,30 @@ class NoItemPublication(unittest.TestCase):
         self.assertEqual(self.invoke("review", "--close-record", "fixture work merged")["lifecycle"], "closed")
         self.assertRegex(self.invoke("reconcile", code=3)["error"], "is closed; reopen it")
         self.assertEqual(no_item.combined_digest(receipts.read(self.connection, self.key)[1]), self.initial_history)
+
+    def test_an_unlanded_merge_prepares_again_only_from_its_own_branch(self):
+        """Review of sd:14616: a merge GitHub did not land sends prepare back to `ci_passed`, but a no-item
+        record at `merge_dispatch` validates from the default branch once its branch is gone. Prepared from
+        there, it caught main up and pushed main's head as the record's branch. From main it leaves the
+        phase alone and refuses, as reconcile did; from its own branch it prepares and merges again."""
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Base branch was modified")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.merge(code=3)
+        self.double.fail_merge = None
+        _git(self.root, "checkout", "-q", "main")
+        main, pushes = _git(self.root, "rev-parse", "main"), len(self.remote.calls)
+        with contextlib.redirect_stderr(io.StringIO()):
+            refused = self.invoke("prepare", code=3)
+        self.assertIn("has not confirmed this pull request merged", refused["error"])
+        self.assertEqual(receipts.read(self.connection, self.key)[1]["phase"], "merge_dispatch")
+        self.assertEqual(_git(self.root, "rev-parse", "main"), main, "prepare moved the default branch")
+        self.assertEqual(_git(self.root, "rev-parse", "origin/topic"), self.head)
+        self.assertFalse([call for call in self.remote.calls[pushes:] if call.method != "GET"])
+        _git(self.root, "checkout", "-q", "topic")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(self.prepare()["phase"], "merge_dispatch")
+        self.assertEqual(self.merge()["phase"], "merged")
 
     def test_a_branch_switch_after_validation_is_refused_at_the_lock(self):
         """The lock compares the checkout with the branch the record validated.

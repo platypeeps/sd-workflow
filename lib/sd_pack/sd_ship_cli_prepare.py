@@ -88,9 +88,12 @@ class PrepareSteps(ShipState):
         """sd:14616. A lone merge sent from `merge_dispatch` that did not land: GitHub reads the pull request
         open and unmerged. The receipt goes back to `ci_passed`, the phase before the send, so this prepare runs
         in full and the next merge sends again; else no command left the phase. A train member's merge is
-        the train's (`train_landed`), and a read that fails raises, as reconcile's would."""
+        the train's (`train_landed`), and a read that fails raises, as reconcile's would. Only from the
+        record's own branch: a no-item record validates from the default branch once its branch is gone
+        (`reconciles_from_default`), and a full prepare there would publish that branch's head."""
         reference = self.state.get("pull_request")
-        if self.state.get("phase") != "merge_dispatch" or self.state.get("train_commit") or not isinstance(reference, dict):
+        if self.state.get("phase") != "merge_dispatch" or self.state.get("train_commit") or not isinstance(reference, dict) \
+                or self.checkout_branch != self.branch:
             return
         pull = self.api.pull(reference["number"])
         if pull.get("merged") is not False or pull.get("state") != "open":
