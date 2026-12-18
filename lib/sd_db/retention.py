@@ -170,7 +170,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import pack, reporting, runner_journal, sessions
+from . import pack, reporting, runner_journal, sessions, shadow_sync
 from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
@@ -1035,8 +1035,8 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     `judgment`: by `timestamp`, but for the ancestors of a kept row, which its `parent` key names.
     `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
     `shadow`: a closed or merged row the sync has not seen since, unless any item names its url, a task-ref
-    item names its issue (Tasks' `_issue_people`), a contribution key names its url (`_shadow_facts`), or it
-    is a `filed` row (`repos` reads the operator's login from those); one the sync still sees would come back.
+    item names its issue (Tasks' `_issue_people`), a contribution key names its url (`_shadow_facts`), a
+    contribution's title or branch names its Jira key (`_with_shadow`, `_named_jira`), or it is a `filed` row (`repos` reads the operator's login from those); one the sync still sees would come back.
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
     and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
     once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
@@ -1077,6 +1077,7 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
              " WHERE value IS NOT NULL")
     with transaction(connection):
         cited, unread = _cited(connection)
+        linked = json.dumps(_named_jira(connection))
         runs = [] if unread else [ident for (ident,) in connection.execute(old_run, (cutoff, cutoff))
                                   if str(ident).casefold() not in cited]
         return {
@@ -1104,13 +1105,15 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                 "  'contribution:issue:' || lower(rtrim(shadow.url, '/'))))"
                 # `issue_filing.ref_of`: `github:owner/repo#N` by repository and number, `jira:KEY-N` by the
                 # url's `/browse/KEY-N`, matched whole.
+                # `contributions._with_shadow`: a Jira row a contribution's title or branch names.
+                " AND id NOT IN (SELECT value FROM json_each(?))"
                 " AND NOT EXISTS (SELECT 1 FROM item WHERE item.source = 'task-ref' AND (("
                 "  shadow.tracker = 'github' AND lower(item.external_id)"
                 "   = 'github:' || lower(shadow.repo) || '#' || shadow.number)"
                 "  OR (shadow.tracker = 'jira' AND substr(item.external_id, 1, 5) = 'jira:'"
                 "   AND substr(rtrim(shadow.url, '/'), -(length(item.external_id) + 3))"
                 "    = '/browse/' || substr(item.external_id, 6))))",
-                (cutoff,)).rowcount,
+                (cutoff, linked)).rowcount,
             "runner_lease": sum(connection.execute(
                 f"DELETE FROM runner_lease WHERE released_at IS NOT NULL AND run IN ({','.join('?' * len(chunk))})",
                 chunk).rowcount for chunk in _chunks(runs)),
@@ -1119,6 +1122,27 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                 " AND NOT EXISTS (SELECT 1 FROM runner_lease WHERE runner_lease.run = runner_run.id)",
                 chunk).rowcount for chunk in _chunks(runs)),
         }
+
+
+def _named_jira(connection) -> list[int]:
+    """The ids of the Jira shadow rows a contribution still names (sd:13584 blocker, ruling #139799).
+
+    `contributions._with_shadow` links the Jira rows whose key a contribution's titles or branches name, by
+    `shadow_sync.jira_keys`: a pull's shadow title and branch, an item's title and `local_branch`, a
+    contribution key's observed title. Every such text is read here, the item's fields and the newest body
+    of each contribution key whole, so a key in any of them keeps its row; the key is the url's last
+    `/browse/` segment, as `shadow_sync.jira_rows` reads it.
+    """
+    low, high = _key_range("contribution:")
+    texts = [text for query, args in (
+        ("SELECT title, branch FROM shadow WHERE tracker != 'jira'", ()),
+        ("SELECT title, fields FROM item", ()),
+        ("SELECT body FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind = 'checkpoint'"
+         " AND key >= ? AND key < ? GROUP BY key)", (low, high)))
+        for row in connection.execute(query, args) for text in row]
+    named = set(shadow_sync.jira_keys(*texts))
+    return [ident for ident, url in connection.execute("SELECT id, url FROM shadow WHERE tracker = 'jira'")
+            if isinstance(url, str) and url.rsplit("/browse/", 1)[-1] in named]
 
 
 @dataclass(frozen=True)

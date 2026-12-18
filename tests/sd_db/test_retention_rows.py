@@ -644,6 +644,27 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.age()["shadow"], 1)
         self.assertEqual(self.urls(), ["https://jira.example.test/browse/LOG-7"])
 
+    def test_a_jira_row_a_contribution_s_title_or_branch_names_stays(self):
+        """`contributions._with_shadow` links the Jira rows a contribution's titles and branches name
+        (`shadow_sync.jira_keys`): a pull's shadow title or branch, an item's title or `local_branch`, a
+        contribution key's observed title. Each such row stays; a key no text names still goes."""
+        from sd_db import shadow_sync
+        for key in ("LOG-12", "LOG-13", "LOG-14", "LOG-15", "LOG-16", "LOG-17"):
+            self.closed_shadow(f"https://jira.example.test/browse/{key}")
+        self.db.execute("UPDATE shadow SET tracker = 'jira'")
+        self.db.execute("INSERT INTO shadow (tracker, url, kind, state, first_seen, last_seen, title, branch)"
+                        " VALUES ('github', 'https://example.test/a/pull/20', 'pull', 'open', ?, ?,"
+                        " 'Retry LOG-13 sends', 'feature/LOG-12-retry')", (ago(days=1), ago(days=1)))
+        create_item(self.db, kind="task", title="Fix LOG-14 timeouts", repo=str(self.repo), status="ready")
+        self.new_item(contribution={"local_branch": "fix/LOG-15"})
+        self.key("contribution:github:https://example.test/a/pull/21",
+                 {"observation": {"state": "open", "title": "LOG-16: name it"}}, days=1)
+        self.assertEqual(self.age()["shadow"], 1)
+        named = ["LOG-12", "LOG-13", "LOG-14", "LOG-15", "LOG-16"]
+        self.assertEqual(sorted(shadow_sync.jira_rows(self.db, [*named, "LOG-17"])), named)
+        self.assertEqual([row["key"] for row in shadow_sync.jira_links(self.db, "x", "feature/LOG-12-retry")],
+                         ["LOG-12"])
+
     def test_a_shadow_row_a_kept_contribution_names_stays(self):
         """`contributions._shadow_facts` reads the title and dates of each contribution key's url."""
         url = "https://example.test/a/pull/11"
