@@ -84,7 +84,24 @@ class PrepareSteps(ShipState):
                           code="train_landed", boundary="runtime", state="retryable_failure",
                           next_action="Run the command again; it reconciles once GitHub shows the merge.")
 
+    def merge_not_landed(self) -> bool:
+        """sd:14616. Whether a lone merge sent from `merge_dispatch` did not land: GitHub reads the pull request
+        open and unmerged. The receipt goes back to `ci_passed`, the phase before the send, so this prepare runs
+        in full and the next merge sends again; else no command left the phase. A train member's merge is
+        the train's (`train_landed`), and a read that fails raises, as reconcile's would."""
+        reference = self.state.get("pull_request")
+        if self.state.get("phase") != "merge_dispatch" or self.state.get("train_commit") or not isinstance(reference, dict):
+            return False
+        pull = self.api.pull(reference["number"])
+        if pull.get("merged") is not False or pull.get("state") != "open":
+            return False
+        self.save(phase="ci_passed")
+        print(f"sd-ship: the merge sent for #{reference['number']} did not land: GitHub reads it open and "
+              "unmerged, so the receipt leaves merge_dispatch and prepares again (sd:14616)", file=sys.stderr)
+        return True
+
     def prepare_head(self) -> dict:
+        self.merge_not_landed()
         if self.state.get("phase") in ("merged", "merge_dispatch"):
             if self.args.deliver and not self.state.get("deliver"):
                 # A merge prepared associate-only carries `Item:` and no

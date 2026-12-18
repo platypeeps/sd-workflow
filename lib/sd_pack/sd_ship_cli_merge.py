@@ -287,6 +287,8 @@ class MergeSteps(ShipState):
             self.api.api(f"{self.api.prefix}/pulls/{number}/merge", method="PUT",
                          body={"sha": head, "merge_method": method, **message})
         except Refusal as lost:
+            # The lane log keeps why GitHub merged nothing; reconcile's refusal names no cause (sd:14616).
+            print(f"sd-ship: GitHub answered the merge of #{number} at {head[:12]}: {lost}", file=sys.stderr)
             answer = {"ok": False, "error": str(lost), "workflow": lost.workflow}
             if transient_github(answer) and self.api.pull(number).get("merged") is not True:
                 raise lost from None
