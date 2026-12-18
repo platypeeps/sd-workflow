@@ -1568,31 +1568,43 @@ TRAIN_MERGING = "train_merging"
 
 
 def default_ownership(root: pathlib.Path) -> Any:
-    """The remote's answer when it lowered this account below `full`, else None (`sd_lib.mode_answer`).
+    """The remote's answer to the three ownership questions, asked fresh (`sd_lib.remote_permits_full`).
 
-    Read at the call, so a suite can replace it, as `default_runner_merge` is."""
-    return sd_lib.mode_answer(root)[1]
+    Asked in every written mode, as `sd-ship`'s merge asks it (`GitHub.owned`): `mode_answer` asks nothing
+    under `guest` or `minimal`, and merge still refuses there (review of sd:13125). Read at the call, so a
+    suite can replace it, as `default_runner_merge` is; None stands for an owned repository."""
+    return sd_lib.remote_permits_full(root)
 
 
 def refuse_unowned_manual(root: pathlib.Path) -> None:
     """Refuse a `--manual` grant the runner's merge would refuse as `ownership_refused` (sd:13125).
 
-    A `--manual` merge needs this account alone to administer and push the repository; only a row that
-    says `auto` lets a co-owned or push-only one merge (`merge_ownership` in `sd-ship`). That merge
-    refused after a full prepare; the same answer refuses here, before anything is queued or pushed.
-    A question the remote did not answer refuses nothing: merge asks again.
+    The rule is `merge`'s, before anything is queued or pushed: a written `guest` mode has no merge
+    authority, and a mode line that does not read fails merge too. Then the remote's answer: owned
+    merges; a row that says `auto` stands in only for other pushers or for push without admin
+    (`merge_ownership`), never for a fork or no push right. A question the remote did not answer
+    refuses nothing: merge asks again.
     """
     import sd_lane_train  # noqa: PLC0415 -- the row reader lives above this module; loaded by now
 
+    hint = "merge by hand"
     try:
-        if sd_lane_train.default_runner_merge(root) == "auto":
+        why = "guest mode has no merge authority" if sd_lib.written_mode(root) == "guest" else ""
+    except sd_lib.ConfigError as error:
+        why = f"its mode line does not read: {error}"
+    if not why:
+        answer = default_ownership(root)
+        if answer is None or answer.full or not answer.answered:
             return
-    except LaneError:
-        pass  # an unread row grants nothing; the ownership answer decides
-    answer = default_ownership(root)
-    if answer is None or answer.full or not answer.answered:
-        return
-    raise LaneError(f"--manual merges only where this account alone owns the repository, and {answer.reason}; "
-                    "the runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
-                    "was queued or pushed. Set repo.runner_merge to auto with `sd-db repo runner-merge <path> "
-                    "auto` if the other pushers are expected, or merge by hand.", code="ownership_refused")
+        if sd_lib.coownership_only(answer) or sd_lib.push_only(answer):
+            try:
+                if sd_lane_train.default_runner_merge(root) == "auto":
+                    return
+            except LaneError:
+                pass  # an unread row grants nothing
+            hint = ("set repo.runner_merge to auto with `sd-db repo runner-merge <path> auto` if that is "
+                    "expected, or merge by hand")
+        why = answer.reason
+    raise LaneError(f"--manual merges only where this account may merge the repository, and {why}; the "
+                    "runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
+                    f"was queued or pushed. To land it, {hint}.", code="ownership_refused")

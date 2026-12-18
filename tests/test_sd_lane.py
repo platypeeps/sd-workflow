@@ -40,6 +40,8 @@ from sd_db.testing.family import patch_family  # noqa: E402
 #: The real writer, before a fixture replaces it: the round trip below runs it.
 REAL_NOTE = sd_lane.default_note
 real_scratch_git = sd_lane.scratch_git
+#: The real ownership read, kept before each test replaces it (review of sd:13125).
+DEFAULT_OWNERSHIP = sd_lane.default_ownership
 import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
 
@@ -451,6 +453,54 @@ class Enqueue(Lane):
         unasked = sd_lib.RemoteAnswer(False, False, "the remote did not say who you are")
         with patch_family(sd_lane, "default_ownership", lambda root: unasked):
             sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_a_manual_enqueue_asks_the_remote_in_every_written_mode(self) -> None:
+        """Review of sd:13125 (round cap): `minimal` asked the remote nothing (`mode_answer`), so a co-owned
+        repository queued, pushed and prepared; merge asks GitHub in every mode and refused it then."""
+        others = sd_lib.RemoteAnswer(False, True, "operator-two may push to example/pack",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        for written in ("", "full", "minimal"):
+            with self.subTest(mode=written), patch_family(sd_lane, "default_ownership", DEFAULT_OWNERSHIP), \
+                    mock.patch.object(sd_lib, "written_mode", return_value=written), \
+                    mock.patch.object(sd_lib, "remote_permits_full", return_value=others):
+                with self.assertRaises(sd_lane.LaneError) as caught:
+                    sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                          claim="deliver")
+                self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertEqual(self.entries(), [])
+
+    def test_a_manual_enqueue_in_guest_mode_refuses_before_any_push(self) -> None:
+        """Review of sd:13125 (round cap): merge refuses every guest-mode merge; enqueue said nothing."""
+        with mock.patch.object(sd_lib, "written_mode", return_value="guest"):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertIn("guest", str(caught.exception))
+        self.assertEqual(self.entries(), [])
+
+    def test_an_auto_row_clears_only_what_merge_lets_it_clear(self) -> None:
+        """Review of sd:13125 (round cap): an `auto` row queued every manual entry, but merge lets it stand
+        in only for other pushers or for push without admin (`merge_ownership`); a fork, or no push right,
+        still refuses there, after a full prepare."""
+        refused = (sd_lib.RemoteAnswer(False, True, "example/pack is a fork of example/upstream",
+                                       sd_lib.FORK_QUESTION),
+                   sd_lib.RemoteAnswer(False, True, "you do not administer example/pack", sd_lib.ADMIN_QUESTION))
+        pushes = sd_lib.RemoteAnswer(False, True, "you do not administer example/pack", sd_lib.ADMIN_QUESTION,
+                                     push=True)
+        with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
+            for answer in refused:
+                with self.subTest(answer=answer.reason), \
+                        patch_family(sd_lane, "default_ownership", lambda root, answer=answer: answer):
+                    with self.assertRaises(sd_lane.LaneError) as caught:
+                        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                              claim="deliver")
+                    self.assertEqual(caught.exception.code, "ownership_refused")
+            self.assertEqual(self.entries(), [])
+            with patch_family(sd_lane, "default_ownership", lambda root: pushes):
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
         self.assertEqual([row["item"] for row in self.entries()], [3])
 
     def test_an_item_already_queued_is_refused(self) -> None:
