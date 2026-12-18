@@ -693,23 +693,26 @@ def flaky_needs(rows: list[dict]) -> list[dict]:
 
 def report_needs(rows: list[dict]) -> list[dict]:
     """The report rows (sd:14703): two or more open pr-attention reports fold into one look group row that opens to
-    them, as the flaky heads do; a lone one, and every other report, is its own row. The detail names each pull's
-    repo by count; a report whose basis names no pull counts under no repo."""
+    them, as the flaky heads do; a lone one, and every other report, is its own row. The headline and the repo totals
+    count pulls, not reports: reports on one pull, its address in any case, are one pull; a report whose basis names
+    no pull is one pull of no known repo."""
     from collections import Counter
 
     from sd_db.pr_attention import JOB
 
     from .places import PULL
 
-    pulls = [row for row in rows if row.get("job") == JOB]
-    if len(pulls) < 2:
+    reports = [row for row in rows if row.get("job") == JOB]
+    if len(reports) < 2:
         return rows
-    found = (PULL.fullmatch(row.get("pr_url") or "") for row in pulls)
+    # GitHub reads an owner and a repo name in any case, so one pull is one lower-cased address.
+    pulls = {(row.get("pr_url") or "").lower() or row["id"] for row in reports}
+    found = (PULL.fullmatch(pull) for pull in pulls)
     repos = Counter(f"{match[1]}/{match[2]}" for match in found if match)
     detail = " · ".join(f"{repo} {n}" for repo, n in sorted(repos.items(), key=lambda pair: (-pair[1], pair[0])))
+    what = f"{len(pulls)} {plural(len(pulls), 'pull request needs', 'pull requests need')} attention"
     return [*(row for row in rows if row.get("job") != JOB),
-            _group("group:pr-attention", f"{len(pulls)} pull requests need attention", detail, ATTENTION, pulls,
-                   source="reports")]
+            _group("group:pr-attention", what, detail, ATTENTION, reports, source="reports")]
 
 
 def grill_rows(connection: sqlite3.Connection) -> list[dict]:
