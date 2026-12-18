@@ -334,6 +334,21 @@ class SliceBuilderChecksEnqueueRules(unittest.TestCase):
         self.assertLess(check, body.index("## Report"))
         self.assertIn("mypy ratchet", body)
 
+class SliceBuilderDeletePass(unittest.TestCase):
+    """sd:14564: no step looked for code to delete before a reviewer saw a change. After the tests pass and
+    before the body, the builder runs ponytail-review on its own diff and lists each cut in the Summary."""
+
+    def test_the_slice_builder_runs_a_delete_pass_before_the_body(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.index("`ponytail:ponytail-review`")
+        self.assertLess(body.index("`make precheck`"), step)
+        self.assertLess(step, body.index("Write the pull-request body"))
+        for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
+                       "docs-only or deletion-only", "trust boundary"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, body)
+
+
 class SliceBuilderTestPause(unittest.TestCase):
     """sd:3173. Lane gates timed out while builders ran their focused tests beside them;
     run through `sd gate run`, a builder's tests wait in the machine gate queue.

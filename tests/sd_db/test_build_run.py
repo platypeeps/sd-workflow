@@ -5609,6 +5609,16 @@ class Supervise(Case):
         self.assertIn("mypy ratchet", build_run.BRIEF[rule:rule + 300])
         self.assertLess(rule, build_run.BRIEF.index("Your final message is your report"))
 
+    def test_the_brief_runs_a_delete_pass_before_the_body(self):
+        """sd:14564: no step looked for code to delete before a reviewer saw a change; the builder runs
+        ponytail-review on its own diff after the tests pass and lists each cut in the body's Summary."""
+        rule = build_run.BRIEF.index("`ponytail:ponytail-review`")
+        self.assertLess(rule, build_run.BRIEF.index("Write the pull-request body"))
+        for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
+                       "docs-only or deletion-only", "trust boundary"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, build_run.BRIEF[rule:rule + 700])
+
     def test_the_brief_forbids_a_kill_by_pattern(self):
         """Pack sd:6815: build 268's `pkill -f "sd-check --json"` ended the vault job's queued gate."""
         self.assertIn("never `pkill` or `killall`", build_run.BRIEF)

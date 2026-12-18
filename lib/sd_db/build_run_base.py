@@ -173,6 +173,11 @@ Rules:
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
   `sd-ship lane enqueue` refuses a longer one.
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
+- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
+  against origin/main, apply each cut that keeps the tests green, rerun the touched tests, and add one
+  Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
+  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
+  that prevents data loss, a security check or a test (sd:14564).
 - Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
   The body is public, so it names no local path (the worktree, a home directory): use repo-relative paths.
   The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
