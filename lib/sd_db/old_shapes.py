@@ -16,7 +16,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .reads import UNKEPT
+from .reads import UNKEPT, WAITS_READ
 
 #: The newest row of each ship receipt key, the one `ship.read` takes.
 _NEWEST_RECEIPT = (
@@ -46,7 +46,7 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
      " AND moved.kind = 'status_change')"),
     ("open item waiting on a done item (sd:13586, 062)", "rewritten",
      "SELECT COUNT(*) FROM item WHERE status != 'done' AND json_valid(fields)"
-     " AND json_type(fields, '$.blocked_by') = 'array' AND EXISTS (SELECT 1 FROM json_each(item.fields,"
+     f" AND json_type(fields, '$.blocked_by') = 'array' AND {WAITS_READ} AND EXISTS (SELECT 1 FROM json_each(item.fields,"
      " '$.blocked_by') AS named JOIN item AS done ON done.id = named.value WHERE done.status = 'done'"
      " AND named.type = 'integer')"),
     ("cost run row with no provider or bill (sd:12595, 063)", "rewritten",

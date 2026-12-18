@@ -367,6 +367,21 @@ UNKEPT = f"""CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
     ELSE NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.{KEPT_FOLLOWUPS}') AS kept
                      WHERE kept.type != 'integer' OR kept.value = note.id) END"""
 
+#: SQL: an `item` row whose waits read, `fields.blocked_by` and `fields.cleared_waits` each absent or a list of
+#: item ids, so a done move or a reopen may rewrite them (review of sd:13586). Any other value is a wait a build
+#: reads as unknown (`workflow.item_blocked_by`); a rewrite could turn it into one that reads and release the
+#: build, so it is left for its repair. One text for the move, migration 062 and its dry run.
+WAITS_READ = """CASE WHEN typeof(item.fields) != 'text' OR NOT json_valid(item.fields) THEN 0
+    WHEN json_type(item.fields) != 'object' THEN 0
+    ELSE coalesce(json_type(item.fields, '$.blocked_by'), 'array') = 'array'
+    AND coalesce(json_type(item.fields, '$.cleared_waits'), 'array') = 'array'
+    AND NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS wait
+                    WHERE wait.type != 'integer' OR wait.value < 1
+                        OR wait.value > 9223372036854775807)
+    AND NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.cleared_waits') AS wait
+                    WHERE wait.type != 'integer' OR wait.value < 1
+                        OR wait.value > 9223372036854775807) END"""
+
 
 #: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s
 #: `hand`). The block that asks parks the item, and only its answer lets Retry go on (pack sd:13655).

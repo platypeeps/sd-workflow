@@ -20,7 +20,7 @@ from sd_db import old_shapes, reporting
 from sd_db import schema as schema_module
 from sd_db.database import connect
 from sd_db.migrate import initialise, migrate
-from sd_db.reads import UNKEPT
+from sd_db.reads import UNKEPT, WAITS_READ
 from sd_db.workflow import LANE_SESSION, capture_task, change_status, edit_item
 from sd_db.writes import add_note, set_item_fields, transition
 
@@ -42,6 +42,23 @@ UNREAD = ("not json", " ", b"{}", "[ID]", "ID", "null", '"kept"', '{"area": NaN}
           '{"kept_followups": [0, 1.5]}', '{"kept_followups": [0, 1e400]}', '{"kept_followups": [0, 5e-324]}',
           '{"kept_followups": [0, true]}', '{"kept_followups": [0, null]}',
           '{"kept_followups": ' + "[" * 2000 + "]" * 2000 + "}")
+#: Review of sd:13586 (round cap): waits that do not read, `DONE` standing for a done item's id and `ONE` for
+#: item 1, which `true` equals in Python and turns into in SQLite. A build reads each as a wait
+#: (`workflow.item_blocked_by`), so a cleanup that rewrote it into a list that reads released the build.
+WAITS_UNREAD = ('{"blocked_by": [DONE, true]}', '{"blocked_by": [true, OPEN]}', '{"blocked_by": [ONE, true]}',
+                '{"blocked_by": [DONE, "1"]}', '{"blocked_by": [DONE, 1.5]}', '{"blocked_by": [DONE, 0]}',
+                '{"blocked_by": [DONE, -3]}', '{"blocked_by": [DONE, null]}', '{"blocked_by": [DONE, [OPEN]]}',
+                '{"blocked_by": [DONE, 1e400]}', '{"blocked_by": [DONE, 5e-324]}',
+                '{"blocked_by": [DONE, 99999999999999999999]}', '{"blocked_by": [DONE, "caf\u00e9\\n<b>"]}',
+                '{"blocked_by": [DONE, ' + "[" * 2000 + "]" * 2000 + "]}",
+                '{"blocked_by": [DONE], "cleared_waits": "x"}', '{"blocked_by": [DONE], "cleared_waits": null}',
+                '{"blocked_by": [DONE], "cleared_waits": [true]}', '{"blocked_by": [DONE], "cleared_waits": ["2"]}',
+                '{"blocked_by": [DONE], "cleared_waits": [OPEN, 0.5]}')
+
+
+def waits_shape(shape, done, one, other):
+    """`shape` with its placeholders named."""
+    return shape.replace("DONE", str(done)).replace("ONE", str(one)).replace("OPEN", str(other))
 
 
 def stored(shape, note):
@@ -189,6 +206,60 @@ class ADoneMove(Case):
         self.db.commit()
         transition(self.db, first, "done", who="operator")
         self.assertEqual(self.waits(odd), "x")
+
+
+    def test_a_done_move_rewrites_no_wait_list_that_does_not_read(self):
+        one = self.task("one")
+        self.assertEqual(one, 1)
+        done, other = self.task("done"), self.task("other")
+        waiting = {shape: self.task("waiting") for shape in WAITS_UNREAD}
+        for shape, item in waiting.items():
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (waits_shape(shape, done, one, other), item))
+        self.db.commit()
+        transition(self.db, one, "done", who="operator")
+        transition(self.db, done, "done", who="operator")
+        for shape, item in waiting.items():
+            with self.subTest(fields=shape if len(shape) < 80 else "deep"):
+                held = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
+                self.assertEqual(held, waits_shape(shape, done, one, other))
+
+    def test_a_reopen_puts_back_no_wait_into_a_list_that_does_not_read(self):
+        # Review of sd:13586 (round cap): a mixed list raised TypeError in `_wait_again`; a cleared list with
+        # a stray entry lost it.
+        first, other = self.task(), self.task()
+        shapes = ('{"blocked_by": [OTHER, "1"], "cleared_waits": [FIRST]}',
+                  '{"blocked_by": [OTHER, true], "cleared_waits": [FIRST]}',
+                  '{"blocked_by": [OTHER], "cleared_waits": [FIRST, "x"]}',
+                  '{"blocked_by": "x", "cleared_waits": [FIRST]}')
+        waiting = {}
+        for shape in shapes:
+            waiting[shape] = self.task("waiting")
+            text = shape.replace("FIRST", str(first)).replace("OTHER", str(other))
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (text, waiting[shape]))
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))
+        self.db.commit()
+        transition(self.db, first, "in_progress", who="operator")
+        for shape, item in waiting.items():
+            with self.subTest(fields=shape):
+                held = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
+                self.assertEqual(held, shape.replace("FIRST", str(first)).replace("OTHER", str(other)))
+
+    def test_a_reopen_says_no_wait_is_back_when_its_own_list_does_not_read(self):
+        first, own = self.task(), self.task()
+        edit_item(self.db, own, {"blocked_by": [first]}, who="operator")
+        transition(self.db, first, "done", who="operator")
+        transition(self.db, own, "done", who="operator")
+        transition(self.db, first, "planning", who="operator")
+        fields = json.loads(self.db.execute("SELECT fields FROM item WHERE id = ?", (own,)).fetchone()[0])
+        fields["blocked_by"] = ["x"]
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(fields), own))
+        self.db.commit()
+        before = self.db.execute("SELECT MAX(id) FROM note").fetchone()[0]
+        transition(self.db, own, "planning", who="operator")
+        said = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' "
+                                                  "AND id > ?", (own, before))]
+        self.assertEqual(said, [])
+        self.assertEqual(self.waits(own), ["x"])
 
 
 class CleanRunReports(Case):
@@ -353,6 +424,40 @@ class Migration062(Case):
         count = next(query for name, _, query in old_shapes.SHAPES if "action" in name and "sd:13586" in name)
         self.assertIn(flat(UNKEPT), flat(script))
         self.assertIn(flat(UNKEPT), flat(count))
+
+    def test_62_rewrites_no_wait_list_that_does_not_read(self):
+        # Review of sd:13586 (round cap): with items 1 and 2 done, 62 turned [2, true] into [1] (SQLite reads
+        # `true` as 1), a list that reads, so the build it held was released.
+        self.migrate_through(VERSION - 1)
+        raw = sqlite3.connect(self.path)
+
+        def add(status):
+            return raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('task', 'shaped', ?, ?, ?)", (status, STAMP, STAMP)).lastrowid
+
+        one, done, other = add("done"), add("done"), add("planning")
+        self.assertEqual(one, 1)
+        fields = {add("planning"): waits_shape(shape, done, one, other) for shape in WAITS_UNREAD}
+        raw.executemany("UPDATE item SET fields = ? WHERE id = ?", [(text, item) for item, text in fields.items()])
+        raw.commit()
+        raw.close()
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        count = next(name for name in self.left() if "waiting" in name)
+        self.assertEqual(self.left()[count], 0)  # the dry run counts none
+        self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
+        self.assertEqual({item: self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
+                          for item in fields}, fields)
+
+    def test_62_and_the_dry_run_read_the_waits_with_the_rule_a_done_move_reads(self):
+        def flat(text):
+            return " ".join(text.split())
+
+        script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        count = next(query for name, _, query in old_shapes.SHAPES if "waiting" in name and "sd:13586" in name)
+        self.assertEqual(flat(script).count(flat(WAITS_READ)), 2)
+        self.assertIn(flat(WAITS_READ), flat(count))
 
     def test_a_reopen_after_62_restores_the_wait_it_cleared(self):
         self.stranded()

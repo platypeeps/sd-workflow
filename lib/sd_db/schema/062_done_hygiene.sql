@@ -41,17 +41,28 @@ WHERE kind = 'action' AND resolved_at IS NULL
 --  reopen of either puts the wait back (`writes.restore_waits`) and an
 --  edit of its set drops it (`workflow._blocked_by`). Then the clear.
 --  The list keeps its other ids in order; an emptied one drops the key.
+--  Only waits that read are rewritten (`reads.WAITS_READ`): a build reads
+--  any other as a wait, and SQLite reads `true` as 1, so a rewrite could
+--  turn [2, true] into [1], a list that reads, and release the build.
 UPDATE item
 SET fields = json_set(fields, '$.cleared_waits', json((
     SELECT json_group_array(id) FROM (
-        SELECT value AS id FROM json_each(CASE WHEN json_type(item.fields, '$.cleared_waits') = 'array'
-            THEN item.fields END, '$.cleared_waits') WHERE type = 'integer'
+        SELECT value AS id FROM json_each(item.fields, '$.cleared_waits')
         UNION
         SELECT named.value FROM json_each(item.fields, '$.blocked_by') AS named
             JOIN item AS done ON done.id = named.value AND done.status = 'done'
-        WHERE named.type = 'integer'
         ORDER BY 1))))
 WHERE status != 'done' AND json_valid(fields) AND json_type(fields, '$.blocked_by') = 'array'
+    AND CASE WHEN typeof(item.fields) != 'text' OR NOT json_valid(item.fields) THEN 0
+    WHEN json_type(item.fields) != 'object' THEN 0
+    ELSE coalesce(json_type(item.fields, '$.blocked_by'), 'array') = 'array'
+    AND coalesce(json_type(item.fields, '$.cleared_waits'), 'array') = 'array'
+    AND NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS wait
+                    WHERE wait.type != 'integer' OR wait.value < 1
+                        OR wait.value > 9223372036854775807)
+    AND NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.cleared_waits') AS wait
+                    WHERE wait.type != 'integer' OR wait.value < 1
+                        OR wait.value > 9223372036854775807) END
     AND EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS named
                 JOIN item AS done ON done.id = named.value WHERE done.status = 'done'
                 AND named.type = 'integer');
@@ -71,6 +82,16 @@ SET fields = CASE
         END,
     updated_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
 WHERE status != 'done' AND json_valid(fields) AND json_type(fields, '$.blocked_by') = 'array'
+    AND CASE WHEN typeof(item.fields) != 'text' OR NOT json_valid(item.fields) THEN 0
+    WHEN json_type(item.fields) != 'object' THEN 0
+    ELSE coalesce(json_type(item.fields, '$.blocked_by'), 'array') = 'array'
+    AND coalesce(json_type(item.fields, '$.cleared_waits'), 'array') = 'array'
+    AND NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS wait
+                    WHERE wait.type != 'integer' OR wait.value < 1
+                        OR wait.value > 9223372036854775807)
+    AND NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.cleared_waits') AS wait
+                    WHERE wait.type != 'integer' OR wait.value < 1
+                        OR wait.value > 9223372036854775807) END
     AND EXISTS (SELECT 1 FROM json_each(item.fields, '$.blocked_by') AS named
                 JOIN item AS done ON done.id = named.value WHERE done.status = 'done'
                 AND named.type = 'integer');

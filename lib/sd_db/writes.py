@@ -27,7 +27,7 @@ from typing import Any
 from . import paths
 from .database import transaction
 from .errors import SdDbError
-from .reads import UNKEPT, item_lane_entries, stale_lane_ended
+from .reads import UNKEPT, WAITS_READ, item_lane_entries, stale_lane_ended
 
 #: The item statuses, and the note kind a change writes. `parked` is a pause (sd:11275): a park records the
 #: status it left in `fields.park` (`PARK`), and Unpark restores it.
@@ -541,8 +541,9 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     only read as a wait. The waiting item keeps the id in its own
     `fields.cleared_waits`, so a reopen of either puts the wait back
     (`restore_waits`) and an edit of its set, which replaces the whole set,
-    drops it (`workflow._blocked_by`). Unreadable waits are left for their
-    repair. Migration 062 did the same once for the rows stranded before.
+    drops it (`workflow._blocked_by`). Waits that do not read
+    (`reads.WAITS_READ`) are left for their repair: a build holds on them,
+    and a rewrite could make them read. Migration 062 did the same once.
     """
     # Read when the rule runs: `workflow` imports this module.
     from .workflow import lane_post_merge
@@ -556,23 +557,30 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     cleared: list[int] = []
     for other in connection.execute(
             "SELECT id, fields FROM item WHERE status != 'done' AND id != ? AND json_valid(fields) "
-            "AND json_type(fields, '$.blocked_by') = 'array' "
+            f"AND json_type(fields, '$.blocked_by') = 'array' AND {WAITS_READ} "
             "AND EXISTS (SELECT 1 FROM json_each(fields, '$.blocked_by') WHERE value = ? AND type = 'integer') ORDER BY id",
             (item, item)).fetchall():
         fields = json.loads(other["fields"])
-        fields["blocked_by"] = [named for named in fields["blocked_by"] if named != item]
+        waits, kept = _id_list(fields, "blocked_by"), _id_list(fields, CLEARED_WAITS)
+        if waits is None or kept is None:
+            continue
+        fields["blocked_by"] = [named for named in waits if named != item]
         if not fields["blocked_by"]:
             del fields["blocked_by"]
-        fields[CLEARED_WAITS] = sorted({*_ids(fields.get(CLEARED_WAITS)), item})
+        fields[CLEARED_WAITS] = sorted({*kept, item})
         connection.execute("UPDATE item SET fields = ?, updated_at = ? WHERE id = ?",
                            (json.dumps(fields, sort_keys=True), stamp, other["id"]))
         cleared.append(other["id"])
     return f"Cleared from the waits of {', '.join(f'sd:{other}' for other in cleared)}" if cleared else ""
 
 
-def _ids(value: Any) -> set[int]:
-    """The item ids a stored list holds, each a plain integer; none for a value that is not a list."""
-    return {named for named in value if type(named) is int} if isinstance(value, list) else set()
+def _id_list(fields: dict, key: str) -> list[int] | None:
+    """The item ids `fields[key]` lists, `[]` when absent; None when it is no list of item ids, which a build
+    reads as a wait (`workflow.item_blocked_by`), so nothing rewrites it (review of sd:13586)."""
+    value = fields.get(key, [])
+    if isinstance(value, list) and all(type(named) is int and 0 < named <= 2**63 - 1 for named in value):
+        return value
+    return None
 
 
 def restore_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str:
@@ -582,7 +590,8 @@ def restore_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     Each open item whose `fields.cleared_waits` names `item` waits on it again;
     a done one keeps the entry, and its own reopen restores it. `item`'s own
     cleared waits on items no longer done go back to its `blocked_by`; those
-    on items still done stay until they reopen. Unreadable fields are skipped.
+    on items still done stay until they reopen. Fields or waits that do not
+    read are skipped, and said nowhere.
     """
     restored: list[int] = []
     for other in connection.execute(
@@ -598,8 +607,8 @@ def restore_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str:
         "JOIN item AS named ON named.id = cleared.value AND cleared.type = 'integer' "
         "WHERE me.id = ? AND named.status != 'done'", (item,)).fetchall()
     back = sorted({row[0] for row in own})
-    if back:
-        _wait_again(connection, item, set(back), stamp)
+    if back and not _wait_again(connection, item, set(back), stamp):
+        back = []
     said = []
     if restored:
         said.append(f"{', '.join(f'sd:{other}' for other in restored)} waits on it again")
@@ -618,11 +627,11 @@ def _wait_again(connection: sqlite3.Connection, waiting: int, named: set[int], s
         return False
     if not isinstance(fields, dict):
         return False
-    waits = fields.get("blocked_by", [])
-    if not isinstance(waits, list):
+    waits, cleared = _id_list(fields, "blocked_by"), _id_list(fields, CLEARED_WAITS)
+    if waits is None or cleared is None:
         return False
     fields["blocked_by"] = sorted({*waits, *named})
-    left = sorted(_ids(fields.get(CLEARED_WAITS)) - named)
+    left = sorted(set(cleared) - named)
     if left:
         fields[CLEARED_WAITS] = left
     else:
