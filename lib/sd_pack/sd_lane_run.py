@@ -226,8 +226,7 @@ def skipped_lanes(root: pathlib.Path, skip: Iterable[pathlib.Path]) -> frozenset
     return skipped
 
 
-def older_waiting(queue: Queue, environ: dict[str, str],
-                  skipped: frozenset[pathlib.Path] = frozenset()) -> str | None:
+def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[pathlib.Path]) -> str | None:
     """Why the runner claims no next entry while another lane waits with an older one, or None (sd:14064).
 
     A runner claims entry after entry until its queue is empty or its budget
