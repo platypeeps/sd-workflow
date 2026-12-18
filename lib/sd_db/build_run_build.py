@@ -425,18 +425,18 @@ class BuildSteps:
                 return False
             return opens[note["item"]] is not None and note["timestamp"] >= opens[note["item"]]
 
-        def listed(prefix: str, *, latest: bool = False) -> str:
+        def listed(prefix: str, *, latest: bool = False, after: int = 0) -> str:
             notes = [note for note in self.db.execute(
                 f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
                 f"AND body LIKE ? AND timestamp <= ? ORDER BY timestamp, id",
-                (*items, prefix + "%", self.row["created_at"])).fetchall() if inside(note)]
+                (*items, prefix + "%", self.row["created_at"])).fetchall() if inside(note) and note["id"] > after]
             # Only the latest park's blockers (pack sd:9593): one Retry notes the same text on each member, so the
             # newest note's text names them, whatever runs a recovery started since.
             if latest and notes:
                 notes = list({note["item"]: note for note in notes if note["body"] == notes[-1]["body"]}.values())
             return "\n".join(f"- sd:{note['item']}: {note['body'][len(prefix):].strip()}" for note in notes)
 
-        sent, reviewed = listed(build.FINDING), listed(build.REVIEWED, latest=True)
+        sent = listed(build.FINDING)
         # The lead's and operator's standing rulings in the bundle's window (sd:12644): a Retry briefed only the
         # parked run's own blockers, and a run ended done without a blocker the lead had ruled FIX in a decision
         # note. The whole window, not since the last run: no record says a run's builder read its brief, and a run
@@ -463,8 +463,9 @@ class BuildSteps:
             f"AND body LIKE 'Build run %: {CAP_ASKED}%'", items)}
         carried = self.older_cap_answers(items)
         # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
-        # the newest round's blockers replaces them (round 1 review of pack sd:13825).
-        reviewed = "" if cap else reviewed
+        # the newest round's blockers replaces them (round 1 review of pack sd:13825), a carried answer's too:
+        # a held split's window reaches back past it (lane review of build/sd-4275).
+        reviewed = "" if cap else listed(build.REVIEWED, latest=True, after=max(carried, default=0))
         ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
                           for note in standing_rulings(self.db.execute(
                               f"SELECT id, item, body, timestamp FROM note WHERE item IN "

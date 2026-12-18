@@ -7048,6 +7048,26 @@ class ItemCap(Case):
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
 
+    def test_a_held_split_after_a_cap_answer_sends_no_older_review_blockers(self):
+        """Lane review of build/sd-4275: a subset Retry after an answered cap held its split; the fresh Build's
+        window, opened at the Retry's, took in the parked blockers the cap stopped, with a class pass, beside
+        the lead's reject of them. Only the carried answer rules them."""
+        self.capped_run(members=3)
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: reject - covered")
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "cancelled", self.latest()["detail"])
+        self.release()
+        self.claim_again()
+        self.assertEqual(sorted(member["item"] for member in self.bundle["members"]), self.items[:2])
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("1: reject - covered", prompt)
+        self.assertNotIn("a.py:2 pin check", prompt)
+        self.assertNotIn("Class pass", prompt)
+
     def test_a_cap_ruling_round_takes_no_ask(self):
         """Round 2 review: a cap answer is whole, so its ruling round offers no `ask`, and an `ask` row in its
         file does not read: the run ends blocked with no per-member question (sd:13852)."""
