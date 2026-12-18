@@ -5989,6 +5989,64 @@ class Supervise(Case):
                 self.assertEqual(len(re.findall(rf"- sd:{lead}, carried ruling #\d+: Ruling on note #{asked}: "
                                                 r"Fix the check", prompt)), 1, prompt)
 
+    def under_another_lead(self) -> tuple[int, int, int, int]:
+        """The member `leave_apart` released builds under another lead, whose bundle then blocks with no
+        question, and the former lead takes its answer back. (the former lead, the member, the new lead,
+        the question's note id)."""
+        asked = self.leave_apart(self.QUESTION, "Fix the check")
+        former, member = self.items
+        answer = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'",
+                                 (former,)).fetchone()[0]
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE item = ? AND status = 'queued'", (member,))
+        other = create_item(self.db, kind="task", title="Other lead", repo=str(self.repo), status="ready")
+        build.queue(self.db, [other, member], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([row["item"] for row in again["members"]], [other, member])
+        self.bundle = again
+        self.parks(again["id"], "review rounds left blockers: b.py:2")
+        add_note(self.db, former, "decision", f"Reversed ruling #{answer}: question #{asked} asks again.")
+        return former, member, other, asked
+
+    def test_a_member_s_former_bundle_question_holds_it_under_another_lead(self):
+        """Blocker 1 of the round-cap ruling #139805 on sd:13852: Retry and Drop read the question of the
+        bundle's own lead alone, and the claim of a retried bundle none. A member released from bundle A by
+        A's answer and built under lead C rebuilt after A took the answer back: each path that queues or
+        claims a member under a lead now reads that member's own bundle questions (`bundle_asked`)."""
+        presses = {"retry": ("Retry", lambda other: build.retry(self.db, self.bundle["build"], who="operator")),
+                   "build the member": ("Retry", lambda other: build.queue_again(self.db, [self.items[1]],
+                                                                                 who="operator")),
+                   "drop": ("Drop", lambda other: build.drop_plan(self.db, other))}
+        for name, (verb, press) in presses.items():
+            with self.subTest(name):
+                self.setUp()
+                former, member, other, asked = self.under_another_lead()
+                with self.assertRaisesRegex(build.BuildRefused, re.escape(
+                        f"{verb} refused: item {member} waits on question note #{asked} on its bundle's lead "
+                        f"sd:{former}")):
+                    press(other)
+        with self.subTest("claim"):
+            self.setUp()
+            former, member, other, asked = self.under_another_lead()
+            last = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'",
+                                   (former,)).fetchone()[0]
+            # Answered again, Retried, then taken back once more before the claim.
+            add_note(self.db, former, "decision", f"Ruling on note #{asked}: Fix the check")
+            build.retry(self.db, self.bundle["build"], who="operator")
+            again = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'",
+                                    (former,)).fetchone()[0]
+            self.assertGreater(again, last)
+            add_note(self.db, former, "decision", f"Reversed ruling #{again}: question #{asked} asks again.")
+            claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                  root=self.root / "worktrees")
+            self.assertIsNone(claimed)
+            rows = self.db.execute("SELECT status, result FROM build WHERE id = ? OR parent = ? ORDER BY id",
+                                   (self.bundle["build"],) * 2).fetchall()
+            self.assertEqual({row["status"] for row in rows}, {"blocked"})
+            self.assertIn(f"item {member} waits on question note #{asked} on its bundle's lead sd:{former}",
+                          rows[-1]["result"])
+
     def test_the_brief_says_what_a_carried_ruling_rules(self):
         """Blocker 1 of the round-cap ruling #138947 on sd:13852, the dropped side: a carried ruling answered a
         bundle's question, so it may rule another item's work, and the brief told the builder to carry out each
