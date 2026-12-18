@@ -1090,7 +1090,7 @@ class LaneFix(Fixture):
                          (run["id"], "failed"))
 
     def test_a_build_press_that_fixes_tells_the_failure_of_the_lane_entry_it_hands_back(self):
-        """sd:14474, the same class in Fix: a Build press with no finding told the run's detail, the entry the
+        """sd:14474, the same class in Fix: a Build with no finding told the run's detail, the entry the
         watch read, while Fix handed back the branch's newest entry, which a lane Retry made and which failed
         otherwise. That entry's own end is told, capped as the detail was, whatever its reason holds."""
         items = [self.ready(), self.ready()]

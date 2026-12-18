@@ -1134,7 +1134,7 @@ def lane_fix(connection, run: str, finding: str, *, who: str) -> list[int]:
     """Fix on a failed lane entry (pack sd:8584): the bundle whose run ended `lane_failed` goes back to its builder
     with `finding` as a Send to builder note, as a conflict's rebuild does; the items queued again. The lane entry is
     handed back to the builder first. The caller holds the transaction and checked the lead's revision. A state
-    `lane_fix_check` refuses is `BuildRefused` and writes nothing. With no `finding` (a Build press), the note
+    `lane_fix_check` refuses is `BuildRefused` and writes nothing. With no `finding` (a plain Build), the note
     tells the failure of the entry handed back, not of the one the run's detail names (`lane_said`, sd:14474)."""
     members, key, entry = lane_fix_check(connection, run)
     finding = finding or f"the lane entry failed; fix what it names: {lane_said(entry)}"[:2000]
