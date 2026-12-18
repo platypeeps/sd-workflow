@@ -157,7 +157,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     entry it yields to another hosted lane that waits with an older entry
     (`older_waiting`, sd:14064), seen at the same point, but never to a
     `skip` lane, which the hosted run that started it leaves to its own
-    job (sd:14109). A stopped run
+    job (sd:14109); a `skip` that names its own checkout refuses before
+    its lock. A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
     on it, and says how that went in `speculative_gate` (sd:3361). So does a
     run that ends on SIGTERM or an exception; the TERM reaches the gate's group
@@ -165,7 +166,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     merged runs `post_merge` once its runner lock is released (sd:3566).
     """
     refuse_elsewhere(root, environ)
-    skipped = frozenset(pathlib.Path(path).expanduser().resolve() for path in skip)  # read before any claim
+    skipped = skipped_lanes(root, skip)  # read before any claim
     queue = queue_for(root, environ)
     own_lock = queue.lock_file
     with runner_lock(queue) as locked:
@@ -215,6 +216,14 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                 raise
         answer = release_chain(root, queue, environ, answer)
     return post_merge(root, queue, environ, answer)
+
+
+def skipped_lanes(root: pathlib.Path, skip: Iterable[pathlib.Path]) -> frozenset[pathlib.Path]:
+    """`skip` resolved; a run whose own checkout is among them refuses: its own job runs it (sd:14109)."""
+    skipped = frozenset(pathlib.Path(path).expanduser().resolve() for path in skip)
+    if root.resolve() in skipped:
+        raise LaneError(f"--skip names this lane's own checkout {root}: its own `lane run -C` job runs it")
+    return skipped
 
 
 def older_waiting(queue: Queue, environ: dict[str, str],

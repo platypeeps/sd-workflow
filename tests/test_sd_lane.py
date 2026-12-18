@@ -13493,6 +13493,7 @@ class HostedOrder(Lane):
         import argparse  # noqa: PLC0415
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        later = self.second_lane("2026-12-13T20:05:00Z")
         skips: list[object] = []
 
         def recorded(root: pathlib.Path, environ: dict, **named: Any) -> dict:
@@ -13501,8 +13502,33 @@ class HostedOrder(Lane):
         with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
                 patch_family(sd_lane, "run_lane", recorded), \
                 contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
+            code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(later)]))
+        self.assertEqual((code, skips), (0, [[later]]), said.getvalue())
+
+    def test_a_plain_run_that_skips_its_own_lane_claims_nothing(self) -> None:
+        """sd:14109 lane review: `lane run -C X --skip X` names X's lane as one its own job runs, yet the
+        run reached its first claim and merged it. It refuses with exit 3, and every entry stays pending."""
+        import argparse  # noqa: PLC0415
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        self.three_entries()
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
             code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(self.repo)]))
-        self.assertEqual((code, skips), (0, [[self.repo]]), said.getvalue())
+        self.assertEqual((code, [row["status"] for row in self.entries()]), (3, ["pending"] * 3), said.getvalue())
+        self.assertIn("--skip names this lane", said.getvalue())
+
+    def test_a_runner_whose_skip_names_its_own_checkout_refuses_before_any_claim(self) -> None:
+        """sd:14109 lane review: `run_lane` is the one place every run reaches, plain, inline or a hosted
+        child. Its own checkout among its skips, by any path that resolves to it, refuses before the lock."""
+        self.three_entries()
+        alias = self.repo.parent / "alias-14109"
+        alias.symlink_to(self.repo)
+        with contextlib.chdir(self.repo.parent):
+            for named in (self.repo, alias, pathlib.Path(self.repo.name), self.repo / "."):
+                with self.subTest(skip=named), self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                    sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
 
     def test_a_build_mismatch_skips_the_tick_and_exits_0(self) -> None:
         """sd:6425. Between a hub refresh and the satellite's follow, the repo-table read met a
