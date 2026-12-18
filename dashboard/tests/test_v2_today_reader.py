@@ -792,6 +792,45 @@ shellRun(cmd('work item.fix'), C.get('item:""" + str(self.task) + """')); await 
         self.assertNotIn("<a class=\"icon-btn\"", line[plain])
 
 
+class ThePullAttentionGroup(ReaderCase):
+    """sd:14703: three open pr-attention reports are one look group row, drawn closed; it opens to each report with its
+    Open PR link, the Reports lamp counts the reports, not the group, and the group's Open goes to their reports."""
+
+    def setUp(self):
+        super().setUp()
+        from sd_db import reporting
+
+        self.urls = [f"https://github.com/example/bench/pull/{n}" for n in (1, 2, 3)]
+        self.items = [reporting.ingest(self.connection, job="pr-attention", run_id=f"r{n}", started="2026-09-06T09:00:00Z",
+                                       ended="2026-09-06T09:01:00Z", exit_code=0, text="ran\n", source_path="sd shadow sync",
+                                       attention=True, attention_basis=f"review_requested {url}")["item"]["id"]
+                      for n, url in enumerate(self.urls)]
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.doc = now_screen.document(self.connection, now=NOW, jobs=JobsBackend(root.name, jobs=[]),
+                                       fleet=lambda area: fleet_document(area, repos=[]))
+
+    def test_the_group_draws_closed_and_opens_to_each_report_with_its_pull_link(self):
+        out = self.run_page(TheList.CLICK + """const cell = El('div'), val = El('span'); cell.dataset = { src: 'reports' };
+cell.querySelector = () => val; document.querySelectorAll = sel => sel === '.cell[data-src]' ? [cell] : [];
+refresh(); await flush(); R.closed = ELS.rows.html; R.lamp = val.html;
+click('rows', 'toggle', 'group:pr-attention'); R.open = ELS.rows.html;
+R.type = C.get('group:pr-attention').type;
+location = { search: location.search, set href(u) { R.href = u; }, get href() { return R.href; } };
+REG.find(c => c.id === 'today.group.open').run({ group: 'group:pr-attention' });""")
+        r = out["R"]
+        self.assertIn('data-toggle="group:pr-attention" aria-expanded="false"', r["closed"])
+        for item in self.items:
+            self.assertNotIn(f'<tr data-id="report:{item}"', r["closed"])
+        self.assertIn('data-toggle="group:pr-attention" aria-expanded="true"', r["open"])
+        for item, url in zip(self.items, self.urls, strict=True):
+            [line] = re.findall(rf'<tr data-id="report:{item}".*?</tr>', r["open"], re.S)
+            self.assertIn(f'<a class="icon-btn" href="{url}" target="_blank"', line)
+        self.assertIn("<b>3</b> open", r["lamp"])
+        self.assertEqual(r["type"], "item group")
+        self.assertEqual(r["href"], "/reports?job=pr-attention")
+
+
 class TheSnooze(ReaderCase):
     """sd:1896: Snooze on every Today row, the snoozed rows apart with Unsnooze, and the fixed times."""
 
