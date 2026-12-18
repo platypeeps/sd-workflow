@@ -22,6 +22,7 @@ from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
     LANE_TRIPPED,
+    MOVED,
     REVIEW_BATCH,
     WORK_KIND,
     _now,
@@ -813,7 +814,7 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         f"""
         SELECT item.id, item.title, item.status, item.repo, {_WAIT_COLUMNS},
                (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                 ORDER BY note.id DESC LIMIT 1) AS moved_at,
+                 AND {MOVED} ORDER BY note.id DESC LIMIT 1) AS moved_at,
                item.updated_at
           FROM item
          WHERE item.status != 'done' AND {WORK_KIND} AND {_unparked_clause(connection)} AND {where}

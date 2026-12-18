@@ -444,6 +444,23 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(built, "Review found blockers"), (stale, "Waiting on Alex for the keys")])
 
+    def test_a_new_block_reason_after_the_enqueue_names_the_merges_wait(self):
+        """Lane review of sd:13971: a new reason on a blocked item kept the stamp its block began at, so a
+        prepared entry enqueued after that block read the reason as written before it and named no wait. The
+        note carries when it was written; the block start comes from the move, so Blocked's `since` stays."""
+        began = "2026-09-03T09:00:00+00:00"  # before WHEN, the lane entry's enqueue
+        held = self.item("Blocked, then enqueued by hand", repo=APP)
+        transition(self.connection, held, "blocked", who="build", reason="Review found blockers")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (began, held))
+        self.lane("example-owner/app", f"e-{held}", item=held, status="prepared", step="prepare")
+        workflow.change_status(self.connection, held, "blocked", who="operator", reason="Waiting on Alex")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]}, {held: "Waiting on Alex"})
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual([(row["id"], row["why"], row["since"]) for row in today.blocked(self.connection)],
+                         [(held, "Waiting on Alex", began)])
+        self.assertEqual(workflow.item_state(self.connection, held)["item"]["status_since"], began)
+
     def test_riders_fold_under_the_lead_their_blocked_reason_names(self):
         """sd:12922: a blocked item whose reason reads `rides draft #N (sd:M)` rides M's pull request; one that
         only mentions a draft, names itself or is not blocked rides nothing."""

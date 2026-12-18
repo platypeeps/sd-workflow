@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from .writes import STATUS_CHANGE
+from .writes import STATUS_CHANGE, now
 
 #: The reason `writes.transition` appends to a status note: `<old> -> <new> by <who>: <reason>`.
 REASON = re.compile(r"\S+ -> \S+ by [^:\n]*: (.*)", re.DOTALL)
@@ -19,9 +19,9 @@ def reblocked(connection: sqlite3.Connection, state: dict, target: str, reason: 
     Today and `status_reason` read the latest of; the latest note's own reason again writes nothing, so a
     repeat stays one note.
 
-    The note is no move, so it carries the stamp the block began at, `status_since`, and not the clock's:
-    every reader of the newest status note takes its stamp for when the item entered its status, and a note
-    stamped now hid the days waited (lane review). It still sorts last among the status notes, by id.
+    The note is no move, yet it carries when it was written: a lane entry reads a reason as its merge's wait only
+    when written after its enqueue, and one stamped at the block's start read as older (lane review). The readers
+    of when an item entered its status skip it (`reads.MOVED`), so the days waited stay.
     """
     if target != "blocked" or not reason:
         return False
@@ -29,8 +29,7 @@ def reblocked(connection: sqlite3.Connection, state: dict, target: str, reason: 
     said = REASON.fullmatch(latest[0]) if latest else None
     if said and said[1] == reason:
         return False
-    row = state["item"]
     connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
-                       (row["id"], row["status_since"], STATUS_CHANGE, f"blocked -> blocked by {who}: {reason}",
+                       (state["item"]["id"], now(), STATUS_CHANGE, f"blocked -> blocked by {who}: {reason}",
                         session or who))
     return True
