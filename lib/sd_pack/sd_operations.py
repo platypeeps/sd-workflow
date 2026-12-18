@@ -268,14 +268,14 @@ def run(args: argparse.Namespace) -> int:
 def queue_builds(args: argparse.Namespace) -> int:
     """`sd builds build`: the Build, one queued build per item (pack sd:6093); an item whose
     latest bundle ended blocked or cancelled is Retry of that bundle instead (pack sd:8785), and one whose lane entry
-    failed is the panel's Fix (pack sd:8791)."""
+    failed is the panel's Fix (pack sd:8791). `--closed` names the items a closed bundle (sd:14119)."""
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.build as build
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
-    if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None):
-        raise WorkRefusal("--drop takes one item and no --finding or --expected-branch")
+    if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None or args.closed):
+        raise WorkRefusal("--drop takes one item and no --finding, --expected-branch or --closed")
     helpers = str(Path(__file__).resolve().parent)  # lib/sd_pack, beside this module (sd:11310)
     sys.path.insert(0, helpers)
     try:  # by name from lib/sd_pack, as `holders` loads the dashboard: a caller may not have it on its path
@@ -293,7 +293,7 @@ def queue_builds(args: argparse.Namespace) -> int:
             build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
                 tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
             queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
-                                       expected_branch=args.expected_branch)
+                                       expected_branch=args.expected_branch, closed=args.closed)
     except (sd_db.SdDbError, ValueError) as error:
         raise WorkRefusal(str(error)) from error
     except sd_bundle_drop.DropRefused as error:
@@ -371,7 +371,8 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 def pickup_reason(args: argparse.Namespace) -> str:
     """`--reason` as one line; on or off needs one, a bare read takes none (sd:12628)."""
     if args.repo is not None and args.state is None:
-        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH --reason TEXT` "
+                          "pauses that repository")
     reason = " ".join((args.reason or "").split())
     if args.state is not None and not reason:
         raise WorkRefusal("on or off takes --reason TEXT: the row names who turned it and why (sd:12628)")
@@ -1070,6 +1071,10 @@ def register(groups: Any) -> None:
             parser.add_argument("--expected-branch", metavar="BRANCH",
                                 help="refuse, writing nothing, unless each item retries or fixes a bundle on this "
                                      "branch, the one you read (sd:10897)")
+            parser.add_argument("--closed", action="store_true",
+                                help="name the items a closed bundle: one build takes exactly these, each built "
+                                     "fresh, and no other queued item joins it; refused, writing nothing, when "
+                                     "one bundle would not take them all or another bundle holds one (sd:14119)")
             parser.add_argument("--drop", action="store_true",
                                 help="take the one item out of its ended bundle: the kept items' commits go on a "
                                      "fresh branch under a kept lead, and the item builds alone (pack sd:9709)")
