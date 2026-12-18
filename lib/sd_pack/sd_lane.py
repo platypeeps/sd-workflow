@@ -586,7 +586,7 @@ def add_lane_verbs(commands: Any) -> None:
     runner.add_argument("--skip", type=pathlib.Path, action="append", default=[], metavar="CHECKOUT",
                         help="with --hosted: leave this checkout's lane to its own `lane run -C` job; repeat it "
                              "(pack sd:9668). A hosted run passes it to each runner it starts, which yields to "
-                             "no such lane; a run whose own checkout it names refuses (sd:14109)")
+                             "no such lane; a run whose own lane it names, by any worktree, refuses (sd:14109)")
     runner.add_argument("--budget", type=float, metavar="SECONDS",
                         help="claim no entry after this many seconds; a hosted run passes what is left of its own")
     pruner = verbs.add_parser("prune", help="delete each local branch no worktree holds whose changes are on origin's "

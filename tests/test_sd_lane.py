@@ -13585,6 +13585,47 @@ class HostedOrder(Lane):
             sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[pathlib.Path("~no-such-account-14109/zeta")])
         self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
 
+    def linked(self, checkout: pathlib.Path, name: str) -> pathlib.Path:
+        """A linked worktree of `checkout`, which shares its lane: `lane_dir` and the queue key on the main one."""
+        git(checkout, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "a")
+        path = self.tmp / name
+        git(checkout, "worktree", "add", "-q", "-b", name, str(path))
+        return path
+
+    def test_a_runner_whose_skip_names_its_lane_by_a_linked_worktree_refuses(self) -> None:
+        """sd:14109 lane review: a linked worktree is the same lane as its main checkout, so a run from
+        either, whose `--skip` names the other, runs the lane its own job runs. It refuses before the lock."""
+        self.three_entries()
+        for root, named in ((self.repo, self.feature), (self.feature, self.repo)):
+            with self.subTest(root=root, skip=named), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                sd_lane.run_lane(root, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_lane_skipped_by_a_linked_worktree_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109 lane review: `--skip` naming a worktree of a hosted lane leaves that lane to its own job,
+        so a runner yields to it no more than to one named by its main checkout."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[self.linked(later, "zeta-wt")])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_leaves_a_lane_its_skip_names_by_a_linked_worktree(self) -> None:
+        """sd:14109 lane review: the tick matched `--skip` by path, so a worktree's path started the lane, and
+        its runner, told the same skip, refused it each tick. The tick leaves the lane to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.linked(later, "zeta-wt")])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+        self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
+
     def test_a_hosted_run_names_the_lanes_it_skips_to_each_runner(self) -> None:
         """sd:14109: a runner is its own process, so the tick's `--skip` reaches it on its command line."""
         later = self.second_lane("2026-12-13T20:05:00Z")
