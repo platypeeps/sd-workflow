@@ -992,9 +992,9 @@ def baseline_check(ci: str | None) -> str:
 def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[str] | None, str]:
     """The owners whose repositories carry the baseline, else `None` and why.
 
-    What the pack's fleet stamp reads: the `sd.fleet_owners` row, the machine
-    config's deprecated `fleet.owners` list, then the login the token belongs to. A source that is present and
-    does not read is unknown; the next one is not asked.
+    What the pack's fleet stamp reads: the `sd.fleet_owners` row, the machine config's
+    deprecated `fleet.owners` list, then the login the token belongs to. A source that
+    is present and does not read is unknown; the next one is not asked.
     """
     from .contribution_github import Unavailable
     from .errors import SdDbError
