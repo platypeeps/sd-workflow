@@ -128,12 +128,12 @@ def attempt(mismatch: remote.BuildMismatch, roots, *, environ=None, argv=None, o
     consumed = stdin_consumed(stdin)
     if consumed:
         out.write(f"sd: {digests}: {consumed}, which a re-run cannot read again; the refusal stands, "
-                  f"run the command again after `{SCRIPT.name} follow`\n")
+                  f"run the command again after `repo-sync follow`\n")
         return
     path = script(roots)
     if path is None:
         out.write(f"sd: {digests}: no registered plugin holds {SCRIPT}, so nothing can follow the hub's pins; "
-                  f"register the system checkout with `sd plugin add` or run `repo-sync.sh follow`\n")
+                  f"register the system checkout with `sd plugin add` or run `repo-sync follow`\n")
         return
     env = {**environ, MARKER: "1", "REPO_SYNC_DRAIN_WAIT": str(DRAIN_WAIT)}
     out.write(f"sd: {digests}: following the hub's pins (`{path} follow`, up to {timeout:g} s)\n")

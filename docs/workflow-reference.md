@@ -454,6 +454,7 @@ The merge lane:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
 - **`lane cancel <item>` clears a prepared entry merged by hand**, once a `merged` ship receipt of the item holds its head.
   It also clears the item's newest failed or skipped entries, back to its last merged or prepared one: their work landed in another bundle.
+  A parked or cancelled item's prepared entry clears without that receipt; its branch stays, so `lane retry --manual` queues it again.
 - **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has pending in that lane.**
   It also waits on each item's queued or running build, and ends on one that blocks, naming its result: one watch covers a build and its lane entry.
   It prints each item's line as it ends, and the first end that is not a merge ends the watch: handle it,
@@ -701,7 +702,7 @@ The reserved `sd` namespace declares these settings:
   a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
-  all-mechanical bundle. It grants nothing.
+  all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.
 - `sd.lane_parallel`: how many lanes run at once on this machine, 1 to 8, counting runners an earlier hosted
   run started, since a runner outlives the run that started it. Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and

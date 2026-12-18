@@ -66,7 +66,7 @@ def follow_build(refused: BuildRefused, reads: int, again: list[str] | None, wri
             raise BuildRefused(f"{refused} The watch did not start again: {error}", code=HUB_UNAVAILABLE) from None
     if reads == 1:
         write(f"hub refused this build: {type(fault).__name__}: {fault}; reading again until "
-              "`repo-sync.sh follow` brings the hub's build to disk")
+              "`repo-sync follow` brings the hub's build to disk")
 
 
 def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: bool = False) -> dict[str, Any] | None:
