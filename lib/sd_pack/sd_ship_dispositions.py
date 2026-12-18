@@ -787,24 +787,24 @@ def whole_evidence(finding: dict) -> str | None:
 
 
 def finding_places(finding: dict) -> tuple[str, ...] | None:
-    """`finding`'s instances in order, each with its ends stripped, line numbers kept; absent is none,
-    a bare string one, and any other shape None."""
+    """`finding`'s instances in order, exactly as stored, line numbers kept; absent is none, a bare string
+    one, and any other shape None."""
     found = finding.get("instances")
     found = [] if found is None else [found] if isinstance(found, str) else found
     if not isinstance(found, list) or not all(isinstance(place, str) for place in found):
         return None
-    return tuple(place.strip() for place in found)
+    return tuple(found)
 
 
 def same_claim(ruled: dict, fresh: dict) -> bool:
     """Whether `fresh` repeats the claim `ruled` made (operator ruling on sd:14608): `same_finding`, and
-    each field it reads the same exactly (lead ruling #139969): the summary and instances with their
-    ends stripped only (no case or period folded), the whole evidence raw. The severity, family and reader may
-    differ; an evidence that may hide a part (`whole_evidence`) or a malformed field is never the same."""
+    each field it reads the same exactly (lead ruling #139969): the summary, instances and whole
+    evidence raw, ends kept (lead ruling #140634: a strip let `    print(1)` repeat `print(1)`).
+    The severity, family and reader may differ; an evidence that may hide a part (`whole_evidence`) or a malformed field is never the same."""
     evidence, places = whole_evidence(ruled), finding_places(ruled)
     summary = ruled.get("summary")
     return (same_finding(ruled, fresh) and isinstance(summary, str) and isinstance(fresh.get("summary"), str)
-            and summary.strip() == fresh["summary"].strip()
+            and summary == fresh["summary"]
             and evidence is not None and evidence == whole_evidence(fresh)
             and places is not None and places == finding_places(fresh))
 

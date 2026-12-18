@@ -1482,10 +1482,9 @@ class DispositionTests(unittest.TestCase):
 
     def test_an_identical_repeat_at_the_ruled_head_carries(self):
         """sd:14424: the repeat of the ruled claim carries, whatever severity, family or reader it comes
-        from and whatever its ends: each field it compares is the ruled one exactly (lead ruling #139969)."""
+        from: each field it compares is the ruled one exactly, ends too (lead rulings #139969, #140634)."""
         self.assertTrue(self.carries())
-        self.assertTrue(self.carries({"family": "other", "backend": "reader-b", "instances": [" src.py:1 "],
-                                      "summary": " fixture disputed finding "}))
+        self.assertTrue(self.carries({"family": "other", "backend": "reader-b"}))
         self.assertTrue(self.carries({"instances": ["b.py:2", "src.py:1"]}, {"instances": ["b.py:2", "src.py:1"]}))
         self.assertTrue(self.carries({"evidence": None, "instances": None}, {"evidence": "", "instances": []}))
         self.assertTrue(self.carries({"evidence": "é ü 中文"}, {"evidence": "é ü 中文"}))
@@ -1566,6 +1565,23 @@ class DispositionTests(unittest.TestCase):
         the same summary but another evidence, listed first, no longer hides the exact one's rebuttal."""
         test = ["pytest", "test_read.py"]
         self.assertEqual(self.carried_test({}, [({"evidence": "read(None) raises"}, []), ({}, test)]), test)
+
+    def test_a_reopen_whose_ends_alone_differ_keeps_the_ruled_claim_apart(self):
+        """Lane blocker at f90e0a7db (lead ruling on #140231): a reader reopens B1, rebutted on `print(1)`,
+        with `    print(1)`, an IndentationError. `carried` stripped each evidence before its dedup, so the
+        kept blocker read `print(1)` and the ruled rebuttal carried (bin/sd-review:2154). Nothing strips
+        now: not the kept evidence, nor the summary or instances `same_claim` compares."""
+        review = fixture.sd_review_module()
+        ruled = {"evidence": "print(1)"}
+        opened = review.Outcome("reader-b", review.FINDINGS, (), "", (), (), verdicts=(
+            {"id": "B1", "verdict": "open", "evidence": "    print(1)"},))
+        [kept] = review.carried([dict(self.RULED, **ruled, disposition="blocking")], [opened], [])
+        self.assertIn("    print(1)", kept["evidence"])
+        self.assertFalse(self.carries(kept, ruled), "an indented repro is fresh")
+        for name, fresh in {"the summary padded": {"summary": " fixture disputed finding "},
+                            "an instance padded": {"instances": [" src.py:1"]}}.items():
+            with self.subTest(name):
+                self.assertFalse(self.carries(fresh))
 
     def test_a_cut_or_joined_evidence_never_carries(self):
         """Operator ruling on sd:14608, the lead review of sd:14424 at 98a35466 and round 6: `bin/sd-review`

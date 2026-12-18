@@ -2151,7 +2151,7 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         if _rebuts(old, opened) or answered and not opened and all(_said(row, name) and all(
                 given["verdict"] == "fixed" and given["evidence"].strip() for given in _said(row, name)) for row in answered):
             continue
-        notes = list(dict.fromkeys(text.strip() for text in (old.get("evidence"), *opened) if isinstance(text, str) and text.strip()))
+        notes = list(dict.fromkeys(text for text in (old.get("evidence"), *opened) if isinstance(text, str) and text.strip()))  # raw: `    print(1)` is not `print(1)`
         kept.append(dict(old, disposition="blocking", prior_blocker=name, evidence="\n".join(shared(notes, EVIDENCE_CHARS))))
     return kept
 
