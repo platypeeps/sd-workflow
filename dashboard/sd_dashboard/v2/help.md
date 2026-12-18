@@ -18,7 +18,7 @@
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
-- Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
+- Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
 - [Research](/research): the research repositories and their documents.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.
