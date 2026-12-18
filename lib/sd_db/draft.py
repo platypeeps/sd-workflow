@@ -14,7 +14,7 @@ git branch, with no lease, so it counts against the machine cap only
 status writes until the run ends (`workflow.change_status`).
 
 `build_run.DraftSupervisor` runs one read-only `claude -p` in the
-repository's checkout, judges its last stream line, and hands the reply to
+repository's checkout, judges its result line, and hands the reply to
 `parse`. `write` lands the spec and its questions in one compare-and-set on
 the run, so they appear all at once or not at all, and a late supervisor
 whose run was reaped writes nothing. Any other end goes through `end`:

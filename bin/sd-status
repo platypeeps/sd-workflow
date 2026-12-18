@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -1975,22 +1976,21 @@ def _branch_names(root: pathlib.Path) -> set[str] | None:
 
 
 def _closing_items(root: pathlib.Path, refs: tuple[str, ...]) -> set[str]:
-    """Read each default ref once; the shared trailer parser decides closure."""
+    """Read each default ref once; the shared trailer parser decides closure. The commits delivery reads
+    (`sd_lib._closed_by`): the first-parent line alone, and a rebase merge's tip by its own ancestor."""
     closed: set[str] = set()
     grep = f"{sd_lib.DELIVERS_TRAILER}|{sd_lib.CLOSES_TRAILER}"
     for ref in dict.fromkeys(refs):
-        raw = sd_lib.git_output(
-            ["log", "--format=%H%x1f%P%x1f%B%x1e", "-E", "--grep", grep, ref], root
-        ) or ""
+        raw = sd_lib.git_output(["log", "--first-parent", "--format=%H%x1f%P%x1f%B%x1e", "-E", "--grep", grep, ref], root) or ""
         for commit in raw.split("\x1e"):
             if commit.count("\x1f") < 2:
                 continue
-            _, parents, message = commit.split("\x1f", 2)
+            sha, parents, message = commit.split("\x1f", 2)
             for line in message.splitlines():
                 name, _, value = line.rstrip().partition(" ")
                 item = value.strip()
-                if (name in (sd_lib.DELIVERS_TRAILER, sd_lib.CLOSES_TRAILER) and item
-                        and sd_lib._closes(message, item, parents)):
+                if (name in (sd_lib.DELIVERS_TRAILER, sd_lib.CLOSES_TRAILER) and item and sd_lib._closes(
+                        message, item, parents, functools.partial(sd_lib._ancestor, root, sha.strip()))):
                     closed.add(item)
     return closed
 
