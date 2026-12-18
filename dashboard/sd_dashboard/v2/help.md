@@ -10,7 +10,8 @@
 
 ## Pages
 
-- [Today](/today): what is going on, then what needs you.
+- [Today](/today): what is going on, then what needs you. Two or more open pr-attention reports are one closed row there; open it for each pull request.
+  A `pin|<key>|<file>|<label>` line in `documents.conf` adds a view after Timeline that frames that served `*.app.html`; it loads on its first show, reloads on Read again and names when the file was written.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
@@ -180,6 +181,7 @@ What an agent can still read:
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
 - An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).
+- A Build queues one build per item, and the claim bundles a repository's queued items. `sd builds build A B C --closed` names a closed bundle: one build takes exactly those items, each built fresh, and no other queued item joins it. It waits its turn like any bundle, and the Queue marks its rows `closed bundle`. The press refuses, writing nothing, when one bundle would not take them all or another open bundle holds one (sd:14119). It builds whole or not at all: when a member cannot build at the claim (a question or a dependency since the press, a cancelled build, a moved item), every build of the press ends blocked and its items are parked until you Build them again. While the lane holds one member, the whole bundle waits and the repository's other queued items still build.
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
@@ -269,4 +271,5 @@ What an agent can still read:
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
 - Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
+- Skill study: a run of `sd skill intake --study` reads one watched repository in depth, never-studied first, then the one studied longest ago that changed, and files one question of adoption ideas on its watch item, starting `Studied at`; it moves no pin.
 - [Reports](/reports): the job reports and alerts.

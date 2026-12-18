@@ -22,6 +22,26 @@ window.PAGE_FILTER = { '': 'Needs you' };
 // pack sd:7218: what runs now comes second, after Needs you; pack sd:7234: the Queue view holds it, In motion folded in.
 window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue', label: 'Queue', key: 'q' },
   { id: 'digest', label: 'Since yesterday', key: 'y' }, { id: 'timeline', label: 'Timeline', key: 't' }];
+// sd:14637: each documents.conf pin| line served now (TODAY_PINS, /ui/sections.js) is one more view, after the four: a
+// panel with its label and a link, made here before shell.js reads the panels. Its frame goes in on its first show.
+window.TODAY_PINNED = [];
+{
+  const { html, put } = window.markup;
+  const main = document.querySelector('main'), used = new Set(window.PAGE_VIEWS.map(v => v.key));
+  const pins = Array.isArray(window.TODAY_PINS) ? window.TODAY_PINS : [];
+  pins.forEach(p => {
+    if (!main || !p || !/^pin-[a-z0-9-]+$/.test(p.id) || typeof p.label !== 'string' || !p.label
+      || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
+    const key = [...p.label.toLowerCase()].find(c => /[a-z]/.test(c) && !used.has(c));
+    used.add(key);
+    window.PAGE_VIEWS.push({ id: p.id, label: p.label, key });
+    window.TODAY_PINNED.push({ id: p.id, label: p.label, href: p.href });
+    put(main, html`<section class="pinned" id="view-${p.id}" aria-labelledby="${p.id}-h" hidden>
+      <h2 id="${p.id}-h">${p.label}</h2>
+      <p class="why"><span id="${p.id}-at"></span> <a href="${p.href}" target="_blank" rel="noopener noreferrer">Open in its own tab</a></p>
+      <div class="frame" id="${p.id}-frame"></div></section>`, 'append');
+  });
+}
 (() => {
   // The rail's map (built sections, and the old screen each unported one opens) is /ui/sections.js, loaded before this.
   // Capture (n) and the field's task mode file through the shell's default capture (sd:3520): POST /api/items.
@@ -247,7 +267,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         : s === 'lane' ? (n('lane') || !flaky(rows)
           ? html`<b>${n('lane')}</b> stuck<small>${L.merging ?? 0} merging · ${L.next ?? 0} next${flaky(rows) ? ` · ${flaky(rows)} flaky` : ''}${L.unread ? ` · ${L.unread} not read` : ''}</small>`
           : html`<b>${flaky(rows)}</b> flaky<small>0 stuck · ${L.merging ?? 0} merging · ${L.next ?? 0} next${L.unread ? ` · ${L.unread} not read` : ''}</small>`)
-        : s === 'reports' ? html`<b>${rows.length}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more on Reports</small>` : ''}`
+        // sd:14703: the pr-attention group counts its reports, as the Lane lamp counts the flaky group's heads.
+        : s === 'reports' ? html`<b>${rows.reduce((c, r) => c + (r.group ? r.members.length : 1), 0)}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more on Reports</small>` : ''}`
         : s === 'pulls' ? html`<b>${rows.length}</b> for you`
         : s === 'mail' ? html`<b>${rows.length}</b> waiting${DOC.mail_more || unread.length ? html`<small>${DOC.mail_more ? `${DOC.mail_more} more in Gmail` : ''}${DOC.mail_more && unread.length ? ' · ' : ''}${unread.length ? `${plural(unread.length, 'repo')} not read` : ''}</small>` : ''}`
         : html`<b>${rows.length}</b> to tidy<small>${n('ahead')} ahead · ${n('dirty')} dirty${n('pinned') ? ` · ${n('pinned')} pinned` : ''}</small>`);
@@ -558,6 +579,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const asgBtn = n => html`<button class="btn quiet sm" type="button" data-copy="sd builds get ${String(n)}" aria-label="Copy the command that shows build ${String(n)}">Show build</button>`;
   // A lead's in-session builder (pack sd:7221): its worktree, branch, budget's end and last beat; its lead ends it.
   const teamFacts = r => html`<b>${r.state}</b> · teammate · worktree <code>${r.worktree}</code> · branch ${r.branch || 'not recorded'} · due ${at(r.due)} · ${r.beat == null ? 'no beat yet' : `beat ${dur(r.beat)} ago`}`;
+  // sd:14119: a closed press builds exactly its items, and no other queued item joins it. A queued row names
+  // them; a run row lists its items already, so it says the word alone.
+  const closedFact = (ids, named) => Array.isArray(ids) && ids.length ? ` · closed bundle${named ? `: ${ids.map(n => `sd:${Number(n)}`).join(', ')}` : ''}` : '';
   function runRow(r, waits) {
     const s = RUNSTATE[r.state] || 'unknown', id = `run:${r.run}`;
     // sd:11152: a run waiting on its draft pull request is a PR row in shape: type blocked, counted in review alone.
@@ -565,7 +589,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // pack sd:10306: a run that holds a builder now (`builder`: working or stalled, not at a lane step) counts in building.
     return [t, s, html`<tr class="child" data-type="${t}" data-run="${r.run}" data-id="${id}" aria-selected="${String(row() === id)}">${marker(s, t)}
       <td class="what">${names(r)}</td>
-      <td class="detail">${r.teammate ? teamFacts(r) : pr ? html`<b>waiting on you</b> · mark its draft pull request ready · build ${r.run} · ${r.pull ? html`<a href="${r.pull}" target="_blank" rel="noopener noreferrer">${r.pull}</a>` : 'pull request not recorded'} · ${usd(r.usd || 0)} spent` : html`<b>${r.state}</b> · build ${r.run} · ${r.model || 'model not recorded'} · step <b>${r.step}</b> · ${r.quiet == null ? 'no output yet' : `output ${dur(r.quiet)} ago`} · ${usd(r.usd || 0)} so far`}${hostFacts(r)}${r.why && !pr ? ` · ${r.why}` : ''}${r.cancel_requested ? ` · cancel requested: ${r.cancel_requested}` : ''}</td>
+      <td class="detail">${r.teammate ? teamFacts(r) : pr ? html`<b>waiting on you</b> · mark its draft pull request ready · build ${r.run} · ${r.pull ? html`<a href="${r.pull}" target="_blank" rel="noopener noreferrer">${r.pull}</a>` : 'pull request not recorded'} · ${usd(r.usd || 0)} spent` : html`<b>${r.state}</b> · build ${r.run} · ${r.model || 'model not recorded'} · step <b>${r.step}</b> · ${r.quiet == null ? 'no output yet' : `output ${dur(r.quiet)} ago`} · ${usd(r.usd || 0)} so far`}${hostFacts(r)}${closedFact(r.closed)}${r.why && !pr ? ` · ${r.why}` : ''}${r.cancel_requested ? ` · cancel requested: ${r.cancel_requested}` : ''}</td>
       <td class="num">${dur(r.elapsed)}</td>
       <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div>${waitLinks((waits || []).filter(w => w && w.url !== r.pull))}${hotSel(r.hotfix, `hot-run-${r.run}`)}</td></tr>`, pr ? 'you' : undefined, !r.teammate && !!r.builder];
   }
@@ -585,7 +609,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const waitOn = a => ((QV.built || {}).unclaimed || {})[String(a.id)] || '';
   const asgRow = (a, waits) => ['working', a.status === 'running' ? 'ok' : 'queued', html`<tr class="child" data-type="working">${marker(a.status === 'running' ? 'ok' : 'queued', 'working')}
     <td class="what">${a.item ? itemLink(a.item, a.title || a.role) : a.title || a.role}</td>
-    <td class="detail"><b>${a.status}</b> · build ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}</td><td class="num"></td>
+    <td class="detail"><b>${a.status}</b> · build ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}${closedFact(a.closed, true)}</td><td class="num"></td>
     <td class="act"><div class="ctl" role="group" aria-label="Build ${String(a.id)}">${asgBtn(a.id)}</div>${waitLinks(waits)}</td></tr>`];
   // system sd:8651: each blocked build `sd today` lists (/api/queue/runner's `blocked`), with its reason. Retry is
   // its bundle lead's (/api/queue/builds/retry); Cancel asks first and posts the build cancel route; off says why.
@@ -1363,7 +1387,24 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     attend();
   }
   function load() {
+    PINNED.forEach(p => { if (FRAMED.has(p.id)) frame(p); });
     return reading.load();
+  }
+  // sd:14637: a pinned view's frame, put in on its first show and again on each read of Today, so a reload brings the
+  // file as it is now. Its time is the document's Last-Modified, read by HEAD: a frame's own page cannot be read here.
+  // AT counts each pin's HEADs: only the newest may write its time, so a slow older answer never replaces a newer one.
+  const PINNED = window.TODAY_PINNED, FRAMED = new Set(), AT = new Map();
+  const WRITTEN = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  function frame(p) {
+    FRAMED.add(p.id);
+    put($(`${p.id}-frame`), html`<iframe src="${p.href}" sandbox="allow-scripts allow-downloads" title="${p.label}" referrerpolicy="no-referrer" loading="lazy"></iframe>`);
+    const at = $(`${p.id}-at`), n = (AT.get(p.id) || 0) + 1, say = text => { if (AT.get(p.id) === n) at.textContent = text; };
+    AT.set(p.id, n);
+    at.textContent = 'Reading when it was written…';
+    return fetch(p.href, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' }).then(r => {
+      const t = r.ok && r.headers && r.headers.get('Last-Modified'), d = t ? new Date(t) : null;
+      say(d && !isNaN(d) ? `Written ${WRITTEN.format(d)}.` : r.ok ? 'When it was written is not known.' : `The document did not answer: ${r.status}.`);
+    }, err => say(`When it was written was not read: ${err.message}.`));
   }
 
   function clearSource() { srcFilter = null; intent = null; document.querySelectorAll('.cell[data-src]').forEach(x => x.setAttribute('aria-pressed', 'false')); if (DOC) { intents(); applyFilter(); } }
@@ -1533,9 +1574,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       { id: 'today.group.triage', on: 'item group', label: 'Triage', does: 'Opens Tasks on the past-due items, every realm.', key: 't', icon: 'list-checks', risk: 'safe', executes: false,
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
-      { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks or, for posts ready to send, on Writing.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
+      { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
         primary: o => o.group !== 'group:late', cli: () => 'sd today',
-        run: o => { location.href = o.group === 'group:ready' ? '/sdw/writing' : '/tasks?view=list&realm=all'; return 'Opens'; } },
+        run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/reports?job=pr-attention' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
       { id: 'today.group.snooze', on: 'item group', label: 'Snooze all 1w', does: 'Hides every member for a week, one snooze each.', key: 'z', risk: 'safe',
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per member; each member comes back on its own after a week or by Unsnooze.`,
         cli: () => 'no sd verb: the dashboard writes one snooze per member (POST /api/snooze)',
@@ -1660,6 +1701,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     document.addEventListener('shell:view', e => { if (e.detail.id === 'queue' && !QV.seen) loadQueue(); });
     // pack sd:7681: the Timeline reads its Activity lanes when it first shows; the tiles pick its window, kept in ?range=.
     document.addEventListener('shell:view', e => { if (e.detail.id === 'timeline' && !AV.seen) loadActivity(); });
+    document.addEventListener('shell:view', e => { const p = PINNED.find(x => x.id === e.detail.id); if (p && !FRAMED.has(p.id)) frame(p); });
     $('track-range').addEventListener('click', e => {
       const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
       span = b.dataset.range;

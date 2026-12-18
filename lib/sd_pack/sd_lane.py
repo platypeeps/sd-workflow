@@ -509,6 +509,7 @@ from sd_lane_train import train_message as train_message
 from sd_lane_train import train_pull as train_pull
 from sd_lane_train import train_stack as train_stack
 from sd_lane_train import train_state as train_state
+from sd_lane_watch import FOLLOW_READS as FOLLOW_READS
 from sd_lane_watch import RIDES as RIDES
 from sd_lane_watch import build_ended_last as build_ended_last
 from sd_lane_watch import design_holds as design_holds

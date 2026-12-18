@@ -40,10 +40,13 @@ ITEM_ROUNDS = 3
 #: The words after `Build run <id>: ` that open the round cap's question on the lead (pack sd:13825): the next
 #: run finds the question, and the lead's answer to it, by them (`cap_answer`).
 CAP_ASKED = "past the cap of "
-#: Fix rounds past this many blocked reviews run on the strongest model at medium effort (operator
+#: Fix rounds past this many blocked reviews run on the strongest model (operator
 #: 2026-11-23, sd:10192), the brief asking for the blockers' class (pack sd:9264); the park stays.
 ESCALATE_AFTER = 1  # with REVIEW_ROUNDS 2, the class-pass fix escalates (sd:10128)
-STRONGEST, ESCALATED_EFFORT = "fable", "medium"
+STRONGEST = "fable"
+#: Every builder call, build or fix, whatever its model (operator 2026-12-17, sd:14540): without the flag a
+#: build inherits the machine's own effort setting.
+EFFORT = "high"
 #: A rate-limited review waits this long, beating, then asks again, up to `RATE_LIMIT_WAITS` times before it
 #: blocks: a quota window passes, and a block parked the item for a manual Retry (sd:9882).
 RATE_LIMIT_WAIT_SECONDS = 900
@@ -170,6 +173,11 @@ Rules:
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
   `sd-ship lane enqueue` refuses a longer one.
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
+- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
+  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
+  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
+  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
+  that prevents data loss, a security check or a test (sd:14564).
 - Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
   The body is public, so it names no local path (the worktree, a home directory): use repo-relative paths.
   The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
@@ -178,7 +186,7 @@ Rules:
 - Fence each failure table and any other line over 72 characters in the body in a code block.
 - Use synthetic names in tests and commits (`operator`, `example.test`), never a real person, host or path:
   the pre-push leak guard refuses them.
-- Before your report, check the commits since origin/main and the body for both: the supervisor runs
+- Before your report, check the commits since {base} and the body for both: the supervisor runs
   the enqueue's line check and the leak guard after you, and sends each failure back to fix.
 - Name a pinned or cited source by its role (the memory service pin <sha>), not as `<org>/<repo>`: the
   body lint's privacy patterns refuse a private repository's name (sd:11664). Run the supervisor's body
