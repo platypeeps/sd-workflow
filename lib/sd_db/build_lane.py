@@ -358,8 +358,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         queued += built
         if expected_branch is not None:
             _bound(connection, items, queued, expected_branch)
-            # The bound outlives the press: the run's own Build at a held split reads it (sd:14262).
-            for item in items:
+            # The bound outlives the press: the run's own Build at a held split reads it (sd:14262). Each queued
+            # member carries it, not only the named ones: a named child may leave the bundle (a Cancel) before the
+            # lead's run reads its kept members (lane review of build/sd-4275).
+            for item in dict.fromkeys([*items, *(entry["item"] for entry in queued)]):
                 add_note(connection, item, "comment", f"{BOUND}{expected_branch} by {who}")
         return queued
 

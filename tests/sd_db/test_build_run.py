@@ -4513,6 +4513,42 @@ class Supervise(Case):
         supervisor = self.left_out_of_a_retry(bound=True)
         self.assert_held_with_no_fresh_build(supervisor, "blocked", f"bound to branch {self.bundle['branch']}")
 
+    def child_bound_retry(self):
+        """A committed two-item bundle ends cancelled; a Retry bound to its branch names the child alone, so
+        it queues the whole bundle (`_part`). Returns the queued (lead, child) build ids."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["cancel"])
+        self.assertEqual(self.supervisor().run()["outcome"], "cancelled")
+        queued = build.queue_again(self.db, [self.items[1]], who="operator", expected_branch=self.bundle["branch"])
+        self.assertEqual(sorted(entry["item"] for entry in queued), sorted(self.items))
+        lead, child = (member["id"] for member in build.run(self.db, self.bundle["id"])["members"])
+        return lead, child
+
+    def test_a_bound_retry_of_the_child_binds_every_queued_member(self):
+        """Lane blocker on build/sd-4275, build_lane.py:362: the bound note went on the named child alone,
+        while the press queued the lead too; a later read of the lead found no bound."""
+        self.child_bound_retry()
+        bound = f"{build.BOUND}{self.bundle['branch']} by operator"
+        for item in self.items:
+            notes = [row["body"] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (item,))]
+            self.assertIn(bound, notes, f"sd:{item} carries the bound")
+
+    def test_a_bound_retry_holds_after_its_named_child_is_cancelled(self):
+        """Lane blocker on build/sd-4275, build_run_build.py:281: the child of a bound Retry is cancelled
+        while queued, so it leaves the bundle; the lead's held split read the bound on kept members only,
+        found none, and Built the lead fresh on a new branch past the press's bound."""
+        _lead, child = self.child_bound_retry()
+        state = operations.build_state(self.db, child)
+        operations.cancel_build(self.db, child, expected_revision=state["revision"], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.bundle = again
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assert_held_with_no_fresh_build(self.supervisor(), "blocked",
+                                             f"bound to branch {self.bundle['branch']}")
+
     def test_a_bound_of_an_earlier_retry_does_not_hold_a_later_unbound_one(self):
         """The bound is the press's own: one an earlier Retry of the item wrote, before this Retry's
         `queued again` note, or one naming another branch, binds nothing."""
