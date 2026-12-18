@@ -178,6 +178,8 @@ class NeverPostsTests(unittest.TestCase):
             "sd_check_receipts",
             "sd_review_material",
             "sd_review_readiness",
+            # The lenses and readers' prompts, split out of sd_lib (sd:13871).
+            "sd_review_lenses",
             # The installer, imported inside the one dispatch branch. It is in
             # this repository and is itself held to the never-posts assertions
             # below, so it widens the allow-list without widening the boundary.
@@ -764,7 +766,7 @@ class LineBudgetTests(unittest.TestCase):
         # a request to be read that `docs_skip` does not answer. The lens is
         # part of the prompt and of the tier decision, which is review
         # mechanics, so its switch belongs in the lane. The lens text itself
-        # is `sd_lib.REVIEW_LENSES`, shared core, so none of it is spent here.
+        # is `sd_review_lenses.REVIEW_LENSES`, shared core, so none of it is spent here.
         # The branch raised 3645 -> 3648 alongside sd:1602; the merge of
         # sd:1556 on main stacks it on top. Measured, not carried: `sd-review`
         # is 2358 on the merged tree. Shared-core classification and the
