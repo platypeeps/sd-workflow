@@ -701,6 +701,14 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.age()["shadow"], 1)
         self.assertEqual(self.urls(), ["https://example.test/a/issues/1"])
 
+    def test_a_filed_and_assigned_shadow_row_stays(self):
+        """`reason` names the stronger of assigned and filed; `filed_view` reads `filed`, so a row with
+        `filed = 1` and `reason = 'assigned'` is the operator's own filing too (sd:13584 blocker 3)."""
+        self.closed_shadow("https://example.test/a/issues/5", reason="assigned", filed=1)
+        self.closed_shadow("https://example.test/a/issues/6", reason="assigned", filed=0)
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://example.test/a/issues/5"])
+
     def test_a_shadow_row_an_item_ref_names_stays(self):
         """Tasks' `_issue_people` reads a task-ref item's creator from its shadow row by repo and number."""
         self.closed_shadow("https://example.test/Owner/Repo/issues/3", repo="Owner/Repo", number=3)

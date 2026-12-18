@@ -1049,7 +1049,7 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
     `shadow`: a closed or merged row the sync has not seen since, unless any item names its url, a task-ref
     item names its issue (Tasks' `_issue_people`), a contribution key names its url (`_shadow_facts`), a
-    contribution's title or branch names its Jira key (`_with_shadow`, `_named_jira`), or it is a `filed` row (`repos` reads the operator's login from those); one the sync still sees would come back.
+    contribution's title or branch names its Jira key (`_with_shadow`, `_named_jira`), or it is filed by the operator (`reason` or `filed`: `repos` and `filed_view` read those); one the sync still sees would come back.
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
     and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
     once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
@@ -1118,7 +1118,7 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                 "DELETE FROM request_outcome WHERE committed_at < ?", (cutoff,)).rowcount,
             "shadow": connection.execute(
                 "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ?"
-                f" AND lower(rtrim(url, '/')) NOT IN ({named}) AND reason IS NOT 'filed'"
+                f" AND lower(rtrim(url, '/')) NOT IN ({named}) AND reason IS NOT 'filed' AND filed IS NOT 1"
                 " AND NOT EXISTS (SELECT 1 FROM state WHERE kind = 'checkpoint' AND key IN ("
                 "  'contribution:github:' || lower(rtrim(shadow.url, '/')),"
                 "  'contribution:issue:' || lower(rtrim(shadow.url, '/'))))"
