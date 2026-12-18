@@ -1600,7 +1600,9 @@ class DispositionTests(unittest.TestCase):
         for name, changes in {"the evidence indented": {"evidence": "    print(1)"},
                               "the evidence padded at its end": {"evidence": "print(1) "},
                               "the summary padded": {**ruled, "summary": " fixture disputed finding"},
-                              "an instance padded": {**ruled, "instances": ["src.py:1 "]}}.items():
+                              "an instance padded": {**ruled, "instances": ["src.py:1 "]},
+                              "the path padded": {**ruled, "path": " src.py"},
+                              "the line a boolean": {**ruled, "line": True}}.items():
             with self.subTest(name):
                 fresh = parsed(**changes)
                 self.assertFalse(self.carries(fresh, ruled), fresh)
