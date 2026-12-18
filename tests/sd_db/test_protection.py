@@ -21,11 +21,23 @@ AT = "2026-09-11T02:45:00Z"
 MAIN = "main"
 
 
+#: The real readers, before `setUpModule` names the test owner in their place.
+BASELINE_OWNERS, BASELINE_FLAGS = protection.baseline_owners, protection.baseline_flags
+OWNERS = frozenset({"example-org"})
+
+
+def owned_flags(protection_object, owner, classic_present, ci=None, ruleset_present=None, owners=None):
+    """`baseline_flags` judged for the test owner when the caller names none, as `sync` names them."""
+    return BASELINE_FLAGS(protection_object, owner, classic_present, ci, ruleset_present,
+                          OWNERS if owners is None else owners)
+
+
 def setUpModule():
     # The baseline owner is configured, never assumed: name the test owner.
-    owners = patch.object(protection, "BASELINE_OWNERS", frozenset({"example-org"}))
-    owners.start()
-    unittest.addModuleCleanup(owners.stop)
+    for pinned in (patch.object(protection, "baseline_owners", return_value=(OWNERS, "")),
+                   patch.object(protection, "baseline_flags", owned_flags)):
+        pinned.start()
+        unittest.addModuleCleanup(pinned.stop)
 
 
 def full_protection(**changes):
@@ -930,12 +942,11 @@ class Sync(SyncCase):
         """The contribution refresh stops this far short: unmanaged repositories are no longer read behind it."""
         _, paths = self.fleet(["a", "b", "m"])
         self.assertEqual((protection.reserve(self.db), protection.reserve_seconds(self.db, 600)), (0, 0))
-        with patch.object(protection, "BASELINE_OWNERS", None):
-            self.assertEqual(protection.reserve(self.db), 0, "a sweep that reads nothing reads no login")
+        self.assertEqual(protection.reserve(self.db), 0, "a sweep that reads nothing reads no login")
         with self.db:
             self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["m"],))
         self.assertEqual((protection.reserve(self.db), protection.reserve_seconds(self.db, 600)),
-                         (4 + 3, protection.SECONDS_PER_REPO))
+                         (4 + 3 + 1, protection.SECONDS_PER_REPO))
 
     def test_a_row_no_longer_read_shows_a_polled_sibling_and_never_lends(self):
         rows, paths = self.fleet(["m"], managed=("m",))
@@ -970,7 +981,7 @@ class Sync(SyncCase):
         names = [f"r{n}" for n in range(19)]
         self.fleet(names, managed=names)
         self.register("local", "/srv/git/local.git")
-        self.assertEqual(protection.reserve(self.db), 19 * (4 + 3))
+        self.assertEqual(protection.reserve(self.db), 19 * (4 + 3) + 1)
         self.assertEqual(protection.reserve_seconds(self.db, 600), 19 * protection.SECONDS_PER_REPO)
         self.assertEqual(protection.reserve_seconds(self.db, 60), 30)
 
@@ -1183,11 +1194,12 @@ class Baseline(SyncCase):
         return row, body, {flag["id"]: flag for flag in body["merge_settings"]}
 
     def unset_owners(self):
-        """`SD_BASELINE_OWNERS` unset: the sweep must find the owners elsewhere."""
+        """No owners patched in: the sweep must find them in the setting, the config or the login."""
         import os
 
         # No machine config of this machine's either: the legacy list is read from it.
-        for unset in (patch.object(protection, "BASELINE_OWNERS", None),
+        for unset in (patch.object(protection, "baseline_owners", BASELINE_OWNERS),
+                      patch.object(protection, "baseline_flags", BASELINE_FLAGS),
                       patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")})):
             unset.start()
             self.addCleanup(unset.stop)
@@ -1318,9 +1330,10 @@ class Baseline(SyncCase):
         path = self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
         with self.db:
             self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (path,))
-        known = protection.reserve(self.db)
         self.unset_owners()
-        self.assertEqual(protection.reserve(self.db), known + 1)
+        per_repo = (protection.REQUESTS_PER_REPO + protection.BYPASS_MARGIN_PER_REPO
+                    + protection.ALERT_REQUESTS_PER_MANAGED)
+        self.assertEqual(protection.reserve(self.db), per_repo + 1)
 
     def test_flags_judged_with_no_owner_set_refuse(self):
         from sd_db.errors import SdDbError
@@ -1946,7 +1959,7 @@ class Alerts(SyncCase):
         """Dependabot alerts, the setting probe a 403 costs, and secret-scanning alerts."""
         self.managed("mine")
         self.register("other", "git@github.com:example-org/other.git")
-        self.assertEqual(protection.reserve(self.db), 4 + 3)
+        self.assertEqual(protection.reserve(self.db), 4 + 3 + 1, "and the token's login, once")
 
 
 class Slugs(unittest.TestCase):
