@@ -9,14 +9,18 @@ and handing the prune its `now`; nothing sleeps.
 import json
 import uuid
 from datetime import timedelta
+from unittest import mock
 
 from sd_db import retention
-from sd_db.testing.wire import hub_only
+from sd_db.testing.wire import hub_only, is_hub_only
 from sd_db.writes import create_build, create_item, record_state
 
 from .test_retention import NOW, PruneCase, ago
 
 
+# Aging a run reads its retained clone and journal on the hub's disk (`removal._run_refusals`), which a
+# remote connection refuses: under `sd db test --remote` every aging test runs local (sd:13584 blocker 1).
+@hub_only
 class RowsCase(PruneCase):
     def age(self):
         return retention.age_rows(self.db, now=NOW)
@@ -104,6 +108,16 @@ class TheRunnerRows(RowsCase):
 
     def runs(self):
         return sorted(row[0] for row in self.db.execute("SELECT id FROM runner_run"))
+
+    def test_with_no_aged_run_the_removal_check_does_not_run(self):
+        """`removal._run_refusals` reads the store's file, which a remote connection refuses: with no run to
+        age, retention does not call it (sd:13584 blocker 1)."""
+        with mock.patch.object(retention.removal, "_run_refusals", side_effect=AssertionError("called")):
+            self.assertEqual(self.age()["runner_run"], 0)
+
+    def test_the_aging_tests_run_on_the_hub_only(self):
+        """Aging a run reads its retained clone on the hub's disk: `sd db test --remote` keeps them local."""
+        self.assertTrue(is_hub_only(self))
 
     def test_a_run_released_past_ninety_days_goes_with_its_lease(self):
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
@@ -753,7 +767,6 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.ids(f"contribution:item:{done}"), kept)
 
 
-@hub_only
 class ThePrune(RowsCase):
     def test_the_prune_ages_rows_and_closed_keys_and_its_report_counts_them(self):
         self.db.execute("INSERT INTO request_outcome (id, committed_at) VALUES ('old', ?)", (ago(days=91),))

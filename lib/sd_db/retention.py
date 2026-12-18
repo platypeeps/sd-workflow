@@ -1083,7 +1083,8 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                                   if str(row["id"]).casefold() not in cited]
         # `removal` I6 and P4 read a run's retained clone and journal on disk before an item or repository goes;
         # a run they would refuse stays, so its clone is not hidden from them (sd:13584 blocker 1).
-        held = {refusal["key"] for refusal in removal._run_refusals(connection, "I6", aged, [])}
+        # Only with a run to check: `_run_refusals` reads the store's file, which a remote connection refuses.
+        held = {refusal["key"] for refusal in removal._run_refusals(connection, "I6", aged, [])} if aged else set()
         runs = [run["id"] for run in aged if run["id"] not in held]
         return {
             "judgment": connection.execute(
