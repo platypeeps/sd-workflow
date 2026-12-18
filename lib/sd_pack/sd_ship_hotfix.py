@@ -346,7 +346,7 @@ def refused_pin(head: str, item: int, code: int | None, output: str, record: dic
     if code is None:
         return Refusal(f"{refresh_failure(head, code, output)}; where the hub stands is unknown",
                        code="hotfix_pin_unknown", boundary="runtime", state="operator_decision",
-                       next_action="Run repo-sync.sh refresh: it returns a pin left without a record to main.")
+                       next_action="Run repo-sync refresh: it returns a pin left without a record to main.")
     if code != 0:
         return Refusal(refresh_failure(head, code, output), code="hotfix_pin_refused",
                        boundary="runtime", state="operator_decision",

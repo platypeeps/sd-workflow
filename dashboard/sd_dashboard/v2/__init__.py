@@ -83,11 +83,13 @@ def herdr() -> str:
     return "" if os.access(HERDR, os.X_OK) and HERDR.is_file() else "herdr not installed: local-herdr/herdr.sh is missing"
 
 
-def sections(badges: dict | None = None, realms: list | None = None) -> bytes:
+def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
     draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663).
-    `SHELL_PLUGINS` names each plugin page, `{label, route}`, which the rail and the palette list under Plugins (sd:12383)."""
+    `SHELL_PLUGINS` names each plugin page, `{label, route}`, which the rail and the palette list under Plugins (sd:12383).
+    `TODAY_PINS` is each `documents.conf` pin that is served now, `{id, label, href}`, which Today draws as a view (sd:14637);
+    the pins name the operator's own documents, so the server passes them only to a request with a session."""
     lines = ["// The rail's section map, written by sd_dashboard/v2/__init__.py from the page registry in sd_dashboard/v2/pages/ (sd:2418),",
              "// and each page's rail badge, written on this request (sd:3446)."]
     for key, value in (("SHELL_PAGES", SECTIONS),
@@ -95,7 +97,8 @@ def sections(badges: dict | None = None, realms: list | None = None) -> bytes:
                        ("SHELL_REALMS", [{"id": r["id"], "label": r["label"], "place": r.get("place")} for r in realms or []]),
                        ("SHELL_HERDR", herdr()),
                        ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0]}
-                                          for entry in registry.PAGES[len(CORE):]])):
+                                          for entry in registry.PAGES[len(CORE):]]),
+                       ("TODAY_PINS", pins or [])):
         lines.append(f"window.{key} = {json.dumps(value)};")
     return ("\n".join(lines) + "\n").encode("utf-8")
 

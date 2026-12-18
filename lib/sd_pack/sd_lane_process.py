@@ -126,7 +126,7 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, 
         log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}\n--- stopped ---\n{why}\n",
                        encoding="utf-8")
         return {"ok": False, "error": why, "workflow": sd_ship_workflow.blocked(
-            sd_ship_workflow.HUB_UNAVAILABLE, "runtime", "Run repo-sync.sh follow, then the lane again.",
+            sd_ship_workflow.HUB_UNAVAILABLE, "runtime", "Run repo-sync follow, then the lane again.",
             state="retryable_failure")}
     log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}", encoding="utf-8")
     try:
