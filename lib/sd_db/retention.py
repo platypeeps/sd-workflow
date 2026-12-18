@@ -170,7 +170,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import pack, reporting, runner_journal, sessions, shadow_sync
+from . import pack, removal, reporting, runner_journal, sessions, shadow_sync
 from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
@@ -1040,7 +1040,8 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
     and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
     once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
-    unreleased lease keeps its run. A `build`-scope run stays (`reads.review_costs`, Metrics' all-time reviews),
+    unreleased lease keeps its run, as does one whose retained clone or stray journal entry `removal` I6 and P4
+    still refuse, or cannot check. A `build`-scope run stays (`reads.review_costs`, Metrics' all-time reviews),
     as does one a cost row cites (`cost.pass`) or whose stem an open note or lane entry cites (`_cited`, the
     build logs `expire_build_logs` keeps); a lane entry that does not read keeps every run. A labelled `judgment` row and its pair stay too. The build, its cost and its item
     stay, and the run's journal file stays: the backup checks a file for each row, not a row for each file.
@@ -1050,7 +1051,7 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     # A run goes only when its build is `done` and no member of it waits to be retried: `build_queue.retry` reads
     # a blocked or cancelled lead's latest run, and a bundle drop's new lead the ended run its note names, whose
     # builds the drop cancelled (sd:13584 class pass).
-    old_run = ("SELECT run.id FROM runner_run AS run JOIN build AS lead ON lead.id = run.build"
+    old_run = ("SELECT run.* FROM runner_run AS run JOIN build AS lead ON lead.id = run.build"
                " WHERE run.released_at IS NOT NULL AND run.released_at < ? AND lead.status = 'done'"
                # `reads.review_costs` reads every `build`-scope run, all time; cost rows name their run.
                " AND lead.scope != 'build' AND NOT EXISTS (SELECT 1 FROM cost WHERE cost.pass = run.id)"
@@ -1078,8 +1079,12 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     with transaction(connection):
         cited, unread = _cited(connection)
         linked = json.dumps(_named_jira(connection))
-        runs = [] if unread else [ident for (ident,) in connection.execute(old_run, (cutoff, cutoff))
-                                  if str(ident).casefold() not in cited]
+        aged = [] if unread else [dict(row) for row in connection.execute(old_run, (cutoff, cutoff))
+                                  if str(row["id"]).casefold() not in cited]
+        # `removal` I6 and P4 read a run's retained clone and journal on disk before an item or repository goes;
+        # a run they would refuse stays, so its clone is not hidden from them (sd:13584 blocker 1).
+        held = {refusal["key"] for refusal in removal._run_refusals(connection, "I6", aged, [])}
+        runs = [run["id"] for run in aged if run["id"] not in held]
         return {
             "judgment": connection.execute(
                 # The CTE sits in the subquery: Python's `rowcount` reads -1 for a statement opening with WITH.

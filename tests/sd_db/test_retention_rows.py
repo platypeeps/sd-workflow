@@ -522,6 +522,51 @@ class TheReadersOfOldRuns(RowsCase):
         aged = self.age()
         self.assertEqual((aged["runner_run"], aged["runner_lease"]), (1, 1))
 
+    def retained_run(self, *, clone=True, root=True):
+        """A done item's aged run whose `retained_path` is `<root>/<build>/<run>/clone`, as removal reads it."""
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        done = create_build(self.db, role="author", status="done", item=self.item)
+        run = self.seed_run(done)
+        path = self.root / "retained" / str(done) / "1" / "clone"
+        if root:
+            path.parent.mkdir(parents=True)
+        if clone:
+            path.mkdir()
+        self.db.execute("UPDATE runner_run SET retained_path = ? WHERE id = ?", (str(path), run))
+        self.db.commit()
+        return run
+
+    def removal_runs(self):
+        from sd_db.removal import plan_item
+        plan = plan_item(self.db, self.item, home=self.home)
+        return [entry["row"]["id"] for entry in plan["rows"] if entry["table"] == "runner_run"]
+
+    def test_a_run_whose_retained_clone_is_on_disk_stays_for_removal_i6(self):
+        """`removal` I6 and P4 refuse while a released run's retained clone is on disk; pruning the run hid the
+        clone from them, so the item's records went with uncommitted work still in it (sd:13584 blocker 1)."""
+        run = self.retained_run()
+        self.assertEqual(self.removal_runs(), [run])
+        self.assertEqual(self.age()["runner_run"], 0)
+        self.assertEqual(self.removal_runs(), [run])
+
+    def test_a_run_whose_retained_volume_is_absent_stays_as_unchecked(self):
+        run = self.retained_run(clone=False, root=False)
+        self.assertEqual(self.age()["runner_run"], 0)
+        self.assertEqual(self.count("runner_run", "id = ?", (run,)), 1)
+
+    def test_a_run_with_a_stray_journal_entry_stays_for_the_runner(self):
+        """I6's other on-disk check: a `.partial` beside the run's journal pair is the runner's to reconcile."""
+        run = self.retained_run(clone=False)
+        journal = self.state / "runner-journal"
+        journal.mkdir(exist_ok=True)
+        (journal / f"{run}.partial").write_text("{}")
+        self.assertEqual(self.age()["runner_run"], 0)
+
+    def test_a_run_whose_retained_clone_is_gone_still_goes(self):
+        run = self.retained_run(clone=False)
+        self.assertEqual(self.age()["runner_run"], 1)
+        self.assertEqual(self.count("runner_run", "id = ?", (run,)), 0)
+
     def test_a_done_bundle_whose_items_are_all_done_still_goes(self):
         """A `build`-scope run stays for `reads.review_costs` (TheNamedReaders); another scope goes."""
         lead, run = self.bundle()
