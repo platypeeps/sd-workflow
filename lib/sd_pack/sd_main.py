@@ -335,6 +335,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     unsetter = setting_verbs.add_parser("unset", help="remove one setting")
     unsetter.add_argument("key", help="<prefix>.<key>")
+    unsetter.add_argument("--shared", action="store_true",
+                          help="the workflow database row alone; this machine's line stays")
     unsetter.set_defaults(handler=config_unset)
 
     listing = setting_verbs.add_parser("list", help="every key one plugin declares")

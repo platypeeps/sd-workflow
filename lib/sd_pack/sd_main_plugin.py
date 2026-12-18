@@ -1030,7 +1030,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
     workflow database's rows stay (review of sd:12211): they are the fleet's,
     and a registration is one machine's. No record says which other machines
     register the plugin, so a remove here cannot know it is the last one; it
-    names each row and `sd config unset`, which deletes one while a machine
+    names each row and `sd config unset --shared`, which deletes one while a machine
     still registers the plugin.
     """
 
@@ -1064,11 +1064,12 @@ def removed_settings(root: str, prefix: object, *, count: int, delete: bool, own
     rows = shared_rows(str(prefix)) if owned else []
     if isinstance(rows, str):
         print(f"could not list the shared settings for {prefix} in the workflow database ({rows}); any there "
-              f"stay. To delete one, run on a machine that registers {prefix}: `sd config unset {prefix}.<key>`")
+              f"stay. To delete one, run on a machine that registers {prefix}: "
+              f"`sd config unset --shared {prefix}.<key>`")
     elif rows:
         print(f"kept {len(rows)} shared settings for {prefix} in the workflow database: another machine may "
               f"register {prefix} and read them. To delete them, run on a machine that registers {prefix}: "
-              + "; ".join(f"`sd config unset {key}`" for key in rows))
+              + "; ".join(f"`sd config unset --shared {key}`" for key in rows))
 
 
 # Plugin settings live under one machine-config key, namespaced by prefix,

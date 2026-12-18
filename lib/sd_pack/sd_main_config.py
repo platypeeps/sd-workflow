@@ -167,6 +167,8 @@ def config_set(args: argparse.Namespace) -> int:
 def config_unset(args: argparse.Namespace) -> int:
     prefix, key = split_setting(args.key)
     declared_config(prefix)
+    if args.shared:
+        return unset_row(args.key, prefix, key)
     config_path = sd_lib.machine_config_path()
     config = sd_lib.machine_config(config_path)
     mine = dict(settings(config, prefix))
@@ -201,7 +203,22 @@ def config_unset(args: argparse.Namespace) -> int:
     print(f"unset {args.key}")
     if is_fleet(prefix, key) and sourced_value(prefix, key)[0] not in (None, ""):
         print(f"the workflow database still holds {args.key}, which every machine reads; "
-              f"`sd config unset {args.key}` again unsets it")
+              f"`sd config unset --shared {args.key}` unsets it")
+    return 0
+
+
+def unset_row(dotted: str, prefix: str, key: str) -> int:
+    """`unset --shared`: the workflow database row alone, and this machine's line stays. A remove names one
+    command per store, as a plain unset deletes the line first (lane review of sd:13217)."""
+    if not is_fleet(prefix, key):
+        raise Refusal(f"{dotted} is this machine's alone, in no shared row; unset it without --shared")
+    value, source = sourced_value(prefix, key)
+    if source != "database":
+        raise Refusal(f"this machine has no workflow database, so no shared row holds {dotted}")
+    if value in (None, ""):
+        raise Refusal(f"{dotted} is not set in the workflow database")
+    write_row(prefix, key, None)
+    print(f"unset {dotted} (workflow database)")
     return 0
 
 

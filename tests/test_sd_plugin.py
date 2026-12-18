@@ -998,6 +998,14 @@ class ConfigTests(PluginFixture):
         done = self.run_sd("config", "unset", "pp.google_account")
         self.assertEqual(done.returncode, 1, done.stdout)
 
+    def test_unset_shared_with_no_database_refuses_and_keeps_the_line(self) -> None:
+        self.configured()
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "work").returncode, 0)
+        done = self.run_sd("config", "unset", "--shared", "pp.google_account")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("no workflow database", done.stderr)
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "work"}})
+
     def test_a_plugin_that_declares_no_config_refuses(self) -> None:
         self.assertEqual(self.run_sd("plugin", "add", str(self.plugin())).returncode, 0)
         done = self.run_sd("config", "get", "pp.anything")
@@ -1315,7 +1323,7 @@ class PluginSettingRowTests(PluginFixture):
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertNotIn("config", self.config())
         self.assertEqual(self.row(), "row")
-        self.assertIn("`sd config unset pp.google_account` again", first.stdout)
+        self.assertIn("`sd config unset --shared pp.google_account` unsets it", first.stdout)
         second = self.run_sd("config", "unset", "pp.google_account")
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIsNone(self.row())
@@ -1323,7 +1331,24 @@ class PluginSettingRowTests(PluginFixture):
         alone = self.run_sd("config", "unset", "pp.google_account")
         self.assertEqual(alone.returncode, 0, alone.stderr)
         self.assertNotIn("config", self.config())
-        self.assertNotIn("again", alone.stdout)
+        self.assertNotIn("--shared", alone.stdout)
+
+    def test_unset_shared_deletes_the_row_alone_and_refuses_what_no_row_holds(self) -> None:
+        """Lane review of sd:13217: `--shared` names the row's store, so the line this machine holds stays."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        done = self.run_sd("config", "unset", "--shared", "pp.google_account")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.row())
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
+        again = self.run_sd("config", "unset", "--shared", "pp.google_account")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertIn("not set in the workflow database", again.stderr)
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
+        mine = self.run_sd("config", "unset", "--shared", "sd.external_reviews")
+        self.assertNotEqual(mine.returncode, 0, mine.stdout)
+        self.assertIn("this machine's alone", mine.stderr)
 
     def test_a_row_the_pattern_refuses_is_named_not_returned(self) -> None:
         self.configured()
@@ -1749,11 +1774,32 @@ class LifecycleTests(PluginFixture):
     def test_the_named_unset_deletes_a_shared_row_while_the_plugin_is_registered(self) -> None:
         """The way the kept-rows line names to delete a shared row works, and it is the operator's act."""
         self.with_rows()
-        unset = self.run_sd("config", "unset", "aa.google_account")
+        unset = self.run_sd("config", "unset", "--shared", "aa.google_account")
         self.assertEqual(unset.returncode, 0, unset.stderr)
         self.assertIsNone(self.settings_row("aa.google_account"))
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertIn("kept 1 shared settings for aa", removed.stdout)
+        self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+
+    def test_the_shared_row_command_a_remove_names_keeps_the_kept_line(self) -> None:
+        """Lane review of sd:13217: a remove named one `sd config unset` for its kept file line and for a
+        shared row, and unset deletes the line first; run for the row, it deleted the line and kept the row.
+        Each line names the store its command deletes: the row's command leaves the line, the line's the row."""
+        self.with_rows()
+        self.write_config({**self.config(), "config": {"aa": {"google_account": "kept"}}})
+        removed = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        shared = next(line for line in removed.stdout.splitlines() if "shared settings for aa" in line)
+        named = re.search(r"`(sd config unset [^`]*aa\.google_account)`", shared)
+        assert named is not None, shared
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        done = self.run_sd(*shlex.split(named[1])[1:])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertEqual(self.config()["config"], {"aa": {"google_account": "kept"}})
+        line = self.run_sd("config", "unset", "aa.google_account")
+        self.assertEqual(line.returncode, 0, line.stderr)
+        self.assertNotIn("config", self.config())
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
 
     def test_remove_keeps_the_shared_rows_another_machine_may_read(self) -> None:
@@ -1767,7 +1813,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
         self.assertNotIn("[y/N]", removed.stderr, "nothing on this machine to delete, so nothing to ask")
         self.assertIn("kept 2 shared settings for aa", removed.stdout)
-        self.assertIn("sd config unset aa.drive_writing_folder", removed.stdout)
+        self.assertIn("sd config unset --shared aa.drive_writing_folder", removed.stdout)
 
     def test_no_answer_keeps_the_settings(self) -> None:
         self.with_rows()
@@ -1791,7 +1837,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
         self.assertIn("removed aa", removed.stdout)
         self.assertIn("could not list the shared settings for aa", removed.stdout)
-        self.assertIn("sd config unset aa.<key>", removed.stdout)
+        self.assertIn("sd config unset --shared aa.<key>", removed.stdout)
 
     def test_a_remove_cut_off_before_its_write_changes_nothing(self) -> None:
         """The file keys go in the write that drops the registration, and no row is deleted: a cut-off remove
@@ -1850,7 +1896,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertIn("keeps hoa.google_account: the core dashboard reads it", removed.stderr)
         self.assertIn("kept 1 shared settings for hoa", removed.stdout)
-        self.assertNotIn("sd config unset hoa.google_account", removed.stdout)
+        self.assertNotIn("sd config unset --shared hoa.google_account", removed.stdout)
         self.assertEqual(self.settings_row("hoa.google_account"), "alias")
 
     def test_remove_keeps_a_core_key_in_the_config_file_too(self) -> None:
