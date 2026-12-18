@@ -665,6 +665,32 @@ class TheNamedReaders(KeysCase):
         self.assertEqual([row["key"] for row in shadow_sync.jira_links(self.db, "x", "feature/LOG-12-retry")],
                          ["LOG-12"])
 
+    def test_a_jira_key_after_an_escaped_letter_in_stored_json_stays(self):
+        """An item's fields and a checkpoint body are stored by `json.dumps`, which writes `—` as `\\u2014`:
+        a key right after it is still a key to `_with_shadow`, which reads the decoded text, so its row
+        stays."""
+        for key in ("LOG-12", "LOG-16", "LOG-17"):
+            self.closed_shadow(f"https://jira.example.test/browse/{key}")
+        self.db.execute("UPDATE shadow SET tracker = 'jira'")
+        self.new_item(contribution={"local_branch": "fix/—LOG-12"})
+        self.key("contribution:github:https://example.test/a/pull/21",
+                 {"observation": {"state": "open", "title": "Fix—LOG-16"}}, days=1)
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://jira.example.test/browse/LOG-12",
+                                       "https://jira.example.test/browse/LOG-16"])
+
+    def test_decoded_reads_any_column_value(self):
+        """Not a string, not JSON, nested past the recursion limit, empty or a bare JSON string: each
+        gives its text, never an error that would stop the prune."""
+        deep = "[" * 100_000 + '"x"' + "]" * 100_000
+        self.assertEqual(retention._decoded(None), [])
+        self.assertEqual(retention._decoded(7), [])
+        self.assertEqual(retention._decoded(""), [""])
+        self.assertEqual(retention._decoded("fix/LOG-1 {"), ["fix/LOG-1 {"])
+        self.assertEqual(retention._decoded(deep)[0], deep)
+        self.assertEqual(retention._decoded('"a\\u2014LOG-2"'), ['"a\\u2014LOG-2"', "a—LOG-2"])
+        self.assertIn("kéLOG-3", retention._decoded('{"k\\u00e9LOG-3": [1, null]}'))
+
     def test_a_shadow_row_a_kept_contribution_names_stays(self):
         """`contributions._shadow_facts` reads the title and dates of each contribution key's url."""
         url = "https://example.test/a/pull/11"
