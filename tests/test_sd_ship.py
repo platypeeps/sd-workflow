@@ -9075,7 +9075,7 @@ roles:
 
     def test_a_lens_stands_for_research_prose_alone(self):
         """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
-        lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
+        lib, declared = sys.modules["sd_ship_review"].sd_review_lenses, {"lens": "research-brief"}
         self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
         for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
                       ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],
