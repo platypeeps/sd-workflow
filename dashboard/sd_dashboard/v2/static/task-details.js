@@ -1035,7 +1035,9 @@
           <button class="btn quiet" value="cancel" type="submit" formnovalidate data-cancel>Cancel</button>
         </div></form>`);
       const f = dateDlg.querySelector('form');
-      const change = clear => { const ch = {}, p = +f.querySelector('#pri-in').value || null, d = f.querySelector('#due-in').value; if (p !== (t.p ?? null)) ch.p = p; if (clear) ch.due = null; else if (d && d !== t.due) ch.due = d; return ch; };
+      // A stored priority the select cannot show (0) draws as "not recorded"; only a pick away from what was drawn changes it.
+      const p0 = [1, 2, 3, 4].includes(t.p) ? String(t.p) : '';
+      const change = clear => { const ch = {}, v = f.querySelector('#pri-in').value, d = f.querySelector('#due-in').value; if (v !== p0) ch.p = +v || null; if (clear) ch.due = null; else if (d && d !== t.due) ch.due = d; return ch; };
       const upd = () => { const ch = change(false); f.querySelector('#edit-cli').textContent = Object.keys(ch).length ? cliQuad(t, ch) : 'no change yet'; };
       f.addEventListener('input', upd); upd();
       dateDlg.onclose = () => {

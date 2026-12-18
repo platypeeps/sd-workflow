@@ -1530,6 +1530,24 @@ change('det-p', '2'); await flush(); change('det-p', ''); await flush();""", sel
         self.assertIn(f"#{plan} edited · sd task edit {plan} --clear-priority", msgs)
         self.assertIn(f"#{plan} priority P2 → unset · sd task edit {plan} --clear-priority", msgs)
 
+    def test_an_edit_dialog_due_change_keeps_a_stored_priority_of_zero(self):
+        """sd:13654 round-cap blocker 1: Edit drew a stored priority 0 as "not recorded", and Save read that as a
+        change, so a due-date edit sent priority null; Undo then sent 0, which workflow refuses."""
+        plan = self.ids["plan"]
+        self.connection.execute("UPDATE item SET priority = 0 WHERE id = ?", (plan,))
+        self.connection.commit()
+        self.details[str(plan)] = tasks_screen.details(self.connection, plan, now=NOW)
+        self.doc = self.read()
+        self.assertEqual(self.row("plan")["priority"], 0)
+        out = self.run_page(self.CHANGE + f"""const D = MADE.find(e => /date-dlg/.test(e.className || ''));
+const pri = El('pri-in'), due = El('due-in'), form = El('form'); pri.value = ''; due.value = '2026-12-20';
+form.querySelector = s => s === '#pri-in' ? pri : s === '#due-in' ? due : El('cli'); D.querySelector = () => form;
+open({plan}); await flush();
+shellRun(cmd('item.edit'), C.get('{plan}')); await flush();
+D.returnValue = 'set'; D.onclose(); await flush();""", self.ECHO)
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"due": "2026-12-20"})])
+
     MOVE = """const D = MADE.find(e => /date-dlg/.test(e.className || ''));
 const why = El('mv-why'), form = El('form'), btn = El('b'); btn.click = () => {{ R.clicks = (R.clicks || 0) + 1; }};
 form.querySelector = s => s === '#mv-why' ? why : btn; D.querySelector = () => form;
