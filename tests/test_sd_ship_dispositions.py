@@ -1295,6 +1295,35 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
 
+    def repeated_at_the_rejected_head(self, instance, evidence):
+        """sd:14424, dropped by operator ruling 2026-12-18: the fixture's blocker rejected at its head, then a
+        policy move reviews that head again and the reader repeats the finding with `instance` and `evidence`.
+        A same-head carry let a changed repro take the old rebuttal, since sd-review respells instances and
+        older reports kept evidence stripped; with no carry there, the repeat blocks and records nothing."""
+        self.blocked()
+        self.accepted()
+        operation = self.operation()
+        operation.state["binding"] = "the review declaration changed on the default branch"
+        policy = operation.state["binding_manifest"]["policy"]
+        policy[next(iter(policy))] = "policy before"
+        operation.save()
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace('src.py:1"', instance + '"')
+                            .replace("python3 src.py: Traceback", evidence))
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
+            self.prepare("--catch-up")
+        self.assertNotIn("carried", str(caught.exception))
+        self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
+                         "a repeat at the rejected head recorded a ruling")
+
+    def test_an_exact_repeat_at_the_rejected_head_blocks(self):
+        """An older report stored '    print(1)' stripped; a fresh unindented 'print(1)' then reads as the
+        same text though it is another repro, so even an exact repeat takes no rebuttal at that head."""
+        self.repeated_at_the_rejected_head("src.py:1", "python3 src.py: Traceback")
+
+    def test_a_respelled_instance_at_the_rejected_head_blocks(self):
+        self.repeated_at_the_rejected_head("src.py:1 ", "python3 src.py: Traceback")
+
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
         rebuttal test ran there; the test then failed, but the lane's `ruled` read that record as the
