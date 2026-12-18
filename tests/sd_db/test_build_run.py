@@ -5631,6 +5631,16 @@ class Supervise(Case):
         self.assertIn("skill on the diff against origin/nightly,", prompt)
         self.assertIn("check the commits since origin/nightly and the body", prompt)
 
+    def test_the_brief_guesses_no_base_the_hub_refused(self):
+        """sd:14564 review round 2: `brief()` reads the base on every call. A git that fails gives
+        the default, as at the worktree step; a hub that refuses the row raises, never a guessed base."""
+        self.press(1)
+        self.tools = dataclasses.replace(self.tools, git=["false"])
+        self.assertEqual(self.supervisor().brief()["base"], "origin/main")
+        with mock.patch.object(build_run.repos, "declarations", side_effect=SdDbError("refused")), \
+                self.assertRaises(SdDbError):
+            self.supervisor().brief()
+
     def test_the_brief_forbids_a_kill_by_pattern(self):
         """Pack sd:6815: build 268's `pkill -f "sd-check --json"` ended the vault job's queued gate."""
         self.assertIn("never `pkill` or `killall`", build_run.BRIEF)
