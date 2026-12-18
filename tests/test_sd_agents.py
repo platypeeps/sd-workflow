@@ -347,6 +347,10 @@ class SliceBuilderDeletePass(unittest.TestCase):
                        "docs-only or deletion-only", "trust boundary"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, body)
+        # Review round 1: a cut moves the head, so precheck runs again; the diff is against the build's base.
+        step_text = " ".join(body[step:body.index("Write the pull-request body")].split())
+        self.assertIn("rerun step 5's tests and `make precheck`", step_text)
+        self.assertIn("against your base (`origin/main`, or the base your brief names)", step_text)
 
 
 class SliceBuilderTestPause(unittest.TestCase):

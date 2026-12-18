@@ -76,7 +76,8 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    for another UI use its repository's capture tool, or say it has none.
    Name each PNG in the report, not in the pull-request body: the shots hold live data.
    Then a delete pass, after the tests and precheck pass: run the `ponytail:ponytail-review` skill on the diff
-   against `origin/main`, apply each cut that keeps the tests green, and rerun the touched tests.
+   against your base (`origin/main`, or the base your brief names), apply each cut that keeps the tests green,
+   then rerun step 5's tests and `make precheck`: a cut moves the head the gate runs.
    Step 7's Summary gets one line per cut, `Cut: <what>`, else `Cut: nothing found`;
    with no such skill, `Cut: skill not installed`. A docs-only or deletion-only change skips the pass.
    Never cut validation at a trust boundary, error handling that prevents data loss, a security check or a test.

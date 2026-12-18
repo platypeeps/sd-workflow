@@ -5618,6 +5618,18 @@ class Supervise(Case):
                        "docs-only or deletion-only", "trust boundary"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, build_run.BRIEF[rule:rule + 700])
+        # Review round 1: a cut moves the head the gate runs, so precheck runs again after the cuts.
+        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.BRIEF[rule:rule + 700].split()))
+
+    def test_the_brief_names_the_builds_own_base(self):
+        """sd:14564 review round 1: the delete pass and the commit check read the diff against origin/main
+        while a repository whose `policy.base` names another branch builds from that one."""
+        self.assertNotIn("origin/main", build_run.BRIEF)
+        self.press(1)
+        repos.set_declaration(self.db, self.repo, "policy", {"base": "nightly"})
+        prompt = " ".join(build_run.BRIEF.format(**self.supervisor().brief()).split())
+        self.assertIn("skill on the diff against origin/nightly,", prompt)
+        self.assertIn("check the commits since origin/nightly and the body", prompt)
 
     def test_the_brief_forbids_a_kill_by_pattern(self):
         """Pack sd:6815: build 268's `pkill -f "sd-check --json"` ended the vault job's queued gate."""

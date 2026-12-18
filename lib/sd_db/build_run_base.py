@@ -174,8 +174,8 @@ Rules:
   `sd-ship lane enqueue` refuses a longer one.
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
 - After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
-  against origin/main, apply each cut that keeps the tests green, rerun the touched tests, and add one
-  Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
+  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
+  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
   A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
   that prevents data loss, a security check or a test (sd:14564).
 - Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
@@ -186,7 +186,7 @@ Rules:
 - Fence each failure table and any other line over 72 characters in the body in a code block.
 - Use synthetic names in tests and commits (`operator`, `example.test`), never a real person, host or path:
   the pre-push leak guard refuses them.
-- Before your report, check the commits since origin/main and the body for both: the supervisor runs
+- Before your report, check the commits since {base} and the body for both: the supervisor runs
   the enqueue's line check and the leak guard after you, and sends each failure back to fix.
 - Name a pinned or cited source by its role (the memory service pin <sha>), not as `<org>/<repo>`: the
   body lint's privacy patterns refuse a private repository's name (sd:11664). Run the supervisor's body
