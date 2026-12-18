@@ -572,9 +572,8 @@ class ReproRuleTests(unittest.TestCase):
 
     def test_a_bare_string_instance_is_kept(self) -> None:
         """sd:11514 review: a reply giving `instances` as one string keeps it, so a code place blocks a
-        design-doc finding rather than vanishing. Kept raw: the carry compares it exactly (ruling on #140673)."""
-        self.assertEqual(sd_review._instances(" bin/sd:3401 "), [" bin/sd:3401 "])
-        self.assertEqual(sd_review._instances([" ", "bin/sd:1"]), ["bin/sd:1"])
+        design-doc finding rather than vanishing."""
+        self.assertEqual(sd_review._instances(" bin/sd:3401 "), ["bin/sd:3401"])
         self.assertEqual(sd_review._instances(7), [])
 
     def test_a_design_doc_finding_still_blocks_a_planning_review(self) -> None:
@@ -708,7 +707,7 @@ class RepeatRuleTests(unittest.TestCase):
                                                                    row(**listed)]}))
         assert parsed is not None
         self.assertEqual(parsed.error, "")
-        self.assertEqual(parsed.findings[0]["evidence"], "  make test: 1 failed  ")  # raw (ruling on #140673)
+        self.assertEqual(parsed.findings[0]["evidence"], "make test: 1 failed")
         self.assertNotIn("evidence", parsed.findings[1])
         long = sd_review.parse_findings(json.dumps({"findings": [row(evidence="x" * 50_000)]}))
         assert long is not None

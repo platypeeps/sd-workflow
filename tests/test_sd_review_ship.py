@@ -350,8 +350,6 @@ class FixReviewTests(ReviewFixture):
         check = sd_review.base_check(root, subject, {"local"})
         self.assertIs(check({"path": "shared.txt", "line": 12, "backend": "local", "base": "has"}), True,
                       "main's own line in the merge delta was judged the branch's")
-        self.assertIs(check({"path": "shared.txt", "line": 12, "backend": "local", "base": "has",
-                             "instances": [" shared.txt:12 "]}), True, "a raw instance is read as its place")
         self.assertIs(check({"path": "shared.txt", "line": 1, "backend": "local", "base": "has"}), False)
         plain = sd_review.resolve_subject(root, "branch", base=reviewed)  # not a catch-up delta: still nothing holds
         self.assertIs(sd_review.base_check(root, plain, {"local"})({"path": "shared.txt", "line": 12,

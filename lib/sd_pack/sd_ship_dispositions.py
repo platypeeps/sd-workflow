@@ -183,8 +183,7 @@ def recorded_key(operation: Any, bindings: dict) -> str:
 
 #: The `context` entries a tool change moves; under `sd.review_tool_changes` keep a recorded
 #: rebuttal survives them (operator 2026-11-27). A policy change still re-reviews, so a new report
-#: (its digest and `passes_digest`) voids the recorded proposal there; the new report's repeat of a
-#: ruled finding takes its rebuttal again through `carry_rejections` (sd:14424).
+#: (its digest and `passes_digest`) voids the rebuttal there.
 TOOL_BINDINGS = ("review_binding", "adjudicator_binding")
 
 
@@ -744,69 +743,13 @@ def kept_citations(operation: Any) -> list[dict]:
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
     """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
     It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
-    rests on, and the next carry reads only what this row records (sd:13044). At the ruled head
-    itself the repeat must be the ruled claim (`same_claim`): a prose match on file names missed
-    spellings, and a new reproduction there took the old rebuttal (operator ruling on sd:14608).
-    The claim matches in full before a rebuttal is chosen, and matches whose tests differ carry none:
-    the first match took every repeat, so another's required test never ran (lead ruling #140059)."""
-    fresh = row["raw_finding"]
-    matches = [one for one in rebutted if same_finding(one.get("raw_finding"), fresh)
-               and (old != new or same_claim(one["raw_finding"], fresh))]
-    match = matches[0] if matches and all(one.get("test") == matches[0].get("test") for one in matches) else None
+    rests on, and the next carry reads only what this row records (sd:13044)."""
+    match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     cited = ruled_files([match]) if match is not None else None
-    if match is None or cited is None or not same_blob(root, old, new, fresh["path"]):
+    if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
-
-
-#: `bin/sd-review`'s `EVIDENCE_CHARS`: an evidence it stored at this length may have been cut.
-EVIDENCE_CHARS = 1000
-
-#: The mark `bin/sd-review`'s `_evidence` ends a cut evidence with, anywhere a join may have put it.
-CUT_EVIDENCE = re.compile(r"\.\.\. sha256:[0-9a-f]{64}")
-
-
-def whole_evidence(finding: dict) -> str | None:
-    """`finding`'s evidence exactly as stored, nothing stripped (`a  b` is not `a b`, `-d` is not `-D`;
-    a strip hid a join's newline under the bound, lead ruling #140060), or None when part of it may
-    be out of sight: cut at the bound with a mark
-    (`_evidence`) or without one (`shared`), or joined from several readers or passes
-    (`distinct_findings`, `carried`). A join leaves no mark when one reader gives two evidences, so
-    any evidence of several lines reads as joined (lead ruling #139969). Absent is empty; another
-    type is None.
-
-    shortcut: a reader's own multi-line evidence never carries either; mark joins if that costs rounds.
-    """
-    text = finding.get("evidence")
-    text = "" if text is None else text
-    if not isinstance(text, str) or len(text) >= EVIDENCE_CHARS or CUT_EVIDENCE.search(text) \
-            or "\n" in text or "\r" in text:
-        return None
-    return text
-
-
-def finding_places(finding: dict) -> tuple[str, ...] | None:
-    """`finding`'s instances in order, exactly as stored, line numbers kept; absent is none, a bare string
-    one, and any other shape None."""
-    found = finding.get("instances")
-    found = [] if found is None else [found] if isinstance(found, str) else found
-    if not isinstance(found, list) or not all(isinstance(place, str) for place in found):
-        return None
-    return tuple(found)
-
-
-def same_claim(ruled: dict, fresh: dict) -> bool:
-    """Whether `fresh` repeats the claim `ruled` made (operator ruling on sd:14608): `same_finding`, and
-    each field it reads the same exactly (lead ruling #139969): the summary, instances and whole
-    evidence raw, ends kept (lead ruling #140634: a strip let `    print(1)` repeat `print(1)`).
-    The severity, family and reader may differ; an evidence that may hide a part (`whole_evidence`) or a malformed field is never the same."""
-    evidence, places = whole_evidence(ruled), finding_places(ruled)
-    summary = ruled.get("summary")
-    return (same_finding(ruled, fresh) and isinstance(summary, str) and isinstance(fresh.get("summary"), str)
-            and summary == fresh["summary"]
-            and evidence is not None and evidence == whole_evidence(fresh)
-            and places is not None and places == finding_places(fresh))
 
 
 def carried_reason(old: str, reason: str) -> str:
@@ -822,11 +765,9 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
     on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
     must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
-    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries.
-    The heads may be one: a policy change, or an operator's request, reviews the ruled head again, and
-    its repeat is the ruled finding on the very same tree (sd:14424)."""
+    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries."""
     last = last_rebuttals(operation)
-    if last is None or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
+    if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
     old, rebutted = last
     if not context_unchanged(operation, old, head, rebutted):
@@ -840,9 +781,7 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
 
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
-    cost a lane round. A review policy change reviews the same head again
-    and repeats it there; that repeat carries too (sd:14424).
-    When every blocking finding carries (`carried_rows`),
+    cost a lane round. When every blocking finding carries (`carried_rows`),
     the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
