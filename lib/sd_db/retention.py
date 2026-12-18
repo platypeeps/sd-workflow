@@ -262,8 +262,6 @@ LANE_KEY_AGE = timedelta(days=190)
 
 #: A registered item's contribution url as `contributions._key` spells it: lowered, less a trailing slash.
 _REGISTERED = ("lower(rtrim(json_extract(item.fields, '$.contribution.{name}'), '/'))")
-#: A `depends_on` entry's url, spelled the same way.
-_DEPENDENCY = "lower(rtrim(json_extract(dep.value, '$.{name}'), '/'))"
 
 #: Each prefix whose key goes whole once closed, and the predicate on its newest row (`newest`) that says
 #: closed and that no reader needs it (sd:13584 class pass). A pull request or issue merged or closed, with
@@ -286,17 +284,13 @@ _CONTRIBUTION_CLOSED = ("json_extract(newest.body, '$.observation.state') IN ('m
                         # Not correlated, so SQLite reads each item set once per sweep, not once per key: per
                         # key, 5,000 keys over 3,000 items held the write lock past the writer timeout.
                         " AND newest.key NOT IN (SELECT held FROM ("
-                        "  SELECT 'contribution:github:' || " + _DEPENDENCY.format(name="url") + " AS held"
+                        # A `depends_on` entry's url and contains_pull, spelled as `contributions._key` does.
+                        "  SELECT form.prefix || lower(rtrim(json_extract(dep.value, form.path), '/')) AS held"
                         "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
-                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep"
-                        "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
-                        "  UNION SELECT 'contribution:issue:' || " + _DEPENDENCY.format(name="url") +
-                        "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
-                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep"
-                        "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
-                        "  UNION SELECT 'contribution:github:' || " + _DEPENDENCY.format(name="contains_pull") +
-                        "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
-                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep"
+                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep,"
+                        "   (SELECT 'contribution:github:' AS prefix, '$.url' AS path"
+                        "    UNION ALL SELECT 'contribution:issue:', '$.url'"
+                        "    UNION ALL SELECT 'contribution:github:', '$.contains_pull') AS form"
                         "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
                         "  UNION SELECT 'contribution:github:' || " + _REGISTERED.format(name="pull_url") +
                         "   FROM item WHERE item.kind IN ('task', 'followup') AND json_valid(item.fields)"
