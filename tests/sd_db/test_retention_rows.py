@@ -339,6 +339,22 @@ class TheEvidenceKept(KeysCase):
             self.assertEqual(self.ids(key), ids)
         self.assertEqual(self.ids(plain), [])
 
+    def test_no_item_scan_runs_once_per_closed_key(self):
+        """The registered and dependency url sets are read once per sweep, not once per closed key: per key,
+        5,000 keys over 3,000 items held the write lock past the 5 s writer timeout (sd:13584 blocker 2)."""
+        plan = self.db.execute("EXPLAIN QUERY PLAN SELECT 1 FROM state AS newest WHERE"
+                               f" {retention._CONTRIBUTION_CLOSED}").fetchall()
+        children: dict[int, list[int]] = {}
+        for node, parent, _, _ in plan:
+            children.setdefault(parent, []).append(node)
+        detail = {node: text for node, _, _, text in plan}
+
+        def below(node):
+            return [detail[node]] + [text for child in children.get(node, []) for text in below(child)]
+        correlated = [below(node) for node, text in detail.items() if text.startswith("CORRELATED")]
+        self.assertEqual([lines for lines in correlated if any(" item" in line or " dependent" in line
+                                                               for line in lines)], [])
+
     # -- lane keys ----------------------------------------------------------
 
     def test_a_merged_entry_owing_post_merge_stays(self):

@@ -283,16 +283,29 @@ _CONTRIBUTION_CLOSED = ("json_extract(newest.body, '$.observation.state') IN ('m
                         " AND NOT EXISTS (SELECT 1 FROM json_each(newest.body, '$.notifications') AS notice"
                         "  WHERE CASE WHEN notice.type = 'object'"
                         "   THEN coalesce(json_extract(notice.value, '$.status'), '') <> 'sent' ELSE 1 END)"
-                        " AND NOT EXISTS (SELECT 1 FROM item AS dependent, json_each(CASE WHEN"
-                        "  json_valid(dependent.fields) THEN dependent.fields END, '$.contribution.depends_on') AS dep"
-                        "  WHERE dependent.kind IN ('task', 'followup') AND CASE WHEN dep.type = 'object' THEN"
-                        "   newest.key IN ('contribution:github:' || " + _DEPENDENCY.format(name="url") + ","
-                        "    'contribution:issue:' || " + _DEPENDENCY.format(name="url") + ","
-                        "    'contribution:github:' || " + _DEPENDENCY.format(name="contains_pull") + ") ELSE 0 END)"
+                        # Not correlated, so SQLite reads each item set once per sweep, not once per key: per
+                        # key, 5,000 keys over 3,000 items held the write lock past the writer timeout.
+                        " AND newest.key NOT IN (SELECT held FROM ("
+                        "  SELECT 'contribution:github:' || " + _DEPENDENCY.format(name="url") + " AS held"
+                        "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
+                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep"
+                        "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
+                        "  UNION SELECT 'contribution:issue:' || " + _DEPENDENCY.format(name="url") +
+                        "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
+                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep"
+                        "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
+                        "  UNION SELECT 'contribution:github:' || " + _DEPENDENCY.format(name="contains_pull") +
+                        "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
+                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep"
+                        "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
+                        "  UNION SELECT 'contribution:github:' || " + _REGISTERED.format(name="pull_url") +
+                        "   FROM item WHERE item.kind IN ('task', 'followup') AND json_valid(item.fields)"
+                        "  UNION SELECT 'contribution:issue:' || " + _REGISTERED.format(name="issue_url") +
+                        "   FROM item WHERE item.kind IN ('task', 'followup') AND json_valid(item.fields))"
+                        "  WHERE held IS NOT NULL)"
+                        # An item's fields that do not read keep every key, as one that might register it.
                         " AND NOT EXISTS (SELECT 1 FROM item WHERE item.kind IN ('task', 'followup')"
-                        "  AND item.fields IS NOT NULL AND CASE WHEN json_valid(item.fields) THEN newest.key IN ("
-                        "   'contribution:github:' || " + _REGISTERED.format(name="pull_url") + ","
-                        "   'contribution:issue:' || " + _REGISTERED.format(name="issue_url") + ") ELSE 1 END)")
+                        "  AND item.fields IS NOT NULL AND NOT json_valid(item.fields))")
 CLOSED_CHECKPOINTS = (("contribution:github:", _CONTRIBUTION_CLOSED), ("contribution:issue:", _CONTRIBUTION_CLOSED))
 
 #: The release steps that end a merged lane entry's release chain (`sd_release.FINAL`).
