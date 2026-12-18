@@ -934,6 +934,10 @@ class Dashboard(BaseHTTPRequestHandler):
         """An error answer in the shape its caller reads: JSON for a script on `/api/`, the error page for a browser."""
         if path.startswith("/api/"):
             return self._json(status, {"error": message})
+        self._page(status, message)
+
+    def _page(self, status: int, message: str) -> None:
+        """The error page for a browser's failed read."""
         self._send(status, error_page(status, message).encode("utf-8"), "text/html; charset=utf-8")
 
     def _send(self, status: int, body: bytes, content_type: str, *, cookie=None,
@@ -1031,10 +1035,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.reads.release()
             if self._session(context):
                 self.badges.remember(path, None, self.clock())  # a counted read that could not run is unknown (sd:3446)
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         except BaseException:
             self.reads.release()
             raise
@@ -1155,13 +1156,9 @@ class Dashboard(BaseHTTPRequestHandler):
         except Moved as moved:
             return self._send(308, b"", "text/plain; charset=utf-8", overrides={"Location": moved.location})
         except NotFound as missing:
-            return self._send(
-                404, error_page(404, f"Nothing at {missing}.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, f"Nothing at {missing}.")
         except (SdDbError, sqlite3.Error) as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         finally:
             release()
         session = self._session(context) or self._new_session(context)
@@ -1450,18 +1447,12 @@ class Dashboard(BaseHTTPRequestHandler):
             # One answer for every way of missing. Telling a prober which of
             # "no such root" and "outside the root" they reached is telling
             # them how the check works.
-            return self._send(
-                404, error_page(404, "No such document.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such document.")
         root, target = found
         try:
             body = target.read_bytes()
         except OSError as problem:
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502).
         self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body))
 
@@ -1470,11 +1461,10 @@ class Dashboard(BaseHTTPRequestHandler):
         from .home_screen import web
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open Home Assistant: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open Home Assistant: {SESSION_ENDED}")
         location, why = web()
         if location is None:
-            return self._send(503, error_page(503, f"Home Assistant cannot open: {why}.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, f"Home Assistant cannot open: {why}.")
         return self._send(302, b"", "text/plain; charset=utf-8", overrides={"Location": location})
 
     def _research_source(self, context, key: str, query: str) -> None:
@@ -1484,17 +1474,15 @@ class Dashboard(BaseHTTPRequestHandler):
         from .source_intake import _bulk_root
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open a source: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open a source: {SESSION_ENDED}")
         file = (parse_qs(query).get("file") or [""])[0]
         try:
             found = research_screen.source_file(_root(), key, file, _bulk_root() if file.startswith("/") else None)
             if found is None:
-                return self._send(404, error_page(404, "No stored source at this address.").encode("utf-8"),
-                                  "text/html; charset=utf-8")
+                return self._page(404, "No stored source at this address.")
             body = found.read_bytes()
         except (OSError, subprocess.SubprocessError) as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         kind = research_screen.SOURCE_TYPES[found.suffix.lower()]
         # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.
         policy = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
@@ -1507,15 +1495,14 @@ class Dashboard(BaseHTTPRequestHandler):
         from .research_deck import built
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to download a deck: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to download a deck: {SESSION_ENDED}")
         found = built(key)
         try:
             body = found.read_bytes() if found is not None else None
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         if body is None:
-            return self._send(404, error_page(404, "No built deck at this address.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No built deck at this address.")
         name = key.replace("/", "-") + "-deck.pptx"
         self._send(200, body, "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                    overrides={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -1530,18 +1517,12 @@ class Dashboard(BaseHTTPRequestHandler):
 
         found = resolve(tail)
         if found is None:
-            return self._send(
-                404, error_page(404, "No such design file.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such design file.")
         target, kind = found
         try:
             body = read(target)
         except OSError as problem:
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         if kind.startswith("text/html"):
             return self._send(200, body, kind, policy=POLICY)
         self._send(200, body, kind, overrides=FONT_HEADERS if kind.startswith("font/") else ASSET_HEADERS)
@@ -1552,16 +1533,15 @@ class Dashboard(BaseHTTPRequestHandler):
         from . import studio
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open a Studio file: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open a Studio file: {SESSION_ENDED}")
         found = studio.located(connection, tail)
         if found is None:
-            return self._send(404, error_page(404, "No such Studio file.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such Studio file.")
         target, kind = found
         try:
             handle = open(target, "rb")  # noqa: SIM115 - closed below, after the answer streams
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         with handle:
             size = os.fstat(handle.fileno()).st_size
             ranged = target.suffix.lower() in studio.RANGED
@@ -1603,11 +1583,11 @@ class Dashboard(BaseHTTPRequestHandler):
         shape = re.fullmatch(r"[^/]+/lane/logs/shots-[^/]+/[^/]+\.png", tail)
         found = resolve(tail, root) if root is not None and shape else None
         if found is None:
-            return self._send(404, error_page(404, "No such screenshot.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such screenshot.")
         try:
             body = read(found[0])
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         self._send(200, body, found[1], overrides=ASSET_HEADERS)
 
     def _v2_asset(self, name: str, query: str = "") -> None:
@@ -1615,16 +1595,13 @@ class Dashboard(BaseHTTPRequestHandler):
 
         found = asset(name)
         if found is None:
-            return self._send(404, error_page(404, "No such file.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such file.")
         body, kind = found
         self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True)
 
     def _static(self, name: str, query: str = "") -> None:
         if name not in STATIC_FILES:
-            return self._send(
-                404, error_page(404, "No such file.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such file.")
         body = (STATIC / name).read_bytes()
         guessed = mimetypes.guess_type(name)[0] or "application/octet-stream"
         kind = f"{guessed}; charset=utf-8" if guessed.startswith("text/") or guessed.endswith("+xml") else guessed
