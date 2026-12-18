@@ -403,7 +403,7 @@ def base_check(root: pathlib.Path, subject: Subject, readers: set[str]) -> Calla
     or a diff not from the main merge base, holds nothing."""
     spec = f"{subject.main_base}..{subject.head}"
     def _untouched(place: str) -> bool:
-        path, _, line = place.rpartition(":")
+        path, _, line = place.strip().rpartition(":")  # an instance comes raw (ruling on #140673)
         entries = {(sd_lib.git_output(["ls-tree", end, "--", f":(literal){path}"], root) or "")[:12]  # mode, type
                    for end in (subject.main_base, subject.head)}
         kind = next(iter(entries)) if len(entries) == 1 else None  # a mode, type or presence change: touched
