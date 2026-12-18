@@ -1574,7 +1574,7 @@ window.TODAY_PINNED = [];
       { id: 'today.group.triage', on: 'item group', label: 'Triage', does: 'Opens Tasks on the past-due items, every realm.', key: 't', icon: 'list-checks', risk: 'safe', executes: false,
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
-      { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks or, for posts ready to send, on Writing, or, for pull requests that need attention, on Reports.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
+      { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
         primary: o => o.group !== 'group:late', cli: () => 'sd today',
         run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/reports?job=pr-attention' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
       { id: 'today.group.snooze', on: 'item group', label: 'Snooze all 1w', does: 'Hides every member for a week, one snooze each.', key: 'z', risk: 'safe',
