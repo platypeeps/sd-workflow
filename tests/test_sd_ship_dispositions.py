@@ -1583,6 +1583,28 @@ class DispositionTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(self.carries(fresh))
 
+    def test_a_provider_repro_whose_ends_alone_differ_reaches_the_carry_raw(self):
+        """Lane blocker at 121d0b222 (lead ruling on #140673): a provider returns the ruled place and
+        summary with evidence `    print(1)`, an IndentationError. `_finding` stripped the evidence
+        (bin/sd-review:1418), the instances (:1428) and the summary (:1471) as it parsed them, so the
+        fresh finding read `print(1)` and the rebuttal of `print(1)` carried. Parsing keeps each raw."""
+        review = fixture.sd_review_module()
+
+        def parsed(**changes):
+            raw = {key: value for key, value in {**self.RULED, **changes}.items() if key != "evidence" or value}
+            [finding] = review.parse_findings(json.dumps({"findings": [raw]})).findings
+            return finding
+
+        ruled = {"evidence": "print(1)"}
+        self.assertTrue(self.carries(parsed(**ruled), ruled), "the identical repeat still carries")
+        for name, changes in {"the evidence indented": {"evidence": "    print(1)"},
+                              "the evidence padded at its end": {"evidence": "print(1) "},
+                              "the summary padded": {**ruled, "summary": " fixture disputed finding"},
+                              "an instance padded": {**ruled, "instances": ["src.py:1 "]}}.items():
+            with self.subTest(name):
+                fresh = parsed(**changes)
+                self.assertFalse(self.carries(fresh, ruled), fresh)
+
     def test_a_cut_or_joined_evidence_never_carries(self):
         """Operator ruling on sd:14608, the lead review of sd:14424 at 98a35466 and round 6: `bin/sd-review`
         cuts a long evidence (`_evidence`, with a digest mark; `shared`, without one) and joins several

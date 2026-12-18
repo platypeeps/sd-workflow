@@ -1411,11 +1411,11 @@ CUT_EVIDENCE = re.compile(r"\.\.\. sha256:[0-9a-f]+\Z")
 
 
 def _evidence(value: Any) -> str:
-    """A finding's `evidence`, stripped and bounded; anything but a string is none (pack sd:9270). A cut one
+    """A finding's `evidence`, raw and bounded; anything but a string is none (pack sd:9270). A cut one
     ends in the digest of the whole: two repros that share the kept prefix stay two, so a ruling on one holds
     back no other (review of sd:10286). A text that already ends as a cut one does is cut again: a literal
-    citation of a stored form is no copy of the text behind it (class pass 5)."""
-    text = value.strip() if isinstance(value, str) else ""
+    citation of a stored form is no copy of the text behind it (class pass 5). Ends stay (ruling on #140673)."""
+    text = value if isinstance(value, str) and value.strip() else ""
     if len(text) <= EVIDENCE_CHARS and not CUT_EVIDENCE.search(text):
         return text
     mark = f"... sha256:{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()}"
@@ -1423,9 +1423,9 @@ def _evidence(value: Any) -> str:
 
 
 def _instances(value: Any) -> list[str]:
-    """A finding's `instances`, stripped, nonempty, every one; a bare string is one (sd:11514), another value none (pack sd:9769)."""
+    """A finding's `instances`, raw, nonempty, every one; a bare string is one (sd:11514), another value none (pack sd:9769)."""
     value = [value] if isinstance(value, str) else value
-    return [row.strip() for row in value if isinstance(row, str) and row.strip()] if isinstance(value, list) else []
+    return [row for row in value if isinstance(row, str) and row.strip()] if isinstance(value, list) else []
 
 
 def _cited(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1468,7 +1468,7 @@ def _finding(raw: Any) -> dict[str, Any] | None:
         "path": path,
         "line": line,
         "severity": severity,
-        "summary": summary.strip(),
+        "summary": summary,  # raw: the carry compares it exactly (lead ruling on #140673)
         "family": str(family),
         **_cited(raw),
     }
