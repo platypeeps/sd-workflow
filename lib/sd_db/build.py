@@ -241,6 +241,7 @@ from .build_queue import drop_plan as drop_plan
 from .build_queue import drop_release as drop_release
 from .build_queue import drop_reserve as drop_reserve
 from .build_queue import drop_writes as drop_writes
+from .build_queue import lane_said as lane_said
 from .build_queue import left as left
 from .build_queue import left_mark as left_mark
 from .build_queue import left_out as left_out
