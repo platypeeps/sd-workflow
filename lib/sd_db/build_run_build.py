@@ -269,7 +269,7 @@ class BuildSteps:
         The run Builds for the operator, so what the operator said wins, each read in that transaction: a Retry
         bound to this branch (`build.BOUND`) builds nothing on another and ends blocked; a Cancel asked since
         the step began ends the run cancelled with nothing queued, where the Build would lift the cancel's park;
-        what the Retry sent its builder goes to the fresh one (`retry_sent`)."""
+        the fresh builder's brief reads the Retry's window (`held_since`)."""
         blocked = f"{held}: Build the kept items to build them fresh on a new branch (WORKFLOW.md, Parallel work)"
         self.ending = ("blocked", blocked, None)  # what a replay writes: the transaction below rolls back whole
         kept = [self.lead, *self.others]
@@ -284,21 +284,15 @@ class BuildSteps:
                 ended = build.end(self.db, self.ident, "cancelled", f"{held}; its kept items build fresh")
                 if ended is None:  # the run moved or ended since: nothing to queue
                     return {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
-                sent = {item: self.retry_sent(item, build.FINDING, build.REVIEWED) for item in kept}
+                # Its brief reads the Retry's window (`held_since`): what the Retry sent, and the rulings.
                 queued = build.queue_again(self.db, kept, who=f"build run {self.ident}")
-                # After each fresh queue note, where the fresh brief's window opens (sd:10320).
-                for entry in queued:
-                    for body in sent.get(entry["item"], []):
-                        add_note(self.db, entry["item"], "comment", body)
         except build.BuildRefused as refused:
             return self.finish("blocked", f"{blocked}; Build refused: {refused}")
         return {**ended, "queued": [entry["id"] for entry in queued]}
 
     def retry_sent(self, item: int, *prefixes: str) -> list[str]:
         """The notes that start with one of `prefixes` among those the Retry that started this run left on
-        `item`, oldest first: the ones after its `queued again` note. Its Send to builder finding and parked
-        blockers (`build.FINDING`, `build.REVIEWED`), which `fresh_build` copies, since a fresh Build's brief
-        opens its window after its own queue note; and its branch bound (`build.BOUND`)."""
+        `item`, oldest first: the ones after its `queued again` note, such as its branch bound (`build.BOUND`)."""
         rows = self.db.execute(
             "SELECT body FROM note WHERE item = ? AND id > COALESCE((SELECT MAX(id) FROM note WHERE item = ? "
             "AND body LIKE 'Build % queued again by %'), 0) ORDER BY id", (item, item)).fetchall()
@@ -412,13 +406,19 @@ class BuildSteps:
         queued = self.db.execute(f"SELECT MIN(id) FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
                                  f"AND (body LIKE ? OR body LIKE ?)",
                                  (*items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
+        builds = [(self.lead, lead)]
         for row in self.db.execute("SELECT id, item FROM build WHERE parent = ?", (lead,)):
             own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
                                   (row["item"], *build.worded(f"Build {row['id']} queued %"))).fetchone()[0]
             if row["item"] in opens and row["item"] != self.lead and own is not None:
                 after[row["item"]] = own
+                builds.append((row["item"], row["id"]))
+        # A held split's own Build reads the window its Retry read (lane review of build/sd-4275).
+        held = {item: since for item, ident in builds if (since := self.held_since(item, ident)) is not None}
 
         def inside(note: sqlite3.Row) -> bool:
+            if note["item"] in held and note["id"] > held[note["item"]]:
+                return True
             if note["item"] in after:
                 return note["id"] > after[note["item"]]
             if note["item"] == self.lead and queued is not None and note["id"] <= queued:
@@ -503,6 +503,32 @@ class BuildSteps:
                                      + ", ".join(f"{number} {ruling}" for number, ruling in sorted(read.items())),
                                      blockers=self.numbered(self.round_blockers()))
         return out
+
+    def held_since(self, item: int, ident: int) -> int | None:
+        """The note id the brief window of `item`'s build `ident` also opens after when a held split's run queued
+        it (`fresh_build`): the held build's first queue note, so the fresh builder reads the Send to builder
+        findings, parked blockers and standing rulings the Retry's builder would have, each as written, so a
+        reversal still cancels its ruling. Through each such Build in turn; None for any other build."""
+        since, seen = None, set()
+        while ident not in seen:
+            seen.add(ident)
+            note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE ? ORDER BY id LIMIT 1",
+                                   (item, f"Build {ident} queued %")).fetchone()
+            queued = re.fullmatch(rf"Build {ident} queued by build run ([0-9a-f]{{32}})", note["body"] or "") \
+                if note else None
+            run = self.db.execute("SELECT build, outcome, detail FROM runner_run WHERE id = ?",
+                                  (queued[1],)).fetchone() if queued else None
+            if run is None or run["outcome"] != "cancelled" or build.SPLIT not in (run["detail"] or ""):
+                break
+            was = self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?) ORDER BY id DESC",
+                                  (item, run["build"], run["build"])).fetchone()
+            first = was and self.db.execute(
+                "SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
+                (item, *build.worded(f"Build {was['id']} queued %"))).fetchone()[0]
+            if not first:
+                break
+            since, ident = first, was["id"]
+        return since
 
     def older_cap_answers(self, items: list[int]) -> set[int]:
         """The ids of the lead's standing answers to another build's newest round-cap question on each of `items`

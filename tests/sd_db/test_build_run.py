@@ -4432,6 +4432,73 @@ class Supervise(Case):
         self.assertIn("pin the clock", prompt)
         self.assertIn("a.py:2 pin check", prompt)
 
+    def fresh_brief(self, supervisor) -> str:
+        """The held split's run ends with its own Build; the brief of that fresh Build's first run."""
+        self.assert_split_first(supervisor)
+        self.release_all()
+        fresh = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert fresh is not None
+        self.bundle = fresh
+        return build_run.BRIEF.format(**self.supervisor().brief())
+
+    def test_a_held_split_briefs_the_retrys_standing_rulings(self):
+        """Lane review of build/sd-4275: a lead ruling written after the bundle's queue, before the Retry, was in
+        the Retry's brief and not in the fresh Build's, whose window opens at its own queue note."""
+        def ruled(_work, _commit):
+            add_note(self.db, self.items[0], "decision", "Lead ruling: FIX pin check")
+
+        self.assertIn("Lead ruling: FIX pin check", self.fresh_brief(self.left_out_of_a_retry(ruled)))
+
+    def test_a_held_split_briefs_the_retrys_earlier_findings(self):
+        """The class's second instance: a Send to builder finding of an earlier Retry of the bundle, before
+        this Retry's `queued again` note, was in this Retry's brief and not in the fresh Build's."""
+        def sent(_work, _commit):
+            add_note(self.db, self.items[1], "comment", build.FINDING + "drop the stale cache")
+
+        self.assertIn("drop the stale cache", self.fresh_brief(self.left_out_of_a_retry(sent)))
+
+    def claim_next(self) -> None:
+        self.release_all()
+        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                              root=self.root / "worktrees")
+        assert claimed is not None
+        self.bundle = claimed
+
+    def test_a_second_held_split_briefs_the_first_retrys_rulings(self):
+        """The fresh Build's own subset Retry held again: its fresh Build reads back through both held splits."""
+        self.enterContext(patch_family(build, "bundle_max", return_value=4))
+        self.press(4)
+        self.write_pr()
+        add_note(self.db, self.items[0], "decision", "Lead ruling: FIX pin check")
+        for kept in (self.items[:3], self.items[:2]):
+            self.plan(claude=["pass"], sd_review=["cancel"])
+            self.assertEqual(self.supervisor().run()["outcome"], "cancelled")
+            build.queue_again(self.db, kept, who="operator")
+            self.claim_next()
+            self.plan(claude=["pass"], sd_review=["clean"])
+            ended = self.supervisor().run()
+            self.assertEqual((ended["outcome"], len(ended.get("queued", ()))), ("cancelled", len(kept)), build.run(self.db, self.bundle["id"])["detail"])
+            self.claim_next()
+        self.assertEqual(sorted(member["item"] for member in self.bundle["members"]), self.items[:2])
+        self.assertIn("Lead ruling: FIX pin check", build_run.BRIEF.format(**self.supervisor().brief()))
+
+    def test_a_held_split_keeps_a_reversal_across_the_retry(self):
+        """The window carries the reversal with its ruling: one reversed after the Retry stays out of the fresh
+        brief, and the other ruling stands."""
+        rulings = {}
+
+        def ruled(_work, _commit):
+            for text in ("Lead ruling: FIX keep this", "Lead ruling: FIX take this back"):
+                rulings[text] = add_note(self.db, self.items[0], "decision", text)
+
+        supervisor = self.left_out_of_a_retry(ruled)
+        add_note(self.db, self.items[0], "decision",
+                 f"Reversed ruling #{rulings['Lead ruling: FIX take this back']}: not needed")
+        prompt = self.fresh_brief(supervisor)
+        self.assertIn("Lead ruling: FIX keep this", prompt)
+        self.assertNotIn("take this back", prompt)
+
     def assert_held_with_no_fresh_build(self, supervisor, outcome, said):
         builders = len(self.calls("claude"))
         ended = supervisor.run()
