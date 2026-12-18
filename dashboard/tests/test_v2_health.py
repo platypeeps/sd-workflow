@@ -1677,7 +1677,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         for key in (self.here, self.sat, self.gone, self.held):
             upsert_repo(self.connection, key)
         # Registered before every reading here: a later registration is one no reading can answer for.
-        self.connection.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00'")
+        self.connection.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00', updated_at = '2026-09-01T00:00:00+00:00'")
         self.connection.commit()
         create_item(self.connection, kind="task", title="open work", repo=self.held)
         create_item(self.connection, kind="task", title="old work", status="done", repo=self.gone)
@@ -1763,6 +1763,23 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.connection.execute("UPDATE repo SET created_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_repo_re_registered_after_a_hosts_reading_is_not_missing(self):
+        """Lane review: registering an existing repo keeps its `created_at` and moves only `updated_at`, so a
+        satellite that cloned and registered it after its newest reading was still read as not holding it, and the
+        prune was offered. A reading older than the row's latest registration cannot say the checkout is missing."""
+        from sd_db import checkouts
+
+        self.reading("sat-a", [self.sat])
+        upsert_repo(self.connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
+        self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])

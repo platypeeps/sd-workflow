@@ -38,13 +38,14 @@ def _when(stamp: Any) -> Any:
 
 
 def unlisted_since(connection: sqlite3.Connection, read_at: Any) -> set[str]:
-    """The registered repo keys a reading taken at `read_at` could not list: those registered after it, or whose
-    registration time does not read. A host that registered and cloned one since its reading has not listed it
-    yet, so its silence about one of these proves no absence (sd:13614 review round 4)."""
+    """The registered repo keys a reading taken at `read_at` could not list: those registered or re-registered
+    after it, or whose times do not read. A host that registered and cloned one since its reading has not listed it
+    yet, so its silence about one of these proves no absence (sd:13614 review round 4). A re-registration keeps
+    `created_at` and moves `updated_at` (`writes.upsert_repo`), so the later of the two counts (lane review)."""
     keys = set()
-    for row in connection.execute("SELECT path, created_at FROM repo"):
+    for row in connection.execute("SELECT path, created_at, updated_at FROM repo"):
         try:
-            if _when(row["created_at"]) <= _when(read_at):
+            if max(_when(row["created_at"]), _when(row["updated_at"])) <= _when(read_at):
                 continue
         except (TypeError, ValueError, OverflowError):
             pass

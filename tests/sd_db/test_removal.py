@@ -733,6 +733,22 @@ class RepoRefusals(Store):
         refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("predates the repo's registration", refusal["message"])
 
+    def test_p8_a_reading_older_than_a_re_registration_keeps_the_repo(self):
+        """Lane review: registering an existing repo moves only `updated_at`; a reading older than that latest
+        registration has not had the chance to list the satellite's new checkout, so the remove refuses."""
+        from sd_db import checkouts
+
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T11:55:00Z",
+                     body={"interval_seconds": 3600, "checkouts": []})
+        self.db.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00',"
+                        " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
+        self.db.commit()
+        self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T11:55:00Z"))
+        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:05:00Z"))
+        with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
+            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("predates the repo's registration", refusal["message"])
+
     def test_p8_a_known_host_with_no_reading_keeps_the_repo(self):
         """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
         a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and the remove took a
