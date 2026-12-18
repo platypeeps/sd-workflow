@@ -1923,6 +1923,98 @@ class LaneNoteTests(ContributionCase):
         self.assertEqual((row["lane"], self.lanes(item)[-1][0]), ("awaiting_you", "awaiting_you"))
 
 
+class OperatorReplyAnswers(ContributionCase):
+    """sd:13741: the operator's later comment, review or push answers a maintainer comment."""
+
+    def item(self):
+        return c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+
+    def test_a_later_operator_comment_resolves_the_action_and_waits_on_them(self):
+        item = self.item()
+        first = self.observe(events=[self.event(id="comment:1", at=T0)])
+        note = next(iter(first["notifications"].values()))["note_id"]
+        events = [self.event(id="comment:1", at=T0),
+                  self.event(id="comment:2", at=T1, created_at=T1, actor_id="1", maintainer=False)]
+        result = self.observe(observed_at=T2, events=events)
+        self.assertEqual(result["attention"], [])
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id=?", (note,)).fetchone()[0])
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def reasons(self, *events, **changes):
+        return [a["id"] for a in self.observe(observed_at=T3, events=list(events), **changes)["attention"]]
+
+    def mine(self, ident, at, thread=None):
+        return self.event(id=ident, at=at, created_at=at, actor_id="1", maintainer=False, thread=thread)
+
+    def test_an_inline_reply_answers_only_its_own_thread(self):
+        """Lane review of build/sd-3802: two maintainers ask inline; a reply to one left the other hidden."""
+        asks = [self.event(id="inline:2", at=T0, thread="2"), self.event(id="inline:3", at=T0, actor_id="3", thread="3"),
+                self.event(id="comment:4", at=T0)]
+        self.assertEqual(self.reasons(*asks, self.mine("inline:5", T1, "2")), ["event:inline:3", "event:comment:4"])
+        self.assertEqual(self.reasons(*asks, self.mine("inline:5", T1, "2"), self.mine("inline:6", T1, "3")),
+                         ["event:comment:4"])
+
+    def test_the_review_github_wraps_an_inline_reply_in_answers_nothing(self):
+        """GitHub lists an inline reply as a COMMENTED review of its own too, with no body."""
+        wrapper = [{"id": "review:9", "actor_id": "1", "state": "COMMENTED", "at": T1}]
+        asks = [self.event(id="inline:2", at=T0, thread="2"), self.event(id="inline:3", at=T0, thread="3")]
+        self.assertEqual(self.reasons(*asks, self.mine("inline:5", T1, "2"), reviews=wrapper), ["event:inline:3"])
+
+    def test_a_top_level_reply_answers_the_conversation_and_no_inline_thread(self):
+        asks = [self.event(id="review-comment:2", at=T0), self.event(id="inline:3", at=T0, thread="3")]
+        for reply in ("comment:4", "review-comment:4"):
+            with self.subTest(reply):
+                self.assertEqual(self.reasons(*asks, self.mine(reply, T1)), ["event:inline:3"])
+
+    def test_a_top_level_reply_answers_only_the_comment_it_follows(self):
+        """Lane review of the sd:13732 bundle: one top-level reply cleared another maintainer's question."""
+        first, second = self.event(id="comment:1", at=T0), self.event(id="comment:2", at=T1, actor_id="3")
+        self.assertEqual(self.reasons(first, second, self.mine("comment:4", T2)), ["event:comment:1"])
+        later = self.event(id="comment:2", at=T2, actor_id="3")
+        self.assertEqual(self.reasons(first, self.mine("comment:4", T1), later, self.mine("comment:5", T3)), [])
+
+    def test_a_push_answers_no_comment(self):
+        push = self.event("pushed", id="push:1", at=T1, actor_id="1", maintainer=None)
+        self.assertEqual(self.reasons(self.event(id="comment:1", at=T0), push), ["event:comment:1"])
+
+    def test_a_question_after_the_reply_in_its_thread_is_on_you(self):
+        self.assertEqual(self.reasons(self.event(id="inline:2", at=T0, thread="2"), self.mine("inline:5", T1, "2"),
+                                      self.event(id="inline:6", at=T2, thread="2")), ["event:inline:6"])
+
+    def test_a_re_request_answers_every_thread_and_an_acknowledgement_its_own(self):
+        asks = [self.event(id="inline:2", at=T0, thread="2"), self.event(id="inline:3", at=T0, thread="3")]
+        first = self.observe(events=asks)
+        c.acknowledge(self.db, "github:" + URL, ["event:inline:2"], expected_revision=first["revision"], who="operator")
+        self.assertEqual(self.reasons(*asks), ["event:inline:3"])
+        ask = self.event("review_requested", id="ask:1", at=T2, actor_id="1", reviewer_id="2", maintainer=None)
+        self.assertEqual(self.reasons(*asks, ask), [])
+
+    def test_a_malformed_thread_is_refused(self):
+        for thread in ("", 7, ["2"]):
+            with self.subTest(thread), self.assertRaises(WorkflowError):
+                self.reasons(self.event(thread=thread))
+
+    def test_an_edit_of_an_older_operator_comment_answers_nothing_newer(self):
+        """Review of build/sd-3802: a comment's `at` is when it was last edited; only its creation is a reply."""
+        events = [self.event(id="comment:2", at=T2, created_at=T0, actor_id="1", maintainer=False),
+                  self.event(id="comment:1", at=T1)]
+        result = self.observe(observed_at=T3, events=events)
+        self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
+
+    def test_a_comment_with_no_creation_time_answers_nothing(self):
+        events = [self.event(id="comment:2", at=T2, actor_id="1", maintainer=False), self.event(id="comment:1", at=T1)]
+        result = self.observe(observed_at=T3, events=events)
+        self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
+        with self.assertRaises(WorkflowError):
+            self.observe(observed_at=T3, events=[self.event(id="comment:3", actor_id="1", created_at="not a time")])
+
+    def test_a_reply_before_the_maintainer_comment_leaves_it_open(self):
+        events = [self.event(id="comment:2", at=T0, created_at=T0, actor_id="1", maintainer=False),
+                  self.event(id="comment:1", at=T1)]
+        result = self.observe(observed_at=T2, events=events)
+        self.assertEqual([a["reason"] for a in result["attention"]], ["Maintainer comment"])
+
+
 class ResolvedFollowupAnswers(ContributionCase):
     """sd:13740: the operator resolving an attention followup takes its event off them; nothing else does."""
 

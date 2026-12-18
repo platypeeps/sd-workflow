@@ -77,14 +77,32 @@ class PullCollection(unittest.TestCase):
             {"id": 5, "user": {"id": 3, "login": "reviewer"}, "body": "@operator please look", "updated_at": AT,
              "author_association": "NONE"},
             {"id": 6, "user": {"id": 1, "login": "operator"}, "body": "own update", "updated_at": AT}]
+        api.rows[ROOT + "/issues/7/comments?per_page=100"][1]["created_at"] = "2026-09-10T00:30:00Z"
         result = api.observation()
         self.assertTrue(result["complete"])
+        # Review of build/sd-3802: a comment keeps when it was made apart from its edit time.
+        self.assertEqual([row.get("created_at") for row in result["events"]],
+                         [AT, None, "2026-09-10T00:30:00Z"])
         self.assertEqual([row["state"] for row in result["reviews"]], ["CHANGES_REQUESTED", "APPROVED"])
         self.assertEqual([row["actor_id"] for row in result["events"]], ["2", "3", "1"])
         self.assertTrue(result["events"][0]["maintainer"])
         self.assertTrue(result["events"][1]["mentions_operator"])
         self.assertEqual((result["ci"], result["ci_head"], result["ci_ids"]), ("success", HEAD, ["check-run:91"]))
         self.assertEqual([row[0] for row in api.calls].count(ROOT + "/pulls/7"), 2)
+
+    def test_an_inline_comment_keeps_the_thread_it_belongs_to(self):
+        """Lane review of build/sd-3802: a reply answers only its own thread, so the collector keeps which."""
+        api = Api()
+        row = {"user": {"id": 2, "login": "maintainer"}, "body": "Why?", "updated_at": AT, "created_at": AT,
+               "author_association": "MEMBER"}
+        api.rows[ROOT + "/pulls/7/comments?per_page=100"] = [
+            {**row, "id": 20}, {**row, "id": 30, "in_reply_to_id": None},
+            {**row, "id": 21, "in_reply_to_id": 20, "user": {"id": 1, "login": "operator"}}]
+        api.rows[ROOT + "/issues/7/comments?per_page=100"] = [{**row, "id": 40}]
+        api.rows[ROOT + "/pulls/7/reviews?per_page=100"] = [{**row, "id": 50, "state": "COMMENTED", "submitted_at": AT}]
+        self.assertEqual({event["id"].rsplit(":", 3)[0]: event["thread"] for event in api.observation()["events"]},
+                         {"review-comment:50": None, "comment:40": None, "inline:20": "20", "inline:30": "30",
+                          "inline:21": "20"})
 
     def test_bot_comment_is_never_a_maintainer_comment(self):
         # sd:8148: a MEMBER bot's status comment is no maintainer ask.
