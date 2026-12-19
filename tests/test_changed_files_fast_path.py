@@ -921,7 +921,7 @@ class TheSuiteRunner(TreeCase):
         return ran_modules(self.ran_dir), ((log.read_text() if log.exists() else "").splitlines() or [""])[0], result.stderr
 
     def test_a_suite_runs_only_that_module(self) -> None:
-        for name in ("tests.test_alpha", "tests/test_alpha.py"):
+        for name in ("tests.test_alpha", "tests/test_alpha.py", "tests.test_alpha tests/test_alpha.py"):
             with self.subTest(name=name):
                 ran, first, _ = self.run_harness(TEST_SUITE=name)
                 self.assertEqual(ran, {"test_alpha"})
