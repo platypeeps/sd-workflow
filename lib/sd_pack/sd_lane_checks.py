@@ -32,7 +32,6 @@ from sd_lane_base import (
     STALE_REVISION,
     TRAIN_SENT,
     UNRULED,
-    UNTABLED,
     LaneError,
     Queue,
     add_entry,
@@ -154,8 +153,6 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
-        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
-        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -331,16 +328,6 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
         raise LaneError(f"sd:{item} has had {rounds} review rounds, past {ROUND_CAP}, and its lane review blocked "
                         f"at {reviewed}; nothing was queued. Rule each blocker with `sd-ship adjudicate --item "
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
-
-
-def refuse_untabled(connection: Any, items: Any, body: str) -> None:
-    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
-    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
-    require_sd_db()
-    from sd_db import build_run  # noqa: PLC0415
-    refused = build_run.untabled_rounds(connection, items, body)
-    if refused:
-        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
 
 
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
