@@ -7443,6 +7443,52 @@ class ItemCap(Case):
             "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%' ORDER BY key")]
         self.assertEqual(rebutted, [lead[0], f"filed as follow-up sd:{filed}: {lead[1]}"])
 
+    def test_a_file_ruling_that_cites_a_filed_item_files_no_second(self):
+        """sd:14780: the lead filed the blocker itself and ruled `file - filed as system sd:N`; the run filed a
+        duplicate per ruling (sd:14661 beside sd:14660). A cited item that exists is the filing; a citation of
+        no item, or of one only by substring, still files one."""
+        from sd_db.writes import create_item
+
+        for reason, reused in (("rare shape; filed as system sd:{} per rule", True),
+                               ("same class, already filed as sd:{}", True),
+                               ("added to system sd:{} per rule", True),
+                               ("filed as system sd:999999 per rule", False),
+                               ("see sd:{}", False)):
+            with self.subTest(reason=reason):
+                self.setUp()
+                cited = create_item(self.db, kind="task", title="the lead's own filing", repo=str(self.repo))
+                reason = reason.format(cited)
+                self.answered(f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}", [
+                    {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}])
+                self.plan(claude=["rule_apart"], sd_review=["clean"])
+                ended = self.supervisor().run()
+                self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+                titles = [title for (title,) in self.db.execute(
+                    "SELECT title FROM item WHERE title LIKE 'Review follow-up from build %'")]
+                self.assertEqual(len(titles), 0 if reused else 1, titles)
+                [note] = [body for (body,) in self.db.execute(
+                    "SELECT body FROM note WHERE item = ? AND body GLOB 'Build run * ruling 2 at *'", (self.items[0],))]
+                if reused:
+                    self.assertIn(f": FILE as sd:{cited}, ", note)
+                    rebutted = [json.loads(body)["proposal"]["findings"][0]["reason"] for (body,) in self.db.execute(
+                        "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                        "'ship-adjudication:build-run:%:ruling:%:2'")]
+                    self.assertEqual(rebutted, [f"filed as follow-up sd:{cited}: {reason}"])
+
+    def test_a_cited_item_reads_only_a_whole_citation_of_a_stored_item(self):
+        """sd:14780: extreme reasons cite nothing, never raise: empty, huge ids, markup, newlines, non-ASCII."""
+        from sd_db.build_run_review import cited_item
+        from sd_db.writes import create_item
+
+        cited = create_item(self.db, kind="task", title="filed", repo=str(self.repo))
+        for reason, expected in (("", None), (" " * 10000, None), ("filed as sd:" + "9" * 40, None),
+                                 ("filed as sd:9223372036854775808", None), (f"filed as sd:{cited}0", None),
+                                 (f"refiled as sd:{cited}", None), (f"filed as sd:{cited}x", None),
+                                 (f"<b>filed as sd:{cited}</b>", cited), (f"x\nFiled As fleet sd:{cited}", cited),
+                                 (f"déjà filed as système sd:{cited}", cited), (f"filed as\nsd:{cited}", None)):
+            with self.subTest(reason=reason[:40]):
+                self.assertEqual(cited_item(self.db, reason), expected)
+
     def test_a_copy_that_swaps_the_reasons_records_the_leads(self):
         """Lead review at f65bd958c: `cap_differs` read the verbs alone, so swapped reasons went into the notes
         and the lane rebuttals as the lead's."""

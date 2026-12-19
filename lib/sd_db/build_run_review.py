@@ -69,6 +69,17 @@ from .writes import add_note, create_item, record_state, reopen_note
 #: `file_past_cap` files these, and any other trigger, or none, still blocks (sd:14520).
 FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
 
+#: How a FILE ruling's reason names the item the lead filed for it: `filed as [repo] sd:N`, `added to sd:N`.
+CITED = re.compile(r"\b(?:filed as|added to) (?:[\w.-]+ )?sd:(\d{1,18})\b", re.IGNORECASE)
+
+
+def cited_item(db: sqlite3.Connection, reason: str) -> int | None:
+    """The first item `reason` cites as the blocker's filing that exists in the store, else None (sd:14780)."""
+    for match in CITED.finditer(reason):
+        if db.execute("SELECT 1 FROM item WHERE id = ?", (int(match[1]),)).fetchone():
+            return int(match[1])
+    return None
+
 
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
@@ -1061,8 +1072,13 @@ class ReviewSteps:
             if self.db.execute("SELECT 1 FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
                                (self.lead, len(mark), mark)).fetchone():
                 return
-            filed = None
-            if follow_up:
+            # A reason citing the item the lead filed is that filing: a second is a duplicate (sd:14780).
+            filed = cited_item(self.db, reason) if follow_up else None
+            if filed:
+                add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round ruled this review "
+                                                    f"blocker filed here ({reason}{lapsed}): "
+                                                    f"{self.summary([row], None)}")
+            elif follow_up:
                 filed = create_item(self.db, kind="task", repo=self.row["repo"], title=(
                     f"Review follow-up from build {self.row['branch']}: {row.get('path')}:{row.get('line')} "
                     f"{row.get('summary') or ''}")[:200])
