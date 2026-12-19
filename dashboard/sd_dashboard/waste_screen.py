@@ -10,8 +10,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from sd_db import build, reads, usage
-from sd_db.runner import ALONE
+from sd_db import reads, usage, waste_reads
 
 __all__ = ["WASTE_DAYS", "waste"]
 
@@ -28,45 +27,19 @@ def _in_window(rows, since: float) -> list[tuple[int, str]]:
 
 
 def _cancelled_build_runs(connection, since: float) -> list[tuple[int, str]]:
-    """`(build, run id)` of each build run of a build that ended `cancelled` at or after `since`: a cancel, and
-    the build a requeue or a bundle drop replaced. The table holds a draft's, a teammate's and a runner's rows
-    too, so the scope is named: only a `build.SCOPE` row is a build. A build's runs hang on its own row, so a
-    bundle member's row, which has none, is no row here. A lead's `cancelled` is its own item's end, not its
-    bundle's: an enqueue cancels a skipped lead and marks the member it delivered done, so a build with a
-    `done` member delivered and wasted none of its runs (lane review of build/sd-4306)."""
-    return _in_window(connection.execute(
-        "SELECT build.id, runner_run.id, build.ended FROM build JOIN runner_run ON runner_run.build = build.id "
-        "WHERE build.scope = ? AND build.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM build AS member "
-        "WHERE member.parent = build.id AND member.scope = ? AND member.status = 'done')",
-        (build.SCOPE, build.SCOPE)), since)
+    """`(build, run id)` of each build run of a build that ended `cancelled` at or after `since`, no member of
+    it delivered (`waste_reads.cancelled_build_runs`)."""
+    return _in_window(waste_reads.cancelled_build_runs(connection), since)
 
 
 def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
-    """`(item, run id)` of each build run an item cancelled at or after `since` was in (its `completion` receipt
-    says `cancelled`, and when): the runs of each bundle it was a build of, as `reads.review_costs` counts a run
-    for each of its items. Its row and the row its runs hang on are both `build.SCOPE` rows: a draft's or a
-    teammate's run is no build run. A member cancelled on its own (`runner.ALONE`) was in the released runs up
-    to its `run_count` and no later one. A lead its run skipped (`build.SKIPPED_ALONE`, the run's id after it)
-    was in the runs up to that one: the bundle's later runs hang on its row too, and move its `run_count`.
-    Its charge stops at its exit: a run started after its cancel is the bundle's, not its own (a fix after
-    an operator cancel requeues only the members left); a run whose start does not read stays counted.
-    Fields that are no JSON, and a receipt of another shape, are no cancel here."""
+    """`(item, run id)` of each build run an item cancelled at or after `since` was in
+    (`waste_reads.cancelled_item_runs`). Its charge stops at its exit: a run started after its cancel is the
+    bundle's, not its own (a fix after an operator cancel requeues only the members left); a run whose start
+    does not read stays counted."""
     from .metrics_screen import _seconds  # that module imports this one
 
-    rows = connection.execute(
-        "SELECT item.id, runner_run.id, "
-        "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at'), "
-        "runner_run.created_at "
-        "FROM item JOIN build ON build.item = item.id AND build.scope = ? "
-        "JOIN build AS holder ON holder.id = COALESCE(build.parent, build.id) AND holder.scope = ? "
-        "JOIN runner_run ON runner_run.build = holder.id WHERE item.status = 'done' "
-        "AND json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.outcome') = 'cancelled' "
-        "AND (build.parent IS NULL OR substr(COALESCE(build.result, ''), 1, ?) != ? "
-        "OR (runner_run.released_at IS NOT NULL AND runner_run.run <= COALESCE(build.run_count, 0))) "
-        "AND NOT (build.parent IS NULL AND EXISTS (SELECT 1 FROM runner_run AS skip WHERE skip.build = build.id "
-        "AND skip.run < runner_run.run AND substr(COALESCE(build.result, ''), 1, length(? || skip.id || ':')) "
-        "= ? || skip.id || ':'))",
-        (build.SCOPE, build.SCOPE, len(ALONE), ALONE, build.SKIPPED_ALONE, build.SKIPPED_ALONE))
+    rows = waste_reads.cancelled_item_runs(connection)
     return _in_window(((item, run, at) for item, run, at, started in rows
                        if (begun := _seconds(started)) is None or (end := _seconds(at)) is None or begun <= end), since)
 
