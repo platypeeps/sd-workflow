@@ -111,6 +111,14 @@ class TheReading(Merged):
                                        "wt-busy": f"a process works in {busy}/sub"})
         self.assertEqual(self.row()["removable"], [str(built)])
 
+    def test_a_check_virtualenv_is_build_output(self):
+        """sd:14555: a repository's check virtualenv, ignored by its own `*` file, kept a merged tree."""
+        checked = self.tree("checked")
+        (checked / ".venv-check" / "bin").mkdir(parents=True)
+        (checked / ".venv-check" / ".gitignore").write_text("*\n")
+        (checked / ".venv-check" / "bin" / "python").write_text("x")
+        self.assertEqual((self.kept(), (self.row() or {}).get("removable")), ({}, [str(checked)]))
+
     def test_a_tree_a_live_session_holds_reads_as_kept_not_removable(self):
         """pack sd:6683: the read keeps a held tree, so Remove merged is not offered for a tree it would refuse."""
         held = self.tree("held")

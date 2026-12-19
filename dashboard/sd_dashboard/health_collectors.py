@@ -95,8 +95,9 @@ DU_RETRY_SECONDS = 600.0
 _DU_OVERRAN: dict[str, float] = {}
 #: The build output folders the 2026-09-25 rule names.
 BUILD_DIRS = ("target", "node_modules", ".venv")
-#: Ignored folders and files a merged worktree may hold and still be removed: build output and tool caches.
-DISPOSABLE = (*BUILD_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
+#: Ignored folders and files a merged worktree may hold and still be removed: build output, a repository's check
+#: virtualenv (sd:14555) and tool caches.
+DISPOSABLE = (*BUILD_DIRS, ".venv-check", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
 #: A full object name, SHA-1 or SHA-256.
 OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
