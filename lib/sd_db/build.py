@@ -38,7 +38,6 @@ from .build_base import _REPO as _REPO
 from .build_base import ACTIVE as ACTIVE
 from .build_base import ASKED as ASKED
 from .build_base import AUTO_PICKUP as AUTO_PICKUP
-from .build_base import BOUND as BOUND
 from .build_base import BUDGET_MINUTES as BUDGET_MINUTES
 from .build_base import BUNDLE_MAX as BUNDLE_MAX
 from .build_base import BUNDLE_MAX_LOW as BUNDLE_MAX_LOW
@@ -199,6 +198,7 @@ from .build_claim import set_pickup as set_pickup
 from .build_claim import stop_on_blocks as stop_on_blocks
 from .build_claim import unclaimed as unclaimed
 from .build_claim import unread as unread
+from .build_lane import BOUND as BOUND
 from .build_lane import LANE_PENDING_CAP as LANE_PENDING_CAP
 from .build_lane import _last_builds as _last_builds
 from .build_lane import _rebuild as _rebuild

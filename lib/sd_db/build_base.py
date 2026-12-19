@@ -148,9 +148,6 @@ LEFT_OUT = "left out of a Retry of build run "
 #: The words of a run's blocked end when its branch held work from before a subset Retry: that bundle is held for
 #: good, and its items build fresh on a new branch (pack sd:9581).
 SPLIT = "left the bundle at a Retry, and "
-#: The note a press bound to a branch (`queue_again`'s `expected_branch`, sd:10897) leaves on each item it queued,
-#: then the branch and ` by <who>`: the held split's own Build reads it and builds nothing elsewhere (sd:14262).
-BOUND = "Build press bound to branch "
 #: The start of the reason a run skipped a member no `Closes:` trailer cites (sd:11248).
 SKIPPED = "skipped by run "
 #: The result on a skipped member's row: it left its bundle as a member cancelled on its own (`ALONE`), so every

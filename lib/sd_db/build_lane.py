@@ -17,7 +17,6 @@ from .build_base import (
     _REPO,
     _SAME,
     AGAIN,
-    BOUND,
     CONFLICT,
     CONFLICT_REBUILDS,
     DESIGN_KIND,
@@ -405,6 +404,10 @@ def cited_text(body: str) -> str:
 #: Pending entries a repository's lane may hold before its fresh builds wait (sd:13237): a build that starts
 #: behind a longer queue goes stale there before its turn.
 LANE_PENDING_CAP = 6
+
+#: The note a press bound to a branch (`queue_again`'s `expected_branch`, sd:10897) leaves on each item it queued,
+#: then the branch and ` by <who>`: the held split's own Build reads it and builds nothing elsewhere (sd:14262).
+BOUND = "Build press bound to branch "
 
 
 def crowded_lane(connection, repo: str) -> str:
