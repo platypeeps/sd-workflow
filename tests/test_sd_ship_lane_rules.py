@@ -15,7 +15,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKILL_DIR = REPO_ROOT / "skills" / "sd-ship"
 
 MOVED = {
-    "runner_merge": "never prose; set it with `sd-db repo runner-merge <path> manual|auto`",
+    "runner_merge": "never prose; set it with `sd db repo runner-merge <path> manual|auto`",
     "prepare then merge": "say which PR merged and at which commit",
     "second-PR reasons": "A second PR needs one of three reasons",
     "non-P1 file waits": "A non-P1 item touching a file a lane branch changes waits for the next bundle",
