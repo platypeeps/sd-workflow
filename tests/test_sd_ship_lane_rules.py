@@ -74,6 +74,20 @@ class MovedLaneRules(unittest.TestCase):
                              ("once it is queued again", True)):
             self.assertEqual(phrase in rules, want, phrase)
 
+    def test_the_watch_rule_restarts_on_the_exits_a_watch_has(self) -> None:
+        """Review of build/sd-4455, round 2: a watch prints no `ok: true` on any exit, as it never reaches
+        `succeed`, so "restart on an exit without `ok: true`" restarted it after a failure too; `--mine`, which
+        reports what ended before it started, then exits 1 again at once. The rule names the exits a watch has."""
+        watch = (REPO_ROOT / "lib" / "sd_pack" / "sd_lane_watch.py").read_text(encoding="utf-8")
+        self.assertNotIn("succeed", watch, "a watch prints `ok: true` now; the restart rule may name it")
+        bullets = [line for line in RULES.read_text(encoding="utf-8").splitlines() if "`sd-ship lane watch" in line]
+        self.assertEqual(len(bullets), 1)
+        self.assertNotIn("`ok: true`", bullets[0])
+        for phrase in ("exits 0 once every one merged", "1 at the first end that is not a delivered merge",
+                       "`ok: false`", "After exit 1"):
+            self.assertIn(phrase, bullets[0])
+        self.assertIn("exits 1 again at once", bullets[0].split("`--mine`", 1)[1])
+
 
 if __name__ == "__main__":
     unittest.main()
