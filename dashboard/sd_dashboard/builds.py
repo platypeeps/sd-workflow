@@ -48,8 +48,6 @@ ENDED_MAX = 500
 KICKSTART_SECONDS = 5
 #: The longest finding Send to builder takes, as a note line the brief quotes.
 FINDING_MAX = build.FINDING_MAX
-#: The Review rounds rule's class pass, the second line of a review-parked run's Send to builder text (pack sd:9262).
-CLASS_PASS = build.REVIEW_CLASS_PASS
 #: The steps a builder writes its log in; a quiet log elsewhere (a review, the lane) is not a stall.
 LOGGING = ("building", "fixing")
 

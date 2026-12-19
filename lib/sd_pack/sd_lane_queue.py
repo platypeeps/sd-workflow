@@ -62,7 +62,6 @@ from sd_lane_checks import (
     newest_entry,
     pending_entry,
     refuse_unruled,
-    refuse_untabled,
     session_field,
     tip_past,
     train_merging_stop,
@@ -947,8 +946,6 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     def retried_body(connection: Any) -> None:
         check_item(connection, root, item, last["body"], last.get("claim"), tuple(last.get("closes") or ()),
                    str(last.get("title") or ""), last["branch"])
-        # The stored body is republished: from the 2nd blocking round it needs its table (review of sd:12832).
-        refuse_untabled(connection, (item, *(last.get("closes") or ())), last["body"])
     on_hub(queue, retried_body)
     worktree, head = pathlib.Path(str(last.get("worktree"))), last["expected_head"]
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
