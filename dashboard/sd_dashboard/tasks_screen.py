@@ -699,13 +699,10 @@ def _artifact(item) -> dict | None:
     return {**out, "text": done.stdout} if done.returncode == 0 else out
 
 
-FRONTMATTER = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|$)", re.S)
-
-
 def _writing(connection, item) -> dict | None:
-    """A writing piece's current draft, frontmatter off, and its review checks, read from one snapshot as v1's item
-    page read them (sd:14818); `draft` is None when the file does not read, `problems` names a read that failed.
-    None for any other item."""
+    """A writing piece's current draft and its review checks, read from one snapshot as v1's item page read them
+    (sd:14818). `draft` is None when the file does not read (item-view.js's `markdown` drops its frontmatter), and
+    `problems` names a read that failed. None for any other item."""
     if item["kind"] != "idea" or item["piece"] is None:
         return None
     from sd_db import writing
@@ -715,9 +712,8 @@ def _writing(connection, item) -> dict | None:
     except (WorkflowError, ValueError, KeyError) as error:
         # The page still opens, and says the checks were not read rather than that they pass.
         return {"stage": item["stage"], "ok": False, "problems": [f"not read: {error}"], "draft": None}
-    document = detail["document"]
     return {"stage": detail["stage"], "ok": detail["gates"]["ok"], "problems": detail["gates"]["problems"],
-            "draft": None if document is None else FRONTMATTER.sub("", document, count=1)}
+            "draft": detail["document"]}
 
 
 def _report_truncated(item, fields: dict | None) -> bool | None:

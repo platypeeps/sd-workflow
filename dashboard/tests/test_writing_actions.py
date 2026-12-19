@@ -117,7 +117,6 @@ class WritingActions(BrowserSession):
         passing = self.details(item)["writing"]
         self.assertTrue(passing["ok"])
         self.assertIn("A carefully scoped fixture argument.", passing["draft"])
-        self.assertNotIn("status: review", passing["draft"])
         index = folder / "index.md"
         index.write_text(index.read_text() + "\nNew uncommitted paragraph <script>bad</script>.\n")
         stale = self.details(item)["writing"]
@@ -133,6 +132,7 @@ class WritingActions(BrowserSession):
         self.assertIn("stale against this draft", drawn[0])
         self.assertIn("New uncommitted paragraph", drawn[0])
         self.assertNotIn("<script>bad", drawn[0])
+        self.assertNotIn("status: review", drawn[0])
         self.assertIn("The current draft could not be read", drawn[1])
         with patch.object(writing, "piece_state", side_effect=WorkflowError("the store is locked")):
             failed = tasks_screen.details(self.connection, item, now="2026-12-19T00:00:00Z")["writing"]
