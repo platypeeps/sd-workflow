@@ -1661,18 +1661,17 @@ def exec_note_count(connection: sqlite3.Connection) -> int:
 __all__ += ["delivery_notes", "exec_note_count", "recent_builds"]
 
 
-def meter_days(connection: sqlite3.Connection, *, window_minutes: int, since: str) -> list[sqlite3.Row]:
-    """The last `meter` reading of each day for one window length, per provider, from the day of `since` on.
+def spend_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
+    """Spent dollars per provider and day, from the day of `since` on: `provider`, `day`, `usd`.
 
-    Newest by `timestamp` then `id` within a day, the rule `meter.latest` applies; the day is the stamp's first ten
-    characters, as `delivery_notes` bounds it. Behind the dashboard's Metrics window trend (sd:2119).
+    Spent is `run` and `bound` with a `usd`, as `usage` counts it; the day is the stamp's first ten characters, as
+    `spent_since` bounds it. `total()` sums in floating point, so no group can raise `integer overflow` (sd:10307).
+    Behind the dashboard's Metrics trend (sd:14281): a usage heartbeat keeps one row per key, so no reading has days.
     """
     return connection.execute(
-        "SELECT provider, bill, day, used_percent, timestamp FROM ("
-        " SELECT provider, bill, substr(timestamp, 1, 10) AS day, used_percent, timestamp,"
-        "  row_number() OVER (PARTITION BY provider, substr(timestamp, 1, 10) ORDER BY timestamp DESC, id DESC) AS newest"
-        " FROM cost WHERE source = 'meter' AND window_minutes = ? AND substr(timestamp, 1, 10) >= ?)"
-        " WHERE newest = 1 ORDER BY provider, day", (window_minutes, since[:10])).fetchall()
+        "SELECT provider, substr(timestamp, 1, 10) AS day, total(usd) AS usd FROM cost"
+        " WHERE source IN ('run', 'bound') AND usd IS NOT NULL AND substr(timestamp, 1, 10) >= ?"
+        " GROUP BY provider, day ORDER BY provider, day", (since[:10],)).fetchall()
 
 
 def skill_use_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
@@ -1693,7 +1692,7 @@ def spent_since(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.R
         " AND substr(timestamp, 1, 10) >= ? ORDER BY timestamp, id", (since[:10],)).fetchall()
 
 
-__all__ += ["meter_days", "skill_use_days", "spent_since"]
+__all__ += ["skill_use_days", "spend_days", "spent_since"]
 
 
 def status_change_notes(connection: sqlite3.Connection, *, since: str, until: str) -> list[sqlite3.Row]:
