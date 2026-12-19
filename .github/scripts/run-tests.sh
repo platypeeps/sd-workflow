@@ -252,7 +252,7 @@ if [ -n "${TEST_SUITE:-}" ]; then
       rm -rf "$work_dir"
       exit 1
     fi
-    selected+=("$found")
+    case " ${selected[*]} " in *" $found "*) ;; *) selected+=("$found") ;; esac
   done
   set +f
   printf '%s\n' "test selection: suite ${selected[*]}" > "$run_log"
