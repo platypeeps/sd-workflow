@@ -625,7 +625,9 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     The lane's own line check over the title, the body and each commit
     `head` adds to `base`, then the leak guard over the same range when
     the repository's pre-push hook runs it. A guard that cannot answer
-    adds nothing: the push still checks.
+    adds nothing: the push still checks. So does a check whose policy read
+    the hub did not answer (`hub_unavailable`): the builder has no fix for
+    it, and the enqueue reads the policy again (review of build/sd-4275).
     """
     import sd_lane
     import sd_lib
@@ -636,7 +638,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     try:
         skip = sd_lane.imported(worktree, branch, head, environ)
     except sd_lane.LaneError as error:
-        found.append(str(error))
+        found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     else:
         # The line checks, then the repository's declared commit convention, each as enqueue applies it
         # (sd:13357); one refusal hides neither. The answer is stored and sent to the builder, so the
@@ -648,7 +650,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
             try:
                 check()
             except sd_lane.LaneError as error:
-                found.append(str(error))
+                found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""
     try:
         guarded = "local-leak-guard" in (Path(worktree) / hook).read_text(encoding="utf-8")

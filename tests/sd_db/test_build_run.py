@@ -412,7 +412,7 @@ FAKE = textwrap.dedent('''
         if "list" in sys.argv:
             print(json.dumps({"ok": mode != "unread", "entries": entries}))
             sys.exit(3 if mode == "unread" else 0)
-        import sd_lane
+        sd_lane = importlib.import_module("sd_lane")  # lib/sd_pack, on the path the adapter set
         if args.claim not in sd_lane.CLAIMS:  # enqueue_entry's first refusal, which the parser leaves to it
             print(json.dumps({"ok": False, "error": "name the delivery claim prepare needs"}))
             sys.exit(3)
@@ -5765,6 +5765,17 @@ class Supervise(Case):
         with mock.patch.object(subprocess, "run", side_effect=run):
             self.assertEqual(ADAPTER.enqueue_refusals(self.repo, "origin/main", head, "fix: x", "",
                                                       environ=environ), [])
+
+    def test_a_policy_read_the_hub_cannot_answer_goes_not_to_the_builder(self):
+        """Review of build/sd-4275: a dispatcher that loaded sd_db before a migration read the policy as
+        SchemaTooNew, and the check sent that `hub_unavailable` refusal to the builder, who has no fix for
+        it; each round spent a fix round. The enqueue itself still reads the policy, and retries a hub."""
+        sd_lane = importlib.import_module("sd_lane")  # lib/sd_pack, on the path the adapter set
+        head = support.git(self.repo, "rev-parse", "HEAD")
+        down = sd_lane.LaneError("the repository's policy was not read: SchemaTooNew", code="hub_unavailable")
+        for name in ("imported", "check_convention"):
+            with self.subTest(check=name), mock.patch.object(sd_lane, name, side_effect=down):
+                self.assertEqual(ADAPTER.enqueue_refusals(self.repo, "origin/main", head, "fix: x", ""), [])
 
     def test_a_failed_build_is_pushed_once(self):
         """Pack sd:6946: the tick pushes a blocked run once on ntfy; a failed send is tried again."""
