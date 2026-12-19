@@ -279,7 +279,9 @@ class FixSteps:
                 self.rulings.unlink(missing_ok=True)
         prompt = brief.format(blockers=blockers, **self.brief(), **extra, rulings=self.rulings)
         rounds = self.fresh()["review_round"] or 0
-        if rounds <= ESCALATE_AFTER:
+        # The ruling round runs on the strongest model whatever this run's count: an item's round 3 can be a
+        # retried run's first (sd:14520).
+        if rounds <= ESCALATE_AFTER and brief is not RULING:
             return self.claude(prompt, session=session, then="reviewing", role=self.fix_role())
         self.once("escalated", lambda: self.escalate(rounds))
         return self.claude(prompt, session=session, then="reviewing",

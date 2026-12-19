@@ -6600,6 +6600,7 @@ class ItemCap(Case):
         prompt = " ".join(ruling[ruling.index("-p") + 1].split())
         self.assertIn("rule each numbered blocker", prompt)
         self.assertIn("a data-loss, secret-leak or normal-path", prompt)
+        self.assertEqual(ruling[ruling.index("--model") + 1], build_run.STRONGEST, "the ruling runs on fable")
         self.assertEqual(len(self.follow_ups()), 2, "the FILE ruling and the finding after the fix")
         self.assertEqual(self.questions(), [])
 
