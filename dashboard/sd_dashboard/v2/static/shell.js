@@ -82,11 +82,13 @@
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Intake: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
   // places:start
   // sd:5663: a realm with a report family of its own id is a place (SHELL_REALMS place, the family's icon, from
-  // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a section holds, or one with a quote or a
-  // backslash (the rail finds an entry by [data-section="<label>"]), is left out.
+  // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a core section holds, or one with a quote
+  // or a backslash (the rail finds an entry by [data-section="<label>"]), is left out. sd:14763: a plugin page's label does
+  // not hide a place; the place keeps it, and the plugin page keeps its route.
+  const plugin = new Set((window.SHELL_PLUGINS || []).map(p => p && p.label));
   let placeAt = 0;
   for (const r of window.SHELL_REALMS || []) {
-    if (!r.place || !/^[a-z0-9][a-z0-9-]*$/.test(r.id) || !/^[a-z0-9-]+$/.test(r.place) || PAGES[r.label] || /["\\]/.test(r.label)) continue;
+    if (!r.place || !/^[a-z0-9][a-z0-9-]*$/.test(r.id) || !/^[a-z0-9-]+$/.test(r.place) || (PAGES[r.label] && !plugin.has(r.label)) || /["\\]/.test(r.label)) continue;
     PAGES[r.label] = `/places?realm=${r.id}`;
     GROUPS.find(([g]) => g === 'Places')[1].splice(placeAt++, 0, [r.label, r.place, '']);
   }

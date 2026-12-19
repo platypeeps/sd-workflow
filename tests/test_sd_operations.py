@@ -145,7 +145,8 @@ class OperationsCLI(unittest.TestCase):
         # sd:13404: the press settles the ended runs that hold its items first, as a tick would.
         runs = types.ModuleType("sd_db.build_run")
         order: list[str] = []
-        runs.settle_pressed = Mock(side_effect=lambda *args, **kwargs: order.append("settle"))
+        # sd:14567: and queues inside that settle's transaction, so a refused press settles nothing.
+        runs.settle_pressed = Mock(side_effect=lambda *args, press, **kwargs: (order.append("settle"), press()))
         queue.side_effect = lambda *args, **kwargs: order.append("queue") or queue.return_value
         with patch.dict(sys.modules, {"sd_db.build": builds, "sd_db.build_run": runs}), \
                 patch.object(sd_db, "build", builds, create=True), patch.object(sd_db, "build_run", runs, create=True):

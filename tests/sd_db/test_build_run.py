@@ -8033,10 +8033,10 @@ class Tick(Case):
                                   root=self.root / "worktrees",
                                   **{"load": 1.0, "load_cap": 40.0, "interactive": [], **inputs})
 
-    def enqueued(self, count=1, skip_lead=False):
+    def enqueued(self, count=1, skip_lead=False, who="operator"):
         self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
                       for _ in range(count)]
-        build.queue(self.db, self.items, who="operator")
+        build.queue(self.db, self.items, who=who)
         self.tick()
         run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")  # this item's, not an older
         build.write(self.db, run["id"], step="enqueuing")
@@ -8248,6 +8248,70 @@ class Tick(Case):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "no rebuild: the lead splits or releases")
 
+    def tripped_run(self, count=1, skip_lead=False):
+        """An auto-pickup run its entry's breaker trip ended `lane_failed`, released (pack sd:13602)."""
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        run = self.enqueued(count, skip_lead, who=build.PICKUP)
+        self.entries[self.items[-1]] = {"id": "e1", "status": "tripped", "breaker": self.BREAKER}
+        self.tick()
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        return run
+
+    def test_a_released_trip_that_merges_reaches_the_health_check(self):
+        """sd:14558: a breaker hold ended the run `lane_failed`, released; the lead's `sd-ship lane release`
+        let the entry merge, and no tick read a released run, so the merge got no refresh or health check.
+        The release puts the run back at `enqueued`, and the merge then moves it to `checking`."""
+        run = self.tripped_run()
+        entry = {**self.stored("e1"), "status": "pending", "released_trip": self.BREAKER}
+        entry.pop("breaker")
+        self.store(entry, entry["branch"])
+        self.assertEqual(build.reattach(self.db, entry), run["id"])
+        self.assertEqual(build.reattach(self.db, entry), None, "a second release reopens nothing")
+        self.entries[self.items[0]] = {"id": "e1", "status": "merged"}
+        self.tick()
+        row = build.run(self.db, run["id"])
+        self.assertEqual((row["step"], row["outcome"], row["released_at"]), ("checking", None, None))
+        self.assertIn(run["id"], self.spawned)
+
+    def test_a_release_reopens_a_run_whose_lead_item_was_skipped(self):
+        """Review of sd:14558: `reattach` asked the lead build to be `done`, but a lead item the enqueue skipped
+        leaves the lead build `cancelled` while its bundle's other member rides the entry. Any delivered
+        member is enough."""
+        run = self.tripped_run(2, skip_lead=True)
+        self.assertEqual(build.run(self.db, run["id"])["members"][0]["status"], "cancelled")
+        self.assertEqual(build.reattach(self.db, self.stored("e1")), run["id"])
+
+    def test_a_release_reopens_only_the_run_its_trip_ended(self):
+        """sd:14558: another entry, another branch, or a newer run of the lead reopens nothing."""
+        run = self.tripped_run()
+        entry = self.stored("e1")
+        for name, other in (("entry", {**entry, "id": "e2"}), ("branch", {**entry, "branch": "build/sd-other"}),
+                            ("no id", {**entry, "id": None}), ("no branch", {"id": "e1"})):
+            with self.subTest(name):
+                self.assertIsNone(build.reattach(self.db, other))
+        row = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        newer = {**row, "id": "newer", "run": row["run"] + 1, "step": "claimed", "outcome": "cancelled"}
+        with self.db:
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(newer)}) VALUES ({', '.join('?' * len(newer))})",
+                            tuple(newer.values()))
+        self.assertIsNone(build.reattach(self.db, entry), "a newer run of the lead holds the bundle")
+
+    def test_a_release_before_the_tick_reads_the_trip_leaves_the_run_open(self):
+        """sd:14558: the tick read the entry tripped from `sd-ship lane list`, then the lead's release landed
+        before the tick's write. The write reads the stored entry again and ends nothing, so the run waits on
+        the lane as any; a release that reopened nothing would otherwise leave the merge unchecked."""
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        run = self.enqueued(who=build.PICKUP)
+        tripped = {"id": "e1", "status": "tripped", "breaker": self.BREAKER}
+
+        def lane(row, items):
+            self.store(tripped, row["branch"])
+            self.store({"id": "e1", "status": "pending", "released_trip": self.BREAKER}, row["branch"])
+            return tripped
+        build_run.watch(self.db, lane=lane)
+        row = build.run(self.db, run["id"])
+        self.assertEqual((row["step"], row["outcome"], row["released_at"]), ("enqueued", None, None))
+
     def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
         """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
         names the lane entry that holds the run; once that is cancelled, the next tick frees the branch."""
@@ -8272,11 +8336,28 @@ class Tick(Case):
         writes.transition(self.db, self.items[0], "ready", who="operator")  # as sd:13237 stood at its press
         with self.assertRaisesRegex(build.BuildRefused, "releases once its process groups read gone"):
             build.queue_again(self.db, self.items, who="operator")
-        self.assertEqual(build_run.settle_pressed(self.db, self.items, lane=self.lane),
-                         [{"run": run["id"], "outcome": "lane_failed"}])
+        moved, queued = build_run.settle_pressed(self.db, self.items, lane=self.lane,
+                                                 press=lambda: build.queue_again(self.db, self.items, who="operator"))
+        self.assertEqual(moved, [{"run": run["id"], "outcome": "lane_failed"}])
         self.assertIsNone(build.run(self.db, other["id"])["outcome"], "a run no pressed item names waits")
-        queued = build.queue_again(self.db, self.items, who="operator")
         self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[0], "queued")])
+
+    def test_a_press_that_refuses_leaves_its_items_run_unsettled(self):
+        """sd:14567: the press settled its items' ended run, a lane failure that queues a rebuild, and only
+        then did `queue_again` check the branch, so a refused press still moved the run. The settle and the
+        press are one transaction now; the lane is read before it, as no write lock may wait on a process."""
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        writes.transition(self.db, self.items[0], "ready", who="operator")
+        locked: list[bool] = []
+
+        def lane(row, items):
+            locked.append(self.db.in_transaction)
+            return self.lane(row, items)
+        with self.assertRaises(build.BuildRefused):
+            build_run.settle_pressed(self.db, self.items, lane=lane, press=lambda: build.queue_again(
+                self.db, self.items, who="operator", expected_branch="build/sd-elsewhere"))
+        self.assertEqual((build.run(self.db, run["id"])["outcome"], locked), (None, [False]))
 
     def test_a_press_leaves_an_ended_run_whose_supervisor_still_lives(self):
         """sd:13404: a run whose group still lives keeps its items; the press refuses as before."""
@@ -8285,9 +8366,9 @@ class Tick(Case):
                        start=build.Probe.started(os.getpid()))
         self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
         writes.transition(self.db, self.items[0], "ready", who="operator")
-        self.assertEqual(build_run.settle_pressed(self.db, self.items, lane=self.lane), [])
         with self.assertRaisesRegex(build.BuildRefused, "releases once its process groups read gone"):
-            build.queue_again(self.db, self.items, who="operator")
+            build_run.settle_pressed(self.db, self.items, lane=self.lane,
+                                     press=lambda: build.queue_again(self.db, self.items, who="operator"))
 
     def test_build_again_on_a_failed_lane_entry_is_fix(self):
         """pack sd:8791: `sd builds build N` on a lane_failed run is the panel's Fix: the entry handed back,
