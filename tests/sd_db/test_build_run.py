@@ -8272,11 +8272,28 @@ class Tick(Case):
         writes.transition(self.db, self.items[0], "ready", who="operator")  # as sd:13237 stood at its press
         with self.assertRaisesRegex(build.BuildRefused, "releases once its process groups read gone"):
             build.queue_again(self.db, self.items, who="operator")
-        self.assertEqual(build_run.settle_pressed(self.db, self.items, lane=self.lane),
-                         [{"run": run["id"], "outcome": "lane_failed"}])
+        moved, queued = build_run.settle_pressed(self.db, self.items, lane=self.lane,
+                                                 press=lambda: build.queue_again(self.db, self.items, who="operator"))
+        self.assertEqual(moved, [{"run": run["id"], "outcome": "lane_failed"}])
         self.assertIsNone(build.run(self.db, other["id"])["outcome"], "a run no pressed item names waits")
-        queued = build.queue_again(self.db, self.items, who="operator")
         self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[0], "queued")])
+
+    def test_a_press_that_refuses_leaves_its_items_run_unsettled(self):
+        """sd:14567: the press settled its items' ended run, a lane failure that queues a rebuild, and only
+        then did `queue_again` check the branch, so a refused press still moved the run. The settle and the
+        press are one transaction now; the lane is read before it, as no write lock may wait on a process."""
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        writes.transition(self.db, self.items[0], "ready", who="operator")
+        locked: list[bool] = []
+
+        def lane(row, items):
+            locked.append(self.db.in_transaction)
+            return self.lane(row, items)
+        with self.assertRaises(build.BuildRefused):
+            build_run.settle_pressed(self.db, self.items, lane=lane, press=lambda: build.queue_again(
+                self.db, self.items, who="operator", expected_branch="build/sd-elsewhere"))
+        self.assertEqual((build.run(self.db, run["id"])["outcome"], locked), (None, [False]))
 
     def test_a_press_leaves_an_ended_run_whose_supervisor_still_lives(self):
         """sd:13404: a run whose group still lives keeps its items; the press refuses as before."""
@@ -8285,9 +8302,9 @@ class Tick(Case):
                        start=build.Probe.started(os.getpid()))
         self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
         writes.transition(self.db, self.items[0], "ready", who="operator")
-        self.assertEqual(build_run.settle_pressed(self.db, self.items, lane=self.lane), [])
         with self.assertRaisesRegex(build.BuildRefused, "releases once its process groups read gone"):
-            build.queue_again(self.db, self.items, who="operator")
+            build_run.settle_pressed(self.db, self.items, lane=self.lane,
+                                     press=lambda: build.queue_again(self.db, self.items, who="operator"))
 
     def test_build_again_on_a_failed_lane_entry_is_fix(self):
         """pack sd:8791: `sd builds build N` on a lane_failed run is the panel's Fix: the entry handed back,
