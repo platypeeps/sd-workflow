@@ -72,7 +72,6 @@ from .build_base import REBUILD as REBUILD
 from .build_base import REPO_CAP as REPO_CAP
 from .build_base import RESTORING as RESTORING
 from .build_base import RETRIES as RETRIES
-from .build_base import REVIEW_CLASS_PASS as REVIEW_CLASS_PASS
 from .build_base import REVIEWED as REVIEWED
 from .build_base import RISK_DAYS as RISK_DAYS
 from .build_base import ROUND_BLOCKERS as ROUND_BLOCKERS
