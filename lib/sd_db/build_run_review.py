@@ -84,7 +84,8 @@ class ReviewSteps:
         self.enter("reviewing")
         self.conflict_file.unlink(missing_ok=True)  # the conflict fix, if one ran, is over: review its head
         head = self.head()
-        if self.ruling_round():
+        ruled = self.ruling_round()
+        if ruled:
             asked = self.ruled(head)  # the ruling round ran: its rulings, before the review that reads them
             if asked is not None:
                 return asked
@@ -99,6 +100,19 @@ class ReviewSteps:
             return rerun
         if rerun:
             return self.blocked_round(rerun, head)
+        if ruled and self.ruled_unchanged(head):
+            # The review that found the blockers judged this very tree; a second one only rewords them (sd:14779).
+            # Its blocking report ran no gate: the repository's checks run here, once.
+            failed = rerun if rerun is not None else self.own_checks(head)
+            if isinstance(failed, dict):
+                return failed
+            if failed:
+                return self.blocked_round(failed, head)
+            self.once(f"ruled-unchanged:{head}", lambda: self.note(
+                self.lead, f"Build run {self.ident}: the ruling round ruled every blocker reject or file and added "
+                           f"no commit, so no second review runs; enqueuing at the ruled head {head[:12]}"))
+            self.reviewed = head
+            return "enqueuing"
         answer: dict | None = None
         argv, prior = self.review_plan(head)
         unknown = waits = 0
@@ -857,6 +871,18 @@ class ReviewSteps:
             self.db, "checkpoint", key=f"{RULINGS_APPLIED}{self.row['build']}", body=self.round_mark()))
         self.rulings.unlink(missing_ok=True)
         return None
+
+    def ruled_unchanged(self, head: str) -> bool:
+        """Whether `ruled` applied a REJECT or FILE ruling at `head` for every blocker of the last blocking round,
+        and `head` is that round's own head: the ruling round added no commit (sd:14779). A FIX, an `ask`, a
+        lapsed ruling or a blocker no review found (a gate line) writes no `RULED` record, so the review runs."""
+        blockers = self.round_blockers()
+        if not blockers or head != self.round_head():
+            return False
+        key = f"{RULED}{self.ident}:{head}:"
+        numbers = {row[0][len(key):] for row in self.db.execute(
+            "SELECT key FROM state WHERE kind = 'checkpoint' AND substr(key, 1, ?) = ?", (len(key), key))}
+        return numbers == {str(number) for number in range(1, len(blockers) + 1)}
 
     def rulings_applied(self) -> bool:
         """Whether `ruled` applied rulings for the blockers of the last blocking round (`round_mark`), in this

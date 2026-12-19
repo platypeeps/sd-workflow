@@ -174,6 +174,10 @@ FAKE = textwrap.dedent('''
             sys.exit(1)
         if mode == "asked-dirty":  # asked, then left an uncommitted file: a block the question did not cause
             Path("stray.txt").write_text("stray")
+        if mode == "rule_none":  # sd:14779: a ruling round that rules every blocker reject or file: no commit
+            named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
+            Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -1775,6 +1779,24 @@ class Supervise(Case):
                                           after=after)
                 self.assertEqual(ended["outcome"], "blocked", ended)
                 self.assertIn("work.txt:1 a blocker", self.latest()["detail"])
+
+    def test_a_ruling_round_with_no_commit_enqueues_at_the_ruled_head(self):
+        """sd:14779: every blocker ruled reject or file and no commit: the review that found them judged this
+        very tree, so the run enqueues at it; a second review only rewords a blocker (`moved2`) and parks."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", after=("moved2",))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 1, "no second review")
+        self.assertEqual(len(self.rebuttals()), 2)
+
+    def test_a_ruling_round_with_no_commit_and_a_fix_ruling_reviews_again(self):
+        """sd:14779: a FIX ruling the round carried out in no commit is no ruled head: the review runs."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "reject", "reason": "no failing input"}],
+                                  rule="rule_none", after=("moved2",))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2)
 
     def test_the_lane_holds_back_the_ruled_repeat_the_build_cleared(self):
         """Review of sd:10286 (build_run.py:2199, :2256): `settled` clears a ruled repeat that cites evidence,
