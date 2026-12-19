@@ -1333,7 +1333,7 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
     session wrote that day (`AGENT`), not relaying the operator (`OPERATOR`) and not answering a question; `reversed`:
     those a later operator decision on the same item reverses by its note id (`REVERSES`). A decision is the
     operator's when a person's session wrote it or it opens with `Operator`. `by`: `answered` and `hours` per answerer
-    (sd:14378): `dashboard` (Decide), `session` (the operator's own, or a relayed `Operator` ruling) or `agent`."""
+    (sd:14378): `dashboard`, `agent` (its id as `session` or a batch's `harness_session`, no `Operator`), else `session`."""
     start = (end := _stamp(now)) - timedelta(days=ATTENTION_DAYS)
     rows = reads.asks_and_rulings(connection, start.isoformat(timespec="seconds"))
     answered: dict[tuple[int, int], tuple[float, str]] = {}
@@ -1343,7 +1343,7 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
         if row["kind"] != "decision" or at is None:
             continue
         if (asked := ANSWERS.match(row["body"] or "")) and (row["item"], int(asked[1])) not in answered:
-            agent = AGENT.match(row["session"] or "") and not OPERATOR.match(row["body"][asked.end():])
+            agent = any(AGENT.match(row[key] or "") for key in ("session", "harness_session")) and not OPERATOR.match(row["body"][asked.end():])
             answered[(row["item"], int(asked[1]))] = (at, "dashboard" if row["session"] == "dashboard"
                                                       else "agent" if agent else "session")
         if not AGENT.match(row["session"] or "") or OPERATOR.match(row["body"] or ""):

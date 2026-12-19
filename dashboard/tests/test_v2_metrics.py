@@ -628,6 +628,19 @@ class TheOperatorAttention(Fixture):
                                        "agent": {"answered": 2, "hours": 9.0}})
         self.assertEqual((found["answered"], found["hours"]), (5, 4.0))
 
+    def test_an_agent_ruling_a_review_batch_is_the_agents_answer(self):
+        """Review of build/sd-4367: `review.rule` keeps the user name as the session and the agent's id as
+        `harness_session`, so the session alone read an agent's batch ruling as the operator's."""
+        one = self.item("One", kind="task")
+        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Approve?\nOption: Approve")
+        self.connection.execute(
+            "INSERT INTO note (item, timestamp, kind, body, session, harness_session) VALUES (?, ?, ?, ?, ?, ?)",
+            (one, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: Approve", "operator",
+             self.LEAD))
+        self.connection.commit()
+        found = self.read()["by"]
+        self.assertEqual((found["agent"]["answered"], found["session"]["answered"]), (1, 0))
+
     def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
         one = self.item("One", kind="task")
         self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")
