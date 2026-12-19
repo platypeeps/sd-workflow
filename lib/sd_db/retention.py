@@ -43,6 +43,26 @@ its snapshot restored and compared, and never before. What the table says:
                      reads the rows between only inside its 7-day window.
                      `KEPT_CHECKPOINTS` names every
                      other checkpoint key a writer uses, and why it stays.
+                     `CLOSED_CHECKPOINTS` (sd:13584): a pull request or
+                     issue closed and idle `CLOSED_KEY_AGE` goes whole, a
+                     lane entry idle `LANE_KEY_AGE` (Metrics' 6mo range)
+                     but its repository's newest (Metrics' person-merged share),
+                     with a pull request's observe heartbeat, once no
+                     reader needs it: a lane entry when every item it
+                     delivers is done, no kept entry names one, and it
+                     owes no post-merge or release; a pull request with no
+                     acknowledgement, attention or unsent notification and
+                     no item naming or depending on it. The lane queue is these rows, so this is its
+                     compaction. A no-item review record stays. `RETIRED_CHECKPOINTS`: keys no
+                     writer uses go at any age.
+    aged rows        ninety days (sd:13584).  `judgment` but a kept row's
+                     ancestors, `request_outcome`, a closed or merged
+                     `shadow` row the sync no longer sees, and a released
+                     `runner_run` and its lease once its whole build was
+                     released that long ago and every item it built is
+                     done; an item's newest design run, a `build`-scope
+                     run, and one a cost row or open note cites stay. Cost, exec
+                     notes, builds and items stay (`age_rows`).
     clean reports    seven days in `planning`, then `done`.  `reporting.ingest`
                      opens every report as `planning`; an attention report
                      carries a followup and waits for a person, a clean one
@@ -150,7 +170,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import pack, reporting, runner_journal, sessions
+from . import pack, removal, reporting, runner_journal, sessions, shadow_sync
 from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
@@ -229,6 +249,70 @@ KEPT_CHECKPOINTS = {
     "operations:": "each row is a request or a cancel the operator made",
     "<backup run id>": "one row per run; `backup.passed` finds it by key",
 }
+
+#: Checkpoint key prefixes no writer has used since October 2026: every row goes, at any age (sd:13584).
+RETIRED_CHECKPOINTS = ("review-ack:", "lane-request:", "sd-lane-pack:", "sd-gate-offload:")
+
+#: How long a closed key of `CLOSED_CHECKPOINTS` goes unwritten before it goes whole (sd:13584).
+CLOSED_KEY_AGE = timedelta(days=30)
+
+#: How long a closed lane key goes unwritten before it goes whole: Metrics' 6mo range reads lane entries over
+#: six calendar months, this one to date (`metrics_screen._ranged`, at most 184 days), ruling #138311.
+LANE_KEY_AGE = timedelta(days=190)
+
+#: A registered item's contribution url as `contributions._key` spells it: lowered, less a trailing slash.
+_REGISTERED = ("lower(rtrim(json_extract(item.fields, '$.contribution.{name}'), '/'))")
+
+#: Each prefix whose key goes whole once closed, and the predicate on its newest row (`newest`) that says
+#: closed and that no reader needs it (sd:13584 class pass). A pull request or issue merged or closed, with
+#: no acknowledgement or dismissal a later read would lose, and no item registering its url: its
+#: notifications hold the followups it filed, which a read with no checkpoint files again. Age proves no
+#: work finished (ruling #137011): open attention, a notification not `sent`, or an item's `depends_on`
+#: naming the url (`contributions._unmet` reads that checkpoint) keeps the key. A no-item review
+#: record is never here: its index rows name it, and a head it owns refuses every allocation once it is gone.
+#: Lane keys have their own rule (`_closed_lanes`). Only url keys close: `contributions._unmet` reads an
+#: `item:N` key's dependency observation for as long as the item lives (ruling #138311).
+_CONTRIBUTION_CLOSED = ("json_extract(newest.body, '$.observation.state') IN ('merged', 'closed')"
+                        " AND coalesce(json_array_length(newest.body, '$.acknowledged'), 0) = 0"
+                        " AND coalesce(json_type(newest.body, '$.dismissed'), 'null') = 'null'"
+                        " AND (coalesce(json_type(newest.body, '$.attention'), 'null') = 'null'"
+                        "  OR (json_type(newest.body, '$.attention') = 'array'"
+                        "   AND json_array_length(newest.body, '$.attention') = 0))"
+                        " AND NOT EXISTS (SELECT 1 FROM json_each(newest.body, '$.notifications') AS notice"
+                        "  WHERE CASE WHEN notice.type = 'object'"
+                        "   THEN coalesce(json_extract(notice.value, '$.status'), '') <> 'sent' ELSE 1 END)"
+                        # Not correlated, so SQLite reads each item set once per sweep, not once per key: per
+                        # key, 5,000 keys over 3,000 items held the write lock past the writer timeout.
+                        " AND newest.key NOT IN (SELECT held FROM ("
+                        # A `depends_on` entry's url and contains_pull, spelled as `contributions._key` does.
+                        "  SELECT form.prefix || lower(rtrim(json_extract(dep.value, form.path), '/')) AS held"
+                        "   FROM item AS dependent, json_each(CASE WHEN json_valid(dependent.fields)"
+                        "    THEN dependent.fields END, '$.contribution.depends_on') AS dep,"
+                        "   (SELECT 'contribution:github:' AS prefix, '$.url' AS path"
+                        "    UNION ALL SELECT 'contribution:issue:', '$.url'"
+                        "    UNION ALL SELECT 'contribution:github:', '$.contains_pull') AS form"
+                        "   WHERE dependent.kind IN ('task', 'followup') AND dep.type = 'object'"
+                        "  UNION SELECT 'contribution:github:' || " + _REGISTERED.format(name="pull_url") +
+                        "   FROM item WHERE item.kind IN ('task', 'followup') AND json_valid(item.fields)"
+                        "  UNION SELECT 'contribution:issue:' || " + _REGISTERED.format(name="issue_url") +
+                        "   FROM item WHERE item.kind IN ('task', 'followup') AND json_valid(item.fields))"
+                        "  WHERE held IS NOT NULL)"
+                        # An item's fields that do not read keep every key, as one that might register it.
+                        " AND NOT EXISTS (SELECT 1 FROM item WHERE item.kind IN ('task', 'followup')"
+                        "  AND item.fields IS NOT NULL AND NOT json_valid(item.fields))")
+CLOSED_CHECKPOINTS = (("contribution:github:", _CONTRIBUTION_CLOSED), ("contribution:issue:", _CONTRIBUTION_CLOSED))
+
+#: The release steps that end a merged lane entry's release chain (`sd_release.FINAL`).
+LANE_DONE_RELEASE = ("done", "stopped")
+
+#: The mark a lane entry's `post_merge` or `release` holds while that step is owed (`sd_lane_base.*_OWED`).
+LANE_OWED = "owed"
+
+#: The heartbeat each contribution key's observation writes, which goes once its key went.
+OBSERVE_HEARTBEAT = "contribution-observe:"
+
+#: How long an aged table row stays (sd:13584): judgment, request outcomes, closed shadow rows, released runs.
+ROW_AGE = timedelta(days=90)
 
 #: How many ids one statement names: far under SQLite's variable limit.
 CHUNK = 500
@@ -326,13 +410,14 @@ class Pruned:
     journals: int = 0
     lane_logs: int = 0
     skill_uses: int = 0
+    rows: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
                 "build_logs": self.build_logs, "journals": self.journals, "lane_logs": self.lane_logs,
-                "skill_uses": self.skill_uses}
+                "skill_uses": self.skill_uses, "rows": self.rows}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -343,7 +428,8 @@ class Pruned:
                 f"{self.build_logs} old build log file(s) removed, "
                 f"{self.lane_logs} old lane log(s) removed, "
                 f"{self.journals} old runner journal file(s) rewritten, "
-                f"{self.skill_uses} path skill use row(s) removed")
+                f"{self.skill_uses} path skill use row(s) removed, "
+                f"{self.rows} aged row(s) removed")
 
 
 def drop_path_skill_uses(connection) -> int:
@@ -838,6 +924,251 @@ def compact_checkpoints(connection, *, now: datetime) -> int:
     return deleted
 
 
+def _key_range(prefix: str) -> tuple[str, str]:
+    """The bounds of the keys that start with `prefix`, which ends in `:`: `;` sorts right after `:`, so the
+    range is exact and reads the `state_by_kind_key` index."""
+    return prefix, prefix[:-1] + ";"
+
+
+def _lane_closed(entry: object) -> bool:
+    """Whether a lane entry's newest body is closed for good: merged or cancelled (`LANE_CLOSED`), no delivery
+    owed, no release owed or under way, and no post-merge pass owed, claimed or unsettled
+    (`sd_lane_land.owes_post_merge`, `unsettled`). Age proves no work finished (ruling #137011)."""
+    if not isinstance(entry, dict) or entry.get("status") not in LANE_CLOSED or entry.get("delivery_pending"):
+        return False
+    mark = entry.get("post_merge")
+    if mark == LANE_OWED or (isinstance(mark, dict) and ("token" in mark or "settle" in mark)):
+        return False
+    release = entry.get("release")
+    if isinstance(release, dict):
+        return release.get("step") in LANE_DONE_RELEASE
+    return release != LANE_OWED
+
+
+def _closed_lanes(connection, cutoff: str) -> list[str]:
+    """The lane keys that go: closed, idle since `cutoff`, every item they deliver done or cancelled, no
+    kept entry delivering one of those items (sd:13584 class pass), and not their repository's newest.
+
+    Readers walk an item's entries together (`build_base`'s hold walk reads a member's failed entry against
+    its lead's merges), so an item's entries go all at once or not at all. A body that does not read, or an
+    item with no row, keeps every entry that names it. `metrics_screen.person_merged` reads the repositories
+    the lane serves from the entries, each `repository` without case, so the entry written last for each
+    stays at any age: without one, that repository's manual merges leave the share. By row id, not by
+    stamp: a skewed clock orders nothing here. Read under the caller's write lock.
+    """
+    from .reads import lane_delivered
+
+    rows = connection.execute(
+        "SELECT newest.key, newest.timestamp, newest.body FROM state AS newest WHERE newest.id IN ("
+        " SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key)"
+        " ORDER BY newest.id", _key_range(FIRST_AND_NEWEST_CHECKPOINTS[0])).fetchall()
+    ended = {row[0] for row in connection.execute("SELECT id FROM item WHERE status IN ('done', 'cancelled')")}
+    names: dict[str, set] = {}
+    candidates: set[str] = set()
+    kept: set = set()
+    serving: dict[str, str] = {}  # each repository's entry written last: rows come oldest first
+    for key, stamp, body in rows:
+        try:
+            entry = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            entry = None
+        if isinstance(entry, dict) and isinstance(entry.get("repository"), str):
+            serving[entry["repository"].lower()] = key
+        try:
+            named = {item for item in lane_delivered(entry) if item is not None} if isinstance(entry, dict) else None
+        except TypeError:  # a `closes` that is not a list
+            named = None
+        if named is None:
+            continue  # names nothing readable: it keeps nothing and goes nowhere
+        names[key] = named
+        if str(stamp) < cutoff and _lane_closed(entry) and named <= ended:
+            candidates.add(key)
+        else:
+            kept |= named
+    for key in candidates.intersection(serving.values()):
+        candidates.discard(key)
+        kept |= names[key]
+    # A kept entry keeps every entry naming one of its items, and those keep theirs in turn.
+    changed = True
+    while changed:
+        changed = False
+        for key in sorted(candidates):
+            if names[key] & kept:
+                candidates.discard(key)
+                kept |= names[key]
+                changed = True
+    return sorted(candidates)
+
+
+def drop_closed_keys(connection, *, now: datetime) -> int:
+    """Delete each closed `CLOSED_CHECKPOINTS` key idle `CLOSED_KEY_AGE`, every `RETIRED_CHECKPOINTS` row, and
+    each old `OBSERVE_HEARTBEAT` key whose contribution key is gone; how many rows went.
+
+    One transaction, each rule one statement that reads the newest row and deletes under the write lock, so a
+    key written since is seen and kept. A newest body that is not JSON keeps its key: `CASE` evaluates the
+    predicate only on valid JSON, where `AND` may evaluate both sides.
+    """
+    cutoff = _cutoff(now, CLOSED_KEY_AGE)
+    deleted = 0
+    with transaction(connection):
+        for prefix, closed in CLOSED_CHECKPOINTS:
+            deleted += connection.execute(
+                "DELETE FROM state WHERE kind = 'checkpoint' AND key IN (SELECT newest.key FROM state AS newest"
+                " WHERE newest.id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ?"
+                "  GROUP BY key)"
+                f" AND newest.timestamp < ? AND CASE WHEN json_valid(newest.body) THEN ({closed}) ELSE 0 END)",
+                (*_key_range(prefix), cutoff)).rowcount
+        for chunk in _chunks(_closed_lanes(connection, _cutoff(now, LANE_KEY_AGE))):
+            deleted += connection.execute(
+                f"DELETE FROM state WHERE kind = 'checkpoint' AND key IN ({','.join('?' * len(chunk))})",
+                chunk).rowcount
+        for prefix in RETIRED_CHECKPOINTS:
+            deleted += connection.execute(
+                "DELETE FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ?", _key_range(prefix)).rowcount
+        # A heartbeat whose key still has a checkpoint stays at any age: with no observation and no heartbeat
+        # `contribution_sync` reads the key as never tried.
+        deleted += connection.execute(
+            "DELETE FROM state WHERE kind = 'heartbeat' AND key IN (SELECT beat.key FROM state AS beat"
+            " WHERE beat.kind = 'heartbeat' AND beat.key >= ? AND beat.key < ? GROUP BY beat.key"
+            " HAVING MAX(beat.timestamp) < ? AND NOT EXISTS (SELECT 1 FROM state AS kept"
+            "  WHERE kept.kind = 'checkpoint' AND kept.key = 'contribution:' || substr(beat.key, ?)))",
+            (*_key_range(OBSERVE_HEARTBEAT), cutoff, len(OBSERVE_HEARTBEAT) + 1)).rowcount
+    return deleted
+
+
+def age_rows(connection, *, now: datetime) -> dict[str, int]:
+    """Delete the table rows past `ROW_AGE`; how many went, by table (sd:13584).
+
+    `judgment`: by `timestamp`, but for the ancestors of a kept row, which its `parent` key names.
+    `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
+    `shadow`: a closed or merged row the sync has not seen since, unless any item names its url, a task-ref
+    item names its issue (Tasks' `_issue_people`), a contribution key names its url (`_shadow_facts`), a
+    contribution's title or branch names its Jira key (`_with_shadow`, `_named_jira`), or it is filed by the operator (`reason` or `filed`: `repos` and `filed_view` read those); one the sync still sees would come back.
+    `runner_run`: released, with its released lease, once every run of its build was released that long ago
+    and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
+    once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
+    unreleased lease keeps its run, as does one whose retained clone or stray journal entry `removal` I6 and P4
+    still refuse, or cannot check. A `build`-scope run stays (`reads.review_costs`, Metrics' all-time reviews),
+    as does one a cost row cites (`cost.pass`) or whose stem an open note or lane entry cites (`_cited`, the
+    build logs `expire_build_logs` keeps); a lane entry that does not read keeps every run. A labelled `judgment` row and its pair stay too. The build, its cost and its item
+    stay, and the run's journal file stays: the backup checks a file for each row, not a row for each file.
+    One transaction: a stop leaves every table as it was, and the next night takes them.
+    """
+    cutoff = _cutoff(now, ROW_AGE)
+    # A run goes only when its build is `done` and no member of it waits to be retried: `build_queue.retry` reads
+    # a blocked or cancelled lead's latest run, and a bundle drop's new lead the ended run its note names, whose
+    # builds the drop cancelled (sd:13584 class pass).
+    old_run = ("SELECT run.* FROM runner_run AS run JOIN build AS lead ON lead.id = run.build"
+               " WHERE run.released_at IS NOT NULL AND run.released_at < ? AND lead.status = 'done'"
+               # `reads.review_costs` reads every `build`-scope run, all time; cost rows name their run.
+               " AND lead.scope != 'build' AND NOT EXISTS (SELECT 1 FROM cost WHERE cost.pass = run.id)"
+               " AND NOT EXISTS (SELECT 1 FROM build AS member WHERE member.parent = lead.id AND member.status != 'done')"
+               " AND NOT EXISTS (SELECT 1 FROM runner_run AS other WHERE other.build = run.build"
+               "  AND (other.released_at IS NULL OR other.released_at >= ?))"
+               # Fix, Drop and the claim check read a bundle's latest run while an item in it is open (ruling
+               # #134761); every item done, none does, and a reopened one builds as one never built.
+               # ponytail: an item reopened with a kept older bundle reads that one as its last
+               # (`_last_builds`); whole-history-per-item pruning if that is ever seen.
+               " AND NOT EXISTS (SELECT 1 FROM build AS rider JOIN item AS work ON work.id = rider.item"
+               "  WHERE (rider.id = lead.id OR rider.parent = lead.id) AND work.status != 'done')"
+               # `draft.design` reads the repository of each item's newest design run. NOT EXISTS, not NOT IN:
+               # a draft with no run yet put a NULL in the list, and `NOT IN` a NULL kept every run.
+               " AND NOT EXISTS (SELECT 1 FROM build AS drafted WHERE drafted.id = run.build"
+               "  AND drafted.scope = 'draft'"
+               "  AND drafted.id = (SELECT max(id) FROM build WHERE item = drafted.item AND scope = 'draft')"
+               "  AND run.run = (SELECT max(run) FROM runner_run WHERE build = drafted.id))")
+    # An item names a shadow row by `external_id` or its contribution url; readers match it lowered, less a
+    # trailing slash (`contributions._shadow_times`), so the keep set is spelled the same way, for any status.
+    named = ("SELECT lower(rtrim(value, '/')) FROM (SELECT external_id AS value FROM item"
+             " UNION ALL SELECT json_extract(fields, '$.contribution.pull_url') FROM item WHERE json_valid(fields)"
+             " UNION ALL SELECT json_extract(fields, '$.contribution.issue_url') FROM item WHERE json_valid(fields))"
+             " WHERE value IS NOT NULL")
+    with transaction(connection):
+        cited, unread = _cited(connection)
+        linked = json.dumps(_named_jira(connection))
+        aged = [] if unread else [dict(row) for row in connection.execute(old_run, (cutoff, cutoff))
+                                  if str(row["id"]).casefold() not in cited]
+        # `removal` I6 and P4 read a run's retained clone and journal on disk before an item or repository goes;
+        # a run they would refuse stays, so its clone is not hidden from them (sd:13584 blocker 1).
+        # Only with a run to check: `_run_refusals` reads the store's file, which a remote connection refuses.
+        held = {refusal["key"] for refusal in removal._run_refusals(connection, "I6", aged, [])} if aged else set()
+        runs = [run["id"] for run in aged if run["id"] not in held]
+        return {
+            "judgment": connection.execute(
+                # The CTE sits in the subquery: Python's `rowcount` reads -1 for a statement opening with WITH.
+                # A labelled row is the operator's answer (`override`), and `compare` reads it on its pair's jev
+                # row: both stay, with their ancestors.
+                "DELETE FROM judgment WHERE timestamp < ? AND id NOT IN (WITH RECURSIVE kept(id) AS ("
+                " SELECT parent FROM judgment WHERE (timestamp >= ? OR override IS NOT NULL"
+                "  OR pair IN (SELECT pair FROM judgment WHERE override IS NOT NULL AND pair IS NOT NULL))"
+                "  AND parent IS NOT NULL"
+                " UNION SELECT judgment.parent FROM judgment JOIN kept ON judgment.id = kept.id"
+                "  WHERE judgment.parent IS NOT NULL) SELECT id FROM kept)"
+                " AND override IS NULL"
+                " AND (pair IS NULL OR pair NOT IN (SELECT pair FROM judgment WHERE override IS NOT NULL"
+                "  AND pair IS NOT NULL))",
+                (cutoff, cutoff)).rowcount,
+            "request_outcome": connection.execute(
+                "DELETE FROM request_outcome WHERE committed_at < ?", (cutoff,)).rowcount,
+            "shadow": connection.execute(
+                "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ?"
+                f" AND lower(rtrim(url, '/')) NOT IN ({named}) AND reason IS NOT 'filed' AND filed IS NOT 1"
+                " AND NOT EXISTS (SELECT 1 FROM state WHERE kind = 'checkpoint' AND key IN ("
+                "  'contribution:github:' || lower(rtrim(shadow.url, '/')),"
+                "  'contribution:issue:' || lower(rtrim(shadow.url, '/'))))"
+                # `issue_filing.ref_of`: `github:owner/repo#N` by repository and number, `jira:KEY-N` by the
+                # url's `/browse/KEY-N`, matched whole.
+                # `contributions._with_shadow`: a Jira row a contribution's title or branch names.
+                " AND id NOT IN (SELECT value FROM json_each(?))"
+                " AND NOT EXISTS (SELECT 1 FROM item WHERE item.source = 'task-ref' AND (("
+                "  shadow.tracker = 'github' AND lower(item.external_id)"
+                "   = 'github:' || lower(shadow.repo) || '#' || shadow.number)"
+                "  OR (shadow.tracker = 'jira' AND substr(item.external_id, 1, 5) = 'jira:'"
+                "   AND substr(rtrim(shadow.url, '/'), -(length(item.external_id) + 3))"
+                "    = '/browse/' || substr(item.external_id, 6))))",
+                (cutoff, linked)).rowcount,
+            "runner_lease": sum(connection.execute(
+                f"DELETE FROM runner_lease WHERE released_at IS NOT NULL AND run IN ({','.join('?' * len(chunk))})",
+                chunk).rowcount for chunk in _chunks(runs)),
+            "runner_run": sum(connection.execute(
+                f"DELETE FROM runner_run WHERE id IN ({','.join('?' * len(chunk))})"
+                " AND NOT EXISTS (SELECT 1 FROM runner_lease WHERE runner_lease.run = runner_run.id)",
+                chunk).rowcount for chunk in _chunks(runs)),
+        }
+
+
+def _named_jira(connection) -> list[int]:
+    """The ids of the Jira shadow rows a contribution still names (sd:13584 blocker, ruling #139799).
+
+    `contributions._with_shadow` links the Jira rows whose key a contribution's titles or branches name, by
+    `shadow_sync.jira_keys`: a pull's shadow title and branch, an item's title and `local_branch`, a
+    contribution key's observed title. Every such text is read here, the item's fields and the newest body
+    of each contribution key whole, so a key in any of them keeps its row; the key is the url's last
+    `/browse/` segment, as `shadow_sync.jira_rows` reads it. The JSON columns are read decoded, as the
+    reader sees them: their stored text escapes `—` as `\\u2014`, whose last digit hides the key after it.
+    """
+    low, high = _key_range("contribution:")
+    texts = [text for query, args in (
+        ("SELECT title, branch FROM shadow WHERE tracker != 'jira'", ()),
+        ("SELECT title, fields FROM item", ()),
+        ("SELECT body FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind = 'checkpoint'"
+         " AND key >= ? AND key < ? GROUP BY key)", (low, high)))
+        for row in connection.execute(query, args) for value in row for text in _decoded(value)]
+    named = set(shadow_sync.jira_keys(*texts))
+    return [ident for ident, url in connection.execute("SELECT id, url FROM shadow WHERE tracker = 'jira'")
+            if isinstance(url, str) and url.rsplit("/browse/", 1)[-1] in named]
+
+
+def _decoded(value: object) -> list[str]:
+    """Every string a column's JSON text holds, decoded; a text that is not JSON, as written."""
+    if not isinstance(value, str):
+        return []
+    try:
+        return [value, *_strings(json.loads(value))]
+    except (ValueError, RecursionError):
+        return [value]
+
+
 @dataclass(frozen=True)
 class Vacuumed:
     """The database's logical size, `page_count * page_size`, before and after, and its WAL file after."""
@@ -1036,7 +1367,7 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     stamp = now.astimezone(UTC).isoformat(timespec="seconds")
     exec_outputs = expire_exec_outputs(connection, now=now)
     heartbeats = compact_heartbeats(connection, now=now)
-    checkpoints = compact_checkpoints(connection, now=now)
+    checkpoints = compact_checkpoints(connection, now=now) + drop_closed_keys(connection, now=now)
     clean_reports = settle_clean_reports(connection, now=now)
     parked = park_untouched(connection, now=now)
     build_logs, unread = expire_build_logs(connection, build_roots, now=now)
@@ -1044,9 +1375,11 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     unread = [*unread, *lane_problems]
     journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
     skill_uses = drop_path_skill_uses(connection)
+    # After the build logs: `build_run._released` reads a log's runs, and a log whose runs are gone stays.
+    rows = sum(age_rows(connection, now=now).values())
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
                     parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals,
-                    lane_logs=lane_logs, skill_uses=skill_uses)
+                    lane_logs=lane_logs, skill_uses=skill_uses, rows=rows)
     text = (f"sd db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -1082,4 +1415,4 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
                   report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
-                  journals=journals, lane_logs=lane_logs, skill_uses=skill_uses)
+                  journals=journals, lane_logs=lane_logs, skill_uses=skill_uses, rows=rows)
