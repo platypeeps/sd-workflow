@@ -1420,7 +1420,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_pack/sd_lib.py": 4_701,
     "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_research_publish_hook.py": 1_821,
-    "lib/sd_pack/sd_ship_review.py": 2_918,
+    "lib/sd_pack/sd_ship_review.py": 2_917,
     "lib/sd_pack/sd_skill_intake.py": 1_775,
     "lib/sd_pack/sd_work.py": 2_093,
 }

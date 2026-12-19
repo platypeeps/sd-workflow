@@ -9,6 +9,7 @@ import pathlib
 from typing import Any
 
 import sd_lib
+from sd_ship_history import verified_index
 
 #: `branch_lens`'s answer: (known, lens, why).
 Kind = tuple[bool, str | None, str]
@@ -74,3 +75,13 @@ def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> st
     return (f"its {lens} lens pass stands only for research prose in a repository whose review declaration "
             "names that lens" if lens is not None else
             f"it is a plain pass, and this branch's review is the declared {wanted} lens")
+
+
+def evidence_lens(passes: list[dict], additional: bool) -> tuple[bool, str | None]:
+    """`(read, lens)` of the evidence a next pass continues: the report of the pass it verifies, or, past passes
+    that stored none (a reservation a kill left), the newest stored before it. Such a pass read no kind, so it
+    is never a plain one (lane review of build/sd-4289); `(False, None)` when no pass stored a report."""
+    index = verified_index(passes) if additional else None
+    stored = [entry["report"] for entry in passes[:None if index is None else index + 1]
+              if isinstance(entry.get("report"), dict)]
+    return bool(stored), stored[-1].get("lens") if stored else None

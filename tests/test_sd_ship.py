@@ -9130,9 +9130,18 @@ roles:
         plain, lensed = {"head": "a" * 40, "report": {"lens": None}}, {"head": "a" * 40, "report": {"lens": "research-brief"}}
         for passes, lens, wanted in (([plain], "research-brief", True), ([lensed], None, True),
                                      ([plain], None, False), ([lensed], "research-brief", False),
-                                     ([{"head": "a" * 40}], "research-brief", True), ([], "research-brief", False)):
+                                     ([{"head": "a" * 40}], "research-brief", False), ([], "research-brief", False),
+                                     # A pass a kill left stored no report and read no kind (lane review of
+                                     # build/sd-4289): the evidence before it decides, or nothing does.
+                                     ([lensed, {"head": "b" * 40}], None, True),
+                                     ([plain, {"head": "b" * 40}], "research-brief", True),
+                                     ([plain, {"head": "b" * 40}], None, False)):
             with self.subTest(passes=passes, lens=lens):
                 self.assertEqual(review.switches_kind(passes, False, lens), wanted)
+        marked = [lensed, {"head": "b" * 40}, {"head": "c" * 40}]
+        review.mark_full(SimpleNamespace(runtime=SimpleNamespace(clock=lambda: "now"),
+                                         verified_pass=review.verified_pass), marked, None, True, False, None)
+        self.assertEqual(marked[-1]["review_kind_switch"]["from"], "research-brief")
         # The lane's history check refuses a verify link across kinds, so a stored one cannot clear either.
         history = sys.modules["sd_ship_history"]
         earlier = {"head": "a" * 40, "report": {"lens": None}}
@@ -9303,6 +9312,43 @@ roles:
         with unlisted, self.assertRaisesRegex(ship.Refusal, "is unknown") as caught:
             self.operation().review_inputs(head)
         self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+
+    def killed_pass_of_a_lens_branch(self) -> tuple[pathlib.Path, str, list]:
+        """A lens branch whose first pass a watchdog kill ended: the pass stored no report."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        head, original = _git(self.root, "rev-parse", "HEAD"), ship.review_process
+
+        def killed(root, argv, **kwargs):
+            if "--explain" in argv:
+                return original(root, argv, **kwargs)
+            raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": kwargs["timeout"],
+                                      "stdout": {"bytes": 0, "tail": "", "truncated": False}})
+        with patch_family(ship, "review_process", side_effect=killed), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ship.Refusal, "execution watchdog expired"):
+            self.operation("prepare").review(head)
+        before = self.operation().state["passes"]
+        self.assertEqual((len(before), "report" in before[0]), (1, False))
+        return calls, head, before
+
+    def test_a_killed_pass_in_a_lens_branch_still_asks_for_the_retry(self):
+        """Lane review of build/sd-4289: a watchdog kill leaves a pass with no report, which the kind check read
+        as plain. In a lens branch that was a switch of kind, so prepare dispatched a full pass instead of the
+        review_incomplete refusal the lane spends its one retry on."""
+        calls, head, before = self.killed_pass_of_a_lens_branch()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.operation("prepare").review(head)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_incomplete")
+        self.assertFalse(calls.exists(), "a pass was spent instead of the retry the lane asks for")
+        self.assertEqual(self.operation().state["passes"], before)
+
+    def test_the_merge_read_names_a_killed_pass_incomplete_not_another_kind(self):
+        """The same class at the merge's read: the killed pass was called another kind, "prepare reviews it
+        again", though it read no kind and the retry is the way on."""
+        _calls, head, _before = self.killed_pass_of_a_lens_branch()
+        with self.assertRaises(ship.Refusal) as caught:
+            self.operation().review_inputs(head)
+        self.assertNotIn("another review kind", str(caught.exception))
 
     def test_one_dispatch_reads_the_review_kind_once(self):
         """Lane review of build/sd-4289: the reuse check and the dispatch each read the kind, so a declaration

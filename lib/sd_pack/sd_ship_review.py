@@ -1764,21 +1764,20 @@ class SharedReview:
         if caught_up is not None:
             passes[-1]["catch_up"] = caught_up
         if switched:
-            verified = self.verified_pass(passes[:-1], additional).get("report")
             passes[-1]["review_kind_switch"] = {
                 "head": passes[-1]["head"], "recorded_at": self.runtime.clock(), "to": lens,
-                "from": verified.get("lens") if isinstance(verified, dict) else None}
+                "from": sd_ship_kind.evidence_lens(passes[:-1], additional)[1]}
 
     @classmethod
     def switches_kind(cls, passes: list[dict], additional: bool, lens: str | None, retry: bool = False) -> bool:
         """Round 5 of build/sd-3728: whether this pass reviews as another kind, plain or a lens, than the pass it
         would verify. A fix range then reads only the delta through a reading the branch never had, so the pass
-        is full, resuming every earlier finding (`dispatch_prior`). A pass whose report names no kind is plain.
-        A retry resumes its own pass, of that pass's kind, so it switches nothing."""
+        is full, resuming every earlier finding (`dispatch_prior`). A report that names no kind is plain; a pass
+        with none is no kind (`evidence_lens`). A retry resumes its own pass, of that pass's kind: no switch."""
         if retry:
             return False
-        report = cls.verified_pass(passes, additional).get("report") if passes else None
-        return bool(passes) and (report.get("lens") if isinstance(report, dict) else None) != lens
+        read, ran = sd_ship_kind.evidence_lens(passes, additional)
+        return read and ran != lens
 
     @staticmethod
     def verified_pass(passes: list[dict], additional: bool) -> dict:
