@@ -736,10 +736,11 @@ def drop_plan(connection, item: int) -> dict:
         raise BuildRefused(f"Drop refused: its lead sd:{current['item']} is done")
     if not kept:
         raise BuildRefused(f"Drop refused: sd:{item} is the only open item of build {lead}; Retry or cancel it")
-    # Each kept member's own bundle questions, before the split: the queue reads them too (`_press_refusal`).
-    for member in kept:
-        if waiting := bundle_asked(connection, member["item"]):
-            raise BuildRefused(f"Drop refused: item {member['item']} {waiting}; answer it, then Drop")
+    # Each kept member's own bundle questions, and the dropped item's, which builds alone, before the split: the
+    # queue reads them too (`_press_refusal`), past the split's writes (blocker 2 of ruling #140985).
+    for each in (item, *(member["item"] for member in kept)):
+        if waiting := bundle_asked(connection, each):
+            raise BuildRefused(f"Drop refused: item {each} {waiting}; answer it, then Drop")
     # A design ships with code (`design_only_delivery`): one dropped builds alone, and a kept bundle of designs
     # alone leads one; either run blocks at delivery (review of sd:10096). A done design builds no more,
     # and dropping a done lead is the way to the kept commits once main delivers it (`done` below).

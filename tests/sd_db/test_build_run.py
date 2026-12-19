@@ -6022,7 +6022,9 @@ class Supervise(Case):
         presses = {"retry": ("Retry", lambda other: build.retry(self.db, self.bundle["build"], who="operator")),
                    "build the member": ("Retry", lambda other: build.queue_again(self.db, [self.items[1]],
                                                                                  who="operator")),
-                   "drop": ("Drop", lambda other: build.drop_plan(self.db, other))}
+                   "drop": ("Drop", lambda other: build.drop_plan(self.db, other)),
+                   # Blocker 2 of ruling #140985: the dropped member builds alone, so its own question holds it.
+                   "drop the member": ("Drop", lambda other: build.drop_plan(self.db, self.items[1]))}
         for name, (verb, press) in presses.items():
             with self.subTest(name):
                 self.setUp()
