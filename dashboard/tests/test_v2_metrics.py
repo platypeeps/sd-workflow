@@ -700,6 +700,35 @@ class TheOperatorAttention(Fixture):
         found = self.read()["by"]
         self.assertEqual((found["agent"]["answered"], found["session"]["answered"]), (1, 0))
 
+    def test_an_option_ruling_relaying_the_operator_is_the_operators_answer(self):
+        """Lane review of build/sd-4367: `sd task note --option` writes `<option>: <text>` after the question
+        reference, so the `Operator` marker no longer opened the answer and the relay read as the agent's."""
+        one, two, three = (self.item(name, kind="task") for name in ("One", "Two", "Three"))
+        offers = "Which store?\nOption: Pack store (Recommended)\nOption: Local\nOption: Local: disk"
+        # The longest label that opens the ruling is its option: `Local` alone would leave `disk: Operator`.
+        for item, text in ((one, "Pack store: Operator chose Pack store"), (two, "Local: disk: cheaper"),
+                           (three, "Local: disk: Operator chose it")):
+            asked = self.written(item, "2026-09-01T10:00:00+00:00", "question", offers)
+            self.written(item, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: {text}")
+        self.connection.commit()
+        found = self.read()["by"]
+        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (2, 1))
+
+    def test_a_batch_ruling_whose_comment_relays_the_operator_is_the_operators_answer(self):
+        """Lane review of build/sd-4367: a review batch keeps the text as an `On note #N:` comment written
+        before the ruling, which holds the option alone; the comment is no lead ruling."""
+        one = self.item("One", kind="task")
+        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Approve?\nOption: Approve")
+        for kind, body in (("comment", f"On note #{asked}: Operator chose Approve"),
+                           ("decision", f"Ruling on note #{asked}: Approve")):
+            self.connection.execute(
+                "INSERT INTO note (item, timestamp, kind, body, session, harness_session) VALUES (?, ?, ?, ?, ?, ?)",
+                (one, "2026-09-01T12:00:00+00:00", kind, body, "operator", self.LEAD))
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual((found["by"]["session"]["answered"], found["by"]["agent"]["answered"]), (1, 0))
+        self.assertEqual(found["rulings"], 0)
+
     def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
         one = self.item("One", kind="task")
         self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")

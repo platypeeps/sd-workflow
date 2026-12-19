@@ -1,12 +1,10 @@
 """Metrics: the readings behind the default UI's Metrics page (sd:2119).
 
-The page is `v2/metrics.html`; it holds no data. It reads one JSON document,
-`/api/metrics`, built here by `document` from the reads the retired Usage and
-Progress areas made:
+The page is `v2/metrics.html`; it holds no data. It reads one JSON document, `/api/metrics`, built here by
+`document` from the reads the retired Usage and Progress areas made:
 
-- `usage`: the month as `sd usage --json` prints it (`usage.read`), so the
-  page and the CLI cannot disagree about a dollar (requirement 6). Dollars are
-  the month to date, not a week: a week of spend would be a second computation
+- `usage`: the month as `sd usage --json` prints it (`usage.read`), so the page and the CLI cannot disagree about a
+  dollar (requirement 6). Dollars are the month to date, not a week: a week of spend would be a second computation
   of the same ledger. `?month=` names another month (pack sd:7524).
 - `trend`: each provider's spent dollars per day for the last week
   (`reads.spend_days`, sd:14281); its `window` is the vendor window the week lamps read.
@@ -29,8 +27,7 @@ Progress areas made:
 - `fixes`: per repository, of the items first landed in the last `FIX_RATE_DAYS`, the share a follow-up fix cited
   within `FIX_DAYS` (`fix_rate`, sd:11191), and the same per week of landing.
 - `asks`: per local day over the last `ATTENTION_DAYS`, the questions filed, the median time to the decision that
-  answers each, and the routine lead rulings with those an operator decision later reversed (`operator_attention`,
-  sd:11193).
+  answers each, and the lead rulings with those an operator decision later reversed (`operator_attention`, sd:11193).
 - `costs`: per repository, what each pull request the lane delivered in the last `COST_DAYS` cost, median and p90,
   and split by phase: build, review, fix and lane (`delivery_costs`, sd:11192).
 - `accuracy`: per reviewer (lead or lane, and its backend), the blocking findings it first raised in the last
@@ -56,9 +53,8 @@ Progress areas made:
 `usage` and `numbers` take seconds (`SLOW`): the served dashboard keeps them in a snapshot, and each then carries
 `observed`, when it was read, and `stale`, why its newest read failed (sd:4955). A stale month lights no lamp.
 
-Each part is guarded on its own: one that raises is that part's `error`, and
-the others still answer. `unread` names the design's panels no reader covers,
-with the reason, so the page shows them as unknown and never as empty.
+Each part is guarded on its own: one that raises is that part's `error`, and the others still answer. `unread` names
+the design's panels no reader covers, with the reason, so the page shows them as unknown and never as empty.
 Nothing here writes or reaches the network. The page's Cap and Configure post `controls.revision` to
 `/api/bills/<bill>/cap` and `/api/providers/configure` (`server.action_route`), whose library refuses it once the
 registry, a bill's cap or the order policy changed since this read.
@@ -146,8 +142,11 @@ ANSWERS = re.compile(r"\ARuling on note #([0-9]+): ")
 #: A harness session id, alone or with its agent (`<session>:<agent>`): a lead or builder wrote the note. Any other
 #: session is a person's: their user name, or `dashboard` for Decide.
 AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::.+)?\Z")
-#: A decision a session relays for the operator opens with the word.
+#: A decision a session relays for the operator opens with the word, after the option `--option` names (sd:14378).
 OPERATOR = re.compile(r"\AOperator\b")
+#: A question's `Option:` label, less `(Recommended)`; a batch ruling's text, kept as an `On note #N:` comment.
+OPTION = re.compile(r"^[ \t]*Option:[ \t]*(.*?)(?:[ \t]*\((?i:recommended)\))?[ \t]*$", re.MULTILINE)
+SAID = re.compile(r"\AOn note #([0-9]+): ")
 #: A decision that reverses a ruling names its note: Decide's `Reversed ruling #N`, or `reverses ... ruling #N`.
 REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
 #: Days of blocking findings reviewer accuracy reads, ending now (sd:11190).
@@ -1327,28 +1326,32 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
     `questions`: `question` notes filed that day. `hours`: the median time from each to the first decision on its
     item that answers it (`Ruling on note #N:`), None while none is answered. `rulings`: decisions a lead or builder
     session wrote that day (`AGENT`), not relaying the operator (`OPERATOR`) and not answering a question; `reversed`:
-    those a later operator decision on the same item reverses by its note id (`REVERSES`). A decision is the
-    operator's when a person's session wrote it or it opens with `Operator`. `by`: `answered` and `hours` per answerer
-    (sd:14378): `dashboard`, `agent` (its id as `session` or a batch's `harness_session`, no `Operator`), else `session`."""
+    those a later operator decision (a person's, or one opening with `Operator`) on the same item reverses by its note
+    id (`REVERSES`). `by` (sd:14378): `answered` and `hours` per answerer: `dashboard`; `agent`, its id as `session` or
+    a batch's `harness_session`, no `Operator` after the option nor in an `On note #N:` comment before; else `session`."""
     start = (end := _stamp(now)) - timedelta(days=ATTENTION_DAYS)
     rows = reads.asks_and_rulings(connection, start.isoformat(timespec="seconds"))
     answered: dict[tuple[int, int], tuple[float, str]] = {}
-    reversed_: set[tuple[int, int]] = set()
+    reversed_, relayed, offered = set[tuple[int, int]](), set[tuple[int, int]](), dict[tuple[int, int], list[str]]()
     for row in rows:
-        at = _seconds(row["timestamp"])
+        at, body = _seconds(row["timestamp"]), row["body"] or ""
+        offered[(row["item"], row["id"])] = sorted(OPTION.findall(body), key=len, reverse=True)  # longest first
+        if row["kind"] == "comment" and (said := SAID.match(body)) and OPERATOR.match(body[said.end():]):
+            relayed.add((row["item"], int(said[1])))
         if row["kind"] != "decision" or at is None:
             continue
-        if (asked := ANSWERS.match(row["body"] or "")) and (row["item"], int(asked[1])) not in answered:
-            agent = any(AGENT.match(row[key] or "") for key in ("session", "harness_session")) and not OPERATOR.match(row["body"][asked.end():])
-            answered[(row["item"], int(asked[1]))] = (at, "dashboard" if row["session"] == "dashboard"
-                                                      else "agent" if agent else "session")
-        if not AGENT.match(row["session"] or "") or OPERATOR.match(row["body"] or ""):
-            reversed_.update((row["item"], int(found)) for found in REVERSES.findall(row["body"] or "")
-                             if int(found) < row["id"])
+        if (asked := ANSWERS.match(body)) and (key := (row["item"], int(asked[1]))) not in answered:
+            text = body[asked.end():]
+            text = next((text[len(held) + 2:] for held in offered.get(key, []) if text.startswith(f"{held}: ")), text)
+            agent = (any(AGENT.match(row[name] or "") for name in ("session", "harness_session"))
+                     and not OPERATOR.match(text) and key not in relayed)
+            answered[key] = (at, "dashboard" if row["session"] == "dashboard" else "agent" if agent else "session")
+        if not AGENT.match(row["session"] or "") or OPERATOR.match(body):
+            reversed_.update((row["item"], int(found)) for found in REVERSES.findall(body) if int(found) < row["id"])
     days: dict[str, dict] = {}
     by: dict[str, list[float]] = {"dashboard": [], "session": [], "agent": []}
     for row in rows:
-        at = _seconds(row["timestamp"])
+        at, body = _seconds(row["timestamp"]), row["body"] or ""
         if at is None or not start.timestamp() <= at <= end.timestamp():
             continue
         day = days.setdefault(datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date().isoformat(),
@@ -1359,8 +1362,7 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
             if (answer := answered.get((row["item"], row["id"]))) is not None and answer[0] >= at:
                 day["waits"].append((answer[0] - at) / 3600)
                 by[answer[1]].append((answer[0] - at) / 3600)
-        elif (AGENT.match(row["session"] or "") and not OPERATOR.match(row["body"] or "")
-              and not ANSWERS.match(row["body"] or "")):
+        elif row["kind"] == "decision" and AGENT.match(row["session"] or "") and not OPERATOR.match(body) and not ANSWERS.match(body):
             day["rulings"] += 1
             day["reversed"] += (row["item"], row["id"]) in reversed_
     waits = [wait for held in by.values() for wait in held]
