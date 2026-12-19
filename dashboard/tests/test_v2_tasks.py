@@ -315,6 +315,43 @@ class TheDocuments(ScreenCase):
                 self.assertIs(got["fields_read"], False)
         self.assertIs(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["fields_read"], True)
 
+    def test_a_folder_backed_items_details_carry_its_artifact_at_the_recorded_commit(self):
+        """sd:13654 blocker 2: v1's item page read a `docs/work` row's artifact from git at `source_commit`, not the
+        stored body (screens.py, test_screens' fixture); the item page that replaced it decoded the body alone and said
+        it does not parse. The Details now carry the file at the recorded commit, and say when git cannot read it."""
+        import shutil
+        import tempfile
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        git = lambda *argv: subprocess.run(["git", "-C", str(root), *argv], check=True, capture_output=True, text=True).stdout  # noqa: E731
+        for argv in (["init", "-q", "-b", "main"], ["config", "maintenance.auto", "false"], ["config", "gc.auto", "0"],
+                     ["config", "user.email", "fixture@example.test"], ["config", "user.name", "Fixture"]):
+            git(*argv)
+        doc = root / "docs/work/2026-09-24-x/prd.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text("# The landed text\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "landed")
+        landed = git("rev-parse", "HEAD").strip()
+        doc.write_text("# A later text\n", encoding="utf-8")
+        git("commit", "-qam", "later")
+        repo = self.repo(str(root))
+        item = self.item("a folder-backed item", repo=repo, source="docs/work", path="docs/work/2026-09-24-x/prd.md",
+                         body="the row's own body")
+        self.connection.execute("UPDATE item SET source_commit = ? WHERE id = ?", (landed, item))
+        self.connection.commit()
+        self.assertEqual(tasks_screen.details(self.connection, item, now=NOW)["artifact"],
+                         {"path": "docs/work/2026-09-24-x/prd.md", "commit": landed, "text": "# The landed text\n"})
+        for commit in ("0" * 40, "--output=x", None):
+            with self.subTest(commit=commit):
+                self.connection.execute("UPDATE item SET source_commit = ? WHERE id = ?", (commit, item))
+                self.connection.commit()
+                want = "# A later text\n" if commit is None else None
+                self.assertEqual(tasks_screen.details(self.connection, item, now=NOW)["artifact"],
+                                 {"path": "docs/work/2026-09-24-x/prd.md", "commit": commit or "HEAD", "text": want})
+        self.assertIsNone(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["artifact"])
+
     def test_a_writing_pieces_details_list_each_publication_claims_url(self):
         # sd:3465: a claim belongs to a writing piece; `writing.piece_state` reads its claims, and one with no url is left out.
         from sd_db import writing
@@ -4591,6 +4628,24 @@ class TheItemPage(ScreenCase):
         for part in ("Description", "Notes", "Check the budget first", "A plain comment", "History"):
             self.assertIn(part, item)
         self.assertIn(f"#{plan}", out["R"]["det"])
+
+    def test_a_folder_backed_item_draws_its_artifact_not_its_stored_body(self):
+        """sd:13654 blocker 2: v1 drew a `docs/work` row's file from git at its recorded commit (screens.py); the page
+        that replaced it decoded the stored body and said it does not parse. It draws the artifact, and says when git
+        could not read it there."""
+        plan = self.ids["plan"]
+        self.details[str(plan)]["item"]["body"] = "the row's own body"
+        self.details[str(plan)]["artifact"] = {"path": "docs/work/x/prd.md", "commit": "abc1234", "text": "# Landed\n\nThe <b>text</b>.\n"}
+        page = self.run_item(f"/items/{plan}")["R"]["item"]
+        self.assertIn("<h3>Landed</h3>", page)
+        self.assertIn("The &lt;b&gt;text&lt;/b&gt;.", page)
+        self.assertIn("Read from git: <code>docs/work/x/prd.md</code> at <code>abc1234</code>.", page)
+        self.assertNotIn("the row's own body", page)
+        self.assertNotIn("does not parse", page)
+        self.details[str(plan)]["artifact"]["text"] = None
+        page = self.run_item(f"/items/{plan}")["R"]["item"]
+        self.assertIn("The artifact at <code>docs/work/x/prd.md</code> could not be read from <code>abc1234</code>.", page)
+        self.assertNotIn("does not parse", page)
 
     def test_a_brief_reads_formatted_with_its_actions_and_opening_it_marks_it_read(self):
         """sd:11229: Read lands here; the brief draws as blocks without its frontmatter, offers Mark read, Make task and

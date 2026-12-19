@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -674,6 +675,29 @@ def _fields(connection, item) -> dict | None:
     return fields if isinstance(fields, dict) else None
 
 
+#: A recorded commit `git show` may take: a hex id, never text git would read as an option.
+COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def _artifact(item) -> dict | None:
+    """A `docs/work` row's file at its recorded commit (HEAD when none is recorded), as v1's item page read it
+    (sd:13654 blocker 2); `text` is None when git cannot read it there. None for any other item."""
+    if item["source"] != "docs/work" or not item["repo"] or not item["path"]:
+        return None
+    from sd_db.paths import disk
+
+    commit = item["source_commit"] or "HEAD"
+    out = {"path": item["path"], "commit": commit, "text": None}
+    if commit != "HEAD" and not COMMIT.fullmatch(commit):
+        return out
+    try:
+        done = subprocess.run(["git", "-C", str(disk(item["repo"])), "show", f"{commit}:{item['path']}"],
+                              capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    return {**out, "text": done.stdout} if done.returncode == 0 else out
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, contributions, operations
 
@@ -721,6 +745,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "blocked_by": _blocked_by(connection, state),
         "base": _base(state),
         "brief": _brief(state["item"]),
+        "artifact": _artifact(state["item"]),
         "proposals": _proposals(state),
         "experiment": _experiment(connection, state, fields),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
