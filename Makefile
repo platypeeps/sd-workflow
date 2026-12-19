@@ -264,10 +264,14 @@ endif
 SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count 2>/dev/null || echo 1)
 
 # sd:2523. A test review must not wait on this machine's real reviews for a review slot.
+# sd:14781. `make test SUITE=<module>` runs that module alone, as the system
+# repo's does; SUITE counts only from the command line.
 test:
-	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) bash .github/scripts/run-tests.sh
+	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) TEST_SUITE="$(if $(filter command line,$(origin SUITE)),$(SUITE))" bash .github/scripts/run-tests.sh
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
-	@if head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
+	@if head -n 1 unittest-output.log | grep -q '^test selection: suite '; then \
+		printf '%s\n' "One suite ran: coverage combine and the installer gate were not run; make check runs them."; \
+	elif head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
 		if [ "$(GATE_SCOPED)" = 1 ]; then \
 			if [ -z "$$("$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null)" ]; then \
 				printf '%s\n' "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing; run the gate again for the full suite."; \

@@ -230,7 +230,34 @@ fi
 # to skip `coverage combine` and the installer gate, which a partial run
 # cannot meet.
 FAST_PATH_MARK="test selection: changed files"
-if [ -n "${TEST_CHANGED_FILES+set}" ]; then
+
+# --- one suite (sd:14781) --------------------------------------------------
+#
+# Set by `make test SUITE=<name>` alone: each word is a module, dotted or as
+# its path, matched whole. A word no module matches fails the run, rather
+# than running everything past the caller's timeout. It wins over CHANGED.
+if [ -n "${TEST_SUITE:-}" ]; then
+  selected=()
+  set -f
+  # shellcheck disable=SC2086 # one module per word; set -f keeps globs literal
+  for want in $TEST_SUITE; do
+    want="${want%.py}"
+    want="${want//\//.}"
+    found=""
+    for name in "${modules[@]}"; do
+      [ "$name" = "$want" ] && found="$name"
+    done
+    if [ -z "$found" ]; then
+      printf '%s\n' "error: no test module named '$want'" >&2
+      rm -rf "$work_dir"
+      exit 1
+    fi
+    selected+=("$found")
+  done
+  set +f
+  printf '%s\n' "test selection: suite ${selected[*]}" > "$run_log"
+  modules=("${selected[@]}")
+elif [ -n "${TEST_CHANGED_FILES+set}" ]; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
     printf '%s\n' "warning: TEST_CHANGED_FILES is ignored under CI; running the full suite" >&2
   else
