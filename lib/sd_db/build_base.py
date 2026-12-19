@@ -593,16 +593,6 @@ def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
     return waiting_on(connection, row, riding=riding) or held(connection, row)
 
 
-def asked(connection, item: int) -> str:
-    """`waits on question note #N`, the oldest question on `item` still pending on the operator, whenever asked
-    (`open_question`), or "": a fresh build reads it before any worktree, so no builder starts only to skip the
-    item (sd:13626). A design's questions are `design_waits`'s; a Retry reads only its run's (sd:10819)."""
-    if work_kind(connection, item) == DESIGN_KIND:
-        return ""
-    found = open_question(connection, [item], "", pending=True)
-    return (f"waits on question note #{found['id']}; answer or resolve it, then Build it" if found else "")
-
-
 def held(connection, row) -> str:
     """The pause `paused` reads past dependencies, or "": a recurring item's opening day (`date_wait`), then a
     park by hand (`hand_park`). `riders` asks it alone: what a design waits on is its bundle's dependency

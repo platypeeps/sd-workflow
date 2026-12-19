@@ -572,7 +572,7 @@ class PolicyBaseTests(GitFixture):
         with mock.patch.object(sd_lib, "policy_base", side_effect=unread):
             answer = sd_lib.delivered(work, ITEM)
         self.assertEqual(answer, "unknown")
-        self.assertIn("sd-db repo list", answer.repair)
+        self.assertIn("sd db repo list", answer.repair)
 
     def test_an_absent_library_leaves_git_answering_from_the_default_branch(self) -> None:
         """The lane's shard failure at f9945fe2: with no `sd_db`, the real `policy_base` raises, and

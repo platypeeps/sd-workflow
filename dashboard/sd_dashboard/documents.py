@@ -472,7 +472,11 @@ def resolve(key: str, name: str, config_path: Path | None = None,
 def located(key: str, name: str, config_path: Path | None = None,
             repo_root: Path | None = None) -> tuple[Root, Path] | None:
     """`resolve`, with the root it found: the server reads the root's image hosts."""
-    root = _root(key, config_path, repo_root)
+    try:
+        root = _root(key, config_path, repo_root)
+    except (ValueError, RuntimeError):
+        # sd:14649: a config that is not UTF-8, or a `~user` root with no such user, names no root, as a missing one does.
+        return None
     target = None if root is None or name in root.skip else within(root.path, name)
     return None if target is None else (root, target)
 

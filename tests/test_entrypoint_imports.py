@@ -41,6 +41,14 @@ print(json.dumps(sorted(name for name in names if importlib.util.find_spec(name)
 """
 
 
+def probe(path: pathlib.Path, wanted: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run `path` in a clean child, as PROBE says. `-B`: the imports it makes write no bytecode into the
+    checkout (sd:13835)."""
+    return subprocess.run([sys.executable, "-I", "-B", "-c", PROBE, str(path), json.dumps(wanted)],
+                          cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60, check=False)
+
+
 def helper_names() -> set[str]:
     return {path.stem for path in HELPERS.glob("*.py")}
 
@@ -101,12 +109,21 @@ class EntrypointImports(unittest.TestCase):
                 continue
             relative = str(path.relative_to(ROOT))
             with self.subTest(entrypoint=relative):
-                done = subprocess.run([sys.executable, "-I", "-c", PROBE, str(path), json.dumps(wanted)],
-                                      cwd=ROOT, env=environment, stdin=subprocess.DEVNULL,
-                                      capture_output=True, text=True, timeout=60, check=False)
+                done = probe(path, wanted, environment)
                 self.assertEqual(done.returncode, 0, done.stderr[-2000:])
                 missing = json.loads(done.stdout.strip().splitlines()[-1])
                 self.assertEqual(missing, [], f"{relative} imports {missing}, not on the path it sets")
+
+    def test_the_probe_writes_no_bytecode_beside_the_modules_it_imports(self):
+        """sd:13835: the probe imported each entrypoint's helpers with bytecode on, so a run left
+        `__pycache__` folders in the checkout."""
+        folder = pathlib.Path(tempfile.mkdtemp(prefix="sd-entrypoint-probe-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        (folder / "helper_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (folder / "tool").write_text("#!/usr/bin/env python3\nimport helper_mod\n", encoding="utf-8")
+        done = probe(folder / "tool", ["helper_mod"], {"PATH": "/usr/bin:/bin", "HOME": str(folder)})
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["helper_mod.py", "tool"])
 
 
 if __name__ == "__main__":

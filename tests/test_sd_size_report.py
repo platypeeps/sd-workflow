@@ -252,6 +252,21 @@ class History(unittest.TestCase):
             self.assertEqual((first.lines, first.definitions, first.commands), (2, 1, 1))
             self.assertEqual((second.lines, second.definitions, second.commands), (8, 3, 1))
 
+    def test_a_helper_moved_to_lib_sd_pack_is_not_deleted_code(self) -> None:
+        """sd:13835: sd:11310 moved the helpers to `lib/sd_pack/`; measuring
+        `bin/` alone counted the move as deleted code."""
+        with tempfile.TemporaryDirectory() as home:
+            root = pathlib.Path(home)
+            a_repository_with_two_commits(root)
+            (root / "lib" / "sd_pack").mkdir(parents=True)
+            git(root, "mv", "bin/lib.py", "lib/sd_pack/lib.py")
+            (root / "lib" / "other.py").write_text("def outside():\n    pass\n")
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "move")
+            before, after = report.size_at(root, "HEAD~1"), report.size_at(root, "HEAD")
+            self.assertEqual(after, before)
+            self.assertEqual(report.size_of_worktree(root), before)
+
     def test_the_trend_reaches_todays_revision(self) -> None:
         """The newest sample is the change in hand, not a week-old commit.
 

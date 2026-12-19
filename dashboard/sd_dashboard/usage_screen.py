@@ -15,6 +15,9 @@ list, so it is not shown. A reading carries its own `read_at`; one older than `U
 status the job does not write, is unknown too. A Settings line with no row yet reads unknown, `NO_READING`, so a
 typo or a job that never ran shows (pack sd:9333). Nothing here writes.
 
+`by_model` is Metrics' By model panel: a month's run cost rows per model the run reported (sd:12593). It lives here
+because `metrics_screen.py` is at its line ceiling (sd:13625).
+
 `parse_providers` and `parse_services` are the two lists' grammars, as system's `usage_sources.parse_providers` and
 `service_status.parse_services` read them, so Settings refuses a line the job would refuse.
 """
@@ -28,8 +31,9 @@ import urllib.parse
 from datetime import datetime, timezone
 
 from sd_db import usage
+from sd_db.build_run import MIXED
 
-__all__ = ["document", "down", "parse_providers", "parse_services", "services", "strip"]
+__all__ = ["by_model", "document", "down", "parse_providers", "parse_services", "services", "strip"]
 
 #: A provider or service name in a Settings list (system usage_sources.NAME).
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -58,6 +62,21 @@ NO_READING = "no reading yet: the job has written no row for it"
 def document(connection: sqlite3.Connection, *, now: str, month: str | None) -> str:
     """`/api/usage`: the read as `sd usage --json` prints it, without the verb's sweep (the module docstring)."""
     return usage.json_text(usage.read(connection, month=month, now=now))
+
+
+def by_model(connection, *, month: str) -> dict:
+    """`month`'s run cost rows per model the run reported (sd:12593), most spent first. Metrics reads it with the
+    month's usage, in one transaction, and keeps it with it (`metrics_screen._month`): never live beside a kept total.
+
+    A row with no model, from before the column or a run that reported none, is the `None` row the page names
+    not recorded; `unpriced` counts rows with no dollar figure, which add nothing to `usd` and are never 0. A run
+    that used several models is one row naming them all (`build_run.MIXED`), `mixed`: its cost is not split.
+    The library holds the query (`usage.model_rows`): a screen issues none of its own (criterion 12).
+    """
+    return {"error": "", "month": month, "rows": [{"model": row["model"], "runs": row["runs"],
+                                                   "usd": float(row["usd"]), "unpriced": row["unpriced"],
+                                                   "mixed": MIXED in (row["model"] or "")}
+                                                  for row in usage.model_rows(connection, month)]}
 
 
 def parse_providers(text: str | None) -> tuple[list[str], list[str]]:
