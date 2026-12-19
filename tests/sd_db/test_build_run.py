@@ -412,7 +412,7 @@ FAKE = textwrap.dedent('''
         if "list" in sys.argv:
             print(json.dumps({"ok": mode != "unread", "entries": entries}))
             sys.exit(3 if mode == "unread" else 0)
-        sd_lane = importlib.import_module("sd_lane")  # lib/sd_pack, on the path the adapter set
+        import sd_lane
         if args.claim not in sd_lane.CLAIMS:  # enqueue_entry's first refusal, which the parser leaves to it
             print(json.dumps({"ok": False, "error": "name the delivery claim prepare needs"}))
             sys.exit(3)
