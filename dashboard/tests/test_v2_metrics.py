@@ -2198,6 +2198,25 @@ class TheWaste(Fixture):
         self.connection.commit()
         self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
 
+    def test_a_cancelled_item_counts_no_run_started_after_its_cancel(self):
+        """Lane review of build/sd-4306: cancelling a blocked member writes a result with no `ALONE` prefix,
+        and the bundle's later fix hangs on the lead it no longer holds. The item's charge stops at its exit:
+        a run started after its cancel receipt is not its run. Stamps are parsed, so a zone or a `Z` does not
+        reorder them; a run whose start does not read stays counted."""
+        _, lead = self.ran("Lead the bundle went on with", "blocked", [(1.0,), (2.0,)])
+        member, _ = self.ran("Member cancelled after the lane failed", "blocked", [], parent=lead,
+                             result="item 2 moved to done by operator")
+        self.cancel(member)                                                     # at 2026-09-05T10:00Z
+        start = "UPDATE runner_run SET created_at = ? WHERE id = ?"
+        self.connection.execute(start, ("2026-09-05T11:00:00+02:00", f"run-{lead}-1"))  # 09:00Z, before
+        self.connection.execute(start, ("2026-09-05T11:00:00Z", f"run-{lead}-2"))       # the later fix
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        self.assertEqual(self.waste()["total"], {"runs": 1, "unknown": 0, "usd": 1.0})
+        self.connection.execute(start, ("not a time", f"run-{lead}-2"))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
+
     def test_a_blocking_round_that_repeats_an_earlier_blocker_is_a_repeat_with_no_spend(self):
         """Ruling on the builder's question: count the rounds that repeated a blocker, by path and summary, and
         show their spend as unknown. The count is the one Review quality shares (`reads.repeat_blockers`,

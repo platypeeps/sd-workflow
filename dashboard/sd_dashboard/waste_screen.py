@@ -48,10 +48,15 @@ def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     teammate's run is no build run. A member cancelled on its own (`runner.ALONE`) was in the released runs up
     to its `run_count` and no later one. A lead its run skipped (`build.SKIPPED_ALONE`, the run's id after it)
     was in the runs up to that one: the bundle's later runs hang on its row too, and move its `run_count`.
+    Its charge stops at its exit: a run started after its cancel is the bundle's, not its own (a fix after
+    an operator cancel requeues only the members left); a run whose start does not read stays counted.
     Fields that are no JSON, and a receipt of another shape, are no cancel here."""
-    return _in_window(connection.execute(
+    from .metrics_screen import _seconds  # that module imports this one
+
+    rows = connection.execute(
         "SELECT item.id, runner_run.id, "
-        "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at') "
+        "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at'), "
+        "runner_run.created_at "
         "FROM item JOIN build ON build.item = item.id AND build.scope = ? "
         "JOIN build AS holder ON holder.id = COALESCE(build.parent, build.id) AND holder.scope = ? "
         "JOIN runner_run ON runner_run.build = holder.id WHERE item.status = 'done' "
@@ -61,7 +66,9 @@ def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
         "AND NOT (build.parent IS NULL AND EXISTS (SELECT 1 FROM runner_run AS skip WHERE skip.build = build.id "
         "AND skip.run < runner_run.run AND substr(COALESCE(build.result, ''), 1, length(? || skip.id || ':')) "
         "= ? || skip.id || ':'))",
-        (build.SCOPE, build.SCOPE, len(ALONE), ALONE, build.SKIPPED_ALONE, build.SKIPPED_ALONE)), since)
+        (build.SCOPE, build.SCOPE, len(ALONE), ALONE, build.SKIPPED_ALONE, build.SKIPPED_ALONE))
+    return _in_window(((item, run, at) for item, run, at, started in rows
+                       if (begun := _seconds(started)) is None or (end := _seconds(at)) is None or begun <= end), since)
 
 
 def _run_spend(costs: dict, runs) -> dict:
