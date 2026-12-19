@@ -420,9 +420,9 @@ def cited_text(body: str) -> str:
 #: behind a longer queue goes stale there before its turn.
 LANE_PENDING_CAP = 6
 
-#: The note a press bound to a branch (`queue_again`'s `expected_branch`, sd:10897) leaves on each item it queued,
+#: The note a Build bound to a branch (`queue_again`'s `expected_branch`, sd:10897) leaves on each item it queued,
 #: then the branch and ` by <who>`: the held split's own Build reads it and builds nothing elsewhere (sd:14262).
-BOUND = "Build press bound to branch "
+BOUND = "Build bound to branch "
 
 
 def crowded_lane(connection, repo: str) -> str:
