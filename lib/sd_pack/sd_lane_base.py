@@ -361,13 +361,14 @@ def _key_range(prefix: str) -> tuple[str, str]:
     return prefix, prefix[:-1] + ";"
 
 
-def stored(connection: Any, repository: str) -> list[dict[str, Any]]:
+def stored(connection: Any, repository: str, item: int | None = None) -> list[dict[str, Any]]:
     """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history.
 
-    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way."""
+    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way. An ended
+    entry carries its `body` only when `item` names its item (sd:14319)."""
     require_sd_db()
     from sd_db.workflow import lane_stored  # noqa: PLC0415
-    return lane_stored(connection, repository)
+    return lane_stored(connection, repository, item)
 
 
 def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:

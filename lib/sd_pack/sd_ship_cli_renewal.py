@@ -519,7 +519,7 @@ class RenewalSteps(ShipState):
         sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
         from sd_db.errors import SdDbError
         try:
-            rows, host = sd_lane.stored(self.connection, self.repository), sd_lane.this_host()
+            rows, host = sd_lane.stored(self.connection, self.repository, self.args.item), sd_lane.this_host()
         except (SdDbError, sqlite3.Error, ValueError, sd_lane.LaneError) as error:
             raise Refusal(f"the lane queue could not be read ({error}), so whether the lane started this "
                           f"prepare is unknown, and sd:{self.args.item}'s delivery claim is not renewed; prepare "
