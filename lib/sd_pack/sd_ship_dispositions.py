@@ -203,9 +203,8 @@ def _ruled_claims(body: Any, bound: list) -> set:
     except (TypeError, ValueError, RecursionError):
         return set()
     proposal = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
-    bindings = proposal.get("bindings") if isinstance(proposal, dict) else None
-    if not (isinstance(bindings, dict) and [bindings.get(name) for name in ("repository", "branch", "head")] == bound
-            and isinstance(proposal.get("findings"), list)):
+    if not isinstance(proposal, dict) or not isinstance(proposal.get("findings"), list) or not isinstance(
+            proposal.get("bindings"), dict) or [proposal["bindings"].get(name) for name in ("repository", "branch", "head")] != bound:
         return set()
     return {_claim(row["raw_finding"]) for row in proposal["findings"] if isinstance(row, dict)
             and row.get("ruled") is True and row.get("response_disposition") in DISPOSITIONS
