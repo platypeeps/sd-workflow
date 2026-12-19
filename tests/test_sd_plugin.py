@@ -1333,6 +1333,23 @@ class PluginSettingRowTests(PluginFixture):
         self.assertNotIn("config", self.config())
         self.assertNotIn("--shared", alone.stdout)
 
+    def test_unset_reads_the_row_before_it_deletes_the_line(self) -> None:
+        """Lane review of sd:13217: unset deleted the line, then failed reading the row; a retry cleared it."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        db = sd_db.database.local_path(self.home)
+        held = db.read_bytes()
+        db.write_bytes(b"not a database" * 512)
+        failed = self.run_sd("config", "unset", "pp.google_account")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
+        db.write_bytes(held)
+        retried = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.row(), "row")
+
     def test_unset_shared_deletes_the_row_alone_and_refuses_what_no_row_holds(self) -> None:
         """Lane review of sd:13217: `--shared` names the row's store, so the line this machine holds stays."""
         self.configured()

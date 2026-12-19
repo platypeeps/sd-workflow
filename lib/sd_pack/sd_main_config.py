@@ -184,6 +184,8 @@ def config_unset(args: argparse.Namespace) -> int:
             return 0
     if key not in mine:
         raise Refusal(f"{args.key} is not set")
+    # Read the row before the line goes: a failed read after it left a retry that cleared the row (sd:13217).
+    shared = is_fleet(prefix, key) and sourced_value(prefix, key)[0] not in (None, "")
     mine.pop(key)
     set_owners(config, prefix, {k: v for k, v in setting_owners(config, prefix).items() if k != key})
     held = config.get(SETTINGS_KEY)
@@ -201,7 +203,7 @@ def config_unset(args: argparse.Namespace) -> int:
         config.pop(SETTINGS_KEY, None)
     write_config(config, config_path)
     print(f"unset {args.key}")
-    if is_fleet(prefix, key) and sourced_value(prefix, key)[0] not in (None, ""):
+    if shared:
         print(f"the workflow database still holds {args.key}, which every machine reads; "
               f"`sd config unset --shared {args.key}` unsets it")
     return 0
