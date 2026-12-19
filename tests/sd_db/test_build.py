@@ -2197,6 +2197,30 @@ class Writes(Case):
         self.assertEqual(runner.queue_state(self.db, member)["status"], "done", "the delivery record stays")
         self.assertEqual(build.split(self.db, lead), "", "no member left the bundle at this Retry")
 
+    def test_a_delivered_member_takes_no_question_from_its_lead_s_later_run(self):
+        """Blocker 1 of ruling #140985 on sd:13852: a member delivered beside its skipped lead keeps its done row
+        in the bundle, so the lead's Retry moves its run count and the history read (`_rode`) took the lead's
+        next run as one the member rode, before it reached the run that delivered it. That run's question then
+        held the delivered member's fresh build, and its answer rode into that build's brief."""
+        from sd_db.build_asked import asked, bundle_asked  # noqa: PLC0415
+        self.skip(self.items[0], question=True)
+        build.end(self.db, self.bundle["id"], "done", "merged by fixture")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[1],))  # the member landed
+        self.answer(self.items[0])
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        build.retry(self.db, lead, who="operator")
+        again = self.claim()
+        self.assertIsNotNone(again, "the Retry's claim")
+        self.assertEqual(build.run(self.db, again["id"])["build"], lead)
+        build.end(self.db, again["id"], "blocked", "review rounds left blockers",
+                  question=f"Build run {again['id']}: which?\nOption: A (Recommended)\nOption: B")
+        self.assertIn("waits on question note", bundle_asked(self.db, self.items[0]), "the lead's own run holds it")
+        read: dict[str, object] = {"bundle_asked": bundle_asked(self.db, self.items[1]),
+                                   "asked": asked(self.db, self.items[1])}
+        self.answer(self.items[0])
+        read["carried_rulings"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
+        self.assertEqual(read, {"bundle_asked": "", "asked": "", "carried_rulings": []})
+
     def test_a_delivered_member_still_holds_its_item(self):
         """Guard: at a lane step the run holds each member it delivers; the lane owns that item until the merge."""
         self.skip(self.items[1])
