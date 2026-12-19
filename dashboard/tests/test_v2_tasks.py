@@ -295,6 +295,26 @@ class TheDocuments(ScreenCase):
              "links": [link("gdrive", "https://example.test/d"), link("site", "javascript:alert(1)", safe=False)]},
         ])
 
+    def test_a_report_whose_fields_do_not_read_still_has_details(self):
+        """sd:13654 blocker 1: /item/<id> moved to the item page, which reads these Details. v1's page rendered a report
+        whose `fields` do not read with a warning and the terminal's command (sd:775, sd:873); `_published` parsed them
+        unguarded, so `{not json` raised JSONDecodeError and `NaN` AttributeError, and the report had no page. Each value
+        `reporting.UNREADABLE_FIELDS` refuses, and NULL and '', now read with `fields_read` false."""
+        from sd_db import reporting
+
+        for index, value in enumerate((None, "", "{not json", "NaN", '{"a": Infinity}', "[1]",
+                                       "[" * 1100 + "]" * 1100, "[" * 10000 + "]" * 10000)):
+            with self.subTest(fields=value[:24] if isinstance(value, str) else value):
+                item = reporting.ingest(self.connection, job="fixture", run_id=f"unread-{index}",
+                                        started="2026-09-08T00:00:00Z", ended="2026-09-08T00:01:00Z",
+                                        exit_code=0, text="Fine", source_path="/fixture/log")["item"]["id"]
+                self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (value, item))
+                self.connection.commit()
+                got = tasks_screen.details(self.connection, item, now=NOW)
+                self.assertEqual(got["published"], [])
+                self.assertIs(got["fields_read"], False)
+        self.assertIs(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["fields_read"], True)
+
     def test_a_writing_pieces_details_list_each_publication_claims_url(self):
         # sd:3465: a claim belongs to a writing piece; `writing.piece_state` reads its claims, and one with no url is left out.
         from sd_db import writing
@@ -1887,6 +1907,19 @@ change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush()
         self.details[str(port)]["item"]["body"] = json.dumps({"text": "Task words"})
         out = self.run_page(f"open({port}); await flush(); R.port = ELS.details.html;")
         self.assertIn('<textarea id="det-body" class="fld" rows="4">\nTask words</textarea>', out["R"]["port"])
+
+    def test_details_say_when_the_fields_do_not_read(self):
+        """sd:13654 blocker 1: v1's item page said a report's fields are not valid JSON and named the terminal's
+        acknowledge (sd:775); the item page that replaced it says the same, and nothing for fields that read."""
+        plan = self.ids["plan"]
+        out = self.run_page(f"open({plan}); await flush(); R.good = ELS.details.html;")
+        self.assertNotIn("not valid JSON", out["R"]["good"])
+        self.details[str(plan)]["fields_read"] = False
+        self.details[str(plan)]["item"]["kind"] = "report"
+        out = self.run_page(f"open({plan}); await flush(); R.bad = ELS.details.html;")
+        self.assertIn(f"The saved fields are missing or not valid JSON, so the sections they feed are empty. "
+                      f"Read the item from the terminal: <code>sd task show {plan} --json</code>. "
+                      f"A report finishes there too: <code>sd reports acknowledge {plan}</code>.", out["R"]["bad"])
 
     # A field the operator is in when Details redraws: its live node, the text and the caret, as the redraw found them.
     EDITING = """const editing = (id, value, extra) => { const n = Object.assign(El(id), { value, selectionStart: 4, selectionEnd: 6 }, extra || {});

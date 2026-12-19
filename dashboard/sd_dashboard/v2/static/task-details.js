@@ -902,7 +902,9 @@
       const cost = a => `${a.estimated ? '~' : ''}$${Number(a.usd).toFixed(2)}`;
       const open = d.notes.filter(n => n.kind === 'action' && !n.resolved).length;
       const docs = d.documents || [];
-      return html`${desc}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
+      // sd:13654 blocker 1: fields that do not read leave the sections they feed empty; say so, as v1's page did (sd:775).
+      const unread = d.fields_read !== false ? '' : html`<p class="why">The saved fields are missing or not valid JSON, so the sections they feed are empty. Read the item from the terminal: <code>sd task show ${t.id} --json</code>.${it.kind === 'report' ? html` A report finishes there too: <code>sd reports acknowledge ${t.id}</code>.` : ''}</p>`;
+      return html`${desc}${unread}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
         <h3>Documents ${src('Documents', `The files linked to this task: its path, its work folder, design files that name sd:${t.id}, and paths its notes name.`)}</h3>
         ${docs.length ? html`<ol class="rec">${docs.map(x => html`<li><span>${x.url ? html`<a class="ext" href="${x.url}" target="_blank" rel="noopener noreferrer">${x.path}</a>` : html`<code>${x.path}</code>`} <small>${x.why}</small></span></li>`)}</ol>` : html`<p class="why">No design or document names this item.</p>`}
         ${published(t, d.published || [])}

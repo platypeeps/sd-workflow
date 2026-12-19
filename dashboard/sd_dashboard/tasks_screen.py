@@ -659,12 +659,28 @@ def _proposals(state) -> list[dict]:
     return out
 
 
+def _fields(connection, item) -> dict | None:
+    """The item's fields as an object, or None when they do not read (sd:13654 blocker 1). A report's verdict is
+    `reporting.fields_document`'s, so NULL and '' do not read there, as retention reads them (sd:873); any other item's
+    NULL or '' is empty."""
+    from sd_db import reporting
+
+    if item["kind"] != "report" and not item["fields"]:
+        return {}
+    try:
+        fields = reporting.fields_document(connection, item["fields"])
+    except reporting.UnreadableFields:
+        return None
+    return fields if isinstance(fields, dict) else None
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, contributions, operations
 
     from .places import realms
 
     state = workflow.item_state(connection, item)
+    fields = _fields(connection, state["item"])
     row = reads.item_by_id(connection, item)
     # A contribution followup still on the operator: Resolve answers it, and a closed one offers Acknowledge (sd:13740).
     answerable = contributions.answerable_notes(connection, item)
@@ -699,12 +715,14 @@ def _details(connection, item: int, *, now: str) -> dict:
         "external": _external(connection, row, now=now),
         "pull": _pull(connection, state),
         "documents": _documents(connection, state),
-        "published": _published(connection, state),
+        "published": _published(connection, state, fields or {}),
+        # False when the fields do not read: Details says so and names the terminal's command, as v1's page did.
+        "fields_read": fields is not None,
         "blocked_by": _blocked_by(connection, state),
         "base": _base(state),
         "brief": _brief(state["item"]),
         "proposals": _proposals(state),
-        "experiment": _experiment(connection, state),
+        "experiment": _experiment(connection, state, fields),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),
         # The item page (sd:11215) reads this alone: whether an edit writes the lead, as the list document says.
@@ -712,7 +730,7 @@ def _details(connection, item: int, *, now: str) -> dict:
     }
 
 
-def _published(connection, state) -> list[dict]:
+def _published(connection, state, fields: dict) -> list[dict]:
     """Where the item's work was published (sd:3465), in the design's order: each document in `fields.published`
     with its channel links, then `fields.writing.published_urls`, then each publication claim's url.
 
@@ -720,7 +738,6 @@ def _published(connection, state) -> list[dict]:
     """
     from sd_db.channels import CHANNELS
 
-    fields = json.loads(state["item"]["fields"] or "{}")
     link = lambda channel, url: {"channel": channel, "url": url, "href": href(url, ("https", "http", "obsidian"))}  # noqa: E731
     out = []
     published = fields.get("published")
@@ -773,7 +790,7 @@ def _blocked_by(connection, state) -> list[dict]:
     return out
 
 
-def _experiment(connection, state) -> dict:
+def _experiment(connection, state, fields: dict | None) -> dict:
     """The item's experiments designation (sd:4639, pack sd:3982), as `sd task edit --experiment` spells it.
 
     `value` is `yes`, `of:<m>`, `off` or None; `choices` are the `of:<m>` values for each other designated experiment,
@@ -786,7 +803,9 @@ def _experiment(connection, state) -> dict:
     except ImportError:
         return {"value": None, "row": None, "choices": [], "reason": "this sd_db has no projection; update the command pack"}
     try:
-        held = projection.designation(json.loads(item["fields"] or "{}"), item["id"])
+        if fields is None:
+            raise ValueError("the item's fields do not read")
+        held = projection.designation(fields, item["id"])
         designated = projection.designated_rows(connection)
     except (projection.ProjectionRefusal, ValueError) as error:
         return {"value": None, "row": None, "choices": [], "reason": f"the designation cannot be read: {error}"}
