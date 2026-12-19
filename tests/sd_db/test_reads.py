@@ -835,7 +835,7 @@ class ReviewCosts(unittest.TestCase):
         self.assertEqual((found[member]["lane"], found[member]["rounds"], found[member]["usd"]), (0, 2, 2.0))
 
     def test_lane_blocking_counts_the_passes_whose_report_blocked(self):
-        """sd:12832: the lane's blocking rounds, which `sd_lane.refuse_untabled` adds to the build's."""
+        """sd:12832: the lane's blocking rounds, which the item round cap adds to the build's."""
         item = create_item(self.db, kind="task", title="Laned", repo="/example/repo", status="done")
         passes = [{"head": "a", "report": {"status": "blocking"}}, {"head": "b", "report": {"status": "clean"}},
                   {"head": "c", "report": "blocking"}, {"head": "d"}]

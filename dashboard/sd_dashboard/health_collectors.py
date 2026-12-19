@@ -97,6 +97,8 @@ _DU_OVERRAN: dict[str, float] = {}
 BUILD_DIRS = ("target", "node_modules", ".venv")
 #: Ignored folders and files a merged worktree may hold and still be removed: build output and tool caches.
 DISPOSABLE = (*BUILD_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
+#: Disposable only as a folder: a repository's check virtualenv (sd:14555). A file of that name is data.
+DISPOSABLE_FOLDERS = (".venv-check",)
 #: A full object name, SHA-1 or SHA-256.
 OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -315,7 +317,11 @@ def _recent_cwds(walk: Walk) -> list[str] | None:
 
 
 def _disposable(name: str) -> bool:
-    return any(part in DISPOSABLE or part.endswith(".egg-info") for part in name.rstrip("/").split("/"))
+    """Whether the ignored path `name`, as `git status` prints it (a folder ends in `/`), is build output or a cache."""
+    parts = name.rstrip("/").split("/")
+    folders = parts if name.endswith("/") else parts[:-1]
+    return (any(part in DISPOSABLE or part.endswith(".egg-info") for part in parts)
+            or any(part in DISPOSABLE_FOLDERS for part in folders))
 
 
 def busy(path: str, cwds: list[str] | None) -> str:
