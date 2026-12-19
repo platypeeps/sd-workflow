@@ -216,7 +216,7 @@ class TheSetup(unittest.TestCase):
 
     def test_hub_and_satellites_names_the_prompt_and_the_failover(self):
         text = section("Hub and satellites")
-        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd-db fence`",
+        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd db fence`",
                      "promote --undo`"):
             self.assertIn(word, text, word)
 
@@ -335,11 +335,11 @@ class TheSetup(unittest.TestCase):
         self.assertEqual([name for name in ("writing", "watches", "studio") if (V2 / f"{name}.html").exists()], [])
 
     def test_every_command_help_names_takes_its_verbs_and_flags(self):
-        # sd:14105: Help named commands the CLI had moved past. Each `sd`, `sd-ship`, `sd-review` and `sd-db` line
+        # sd:14105: Help named commands the CLI had moved past. Each `sd`, `sd-ship`, `sd-review` line
         # help.md gives parses to its verbs, and each flag it names is one that command's --help lists.
         body, bin_ = help_screen.HELP.read_text(encoding="utf-8"), help_screen.HELP.parents[3] / "bin"
         spans = sorted({span for span in re.findall(r"`([^`]+)`", body)
-                        if re.match(r"(sd|sd-ship|sd-review|sd-db)( |$)", span)})
+                        if re.match(r"(sd|sd-ship|sd-review)( |$)", span)})
         self.assertGreater(len(spans), 30, spans)
         for span in spans:
             words = span.split()
