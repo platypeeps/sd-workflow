@@ -681,6 +681,10 @@ class RepoRefusals(Store):
     def setUp(self):
         super().setUp()
         self.source = self.repo()
+        # Registered before every reading here: one in the same second cannot answer for it (lane review).
+        self.db.execute("UPDATE repo SET created_at = '2026-01-01T00:00:00+00:00',"
+                        " updated_at = '2026-01-01T00:00:00+00:00'")
+        self.db.commit()
 
     def test_p1_no_such_repo(self):
         plan = self.plan_repo(str(self.root / "nowhere"))
@@ -745,6 +749,22 @@ class RepoRefusals(Store):
         self.db.commit()
         self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T11:55:00Z"))
         self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:05:00Z"))
+        with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
+            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("predates the repo's registration", refusal["message"])
+
+    def test_p8_a_reading_in_the_second_of_a_registration_keeps_the_repo(self):
+        """Lane review: times are kept to the second, so a reading stamped in the second of a registration may
+        have listed before it; only a strictly later reading answers, and the remove refuses until one does."""
+        from sd_db import checkouts
+
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T12:00:00Z",
+                     body={"interval_seconds": 3600, "checkouts": []})
+        self.db.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00',"
+                        " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
+        self.db.commit()
+        self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:00:00Z"))
+        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:00:01Z"))
         with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
             refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("predates the repo's registration", refusal["message"])

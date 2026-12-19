@@ -1799,6 +1799,45 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
+    def test_a_repo_registered_while_a_reading_collects_is_not_missing(self):
+        """Lane review: the recorder stamped its reading after it listed the checkouts, so a repo registered
+        between the two read as listed-absent and its prune was offered. The stamp is taken before the list."""
+        from itertools import count
+
+        from sd_db import checkouts
+
+        ticks = count()
+        clock = lambda: f"2026-09-06T11:59:{next(ticks):02d}+00:00"  # noqa: E731 -- one second per call
+        listing = checkouts.present_here
+
+        def register_during(connection):
+            keys = listing(connection)
+            upsert_repo(connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
+            return keys
+
+        with patch.object(writes, "now", clock), patch.object(checkouts, "present_here", register_during), \
+                patch.object(health_collectors, "this_host", lambda: "sat-a"):
+            health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
+        self.connection.commit()
+        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        self.assertEqual(held[self.gone], ["sat-a"])
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_reading_in_the_second_of_a_registration_cannot_call_it_missing(self):
+        """Lane review: times are kept to the second, so a reading stamped in the second a repo was registered
+        may have listed before it; only a strictly later reading answers for it."""
+        from sd_db import checkouts
+
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:45:00Z")
+        self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        self.assertEqual(held[self.gone], ["sat-a"])
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
     def test_a_known_host_with_no_reading_leaves_the_area_unknown(self):
         """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
         a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and a repo it may hold
