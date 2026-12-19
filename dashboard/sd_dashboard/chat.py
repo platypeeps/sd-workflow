@@ -123,6 +123,14 @@ def _context(state: dict | None, *, scope: str, page: str, selected: dict | None
     return "\n".join(lines + ["---", "", "Question:", text, ""])
 
 
+def _tilde(text: str) -> str:
+    """`text` with each path under HOME as `~` (sd:14379); a name that only starts as HOME does, or holds it, stays."""
+    home = str(Path.home()).rstrip("/")
+    if not home:
+        return text
+    return re.sub(rf"(?<![\w./~-]){re.escape(home)}(?![^/\s.,;:)\]'\"`])", "~", text)
+
+
 def answer(connection, text: str, *, scope: str, page: str, selected: dict | None):
     """Steps 1 to 3 above: `{answer, where}`, or `(status, {"error"})` saying why there is no answer."""
     if not ASKING.acquire(blocking=False):
@@ -141,6 +149,7 @@ def answer(connection, text: str, *, scope: str, page: str, selected: dict | Non
             return 504, {"error": f"No answer: {error}."}
         except (OSError, RuntimeError) as error:
             return 503, {"error": f"No answer: {error}."}
+        said = _tilde(said)
         if not said:
             return 503, {"error": "No answer: claude -p answered nothing."}
         return {"answer": said if len(said) <= ANSWER_MAX else said[:ANSWER_MAX - 1].rstrip() + "…",

@@ -9,7 +9,7 @@
 // since the dashboard CSP (default-src 'self') refuses a data: icon.
 // A page sets <body data-page="Today" data-scope="fleet" data-scope-note="…"> and may call window.shell.*.
 (() => {
-  const { html, put } = window.markup;
+  const { html, put, markdown } = window.markup;
   const ICON = (n, cls = '') => html`<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
   // fetch:start
   // build (sd:2588): the page's reads and writes, once for every page. post sends the page's CSRF token and rejects with the
@@ -601,6 +601,8 @@
       // An error with no status got no answer from the server, so the run's outcome there is not known.
       e => ({ text: e.status ? e.message : `No answer: the dashboard did not reply (${(e && e.message) || e}).`, failed: true }));
   }
+  // sd:14379: an answer is Markdown, drawn by the brief's renderer; a failure is the server's words, drawn as text.
+  const chatAnswer = (text, failed) => failed ? html`<p class="failed">${text}</p>` : html`<div class="answer">${markdown(text)}</div>`;
   // chat:end
   let asking = false;
   const sendBtn = pane.querySelector('#composer [type="submit"]');
@@ -612,7 +614,7 @@
     const reply = thread.lastElementChild; suggested = '';
     thread.scrollTop = thread.scrollHeight;
     const show = (answer, failed) => {
-      const p = reply.querySelector('p'); put(p, html`${answer}`); p.className = failed ? 'failed' : 'answer';
+      const p = reply.querySelector('p'); put(p, chatAnswer(answer, failed), 'before'); p.remove();
       reply.removeAttribute('aria-busy');
       thread.querySelectorAll('[role="status"]').forEach(m => m.removeAttribute('role'));
       reply.setAttribute('role', 'status'); thread.scrollTop = thread.scrollHeight;

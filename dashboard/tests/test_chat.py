@@ -227,6 +227,15 @@ class TheFailures(ChatCase):
         self.assertEqual(status, 503)
         self.assertEqual(answer["error"], "No answer: claude -p answered nothing.")
 
+    def test_a_path_under_home_shows_as_a_tilde(self):
+        """sd:14379: an answer showed a full home log path. A path under HOME shows as ~; a longer folder name that
+        starts with the home's, a path that only holds it further in, and HOME alone in a word stay as written."""
+        home = str(self.home)
+        (self.double / "reply").write_text(f"Log: {home}/logs/run.log, cwd {home}. Not {home}x/a or /private{home}/b.\n")
+        status, _, answer = self.ask()
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["answer"], f"Log: ~/logs/run.log, cwd ~. Not {home}x/a or /private{home}/b.")
+
     def test_a_long_answer_is_cut(self):
         (self.double / "reply").write_text("x" * (chat.ANSWER_MAX + 50))
         status, _, answer = self.ask()
