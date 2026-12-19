@@ -74,9 +74,10 @@ CITED = re.compile(r"\b(?:filed as|added to) (?:[\w.-]+ )?sd:(\d{1,18})\b", re.I
 
 
 def cited_item(db: sqlite3.Connection, reason: str) -> int | None:
-    """The first item `reason` cites as the blocker's filing that exists in the store, else None (sd:14780)."""
+    """The first item `reason` cites as the blocker's filing that is open in the store, else None (sd:14780):
+    a done item tracks nothing more, so a ruling citing one still files a follow-up."""
     for match in CITED.finditer(reason):
-        if db.execute("SELECT 1 FROM item WHERE id = ?", (int(match[1]),)).fetchone():
+        if db.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
             return int(match[1])
     return None
 

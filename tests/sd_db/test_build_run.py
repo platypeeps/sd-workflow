@@ -7489,6 +7489,18 @@ class ItemCap(Case):
             with self.subTest(reason=reason[:40]):
                 self.assertEqual(cited_item(self.db, reason), expected)
 
+    def test_a_cited_item_that_is_closed_is_no_filing(self):
+        """Lane review of bundle 4398: a reason citing a done item (`filed as sd:N, fixed; track this recurrence`)
+        left the blocker with no open follow-up; only an open item is the filing, so the next open one counts."""
+        from sd_db.build_run_review import cited_item
+        from sd_db.writes import create_item
+
+        done = create_item(self.db, kind="task", title="fixed before", repo=str(self.repo))
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (done,))
+        open_one = create_item(self.db, kind="task", title="filed", repo=str(self.repo))
+        self.assertIsNone(cited_item(self.db, f"previous occurrence filed as sd:{done} was fixed"))
+        self.assertEqual(cited_item(self.db, f"filed as sd:{done}; added to sd:{open_one}"), open_one)
+
     def test_a_copy_that_swaps_the_reasons_records_the_leads(self):
         """Lead review at f65bd958c: `cap_differs` read the verbs alone, so swapped reasons went into the notes
         and the lane rebuttals as the lead's."""
