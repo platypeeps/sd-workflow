@@ -264,7 +264,7 @@ class MergeSteps(ShipState):
         # that never happened (sd:1347).
         self.save(phase="merge_dispatch", merge_message=body, row_authorized_merge=self.row_authority, **closes,
                   warnings=self.dispatch_warnings(), merge_invoker=self.invoker(), merge_method=method,
-                  train_commit=None, train_onto=None)  # a lone merge after a train that did not land
+                  train_commit=None, train_onto=None, merge_refused=None)  # after a train that did not land
         # Again after the receipt, whose write can wait on the database lock; a
         # refusal here leaves `merge_dispatch` as a refused merge call does.
         self.still_hosted()
@@ -292,6 +292,8 @@ class MergeSteps(ShipState):
             answer = {"ok": False, "error": str(lost), "workflow": lost.workflow}
             if transient_github(answer) and self.api.pull(number).get("merged") is not True:
                 raise lost from None
+            if re.search(r"\(HTTP 4\d\d\)", str(lost)):  # GitHub's word it merged nothing: prepare may reset
+                self.save(merge_refused=head)
 
     def merge_ready(self, observed: dict, head: str, base: str, protection: dict, train: str | None) -> dict:
         """The pull request once ready to land: alone, after its own gate; in a train, open at `head`.
