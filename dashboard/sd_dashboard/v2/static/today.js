@@ -1576,7 +1576,7 @@ window.TODAY_PINNED = [];
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head} --manual`, sends: () => 'POST /api/queue/move {action: approve}',
         when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
       // sd:14254: a tripped entry (pack sd:13602) waits on a split of its item or Queue's Release, which runs it once.
-      { id: 'today.lane.release', on: 'lane entry', label: 'Release', does: 'Runs the entry the lane circuit breaker holds once more.', key: 'e', risk: 'safe', primary: () => true,
+      { id: 'today.lane.release', on: 'lane entry', label: 'Release', does: 'Runs the entry the lane circuit breaker holds once more.', key: 'e', icon: 'lock-open', risk: 'safe', primary: () => true,
         cli: o => `sd-ship -C ${o.repoPath} lane release ${o.item}`, sends: () => 'POST /api/queue/move {action: release}',
         when: o => o.tripped ? true : 'only a tripped entry takes Release', run: o => lane('release')(o).then(() => `Released · sd:${o.item}`) },
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
