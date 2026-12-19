@@ -65,7 +65,7 @@ LAMP_ONLY = re.compile(r'(?m)^\s*((\.annunciator\s+)?\.cell(\s*[{,]|:hover|:focu
 SHELL_ONLY = re.compile(LAMP_ONLY.pattern + r'|^\s*\.(fbar|fseg|fsum|tok)\b' + r'|^\s*\.ledger(\s+(th|td)\s*[{,]|\s*[{,]|\s+col\b|\s+tbody tr(:hover td|\[aria-selected="true"\] td)?\s*[{,])')
 # The pages whose script draws an annunciator; each draws it through markup.cells. Today's lamps are server HTML that
 # today.js fills in place, so its test reads today.html against the same grammar.
-LAMP_PAGES = ("activity", "briefs", "contributions", "designs", "health", "hoa", "metrics", "reports", "intake")
+LAMP_PAGES = ("activity", "briefs", "contributions", "designs", "health", "metrics", "reports", "intake")
 # One lamp as markup.cells draws it: a link, a button or a div; the page's attributes; then the label, the value and words
 # for a screen reader. A page that draws a lamp by hand fails here.
 CELL = re.compile(r'<li><(button|a|div) class="cell(?: [\w-]+)?"(?: type="button"| href="[^"]*")?((?: [\w-]+="[^"]*")*)>'
@@ -416,8 +416,7 @@ R.text = String(list.help('Drag a card.')); R.none = String(list.help(''));""")
                 self.assertNotRegex(text, HOWTO)
 
     def test_each_moved_text_is_in_its_tables_help_line(self):
-        for name, text in (("tasks.js", PAGE_JS["tasks.js"]),
-                           ("hoa.html", (V2 / "hoa.html").read_text(encoding="utf-8"))):
+        for name, text in (("tasks.js", PAGE_JS["tasks.js"]),):
             with self.subTest(name):
                 self.assertTrue("list.help(" in text or 'class="list-help"' in text)
         self.assertIn(".list-help {", SHELL_CSS)
@@ -575,8 +574,6 @@ class TheSharedRules(unittest.TestCase):
 
     def test_no_page_restyles_the_lamp_or_the_ledger(self):
         for name, css in PAGE_CSS.items():
-            if name == "home.css":  # Home's lamp grid is its own component (home.js), not the annunciator
-                continue
             with self.subTest(name):
                 self.assertEqual([m.group(0).strip() for m in SHELL_ONLY.finditer(wide(css))], [])
 

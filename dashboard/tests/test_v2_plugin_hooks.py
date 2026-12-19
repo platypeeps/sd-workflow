@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 import time
+import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr
@@ -333,3 +334,14 @@ class ThePluginHooks(Hooks):
             self.assertEqual(self.skipped(hoa=HOA.replace(upload, '"/api/hoa/core"')), [("hoa", "upload /api/hoa/core is another POST's address")])
         twice = HOA.replace("uploads=(", 'uploads=(Upload("/api/hoa/attach/file", (".pdf",), 1), ')
         self.assertEqual(self.skipped(hoa=twice), [("hoa", "upload /api/hoa/attach/file is another POST's address")])
+
+
+class TheCutover(unittest.TestCase):
+    """sd:11260: the core serves no HOA or Home page and ships none of their code; the plugins serve both."""
+
+    def test_the_core_serves_no_hoa_or_home_page_and_ships_none_of_their_code(self):
+        self.assertEqual({route for page in v2.CORE for route in page.routes} & {"/hoa", "/home"}, set())
+        self.assertEqual(sorted(name for name in v2.ASSETS if re.match(r"(hoa|home)[.-]", name)), [])
+        here = Path(sd_dashboard.__file__).parent
+        self.assertEqual([name for name in GONE if (here / f"{name}.py").exists()], [])
+        self.assertEqual([name for name in ("hoa.html", "home.html") if (here / "v2" / name).exists()], [])

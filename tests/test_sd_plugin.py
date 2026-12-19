@@ -1822,12 +1822,9 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias"}})
 
     def test_core_settings_names_every_key_the_core_reads_under_a_plugin_prefix(self) -> None:
-        """The keys `remove` keeps are the ones the core HOA and Home pages and the build runner read."""
+        """The keys `remove` keeps: the build runner's. The core reads no HOA or Home row since sd:11260."""
         from sd_db import build as sd_build  # noqa: PLC0415
-        source = (SD.parent.parent / "dashboard" / "sd_dashboard" / "hoa_attach.py").read_text(encoding="utf-8")
-        read = set(re.findall(r'^[A-Z_]*KEY = "([a-z]+\.[a-z_]+)"', source, re.M))
-        self.assertEqual(len(read), 5, read)
-        self.assertLessEqual(read | {sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
+        self.assertLessEqual({sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
 
     def test_remove_keeps_settings_another_registered_plugin_names(self) -> None:
         """Review of sd:12087: a manifest edited after registration took another plugin's prefix; removing it
