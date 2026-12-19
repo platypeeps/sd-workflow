@@ -8,9 +8,8 @@ paths:
 # SD planning adversarial review
 
 Adversarial review runs at four points, each with a cap on automatic passes.
-When the cap is spent with a blocking finding open, run one class pass, as the pack's
-[`WORKFLOW.md` § Parallel work](../../docs/workflow-reference.md#parallel-work) describes, then review again.
-The integrator decides further rounds and records each reason in `sd task note`.
+When the cap is spent with a blocking finding open, the integrator decides further rounds and records each
+reason in `sd task note`.
 The artifact moves on once every blocking finding is fixed or rebutted with evidence on the item.
 A rebuttal needs no approval: record the finding, the reason and the evidence a reader can check.
 Non-blocking findings hold nothing.
@@ -20,12 +19,14 @@ Non-blocking findings hold nothing.
 | Research | After the brief and decisions | Claims against sources, gaps, wrong calls | 2 |
 | Research | Final product, before the send box | The piece, page or ticket as a reader sees it | 1 |
 | Development | prd and design | Scope, missing requirements, wrong assumptions | 5 |
-| Development | Code, in a build run | Defects a second reader finds in the builder's branch | 3 reviews, then it parks |
+| Development | Code, in a build run | Defects a second reader finds in the builder's branch | 3 blocking rounds, then it ships |
 | Development | Code, before merge | Automatic local reviews `sd-ship` runs on one item's branch | 8 `sd-ship` passes |
 
 The two code rows count different things: a build run's own reviews, and every automatic `sd-ship` pass on the
-item's branch, the lane's prepares included. Neither is the lead's limit: after round 3, counting builder and
-lane rounds together, the lead records fix, file or reject for each blocker (system sd:10204).
+item's branch, the lane's prepares included. Round 3, counting builder and lane rounds together, is the
+ruling round; after it the item ships: a blocker whose review trigger names no data-loss, secret-leak or
+trust-boundary path is filed as an item, and the lead records fix, file or reject for any other, or one with
+no trigger (operator ruling, fleet sd:14514).
 
 This file holds the only copy of that table. A skill that runs a review names its point here and reads its cap from
 that row; no skill carries a cap of its own.

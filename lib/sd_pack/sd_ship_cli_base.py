@@ -25,12 +25,12 @@ from datetime import datetime, timezone
 import sd_lane
 import sd_lib
 
-# sd:2998's steering rule is `sd_lib`'s, so the research lens reads the same one (sd:13401).
-from sd_lib import AGENT_INSTRUCTION_NAMES as AGENT_INSTRUCTION_NAMES
-from sd_lib import AGENT_INSTRUCTION_SUFFIXES as AGENT_INSTRUCTION_SUFFIXES
-from sd_lib import CODE_DIRECTORIES as CODE_DIRECTORIES
-from sd_lib import DESIGN_RECORDS as DESIGN_RECORDS
-from sd_lib import steers_agents as steers_agents
+# sd:2998's steering rule is `sd_review_lenses`'s, so the research lens reads the same one (sd:13401).
+from sd_review_lenses import AGENT_INSTRUCTION_NAMES as AGENT_INSTRUCTION_NAMES
+from sd_review_lenses import AGENT_INSTRUCTION_SUFFIXES as AGENT_INSTRUCTION_SUFFIXES
+from sd_review_lenses import CODE_DIRECTORIES as CODE_DIRECTORIES
+from sd_review_lenses import DESIGN_RECORDS as DESIGN_RECORDS
+from sd_review_lenses import steers_agents as steers_agents
 from sd_ship_bindings import binding_manifest, review_binding
 from sd_ship_history import digest
 from sd_ship_remote import (

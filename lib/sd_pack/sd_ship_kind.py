@@ -9,6 +9,7 @@ import pathlib
 from typing import Any
 
 import sd_lib
+import sd_review_lenses
 from sd_ship_history import verified_index
 
 #: `branch_lens`'s answer: (known, lens, why).
@@ -33,7 +34,7 @@ def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> Kin
     (sd:13401), else None; whether that read; and why it did not.
 
     Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
-    (`sd_lib.lens_covers`: no design record, nothing that steers agents) and outside the policy's
+    (`sd_review_lenses.lens_covers`: no design record, nothing that steers agents) and outside the policy's
     `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
     list (round 3 of build/sd-3728). A declaration that did not read, or a declared lens whose branch diff did
     not list, is unknown, never plain: no receipt of either kind stands for it (round 5 there; sd:14037).
@@ -57,7 +58,7 @@ def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> Kin
     if changed is None:
         return False, None, "git could not list the branch to tell which review it asks for"
     paths = sorted(set(filter(None, changed.split("\0"))))
-    return True, (lens if (sd_lib.lens_covers(policy, lens, paths)
+    return True, (lens if (sd_review_lenses.lens_covers(policy, lens, paths)
                            and route._first_match(paths, policy.get("never_skip")) is None) else None), ""
 
 

@@ -161,6 +161,13 @@ class OpenPrSweep(unittest.TestCase):
         self.assertIn("another open PR's base is this PR's head branch", text)
         self.assertIn("its base is not the repo's default branch", text)
 
+    def test_review_requests_count_only_by_name(self):
+        """sd:14712: `review-requested` also matches a team's request; 55
+        team requests read as the operator's, `user-review-requested` 0."""
+        text = self.text()
+        self.assertIn("user-review-requested:@me", text)
+        self.assertNotRegex(text, r"(?<!user-)review-requested:")
+
     def test_each_finding_is_filed_under_the_runs_ref(self):
         """A filed item needs no PR-to-item match, and a rerun's add refuses."""
         text = self.text()
@@ -808,15 +815,16 @@ class ReviewRoundFixes(unittest.TestCase):
         for part in (decide, park):
             self.assertIn("no operator keep-parked ruling", part)
 
-    def test_a_capped_item_is_requeued_with_a_class_pass(self):
-        """sd:11159: past the round cap, record each blocker, name the class, then retry with a class pass."""
+    def test_a_capped_item_is_requeued_with_no_class_pass(self):
+        """sd:11159: past the round cap, rule each blocker, then retry; sd:14520: no class pass is asked."""
         triage = reference("sd-next", "triage.md")
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         park = triage.split("\n## Park review\n", 1)[1]
         for part in (decide, park):
             with self.subTest(part=part[:20]):
-                self.assertIn("name the blockers' class", part)
-                self.assertIn("class pass", part)
+                self.assertNotIn("class pass", part)
+        self.assertIn("a fix covers the instance reported", decide)
+        self.assertIn("Parked by the round cap: rule each build or review blocker", park)
 
     def test_a_capped_lane_blocker_is_fixed_or_rejected_not_retried(self):
         """sd:11159: a lane blocker past the cap is fixed or rejected, never filed or retried."""
