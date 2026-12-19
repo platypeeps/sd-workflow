@@ -67,6 +67,7 @@ from sd_lane_checks import (
     train_merging_stop,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
+from sd_lane_owners import refuse_unowned_manual
 
 
 def reclaim(row: dict[str, Any], *, released: bool = False) -> dict[str, Any]:
@@ -901,6 +902,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     `check_unmerged`. The new entry joins the queue last, as any enqueue
     does. A branch that moves after these reads leaves the entry pending;
     the runner's head check (`checkout_for`) then skips it `HEAD_MOVED`.
+    A `manual` grant, new or kept from the last entry, that the merge would
+    refuse refuses before the publish (`refuse_unowned_manual`, sd:14073).
     """
     def newest_at_expected_head(connection: Any) -> dict[str, Any]:
         latest = newest_entry(connection, queue.repository, item)
@@ -938,6 +941,9 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         raise LaneError(f"sd:{item}'s last entry names no branch; queue it with `sd-ship lane enqueue`")
     if not isinstance(last.get("body"), str):
         raise LaneError(f"sd:{item}'s last entry kept no body; enqueue it again with --body-file")
+    authority = "manual" if manual or last.get("authority") == "manual" else None
+    if authority:
+        refuse_unowned_manual(root)
     if cancelled:
         branch_unmoved(root, last)
         check_unmerged(root, queue, last)
@@ -962,7 +968,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     keep = ("repository", "item", "branch", "title", "body", "acceptance", "claim", "closes", "cited", "enqueued_on",
             "worktree")
     entry = {**{key: last.get(key) for key in keep}, "id": entry_id(), "expected_head": head,
-             "authority": "manual" if manual or last.get("authority") == "manual" else None,
+             "authority": authority,
              "status": "pending", "enqueued_at": stamp_now(), **session_field(environ)}  # watch --mine (sd:11249)
     added = add_entry(queue, entry, check=still_newest)
     return {**added, "retried": {"status": last["status"], "finished_at": last.get("finished_at")}}
@@ -1066,9 +1072,12 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
                                                             "tripped_at": tripped.pop("tripped_at", None),
                                                             "released_at": stamp_now()})
             require_sd_db()
+            from sd_db.build import reattach  # noqa: PLC0415
             from sd_db.workflow import place_marked  # noqa: PLC0415
 
             place_marked(hub["connection"], entries, tripped, enqueue_order(hub["connection"], queue.repository))
+            # The build run the trip ended waits on the entry again, so its merge gets the check (sd:14558).
+            reattach(hub["connection"], tripped)
             return tripped
         row = pending_entry(entries, item)
         if held:

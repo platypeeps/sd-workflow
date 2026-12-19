@@ -95,7 +95,8 @@ class ReviewSteps:
         self.enter("reviewing")
         self.conflict_file.unlink(missing_ok=True)  # the conflict fix, if one ran, is over: review its head
         head = self.head()
-        if self.ruling_round():
+        ruled = self.ruling_round()
+        if ruled:
             asked = self.ruled(head)  # the ruling round ran: its rulings, before the review that reads them
             if asked is not None:
                 return asked
@@ -110,6 +111,21 @@ class ReviewSteps:
             return rerun
         if rerun:
             return self.blocked_round(rerun, head)
+        if ruled and self.ruled_unchanged(head):
+            # The review that found the blockers judged this very tree; a second one only rewords them (sd:14779).
+            # Its blocking report ran no gate: the repository's checks run here, once.
+            failed = rerun if rerun is not None else self.own_checks(head)
+            if isinstance(failed, dict):
+                return failed
+            if failed:
+                return self.blocked_round(failed, head)
+            # No receipt of its own: prepare reads the rulings `rule` recorded (`sd_ship_review.build_ruled`), and
+            # `sd-review` keeps their evidence and lapse rules (lane review of build 4413).
+            self.once(f"ruled-unchanged:{head}", lambda: self.note(
+                self.lead, f"Build run {self.ident}: the ruling round ruled every blocker reject or file and added "
+                           f"no commit, so no second review runs; enqueuing at the ruled head {head[:12]}"))
+            self.reviewed = head
+            return "enqueuing"
         answer: dict | None = None
         argv, prior = self.review_plan(head)
         unknown = waits = 0
@@ -868,6 +884,49 @@ class ReviewSteps:
             self.db, "checkpoint", key=f"{RULINGS_APPLIED}{self.row['build']}", body=self.round_mark()))
         self.rulings.unlink(missing_ok=True)
         return None
+
+    def ruled_unchanged(self, head: str) -> bool:
+        """Whether `ruled` applied a REJECT or FILE ruling at `head` for every blocker of the last blocking round,
+        `head` is that round's own head (no commit since, sd:14779), and each blocker of the lead's blocking
+        review of `head` is one of them, so prepare reads that review as ruled (`sd_ship_review.build_ruled`);
+        else False, and the review runs. A FIX, an `ask`, a lapsed ruling or a gate line writes no `RULED` record.
+        `sd-review` records only a whole review that covers the branch, so a patch-only or short one, which
+        proves no rest of the tree clean, leaves no record here and reviews again (review of build 4397).
+        Bound to the round's own report (`review_files`): whole, covering the branch, its blockers the round's,
+        and the record's blockers exactly those. An older review of `head`, recorded with fewer, is no record
+        of the round (lane review of build 4413). A report that does not read reviews again (fail closed)."""
+        blockers = self.round_blockers()
+        if not blockers or head != self.round_head():
+            return False
+        places = sorted(self.place(row) for row in blockers)
+        report = self.review_answer(self.review_files()[0], head)
+        if not report or report["status"] != "blocking" or not (report["complete"] and report["covers"]) \
+                or sorted(self.place(row) for row in report["blockers"]) != places:
+            return False
+        key = f"{RULED}{self.ident}:{head}:"
+        ruled: dict[str, Any] = {}
+        for name, body in self.db.execute("SELECT key, body FROM state WHERE kind = 'checkpoint' "
+                                          "AND substr(key, 1, ?) = ?", (len(key), key)):
+            try:
+                ruled[name[len(key):]] = json.loads(body)
+            except (TypeError, ValueError, RecursionError):
+                return False
+        if set(ruled) != {str(number) for number in range(1, len(blockers) + 1)}:
+            return False
+        repository, branch = self.github(), self.row["branch"]
+        found = self.db.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = "
+                                "'checkpoint' AND key = ?)", (f"review:v1:{repository}:{branch}",)).fetchone()
+        try:
+            record = json.loads(found[0]) if found and repository else None
+        except (TypeError, ValueError, RecursionError):
+            return False
+        if not isinstance(record, dict) or [record.get(name) for name in ("repository", "branch", "head", "status")] \
+                != [repository, branch, head, "blocking"] or not isinstance(record.get("findings"), list) \
+                or not record.get("base"):
+            return False
+        recorded = [row for row in record["findings"] if isinstance(row, dict) and row.get("disposition") == "blocking"]
+        return sorted(self.place(row) for row in recorded) == places == sorted(
+            self.place(row) for row in ruled.values() if isinstance(row, dict))
 
     def rulings_applied(self) -> bool:
         """Whether `ruled` applied rulings for the blockers of the last blocking round (`round_mark`), in this

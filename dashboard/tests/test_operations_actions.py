@@ -1,5 +1,6 @@
 """HTTP operations proof using an in-memory observer; no launchctl calls."""
 
+import json
 import subprocess
 
 from sd_db import operations, record_state, workflow
@@ -47,16 +48,16 @@ class OperationsActions(BrowserSession):
         self.backend = FakeBackend()
         super().setUp()
 
-    def test_the_item_page_offers_cancel_only_where_the_library_allows_it(self):
-        # The jobs and builds area was retired in sd:3402; a build's cancel form stays on its item's page.
+    def test_the_item_details_offer_cancel_only_where_the_library_allows_it(self):
+        # The jobs and builds area was retired in sd:3402; a build's cancel is in its item's Details (sd:13654).
         task = workflow.capture_task(self.connection, title="Delegated fixture", who="operator")["item"]["id"]
         queued = self.build(task, status="queued")
         running = self.build(task, status="running")
         before = self.snapshot()
-        status, _, page = self.request(f"/item/{task}")
+        status, _, body = self.request(f"/api/tasks/{task}", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
-        self.assertIn(f'action="/api/builds/{queued}/cancel"', page)
-        self.assertNotIn(f'action="/api/builds/{running}/cancel"', page)
+        allowed = {one["id"]: one["cancel"]["allowed"] for one in json.loads(body)["builds"]}
+        self.assertEqual((allowed[queued], allowed[running]), (True, False))
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.backend.calls, [])
 

@@ -1642,7 +1642,7 @@ def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home:
 
     A note already filed for the head (a run stopped before the pin moved) is not filed again; the pin then
     moves. A failed fetch or review files nothing and leaves the pin, so next week asks again. A failed
-    write, of a pin, a record or the note, fails the entry with its reason (lead review of sd:13302).
+    write, of a pin, a record or the note, or a refused pin write, fails the entry with its reason (sd:14047).
     """
 
     at, url = _now(), entry["url"]
@@ -1653,7 +1653,7 @@ def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home:
                                                        root, home))
     if entry["pin"] is None or report.get("lost") or not report["commit_count"]:
         why = record_refresh(connection, url, at, report["result"], root, home, report["pin"])
-        if isinstance(why, Unwritten):  # never a pin it did not write
+        if isinstance(why, Unwritten) or (why and entry["pin"] is None):  # never a pin it did not write
             return _failed(url, f"not recorded: {why}")
         return {"url": url, "outcome": "lost" if report.get("lost") else "unchanged", "result": report["result"],
                 "unrecorded": why}
@@ -1672,10 +1672,10 @@ def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home:
         except Exception as error:  # noqa: BLE001 - no note, so the pin stays and next week asks again
             return _failed(url, f"the question note was not written: {type(error).__name__}: {error}")
     why = move_pin(connection, url, entry["pin"], report["commit"], at, report["result"], root, home)
-    if isinstance(why, Unwritten):
+    if why:  # failed or refused (the entry untracked or its pin moved meanwhile): no run done (sd:14047)
         return {**_failed(url, f"question note #{note} filed; pin not moved: {why}"), "item": entry["item"]}
     return {"url": url, "outcome": "reviewed", "item": entry["item"], "note": note, "result": report["result"],
-            "moved": not why, "unmoved": why}
+            "moved": True}
 
 
 def review_watched(connection: Any, root: pathlib.Path, home: pathlib.Path, reviewer: Any = None) -> dict[str, Any]:
@@ -1692,8 +1692,7 @@ def review_text(report: dict[str, Any]) -> str:
     for each in report["reviewed"]:
         detail = each.get("why") or each.get("result") or ""
         filed = f" · question note #{each['note']} on sd:{each['item']}" if each.get("note") else ""
-        unmoved = f" · pin not moved: {each['unmoved']}" if each.get("unmoved") else ""
-        out.append(f"  {each['url']}: {each['outcome']}{filed} · {detail}{unmoved}")
+        out.append(f"  {each['url']}: {each['outcome']}{filed} · {detail}")
     return _printable("\n".join(out))
 
 
@@ -1759,8 +1758,8 @@ def run_tracking(args: argparse.Namespace, connection: Any, root: pathlib.Path, 
     if getattr(args, "review_watched", False):
         reviewed = review_watched(connection, root, home)
         print(json.dumps(reviewed, ensure_ascii=False) if args.json else review_text(reviewed))
-        # The weekly job reads the exit code: a failed entry is no success (sd:13302).
-        return 1 if any(each["outcome"] == "failed" for each in reviewed["reviewed"]) else 0
+        # The weekly job reads the exit code: a failed entry (sd:13302) or a lost watch (sd:14047) is no success.
+        return 1 if any(each["outcome"] in ("failed", "lost") for each in reviewed["reviewed"]) else 0
     if args.refresh:
         report = refresh(connection, args.refresh, root, home, datetime.date.today().isoformat(),
                          apply=getattr(args, "apply", False))
