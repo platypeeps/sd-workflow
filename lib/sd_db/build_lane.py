@@ -95,6 +95,7 @@ from .build_queue import (
     _under_parks,
     held_elsewhere,
     lane_failed_beside,
+    lane_said,
     lead_asks,
     left_with_commits,
     queue,
@@ -332,8 +333,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                                    f"Build its lead sd:{lead_item} alone first, then Build sd:{item}")
             queued += built
         for run in fixes:
-            fixed = lane_fix(connection, run["id"],
-                             finding or f"the lane entry failed; fix what it names: {run['detail']}"[:2000], who=who)
+            fixed = lane_fix(connection, run["id"], finding, who=who)
             queued += [{"id": member["id"], "item": member["item"], "status": "queued"}
                        for member in _members(connection, run["build"], "queued") if member["item"] in fixed]
         if fresh:
@@ -1134,8 +1134,10 @@ def lane_fix(connection, run: str, finding: str, *, who: str) -> list[int]:
     """Fix on a failed lane entry (pack sd:8584): the bundle whose run ended `lane_failed` goes back to its builder
     with `finding` as a Send to builder note, as a conflict's rebuild does; the items queued again. The lane entry is
     handed back to the builder first. The caller holds the transaction and checked the lead's revision. A state
-    `lane_fix_check` refuses is `BuildRefused` and writes nothing."""
+    `lane_fix_check` refuses is `BuildRefused` and writes nothing. With no `finding` (a plain Build), the note
+    tells the failure of the entry handed back, not of the one the run's detail names (`lane_said`, sd:14474)."""
     members, key, entry = lane_fix_check(connection, run)
+    finding = finding or f"the lane entry failed; fix what it names: {lane_said(entry)}"[:2000]
     _leave(connection, _sendable(connection, dict(connection.execute("SELECT * FROM runner_run WHERE id = ?",
                                                                      (run,)).fetchone()))[1],
            who=who, run=run, parked=True, note=f"left Fix of build run {run}: it waits on an item of its bundle")
