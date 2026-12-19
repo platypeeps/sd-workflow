@@ -73,11 +73,8 @@ class FakeRunner:
         self.calls.append(
             {"argv": list(argv), "env": dict(env), "cwd": pathlib.Path(cwd), "timeout": timeout, "stdin": input_text}
         )
-        # The opencode confinement probe runs as `python sd_opencode.py probe
-        # ... opencode`, so it answers as the opencode program it asks about.
-        probe = sd_review.sd_opencode.probe_program(list(argv))
-        program = pathlib.Path((probe or argv)[0]).name
-        if not probe and (program.startswith("python") or argv[-1] == "--json" and "sd-check" in " ".join(argv)):
+        program = pathlib.Path(argv[0]).name
+        if (program.startswith("python") or argv[-1] == "--json" and "sd-check" in " ".join(argv)):
             program = "sd-check"
         answer = self.answers.get(program, self.default)
         if callable(answer):
@@ -88,39 +85,11 @@ class FakeRunner:
         # or not, keeps control of what the probe sees.
         if program not in self.answers and list(argv[1:3]) == SKILL_PROBE_WORDS:
             return sd_review.Completed(0, PROMPT_INPUT_SUPPRESSED, "")
-        # The opencode confinement probe (sd:1375) reads a resolved agent, so
-        # an unscripted one gets the agent a clean launch resolves.
-        if program not in self.answers and probe:
-            return sd_review.Completed(0, resolved_agent(), "")
         return answer
 
 
 #: The skill-suppression probe's argv, by the two words that identify it.
 SKILL_PROBE_WORDS = ["debug", "prompt-input"]
-
-#: Built-in plugins as `plugin.list` lists them on 2.0.20 (two of seventy).
-BUILTIN_PLUGINS = [{"id": "opencode.agent", "source": {"type": "builtin"}, "features": {"server": True},
-                    "state": {"status": "active"}},
-                   {"id": "opencode.config.agent", "source": {"type": "builtin"}, "features": {"server": True},
-                    "state": {"status": "active"}}]
-
-
-def resolved_agent(*extra: dict[str, str], version: str = "opencode v2.0.20",
-                   plugins: list[dict[str, Any]] | None = None) -> str:
-    """The probe's report in the shape measured on 2.0.20: opencode's defaults,
-    its tool-output allowance among them, then the map's `*: deny` and its
-    rules. `extra` lands right after the deny, where a widening would."""
-
-    deny, *confined = sd_review.sd_opencode.confined_rules()
-    defaults = [{"action": "*", "resource": "*", "effect": "allow"},
-                {"action": "external_directory", "resource": "*", "effect": "ask"},
-                {"action": "external_directory", "resource": "/h/.local/share/opencode/tool-output/*",
-                 "effect": "allow"}]
-    agent = {"id": "sd-review", "name": "sd-review", "mode": "primary",
-             "permissions": [*defaults, deny, *extra, *confined]}
-    return json.dumps({"version": version, "agent": agent,
-                       "plugins": BUILTIN_PLUGINS if plugins is None else plugins})
-
 
 def prompt_input(*texts: str) -> str:
     """One `codex debug prompt-input` render in the shape measured on 0.155.1:
@@ -1763,7 +1732,7 @@ class DepthCountsProvidersThatCanAnswerTests(ReviewFixture):
         `run_provider` does not implement would mark an entry eligible and then
         refuse it at the run, which is the hole this closes reopened."""
 
-        self.assertEqual(sd_review.READERS, ("codex-json", "claude-json", "agy-json", "opencode-json"))
+        self.assertEqual(sd_review.READERS, ("codex-json", "claude-json", "agy-json"))
 
 
 class AnEmptyChainThatWantedReviewersTests(ReviewFixture):

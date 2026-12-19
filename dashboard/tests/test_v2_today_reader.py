@@ -86,10 +86,10 @@ class ReaderCase(ScreenCase):
                                        fleet=lambda area: fleet_document(area, repos=[repo("pushy", ahead=1)]))
         self.assertEqual([row["id"] for row in self.doc["needs"]], ["job:nightly-sync:7", "ahead:pushy:1"])
 
-    def run_page(self, body, search="", after=""):
+    def run_page(self, body, search="", after="", before=""):
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + PAGE + SHELL_MORE + READ_SHELL
                   + f"\nconst DOC0 = {json.dumps(self.doc)};\nlocation.search = {json.dumps(search)};\n"
-                  + "ANSWER = () => [200, DOC0];\n" + SNOOZE_JS + COMMANDS_JS + TASK_DETAILS_JS + TODAY_JS + after
+                  + "ANSWER = () => [200, DOC0];\n" + SNOOZE_JS + COMMANDS_JS + TASK_DETAILS_JS + before + TODAY_JS + after
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; return JSON.stringify(OUT); }\n")
@@ -792,6 +792,45 @@ shellRun(cmd('work item.fix'), C.get('item:""" + str(self.task) + """')); await 
         self.assertNotIn("<a class=\"icon-btn\"", line[plain])
 
 
+class ThePullAttentionGroup(ReaderCase):
+    """sd:14703: three open pr-attention reports are one look group row, drawn closed; it opens to each report with its
+    Open PR link, the Reports lamp counts the reports, not the group, and the group's Open goes to their reports."""
+
+    def setUp(self):
+        super().setUp()
+        from sd_db import reporting
+
+        self.urls = [f"https://github.com/example/bench/pull/{n}" for n in (1, 2, 3)]
+        self.items = [reporting.ingest(self.connection, job="pr-attention", run_id=f"r{n}", started="2026-09-06T09:00:00Z",
+                                       ended="2026-09-06T09:01:00Z", exit_code=0, text="ran\n", source_path="sd shadow sync",
+                                       attention=True, attention_basis=f"review_requested {url}")["item"]["id"]
+                      for n, url in enumerate(self.urls)]
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.doc = now_screen.document(self.connection, now=NOW, jobs=JobsBackend(root.name, jobs=[]),
+                                       fleet=lambda area: fleet_document(area, repos=[]))
+
+    def test_the_group_draws_closed_and_opens_to_each_report_with_its_pull_link(self):
+        out = self.run_page(TheList.CLICK + """const cell = El('div'), val = El('span'); cell.dataset = { src: 'reports' };
+cell.querySelector = () => val; document.querySelectorAll = sel => sel === '.cell[data-src]' ? [cell] : [];
+refresh(); await flush(); R.closed = ELS.rows.html; R.lamp = val.html;
+click('rows', 'toggle', 'group:pr-attention'); R.open = ELS.rows.html;
+R.type = C.get('group:pr-attention').type;
+location = { search: location.search, set href(u) { R.href = u; }, get href() { return R.href; } };
+REG.find(c => c.id === 'today.group.open').run({ group: 'group:pr-attention' });""")
+        r = out["R"]
+        self.assertIn('data-toggle="group:pr-attention" aria-expanded="false"', r["closed"])
+        for item in self.items:
+            self.assertNotIn(f'<tr data-id="report:{item}"', r["closed"])
+        self.assertIn('data-toggle="group:pr-attention" aria-expanded="true"', r["open"])
+        for item, url in zip(self.items, self.urls, strict=True):
+            [line] = re.findall(rf'<tr data-id="report:{item}".*?</tr>', r["open"], re.S)
+            self.assertIn(f'<a class="icon-btn" href="{url}" target="_blank"', line)
+        self.assertIn("<b>3</b> open", r["lamp"])
+        self.assertEqual(r["type"], "item group")
+        self.assertEqual(r["href"], "/reports?job=pr-attention")
+
+
 class TheSnooze(ReaderCase):
     """sd:1896: Snooze on every Today row, the snoozed rows apart with Unsnooze, and the fixed times."""
 
@@ -1292,3 +1331,94 @@ refresh(); await flush(); R.lane = [lane.dataset.state, val.html];""")
         out = self.run_page("""REG.find(c => c.id === 'today.flaky.snooze').run(C.get('group:flaky')); await flush();""")
         self.assertEqual(sorted(body["row"] for _, body, _ in out["posts"]),
                          [self.ALPHA, "flaky:example/beta:" + "2" * 40])
+
+
+# Today's pinned views (sd:14637). What this slice promises: each `TODAY_PINS` entry `/ui/sections.js` writes is one
+# more Today view, after the four, with its own panel made before `shell.js` reads the panels; its frame goes in on
+# the view's first show, sandboxed without `allow-same-origin`; Today's read again reloads it and shows the document's
+# Last-Modified. No global, or a malformed one, leaves the four views and no frame.  `today.js` runs under
+# JavaScriptCore (osascript) against the stand-in page and shell `test_v2_today_reader` uses.
+# <main> as the page holds it, and a HEAD answer per call: HEADS[i] is the i-th HEAD's [status, Last-Modified].
+BEFORE = r"""
+var MAIN = El('main'), HEADS = [], HEAD_CALLS = [];
+const QS = document.querySelector; document.querySelector = sel => sel === 'main' ? MAIN : QS(sel);
+const FETCH = fetch;
+fetch = (path, o) => {
+  if (!o || o.method !== 'HEAD') return FETCH(path, o);
+  HEAD_CALLS.push([path, o.cache, o.credentials]);
+  const a = HEADS.shift() || [200, null];
+  if (a instanceof Error) return Promise.reject(a);
+  return Promise.resolve({ ok: a[0] < 300, status: a[0], headers: { get: k => k === 'Last-Modified' ? a[1] : null } });
+};
+"""
+SHOW = "const show = id => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id, first: true } }));\n"
+BOARD = {"id": "pin-ponies-board", "label": "Board <b>", "href": "/documents/ponies/board.app.html"}
+IFRAME = ('<iframe src="/documents/ponies/board.app.html" sandbox="allow-scripts allow-downloads" title="Board &lt;b&gt;"'
+          ' referrerpolicy="no-referrer" loading="lazy"></iframe>')
+
+
+class Pinned(ReaderCase):
+    def page(self, body, pins="undefined"):
+        return self.run_page(SHOW + body, before=f"window.TODAY_PINS = {pins};\n" + BEFORE)
+
+    def test_no_pins_leave_the_four_views_and_no_frame(self):
+        for pins in ("undefined", "null", "{}", "'pin-x'", "[]", json.dumps([{"id": "Pin-X", "label": "x", "href": "/documents/a/b.app.html"},
+                                                                             {"id": "pin-x", "label": "", "href": "/documents/a/b.app.html"},
+                                                                             {"id": "pin-y", "label": "y", "href": "https://example.test/"},
+                                                                             None, 7])):
+            out = self.page("R.views = window.PAGE_VIEWS.map(v => v.id); R.main = MAIN.html; R.heads = HEAD_CALLS.length;", pins)
+            self.assertEqual(out["R"]["views"], ["needs", "queue", "digest", "timeline"], pins)
+            self.assertIsNone(out["R"]["main"], pins)
+            self.assertEqual(out["R"]["heads"], 0, pins)
+
+    def test_a_pin_is_a_fifth_view_whose_frame_goes_in_on_its_first_show(self):
+        pins = json.dumps([BOARD, dict(BOARD, label="Twice")])
+        out = self.page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key]); R.main = MAIN.html;
+          R.before = (ELS['pin-ponies-board-frame'] || {}).html || null; R.headsBefore = HEAD_CALLS.length;
+          HEADS.push([200, 'Wed, 16 Dec 2026 22:15:00 GMT']); show('pin-ponies-board'); await flush();
+          R.frame = ELS['pin-ponies-board-frame'].html; R.at = ELS['pin-ponies-board-at'].textContent; R.heads = HEAD_CALLS;""", pins)
+        r = out["R"]
+        self.assertEqual(r["views"], [["needs", "Needs you", "n"], ["queue", "Queue", "q"], ["digest", "Since yesterday", "y"],
+                                      ["timeline", "Timeline", "t"], ["pin-ponies-board", "Board <b>", "b"]])
+        self.assertIn('<section class="pinned" id="view-pin-ponies-board" aria-labelledby="pin-ponies-board-h" hidden>', r["main"])
+        self.assertIn('<h2 id="pin-ponies-board-h">Board &lt;b&gt;</h2>', r["main"])
+        self.assertIn('<a href="/documents/ponies/board.app.html" target="_blank" rel="noopener noreferrer">Open in its own tab</a>', r["main"])
+        self.assertNotIn("<iframe", r["main"])
+        self.assertIsNone(r["before"])
+        self.assertEqual(r["headsBefore"], 0)
+        self.assertEqual(r["frame"], IFRAME)
+        self.assertNotIn("allow-same-origin", r["frame"])
+        self.assertEqual(r["heads"], [["/documents/ponies/board.app.html", "no-store", "same-origin"]])
+        self.assertRegex(r["at"], r"^Written Dec 1[67]\D+\d\d:15 \S+\.$")
+
+    def test_read_again_reloads_a_shown_frame_and_a_failed_head_says_why(self):
+        out = self.page("""HEADS.push([200, 'Wed, 16 Dec 2026 22:15:00 GMT']); show('pin-ponies-board'); await flush();
+          ELS['pin-ponies-board-frame'].html = 'old';
+          HEADS.push([404, null]); refresh(); await flush();
+          R.frame = ELS['pin-ponies-board-frame'].html; R.gone = ELS['pin-ponies-board-at'].textContent;
+          HEADS.push(new Error('offline')); refresh(); await flush(); R.offline = ELS['pin-ponies-board-at'].textContent;
+          HEADS.push([200, null]); refresh(); await flush(); R.unknown = ELS['pin-ponies-board-at'].textContent;
+          R.heads = HEAD_CALLS.length;""", json.dumps([BOARD]))
+        r = out["R"]
+        self.assertEqual(r["frame"], IFRAME)
+        self.assertEqual(r["gone"], "The document did not answer: 404.")
+        self.assertEqual(r["offline"], "When it was written was not read: offline.")
+        self.assertEqual(r["unknown"], "When it was written is not known.")
+        self.assertEqual(r["heads"], 4)
+
+    def test_only_the_newest_head_writes_the_time(self):
+        """Two Read again presses: the first HEAD answers last, and its older time does not replace the newer one."""
+        out = self.page("""const slow = []; const F2 = fetch;
+          fetch = (path, o) => o && o.method === 'HEAD' && slow.length < 2 ? new Promise(ok => slow.push(ok)) : F2(path, o);
+          const answer = t => ({ ok: true, status: 200, headers: { get: () => t } });
+          show('pin-ponies-board'); refresh(); await flush();
+          slow[1](answer('Thu, 17 Dec 2026 22:15:00 GMT')); await flush();
+          slow[0](answer('Wed, 16 Dec 2026 22:15:00 GMT')); await flush();
+          R.at = ELS['pin-ponies-board-at'].textContent;""", json.dumps([BOARD]))
+        self.assertRegex(out["R"]["at"], r"^Written Dec 1[78]\D")
+
+    def test_read_again_loads_no_frame_that_never_showed(self):
+        out = self.page("refresh(); await flush(); R.frame = (ELS['pin-ponies-board-frame'] || {}).html || null; R.heads = HEAD_CALLS.length;",
+                        json.dumps([BOARD]))
+        self.assertIsNone(out["R"]["frame"])
+        self.assertEqual(out["R"]["heads"], 0)

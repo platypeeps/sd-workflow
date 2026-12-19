@@ -105,7 +105,10 @@ class Stop(LaneError):
 
 
 class BuildRefused(LaneError):
-    """A `hub_unavailable` refusal no retry in this process can pass (`sd_ship_workflow.BUILD_FAULTS`, sd:3359)."""
+    """A `hub_unavailable` refusal no retry in this process can pass (`sd_ship_workflow.BUILD_FAULTS`, sd:3359).
+    `fault` is the `sd_db` refusal `on_hub` read it from: a watch asks it which build the hub runs (sd:14471)."""
+
+    fault: BaseException | None = None
 
 
 #: The refusal code of a cancel, move, hold or release whose `--expected-revision` no longer matches (sd:2717).
@@ -125,9 +128,6 @@ BREAKER_ROUND = 6
 #: A tripped entry's status, `sd_db.reads.LANE_TRIPPED`: its own word, not a held pending entry, so a reader of
 #: pending or live entries that does not know it counts it in neither (lane review of pack sd:13602).
 TRIPPED = "tripped"
-#: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
-#: no failure table.
-UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
@@ -344,10 +344,13 @@ def on_hub(queue: Queue, work: Callable[[Any], Any], *, write: bool = True) -> A
         finally:
             connection.close()
     except (SdDbError, sqlite3.Error, OSError, EOFError) as error:
-        refusal = BuildRefused if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS) else LaneError
-        raise refusal(f"The hub database did not answer: {type(error).__name__}: {error}. A write may have "
-                      "landed; `sd-ship lane list` shows the queue once the hub answers.",
-                      code=HUB_UNAVAILABLE) from None
+        text = (f"The hub database did not answer: {type(error).__name__}: {error}. A write may have "
+                "landed; `sd-ship lane list` shows the queue once the hub answers.")
+        if not sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
+            raise LaneError(text, code=HUB_UNAVAILABLE) from None
+        refused = BuildRefused(text, code=HUB_UNAVAILABLE)
+        refused.fault = error
+        raise refused from None
 
 
 def _key_range(prefix: str) -> tuple[str, str]:
@@ -698,3 +701,46 @@ def enqueue_order(connection: Any, repository: str) -> dict[str, int]:
     return lane_enqueue_order(connection, repository)
 #: A lead row's train branch, from its fence to the settle of that train's pull request (review of sd:9923).
 TRAIN_SENT = "train_sent"
+
+
+def default_ownership(root: pathlib.Path) -> Any:
+    """The remote's answer to the three ownership questions, asked fresh (`sd_lib.remote_permits_full`).
+
+    Asked in every written mode, as `sd-ship`'s merge asks it (`GitHub.owned`): `mode_answer` asks nothing
+    under `guest` or `minimal`, and merge still refuses there (review of sd:13125). Read at the call, so a
+    suite can replace it, as `default_runner_merge` is; None stands for an owned repository."""
+    return sd_lib.remote_permits_full(root)
+
+
+def refuse_unowned_manual(root: pathlib.Path) -> None:
+    """Refuse a `--manual` grant the runner's merge would refuse as `ownership_refused` (sd:13125).
+
+    The rule is `merge`'s, before anything is queued or pushed: a written `guest` mode has no merge
+    authority, and a mode line that does not read fails merge too. Then the remote's answer: owned
+    merges; a row that says `auto` stands in only for other pushers or for push without admin
+    (`merge_ownership`), never for a fork or no push right. A question the remote did not answer
+    refuses nothing: merge asks again.
+    """
+    import sd_lane_train  # noqa: PLC0415 -- the row reader lives above this module; loaded by now
+
+    hint = "merge by hand"
+    try:
+        why = "guest mode has no merge authority" if sd_lib.written_mode(root) == "guest" else ""
+    except sd_lib.ConfigError as error:
+        why = f"its mode line does not read: {error}"
+    if not why:
+        answer = default_ownership(root)
+        if answer is None or answer.full or not answer.answered:
+            return
+        if sd_lib.coownership_only(answer) or sd_lib.push_only(answer):
+            try:
+                if sd_lane_train.default_runner_merge(root) == "auto":
+                    return
+            except LaneError:
+                pass  # an unread row grants nothing
+            hint = ("set repo.runner_merge to auto with `sd-db repo runner-merge <path> auto` if that is "
+                    "expected, or merge by hand")
+        why = answer.reason
+    raise LaneError(f"--manual merges only where this account may merge the repository, and {why}; the "
+                    "runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
+                    f"was queued or pushed. To land it, {hint}.", code="ownership_refused")

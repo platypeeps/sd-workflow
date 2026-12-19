@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import sd_lib
+import sd_review_lenses
 import sd_review_material
 import sd_review_request
 import sd_ship_bindings
@@ -474,7 +475,7 @@ def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> s
     """The lens the review declaration names, when it stands for this branch's review (sd:13401), else None.
 
     Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
-    (`sd_lib.lens_covers`: no design record, nothing that steers agents) and outside the policy's
+    (`sd_review_lenses.lens_covers`: no design record, nothing that steers agents) and outside the policy's
     `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
     list (round 3 of build/sd-3728). A policy or a git that does not read is no lens: the code review runs.
     """
@@ -492,8 +493,7 @@ def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> tup
     if changed is None:
         return False, None
     paths = sorted(set(filter(None, changed.split("\0"))))
-    return True, (lens if (sd_lib.lens_covers(policy, lens, paths)
-                           and route._first_match(paths, policy.get("never_skip")) is None) else None)
+    return True, lens if sd_review_lenses.lens_covers(policy, lens, paths) and route._first_match(paths, policy.get("never_skip")) is None else None
 
 
 def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> str | None:
@@ -943,7 +943,17 @@ class SharedReview:
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
         if not passes:
-            raise Refusal("no completed local review receipt for this head")
+            # The verb that reviews (sd:13137): an item's prepare, with its whole closing set, or a prepare run
+            # as printed closes fewer items; no `--deliver`, which rebuilds the claim and drops the receipt's
+            # evidence and waivers; a no-item record's `review`, which publishes nothing.
+            item = getattr(self.args, "item", None)
+            if item is not None:
+                items = " ".join(f"--item {number}" for number in dict.fromkeys((item, *self.co_delivered())))
+                command = f"sd-ship prepare {items}"
+            else:
+                command = f"sd-ship review --no-item --review-id {getattr(self.args, 'review_id', None) or '<review_id>'}"
+            raise Refusal(f"no completed local review receipt for this head; run `{command}`, which reviews it",
+                          next_action=f"Run `{command}` at this head, then run `sd-ship {self.args.command}` again.")
         if self.other_kind(head):
             raise Refusal(f"the last review pass is of another review kind than {head[:12]} asks for "
                           "(plain or a declared lens); prepare reviews it again")

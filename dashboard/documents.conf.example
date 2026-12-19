@@ -45,6 +45,11 @@ skip|mcp-research|old-survey.html
 # only from the hosts its root names, one per line: a map's tile server.
 img|mcp-research|tiles.example.test
 
+# Pin one *.app.html page to Today as a view of its own, after Timeline:
+# pin|<key>|<file>|<label>, the label 60 characters at most. Only a pinned
+# page may be framed, and only by the dashboard itself.
+pin|mcp-research|board.app.html|Board
+
 # A vault is not a checkout under ~/repos, so nothing finds it; a root| line
 # is the only way its docs/dashboard is served. `~` and spaces both survive.
 root|vault|Vault|~/Documents/My Vault/docs/dashboard

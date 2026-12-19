@@ -320,14 +320,15 @@ class TwoHomes(HomeCase):
 EQUALITY_LOOKUPS = {
     "build_base.py": (1, "`_riding` binds the queued row's item `repo` its one caller, `_press_refusal`, "
                       "read (sd:10096)"),
-    "build_claim.py": (1, "`queued_fresh` binds the item row's `repo` the Build plan grouped by "
-                       "(pack sd:9484)"),
+    "build_closed.py": (1, "`queued_fresh` binds the item row's `repo` the Build plan grouped by "
+                        "(pack sd:9484)"),
     "build_lane.py": (1, "`lane_holds` binds the queued row's item `repo` to `runner_run.repo`, which the "
                       "claim wrote from that same item `repo` (sd:11408)"),
     "build_queue.py": (1, "a bundle drop's lane host lookup binds the ended run row's `repo` (pack sd:9709)"),
     "build_run_build.py": (1, "the brief's earlier-run probe binds the run row's own `repo`, as the claim wrote it "
                      "(sd:12643)"),
     "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
+    "protection.py": (2, "`_drop_not_polled` updates or deletes by the `repo_protection.repo` it just read (sd:13640)"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "
                  "`set_declaration` "
                  "write the row path "

@@ -56,7 +56,9 @@ refusal (a token without service rights is a 401 or 403) is the toast; no
 answer is an unknown outcome, and the page reads the tiles again. Writes are
 off, with the read's reason, until Home Assistant was read. Any other domain
 gets Read state, copy only: its `curl` line names `$HA_TOKEN` and `$HA_URL`
-and never holds a value. The page reads `/api/home` through the
+and never holds a value. Every copied line sends the token on curl's stdin
+(`printf ... | curl -H @-`), never as an argument: any process on the machine
+can read an argument list (sd:13907). The page reads `/api/home` through the
 shell's reader (`read.js`) when it opens, on Read again, and each minute while
 it is visible (sd:3522); the minute read draws no loading state, so the tiles
 keep their place, and a failed read draws no tile and says why.

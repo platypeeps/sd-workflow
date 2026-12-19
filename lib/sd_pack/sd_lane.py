@@ -9,12 +9,12 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), or from the item's 2nd blocking review round a
-           body with no failure table (sd:12832), publish the head,
+           (sd:5989), publish the head,
            then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
-  list     print the queue, each body as its size;
+  list     print the queue, each body as its size, without the failed and
+           skipped entries whose items are all done (sd:13889);
   cancel   mark a pending entry cancelled, or release a stuck running one,
            or clear a prepared entry merged by hand (sd:5743) or whose
            pull request closed unmerged (sd:12634), or the failed and skipped entries since the item's last merge
@@ -295,6 +295,7 @@ from sd_lane_base import (
     on_hub,
     queue_for,
     queue_path,
+    require_sd_db,
     shown,
     stored,
 )
@@ -332,7 +333,6 @@ from sd_lane_base import STACKED as STACKED
 from sd_lane_base import TRAIN as TRAIN
 from sd_lane_base import TRAIN_SENT as TRAIN_SENT
 from sd_lane_base import UNRULED as UNRULED
-from sd_lane_base import UNTABLED as UNTABLED
 from sd_lane_base import WRITE_PAUSE as WRITE_PAUSE
 from sd_lane_base import WRITE_RETRY_SECONDS as WRITE_RETRY_SECONDS
 from sd_lane_base import BuildRefused as BuildRefused
@@ -340,6 +340,7 @@ from sd_lane_base import Queue as Queue
 from sd_lane_base import Stop as Stop
 from sd_lane_base import add_entry as add_entry
 from sd_lane_base import breaker_holds as breaker_holds
+from sd_lane_base import default_ownership as default_ownership
 from sd_lane_base import entry_id as entry_id
 from sd_lane_base import entry_seconds as entry_seconds
 from sd_lane_base import hub_database as hub_database
@@ -350,6 +351,7 @@ from sd_lane_base import publish_git as publish_git
 from sd_lane_base import publish_head as publish_head
 from sd_lane_base import read_queue as read_queue
 from sd_lane_base import refuse_live as refuse_live
+from sd_lane_base import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_base import require_published as require_published
 from sd_lane_base import run_budget_seconds as run_budget_seconds
 from sd_lane_base import runnable as runnable
@@ -360,7 +362,6 @@ from sd_lane_base import store as store
 from sd_lane_base import this_host as this_host
 from sd_lane_base import trip_breaker as trip_breaker
 from sd_lane_base import update as update
-from sd_lane_checks import TRAIN_MERGING as TRAIN_MERGING
 from sd_lane_checks import branch_commits as branch_commits
 from sd_lane_checks import branch_parents as branch_parents
 from sd_lane_checks import check_convention as check_convention
@@ -368,14 +369,11 @@ from sd_lane_checks import check_docs as check_docs
 from sd_lane_checks import check_item as check_item
 from sd_lane_checks import check_lines as check_lines
 from sd_lane_checks import cited_closes as cited_closes
-from sd_lane_checks import default_ownership as default_ownership
 from sd_lane_checks import enqueue_entry, from_build, queue_revision
 from sd_lane_checks import imported as imported
 from sd_lane_checks import left_stop as left_stop
 from sd_lane_checks import newest_entry as newest_entry
 from sd_lane_checks import refuse_ran as refuse_ran
-from sd_lane_checks import refuse_unowned_manual as refuse_unowned_manual
-from sd_lane_checks import refuse_untabled as refuse_untabled
 from sd_lane_checks import ruled as ruled
 from sd_lane_checks import session_field as session_field
 from sd_lane_checks import unreverted as unreverted
@@ -431,6 +429,7 @@ from sd_lane_prune import train_may_have_landed as train_may_have_landed
 from sd_lane_queue import GATE_PASSED as GATE_PASSED
 from sd_lane_queue import TIMES_DAYS as TIMES_DAYS
 from sd_lane_queue import TRAIN_LANDED as TRAIN_LANDED
+from sd_lane_queue import TRAIN_MERGING as TRAIN_MERGING
 from sd_lane_queue import ask_wait as ask_wait
 from sd_lane_queue import cancel, move, position, retry, set_hold
 from sd_lane_queue import check_successor as check_successor
@@ -508,6 +507,7 @@ from sd_lane_train import train_message as train_message
 from sd_lane_train import train_pull as train_pull
 from sd_lane_train import train_stack as train_stack
 from sd_lane_train import train_state as train_state
+from sd_lane_watch import FOLLOW_READS as FOLLOW_READS
 from sd_lane_watch import RIDES as RIDES
 from sd_lane_watch import build_ended_last as build_ended_last
 from sd_lane_watch import design_holds as design_holds
@@ -628,13 +628,16 @@ def lane_main(args: Any) -> int:
                                         acceptance_file=args.acceptance_file, closes=tuple(args.items[1:]))
         elif args.lane_command == "list":  # `enqueue_seq` orders an item's entries, as `newest_entry` does (sd:3419)
             queue = queue_for(root, environ)
-            entries, order = on_hub(queue, lambda connection: (stored(connection, queue.repository),
-                                                               enqueue_order(connection, queue.repository)),
-                                    write=False)
+            require_sd_db()
+            from sd_db.reads import undelivered_lane  # noqa: PLC0415 - the line above found it
+
+            entries, order, listed = on_hub(queue, lambda connection: (
+                found := stored(connection, queue.repository), enqueue_order(connection, queue.repository),
+                undelivered_lane(connection, found)), write=False)
             rounds = item_rounds(entries, order)
             result = {"queue": str(queue_path(root, environ)), "revision": queue_revision(entries),
                       "entries": [{**shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
-                                  for row in entries]}
+                                  for row in listed]}
         elif args.lane_command == "retry":
             result = retry(root, args.item, environ, manual=args.manual, expected_head=args.expected_head,
                            expected_branch=args.expected_branch)

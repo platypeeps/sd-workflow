@@ -19,8 +19,8 @@ from unittest import mock
 from sd_db import old_shapes, reporting
 from sd_db import schema as schema_module
 from sd_db.database import connect
+from sd_db.hygiene import UNKEPT, WAITS_READ
 from sd_db.migrate import initialise, migrate
-from sd_db.reads import UNKEPT, WAITS_READ
 from sd_db.workflow import LANE_SESSION, capture_task, change_status, edit_item
 from sd_db.writes import add_note, set_item_fields, transition
 
@@ -30,7 +30,7 @@ VERSION = 62
 QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
 #: Review of sd:13586: what a done item's stored `fields` may hold, `ID` standing for its open action's id.
 #: The kept record reads when `fields` is NULL, empty, or an object whose `kept_followups` is absent or a list
-#: of integers (`reads.UNKEPT`). READS names no kept followup, so the action is resolved; KEPT keeps it; UNREAD
+#: of integers (`hygiene.UNKEPT`). READS names no kept followup, so the action is resolved; KEPT keeps it; UNREAD
 #: says nothing of what a close kept, so the action stays open. The extremes are here too: zero, an integer
 #: past 64 bits, infinity, a subnormal, nested and deep input, text SQLite does not read as JSON.
 READS = (None, "", "{}", '{"area": "caf\u00e9\\n<b>"}', '{"kept_followups": []}', '{"kept_followups": [0, -0]}',
@@ -416,7 +416,7 @@ class Migration062(Case):
         self.assertEqual(list(self.db.iterdump()), once)
 
     def test_62_and_the_dry_run_read_the_kept_record_with_the_rule_a_done_move_reads(self):
-        # One text, `reads.UNKEPT`, in three places: a copy that drifts resolves what another keeps.
+        # One text, `hygiene.UNKEPT`, in three places: a copy that drifts resolves what another keeps.
         def flat(text):
             return " ".join(text.split())
 

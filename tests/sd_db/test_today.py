@@ -77,6 +77,15 @@ class TheSections(TodayCase):
         found = today.sections(self.connection)
         self.assertEqual((found["summary"]["delivered"], found["summary"]["closed_by_hand"]), (2, 1))
 
+    def test_a_hand_close_that_names_a_commit_is_no_delivery(self):
+        """pack sd:14488: Today read `delivered at <sha>` anywhere in a status note, so "duplicate, never delivered
+        at <sha>" listed a hand close as delivered."""
+        by_hand = self.item("Duplicate", status="in_progress")
+        transition(self.connection, by_hand, "done", who="operator",
+                   reason=f"duplicate, never delivered at {self.SHA} on origin/main")
+        self.assertEqual(today.delivered(self.connection), [])
+        self.assertEqual([row["id"] for row in today.closed_by_hand(self.connection)], [by_hand])
+
     def test_landing_is_each_items_newest_live_entry_with_its_place(self):
         first, second, third, finished, failed, delivered = (
             self.item(title) for title in ("First", "Second", "Third", "Finished", "Failed", "Delivered"))
@@ -94,6 +103,38 @@ class TheSections(TodayCase):
                          [(first, "o/r", "running", 1), (second, "o/r", "pending", 2), (third, "o/r", "pending", 3),
                           (failed, "o/s", "failed", None)])
         self.assertIsNone(found["gate"])
+
+    def test_the_lane_list_and_landing_drop_the_failed_rows_of_delivered_items(self):
+        """sd:13889: a failed row whose every item is done is history, whatever landed it later. One that still
+        owes an open member, whose branch an open build run holds, or whose shape is not the lane's, stays."""
+        done, member, still, held = (self.item(title) for title in ("Done", "Member", "Open", "Held"))
+        rows = [
+            {"id": "e0", "item": done, "status": "failed", "branch": "build/one"},
+            {"id": "e1", "item": done, "closes": [member], "status": "skipped", "branch": "build/one"},
+            {"id": "e2", "item": done, "closes": [still], "status": "failed", "branch": "build/two"},
+            {"id": "e3", "item": held, "status": "failed", "branch": "build/held"},
+            {"id": "e4", "item": done, "closes": [member], "status": "merged", "branch": "build/one"},
+            {"id": "e5", "item": still, "status": "failed", "branch": "build/three"},
+            {"id": "e6", "item": done, "closes": 7, "status": "failed"},
+            {"id": "e7", "item": None, "status": "failed"},
+            {"id": "e8", "item": 2**70, "status": "failed"},
+        ]
+        for position, row in enumerate(rows):
+            self.lane("example-owner/app", row["id"], position=position, **{k: v for k, v in row.items() if k != "id"})
+        for each in (done, member, held):
+            # As a delivery recorded past the lane leaves it: `transition` cancels only the rows after a merge.
+            self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (each,))
+        build = create_build(self.connection, role="author", status="running", item=held)
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, "
+            "updated_at) VALUES ('r1', ?, 1, ?, 'build/held', 'o', '/w', '/r', 'now', 'now')", (build, APP))
+        left = reads.undelivered_lane(self.connection, rows)
+        self.assertEqual([row["id"] for row in left], ["e2", "e3", "e4", "e5", "e6", "e7", "e8"])
+        self.connection.execute("UPDATE runner_run SET released_at = 'now'")
+        self.assertNotIn("e3", [row["id"] for row in reads.undelivered_lane(self.connection, rows)])
+        self.assertEqual(reads.undelivered_lane(self.connection, []), [])
+        landing = today.landing(self.connection)["entries"]
+        self.assertEqual({row["id"] for row in landing} & {done, member, held}, set())
 
     def test_a_bundle_entrys_closes_supersede_a_members_older_entry(self):
         """Pack sd:9694: a member's older failed entry hides once a newer bundle entry closes it."""

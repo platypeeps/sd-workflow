@@ -10,7 +10,8 @@
 
 ## Pages
 
-- [Today](/today): what is going on, then what needs you.
+- [Today](/today): what is going on, then what needs you. Two or more open pr-attention reports are one closed row there; open it for each pull request.
+  A `pin|<key>|<file>|<label>` line in `documents.conf` adds a view after Timeline that frames that served `*.app.html`; it loads on its first show, reloads on Read again and names when the file was written.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
@@ -27,7 +28,7 @@
 - Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
-- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check.
+- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
 - [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
@@ -40,7 +41,7 @@
 ## Item kinds
 
 - `task`: a scoped piece of work in a repository; a change planned under `docs/work/` names its task in `design.md`. Open now: {count:task}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. Open now: {count:idea}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. News leads, under it, lists the newsroom's inbox leads; its Decline asks for a score and an age and names the leads it moves. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others` and its `<realm>-sweep:` ref, whose mail account a Draft nudge saves in; once it reads a reply in that thread it asks you once to close the wait, and closes none itself); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
@@ -85,11 +86,11 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## Hub and satellites
 
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
-- Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
+- The hub and each satellite run repo-sync-follow every 5 minutes and move to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
-- Hub failover: `sd-db fence` names the machine that holds the hub role. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
+- Hub failover: `sd config get sd.hub_name` names the machine that holds the hub role; `sd-db fence` answers only whether this machine holds it, from its own database. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Load and capacity
@@ -98,8 +99,80 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
-- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two of its own builds in a row end blocked; hand-queued builds do not count. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 - Every auto-pickup or pause write names who and why: `sd builds pickup on|off` takes `--reason`, and the Queue banner shows the last writer and its reason (sd:12628).
+
+## Local models
+
+- A local model is a server on this machine that speaks the OpenAI API. Three work: Ollama, oMLX and llama.cpp. machine-setup installs oMLX and llama.cpp, not Ollama.
+- Ollama: `brew install ollama`, then `ollama serve` (port 11434) and `ollama pull <model>`. Its base URL is http://127.0.0.1:11434/v1.
+- oMLX, an MLX server for Apple silicon: `omlx serve --model-dir DIR`. Its base URL is http://127.0.0.1:8000/v1. It serves the mlx-community models.
+- llama.cpp: `llama-server -m MODEL.gguf --port 8080`. Its base URL is http://127.0.0.1:8080/v1. Name the port: the default differs between builds.
+- Downloaded models sit in `~/.cache/huggingface/hub`. On a machine with a bulk storage root, that folder links there.
+- To use one, add a `url` entry to the providers section of the installed registry, then its name to the reviewer list, the fallback list (Scoring's Suggest labels), or both. A reader refuses the whole file, not the one entry, so check each rule:
+  the entry needs `vendor` (the model's maker, lower case), `bill`, `url` and `model`;
+  its `roles` names each list it is on, and a list may hold only entries that declare it;
+  its `bill` names a line of the bills section. The `local` bill costs nothing: `local: { cost: local }`. If the file lacks it, add that line to the bills section.
+- A loopback example, with a zero price so a bad answer retries once: `local-qwen: { url: "http://127.0.0.1:8080/v1", model: qwen3-coder, vendor: qwen, bill: local, roles: [reviewer, fallback], price: { in: 0, out: 0 }, env: [] }`. `sd providers list` then shows the order in force, or names the line that does not read. Change the order later with `sd providers configure`.
+- A loopback entry needs no key. A remote OpenAI-compatible endpoint needs `https` and a key: the entry's `env` names the variable, and the value comes from your environment, filled from your secret store. The registry never holds the key. Give it a bill of its own in the bills section, such as `example: { cost: subscription }`, then: `remote-llm: { url: "https://llm.example.test/v1", model: example-model, vendor: example, bill: example, roles: [reviewer, fallback], price: { in: 0, out: 0 }, env: [EXAMPLE_LLM_KEY] }`.
+- What the workflow can use: a local model reviews a branch and suggests labels. What it cannot: author a build. A build's author edits the worktree through a CLI (`start` entry); a `url` entry only answers text.
+- Before each review, `sd-review` asks the server for its models. A server that does not answer is unavailable, and a model it does not list is refused by name; neither blocks another ready reviewer.
+
+## Security
+
+One rule covers every secret: it lives in 1Password, a tool reads it from an environment variable, and no value goes on a command line, in a file or in a log. The `system` repository's `local-secrets` holds the tools named here; the config repository holds the names, the account ids and the addresses, so this page names none.
+
+Where a secret lives, and what each place exposes:
+
+- 1Password is the one store. The registry, `secrets/secrets.list` in the config repository, maps each secret's name to its item; it holds names, never a value. `secrets doctor` checks every name, and `secrets get NAME` prints one value, to stdout only.
+- A scheduled job has no terminal to unlock 1Password. It reads through a read-only 1Password service account, scoped to the one vault; that account's token is a macOS Keychain item. Any process that runs as you can read that token, and with it every secret in that vault.
+- Every shell loads its keys from an encrypted cache, not from 1Password: `secrets cache` writes it, mode 0600, a daily job refills it, and its key is a Keychain item. It keeps plaintext out of files and backups; it hides no key from a process that runs as you.
+
+How a tool reads a secret:
+
+- A tool's `.env` in the config repository holds a reference, `VAR=@secret:NAME`, never the value. `st_secret`, the one reader, resolves it; an exported value wins.
+- A script reads the environment variable first. Without it, a script on a terminal asks with a hidden prompt; one with no terminal stops, and names the variable and the item. It never falls back to a stand-in value or a stronger key.
+- A key the cache lacks stays unset: never empty, never a placeholder.
+
+Names:
+
+- An item is `<system>-<target>-<purpose>[-<access>]`, such as `example-alpha-dev-service-key-ro`. `secrets import` gives each plaintext secret it finds that name, and `secrets doctor` marks an older name `LEGACY`.
+- A variable's name is generic, such as `EXAMPLE_SERVICE_KEY_RO`: it says the purpose, and the target selector decides whose key it holds. The shell's `env.sh` exports the names a shared repository reads, so that repository needs only the variable or the hidden prompt, and no 1Password.
+
+Targets:
+
+- Each system has one selector: `MEZMO_TARGET` for the product's environments, `AWS_PROFILE` for AWS, `CLOUDSDK_ACTIVE_CONFIG_NAME` for gcloud, and the account's address for Google Workspace. Set each on its own: no command sets them all.
+- The order is the `--target` flag, then the variable, then a safe default. Production is never a default, and a write to production needs the flag.
+- Changing `MEZMO_TARGET` swaps every key and URL of that system. The shell sets each key from the cache for the target in force, so a shell that switches target keeps no other target's key, even one its caller exported.
+- An agent uses an `agent-<name>` AWS profile, a scoped IAM user. Its access key is a 1Password item the AWS CLI reads through `credential_process`, so `~/.aws/credentials` holds no agent key. `aws-setup.sh keys` and `aws-setup.sh rotate` run from a terminal only.
+- The Google sign-in of workspace-mcp lasts 7 days while its OAuth app is in Testing: sign in again each week.
+
+Standing dev accounts:
+
+- `test-dev` is the standing test target: read-only, read-write and ingestion keys, one pipeline and a default agent policy, stored as `<system>-test-dev-<purpose>[-<access>]`. A test run mints its own keys on top, and its teardown leaves the standing objects.
+- The demo target, named in the config repository, has the same setup and is frozen: a script writes to it only when its name is spelled out on the command line. To share it, invite each person as a member with their own login, one at a time, and remove a member the same way; never hand out a shared password or key.
+
+A worked example, a user made for one purpose: the `test-dev` owner signs in to the dev web app in headless Chromium, through Playwright, so a recorder or a test needs no person at the keyboard.
+
+- Why its own user: a personal sign-in, often single sign-on with a second factor, reaches everything you can, and no script can answer it. The purpose user has a password login, owns one dev account, and can be reset or deleted alone.
+- Where the password lives: the 1Password item `<system>-test-dev-password`; the shell cache exports it as an environment variable.
+- How the browser gets it: the script reads the variable and types it into the sign-in form. It is never an argument, so no process list shows it, and the script never prints it.
+- The mailed 6-digit code: the command `MEZMO_PROVISION_CODE_CMD` names reads it from the mailbox. It takes only mail newer than the sign-in, so it never returns an earlier code.
+- The session: the script saves the signed-in browser state to a file of mode 0600, outside every repository, and reuses it while the app accepts it. Delete the file when the purpose ends: it is a login.
+- To add another such user: create it in the target account with its own address and a password login; from a terminal, store the password as `<system>-<target>-password`; list it in the registry; then run `secrets cache`.
+
+Rotation, leaks and scans:
+
+- Each registry line carries a rotate-by date, and `secrets doctor` reports one that is `OVERDUE`. An agent's AWS key has 90 days: `aws-setup.sh rotate ACCOUNT`, then `aws-setup.sh revoke-old ACCOUNT` once every machine reads the new key. After any rotation, `secrets cache` refills the shell's cache.
+- A key that leaked where others can read it, such as a public repository or a shared drive: revoke it at its issuer, store the new one under the same name, run `secrets cache`, then `scan-for-secrets mask --apply` to mask the old value in local logs. A key exposed only in local files is not rotated.
+- `scan-for-secrets scan` reads the current folder: run it before you commit, publish or hand the folder over. `critical` reads your dotfiles, `~/bin`, `~/repos`, the tool config folders and the AI session stores; a weekly job runs it, and its findings show on [Reports](/reports). `mask` lists where your own key values sit in transcripts and logs.
+- The pre-push leak guard refuses a commit that names a private host, address, path or account id, and a review blocks on a leaked secret.
+
+What an agent can still read:
+
+- Every key the shell cache loads: an agent's shell is your shell.
+- The dev provision password. A command reads the mailed code, so an agent can start an owner session in a dev account: there the code is no second factor.
+- The admin AWS login stays its own profile; the agent runtime's deny rules, not the store, keep an agent off it.
 
 # Architecture
 
@@ -108,6 +181,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
 - An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).
+- A Build queues one build per item, and the claim bundles a repository's queued items. `sd builds build A B C --closed` names a closed bundle: one build takes exactly those items, each built fresh, and no other queued item joins it. It waits its turn like any bundle, and the Queue marks its rows `closed bundle`. The press refuses, writing nothing, when one bundle would not take them all or another open bundle holds one (sd:14119). It builds whole or not at all: when a member cannot build at the claim (a question or a dependency since the press, a cancelled build, a moved item), every build of the press ends blocked and its items are parked until you Build them again. While the lane holds one member, the whole bundle waits and the repository's other queued items still build.
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)
@@ -121,7 +195,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
   To set it, print the current declaration with `sd db repo declare PATH review`, add `"lens": "research-brief"` to that object, and declare the whole object back: the command replaces the declaration, so a key you leave out, such as `never_skip`, is dropped.
 - The lead's next `sd-review` checks only the fix when the fix changes only the files the blockers name, or tests. Any other change, a merge of main, or a lane review since gets the full review again.
 - A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
-- A reviewer can be a model server on this machine that speaks the OpenAI API: llama.cpp, oMLX or Ollama. Add it to the registry as a `url` entry on a loopback address, with its `model`. Before each review, `sd-review` asks the server for its models: a server that does not answer is unavailable, and a model it does not list is refused by name. Neither blocks another ready reviewer.
+- Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
+- A reviewer can be a model server on this machine: see Local models, under Configuration.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - While an entry waits, up to two deep, the lane gates its predicted landing and then reviews it. The Queue row shows that verdict as `review`. A passing one stands at the entry's turn when the catch-up holds the same trees; a wrong prediction gets the full review.
@@ -165,8 +240,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 ## Pauses and exemptions
 
-- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH`, claims them.
-- `sd builds pickup off`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on` turns auto-pickup back on.
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH --reason TEXT` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH --reason TEXT`, claims them. Resume builds says on hover who paused the repository, since when and why.
+- `sd builds pickup off --reason TEXT`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on --reason TEXT` turns auto-pickup back on.
 - Say "queue after the batch" to make an item wait on the open batch (blocked-by).
 
 # Troubleshooting
@@ -181,8 +256,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
-- From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
-- Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer. Decisions takes the answer in its box, one line per blocker (`1: fix - <reason>`); the next run's builder must copy it exactly.
+- A fix covers the blocker reported, not its whole class. A build counts an item's blocking rounds over all its runs and lane passes. Round 3 is the ruling round: the builder fixes a data-loss, secret-leak or normal-path blocker once and files the rest. Past round 3 the build ships: a blocker whose review trigger names no data-loss, secret-leak or trust-boundary path is filed as a follow-up item; any other, or one with no trigger, runs no fix round, asks the lead to rule it FIX, REJECT or FILE, and Retry waits for the answer. Decisions takes the answer in its box, one line per blocker (`1: fix - <reason>`); the next run's builder must copy it exactly.
 - From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch` and `sd builds watch` end on it. Run `sd-ship lane release N` to run that one entry, or split the item; a split that reuses its branch cancels it first (`sd-ship lane cancel N`).
 - `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request.
 - The answer is one line per blocker, `N: fix|file|reject - reason`, and nothing else. Any other form or a partial answer is refused, with an example, and the question stays open. An answer saved in another form before this rule rules nothing: the next Retry blocks before it builds, and the question is open here again and says why.
@@ -196,4 +270,5 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - `sd task show N`: every note on an item, its rulings and questions too. On the dashboard: [Tasks](/tasks).
 - [Decide](/decide): the questions that wait on you.
 - Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question.
+- Skill study: a run of `sd skill intake --study` reads one watched repository in depth, never-studied first, then the one studied longest ago that changed, and files one question of adoption ideas on its watch item, starting `Studied at`; it moves no pin.
 - [Reports](/reports): the job reports and alerts.

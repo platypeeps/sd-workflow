@@ -690,7 +690,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
             raise ValueError("Choose a valid item for the followup to follow up.")
         return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
-    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
+    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
     if not match:
         raise NotFound(path)
     entity, number, suffix = match.groups()
@@ -726,6 +726,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         return lambda connection: workflow.add_item_note(connection, number, **values, **options)
     if entity == "notes" and suffix == "/resolve" and not values:
         return lambda connection: workflow.resolve_item_note(connection, number, **options)
+    if entity == "notes" and suffix == "/answer" and not values:
+        from sd_db import contributions
+
+        return lambda connection: contributions.answer_item_note(connection, number, **options)
     if entity == "items" and suffix in ("/park", "/revive"):
         from sd_db import writing
 
@@ -1274,7 +1278,7 @@ class Dashboard(BaseHTTPRequestHandler):
         Unversioned and never cached, since the badges change. A request without a session gets the map alone: the
         badges are workflow state, and a page on another site that loads this script sends no cookie (SameSite).
         """
-        from . import places, v2
+        from . import documents, places, v2
 
         badges, realms = {}, []
         if self._session(context):
@@ -1295,7 +1299,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms), "text/javascript; charset=utf-8")
+        self._send(200, v2.sections(badges, realms, documents.pinned() if self._session(context) else []), "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
         """The live pages' rail badges, read on the `Badges` thread (sd:9310). It takes no read slot: `refresh_later`
@@ -1424,7 +1428,7 @@ class Dashboard(BaseHTTPRequestHandler):
         rather than fought: the document gets its own address and its own,
         tighter policy.
         """
-        from .documents import located, policy
+        from .documents import frame_headers, located, policy
 
         key, _, name = tail.partition("/")
         found = located(key, name)
@@ -1444,8 +1448,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 503, error_page(503, str(problem)).encode("utf-8"),
                 "text/html; charset=utf-8",
             )
-        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502).
-        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body))
+        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502); a pinned one may be framed (sd:14637).
+        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body), overrides=frame_headers(root, name, target))
 
     def _home_assistant(self, context) -> None:
         """Home's web UI tile (sd:6163): a 302 to Home Assistant from local-ha-mcp's settings, or a 503 naming why not."""

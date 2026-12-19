@@ -224,7 +224,8 @@ def in_process(connection, path: str, remote: str | None) -> dict | None:
         entries = lane.stored(connection, repository)
         order = lane.enqueue_order(connection, repository)
         rounds = lane.item_rounds(entries, order)
-        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]} for row in entries]
+        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
+                  for row in reads.undelivered_lane(connection, entries)]
     except READ_FAILURES as error:
         return {"ok": False, "error": f"the lane was not read: {type(error).__name__}: {error}"}
     return {"ok": True, "queue": str(queue), "revision": lane.queue_revision(entries), "entries": listed}
@@ -690,9 +691,14 @@ def runner(connection) -> dict:
     builds and merge history are not listed (sd:5472).
 
     `blocked` is each blocked build, the rows `sd today`'s Queues lists (`today.builds`, system sd:8651):
-    the Builds panel reads runs, so a member with no run of its own, or one never built, was no row on Queue."""
+    the Builds panel reads runs, so a member with no run of its own, or one never built, was no row on Queue.
+    `closed` on a live row is the items of its closed press, which build together and with no other
+    (`build.closed_items`, sd:14119); [] for an open row."""
+    from sd_db.build import closed_items
+
     keys = ("id", "item", "title", "repo", "role", "provider", "status", "lane", "queued_at", "started", "ended")
-    return {"live": [{key: row[key] for key in keys} for row in reads.build_ledger(connection, live=True)],
+    return {"live": [{**{key: row[key] for key in keys}, "closed": closed_items(connection, row["id"])}
+                     for row in reads.build_ledger(connection, live=True)],
             "blocked": [_blocked(connection, row) for row in today.builds(connection) if row["status"] == "blocked"]}
 
 

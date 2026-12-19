@@ -17,11 +17,11 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import paths, repos
+from . import hygiene, paths, repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
-from .reads import KEPT_FOLLOWUPS, item_by_id, item_notes
+from .reads import KEPT_FOLLOWUPS, done_delivered_at, item_by_id, item_notes
 from .recurrence import (
     ANCHORS,
     MAX_LEAD_DAYS,
@@ -31,7 +31,6 @@ from .recurrence import (
 )
 from .recurrence import parse as parse_rule
 from .writes import (
-    CLEARED_WAITS,
     PARKED,
     STATUSES,
     TransitionRefused,
@@ -210,7 +209,7 @@ HOTFIX_PASSED = "hotfix_passed"
 #: The ids of the entries running when an operator moved this hot entry (`sd_lane.move`), whenever it was marked:
 #: a requeued one goes behind it and moves no entry past it, so the latest move holds. A hot entry placed while
 #: it ran that no move touched moves to just ahead of it instead, as its placement would have had it waited
-#: (sd:13593). A new placement of the entry (`place_hot`) drops the ids running then.
+#: (sd:13593). A new placement (`place_hot`) drops the ids running then; a move down, those not passed (sd:14050).
 HOTFIX_MOVED = "hotfix_moved"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
@@ -1188,7 +1187,7 @@ def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dic
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; what it waits on cannot be set here")
-    if named == fields.get("blocked_by", []) and CLEARED_WAITS not in fields:
+    if fields.pop(hygiene.CLEARED_WAITS, None) is None and named == fields.get("blocked_by", []):  # a set drops them
         return values, None  # no change: no write, no note, the revision holds
     if named and row["status"] == "done":
         raise WorkflowError(f"item {item} is done; a done item waits on nothing")
@@ -1198,8 +1197,6 @@ def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dic
         if connection.execute("SELECT 1 FROM item WHERE id = ?", (other,)).fetchone() is None:
             raise WorkflowError(f"no item {other}; name an item that exists")
     _refuse_cycle(connection, item, named)
-    # The set replaces every wait, so the ones a done move cleared do not come back at a reopen (review of sd:13586).
-    fields.pop(CLEARED_WAITS, None)
     if named:
         fields["blocked_by"] = named
         line = f"Waits on {', '.join(f'sd:{other}' for other in named)}; set by {who}"
@@ -1339,8 +1336,6 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
 DEFAULT_BRANCHES = ("main", "master")
 #: The comment `ship.note_merge` writes for each merge of an item.
 CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
-#: The sentence every delivering transition writes.
-DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
 def branch_gone(connection: sqlite3.Connection, repo: str | None, branch: str) -> bool:
@@ -1399,7 +1394,9 @@ def _refuse_unlanded_branch(connection: sqlite3.Connection, state: dict, item: i
         return
     for note in state["notes"]:
         body = note.get("body") or ""
-        if CODE_DELIVERY.match(body) or (note.get("kind") == "status_change" and DELIVERED_AT.search(body)):
+        # A delivering move to done leads its reason with the sentence; one that only names a commit records no
+        # merge (pack sd:14488).
+        if CODE_DELIVERY.match(body) or (note.get("kind") == "status_change" and done_delivered_at(body)):
             return
     raise TransitionRefused(
         f"item {item} was worked on branch {branch}, and no merge of it is recorded; "
@@ -1927,6 +1924,10 @@ def resolve_item_note(
         if row["kind"] not in NOTE_KINDS:
             raise WorkflowError("status and execution history cannot be resolved as user notes")
         resolve_note(connection, note)
+        if row["kind"] == "action":
+            # The operator answering a contribution followup takes its event off them (sd:13740).
+            from . import contributions  # noqa: PLC0415 -- contributions imports this module
+            contributions.answer_note(connection, note, who=who)
         state = item_state(connection, row["item"])
         state["note"] = next(found for found in state["notes"] if found["id"] == note)
         return state

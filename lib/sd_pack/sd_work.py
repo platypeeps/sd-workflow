@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import getpass
 import json
 import os
@@ -631,7 +632,16 @@ def _is_commit(value: str) -> bool:
 DELIVERY_REASON = "delivered at {commit} on {ref}"
 
 
-def _landing_ref(root: pathlib.Path, commit: str) -> str:
+def _reaches(root: pathlib.Path, commit: str, tip: str, first_parent: bool) -> bool:
+    """Whether `tip` reaches `commit`; with `first_parent`, along its first parents alone, the walk
+    `sd_lib._closed_by` reads (sd:13137). A `Delivers:` keeps plain ancestry: a held train member's merge
+    sits under the outer landing's second parent, and its recovery names that merge."""
+    if not first_parent:
+        return sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None
+    return commit in (sd_lib.git_output(["rev-list", "--first-parent", tip], root) or "").split()
+
+
+def _landing_ref(root: pathlib.Path, commit: str, first_parent: bool = False) -> str:
     """The fetched landing branch that reaches `commit`, as the ref the delivery sentence names.
 
     The same thing `sd_db.progress._delivery_evidence` establishes before it
@@ -641,6 +651,7 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
     are the row's `policy.base` and its default branch (`sd_lib.landing_branches`,
     sd:13040): a delivery made before the base was declared still verifies.
     """
+    walked = " by first parents, the walk that reads a `Closes:`" if first_parent else ""
     remote, default = sd_lib.upstream(root)
     if not remote:
         head = sd_lib.git_output(["symbolic-ref", "--quiet", "HEAD"], root)
@@ -650,8 +661,8 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
         tip = sd_lib.git_output(["rev-parse", "--verify", "HEAD^{commit}"], root)
         if not tip:
             raise WorkRefusal(f"{root} has no commit on {head} to verify against")
-        if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is None:
-            raise WorkRefusal(f"{commit} is not reachable from {head}")
+        if not _reaches(root, commit, tip, first_parent):
+            raise WorkRefusal(f"{commit} is not reachable from {head}{walked}")
         return head
     landing, unread = sd_lib.landing_branches(root, default)
     unverified = ""  # the first branch that gave no tip: it refuses only when no other branch reaches the commit
@@ -662,12 +673,12 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
         tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
         if not tip:
             unverified = unverified or f"{remote}/{name} yielded no tip to verify against"
-        elif sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None:
+        elif _reaches(root, commit, tip, first_parent):
             return f"{remote}/{name}"
     if unverified:
         raise WorkRefusal(unverified)
     named = " or ".join(f"{remote}/{name}" for name in landing)
-    raise WorkRefusal(f"{commit} is not reachable from {named}"
+    raise WorkRefusal(f"{commit} is not reachable from {named}{walked}"
                       + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
 
 
@@ -708,22 +719,49 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
         raise WorkRefusal(
             f"{root} has no commit {commit}" + ("" if checkout else
             "; a commit in another checkout is named with `--delivered-in <path>`"))
-    ref = _landing_ref(root, commit)
+    ref = _trailer_landing(root, commit, row["id"], trailer)
+    reason = DELIVERY_REASON.format(commit=commit, ref=ref)
+    return f"{reason} in {elsewhere}" if elsewhere else reason
+
+
+def _trailer_landing(root: pathlib.Path, commit: str, item: int, trailer: str) -> str:
+    """The landing ref of `commit`, refused unless its trailer block carries `trailer` for `item`.
+
+    A `Closes:` delivers as `Delivers:` does (sd:13137): a rebase merge lands a builder's commit as
+    written. It is read as `sd_lib._closed_by` reads it, on the first-parent line and not held at merge.
+    A held `Delivers:` is still taken: reconcile sends the operator here once the combined tree passes.
+    """
     message = sd_lib.git_output(["show", "-s", "--format=%B", commit], root) or ""
-    wanted = f"sd:{row['id']}"
+    wanted = f"sd:{item}"
+    block = sd_lib.trailer_block(message).splitlines()
+    stated = {line.partition(":")[0] for line in block if line.partition(":")[2].strip() == wanted}
+    closing = trailer == "Delivers" and trailer not in stated and "Closes" in stated
+    ref = _landing_ref(root, commit, first_parent=closing)
+    if closing and _closes_delivers(root, commit, message, wanted):
+        stated.add(trailer)
+    names = ("Delivers", "Closes") if trailer == "Delivers" else (trailer,)
     demoted = [line for line in sd_lib.demoted_trailers(message)
-               if line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted]
-    if demoted:
+               if line.partition(":")[0] in names and line.partition(":")[2].strip() == wanted]
+    if demoted and trailer not in stated:
         raise WorkRefusal(
             f"{commit} states {demoted[0]!r} outside the trailer block git reads, so "
             "nothing can see it; re-record it contiguously with the other trailers")
-    block = sd_lib.trailer_block(message).splitlines()
-    if not any(line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted
-               for line in block):
+    if trailer not in stated:
         raise WorkRefusal(f"{commit} carries no `{trailer}: {wanted}` trailer"
-                          f"{_repair(row['id'], commit, block, trailer)}")
-    reason = DELIVERY_REASON.format(commit=commit, ref=ref)
-    return f"{reason} in {elsewhere}" if elsewhere else reason
+                          f"{_repair(item, commit, block, trailer)}")
+    return ref
+
+
+def _closes_delivers(root: pathlib.Path, commit: str, message: str, wanted: str) -> bool:
+    """Whether `commit`'s `Closes: <wanted>` delivers, as `sd_lib._closes` reads it (sd:13137);
+    one held at merge refuses, by name."""
+    parents = sd_lib.git_output(["show", "-s", "--format=%P", commit], root) or ""
+    ancestor = functools.partial(sd_lib._ancestor, root, commit)
+    if sd_lib.held_at_merge(message, parents, ancestor):
+        raise WorkRefusal(f"{commit} was held at merge: it landed on a base other than its `Reviewed-base:`, "
+                          f"so its `Closes: {wanted}` delivers nothing; once the combined tree passes, "
+                          f"close it by hand with `--reason TEXT` and no `--delivered-by`")
+    return sd_lib._closes(message, wanted, parents, ancestor)
 
 
 def _repair(item: int, commit: str, block: list[str], trailer: str) -> str:
@@ -907,10 +945,12 @@ def _delivered_by(state: dict[str, Any]) -> str | None:
             url = found.group(1)
             number = url.rstrip("/").rpartition("/pull/")[2]
             return f"#{number}" if number.isdigit() else url
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    from sd_db.reads import done_delivered_at  # noqa: PLC0415 -- the one receipt rule (pack sd:14488)
     for note in reversed(notes):
-        found = sd_lib.DELIVERED_AT.search(note.get("body") or "")
-        if found and note.get("kind") == "status_change":
-            return f"commit {found.group(1)[:12]}"
+        commit = done_delivered_at(note.get("body") or "") if note.get("kind") == "status_change" else ""
+        if commit:
+            return f"commit {commit[:12]}"
     return None
 
 
@@ -1509,6 +1549,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         action = args.work_action
         who = getpass.getuser()
+        if who == "dashboard":  # `LOGNAME=dashboard` would sign a note as the operator's own answer (sd:14364)
+            raise WorkRefusal("the user name 'dashboard' is the dashboard's own: run this as yourself")
         revision = getattr(args, "if_revision", None)
         # Whether this command changed the row's checkout, which is the one
         # thing `_emit` cannot read off the result: a row that already sat in
@@ -1696,6 +1738,50 @@ def _emit_contributions(value: Any, *, machine: bool) -> None:
         print(f"revision: {value['revision']}")
 
 
+def _note_id(text: str) -> int:
+    """A note id `--note` takes: 1 to SQLite's largest integer; another value is a usage error (exit 2), never an
+    overflow inside the store (sd:13740)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a note id: {text}") from None
+    if not 1 <= value <= 9223372036854775807:
+        raise argparse.ArgumentTypeError(f"not a note id: {text}")
+    return value
+
+
+def _usage(message: str) -> None:
+    """Refuse an argument combination the parser cannot state, as argparse refuses one: exit 2 (sd:13740)."""
+    print(f"sd task contribution ack: error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def run_contribution_ack(args: argparse.Namespace) -> int:
+    """`sd task contribution ack`: events of a key at its revision, or `--note N`, the followup's answer as the
+    dashboard's Resolve and Acknowledge record it (`contributions.answer_note`, sd:13740), open or closed."""
+    if args.note is None:
+        if not (args.key and args.event and args.if_revision):
+            _usage("ack takes a key, --event and --if-revision, or --note")
+        return run_contribution(args)
+    if args.key or args.event or args.if_revision:
+        _usage("ack --note takes no key, --event or --if-revision")
+    sd_db, contributions = _contribution_library()
+    connection = sd_handoff_rows.connect(sd_db, write=True)
+    try:
+        answered = contributions.answer_note(connection, args.note, who=getpass.getuser())
+    except sd_db.SdDbError as error:
+        raise WorkRefusal(str(error)) from error
+    finally:
+        connection.close()
+    if not answered:
+        raise WorkRefusal(f"note {args.note} answers no contribution request on you")
+    if args.json:
+        print(json.dumps({"note": args.note, "answered": answered}, ensure_ascii=False))
+    else:
+        print(f"note {args.note} answered: {', '.join(answered)}")
+    return 0
+
+
 def run_contribution(args: argparse.Namespace) -> int:
     changes = _contribution_changes(args.file) if args.verb in {"add", "edit"} else None
     sd_db, contributions = _contribution_library()
@@ -1762,11 +1848,16 @@ def _register_contributions(verbs: Any) -> None:
             else:
                 parser.add_argument("item", type=item_id, help=ITEM_HELP)
                 parser.add_argument("--if-revision", help="item revision from sd store item")
-        if action in {"show", "ack", "dismiss"}:
+        if action in {"show", "dismiss"}:
             parser.add_argument("key", help=CONTRIBUTION_KEY_HELP)
         if action == "ack":
-            parser.add_argument("--event", action="append", required=True, help="observed event ID; repeat as needed")
-        if action in {"ack", "dismiss"}:
+            parser.add_argument("key", nargs="?", help=CONTRIBUTION_KEY_HELP)
+            parser.add_argument("--event", action="append", help="observed event ID; repeat as needed")
+            parser.add_argument("--if-revision", help="checkpoint revision from contribution show")
+            parser.add_argument("--note", type=_note_id,
+                                help="a followup note: answer the request it raised, open or closed (sd:13740)")
+            parser.set_defaults(handler=run_contribution_ack)
+        if action == "dismiss":
             parser.add_argument("--if-revision", required=True, help="checkpoint revision from contribution show")
 
 
@@ -1936,7 +2027,7 @@ def register(groups: Any, store: Any) -> None:
     # Exclusive with `--reason` because both write the same field and a caller
     # supplying both would have one of them silently dropped.
     reason.add_argument("--delivered-by", metavar="SHA",
-                        help="full SHA carrying `Delivers: sd:<id>`, verified against "
+                        help="full SHA carrying `Delivers: sd:<id>` or `Closes: sd:<id>`, verified against "
                              "the default branch and recorded on the transition")
     # Not in the group: it qualifies `--delivered-by` rather than replacing it.
     # Not `--repo`, for the reason `_belongs_to` gives.

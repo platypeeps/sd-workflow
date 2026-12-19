@@ -30,9 +30,7 @@ from sd_lane_base import (
     ROUND_CAP,
     STACKED,
     STALE_REVISION,
-    TRAIN_SENT,
     UNRULED,
-    UNTABLED,
     LaneError,
     Queue,
     add_entry,
@@ -47,6 +45,7 @@ from sd_lane_base import (
     queue_for,
     read_queue,
     refuse_live,
+    refuse_unowned_manual,
     require_published,
     require_sd_db,
     stamp_now,
@@ -153,8 +152,6 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
-        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
-        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -330,16 +327,6 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
         raise LaneError(f"sd:{item} has had {rounds} review rounds, past {ROUND_CAP}, and its lane review blocked "
                         f"at {reviewed}; nothing was queued. Rule each blocker with `sd-ship adjudicate --item "
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
-
-
-def refuse_untabled(connection: Any, items: Any, body: str) -> None:
-    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
-    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
-    require_sd_db()
-    from sd_db import build_run  # noqa: PLC0415
-    refused = build_run.untabled_rounds(connection, items, body)
-    if refused:
-        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
 
 
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
@@ -1504,24 +1491,6 @@ def check_item(connection: Any, worktree: pathlib.Path, item: int, body: str, cl
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
 
 
-def train_merging_stop(entries: list[dict[str, Any]], row: dict[str, Any]) -> None:
-    """Refuse a change to `row` while the lead that fenced it for its train runs at `step: train`.
-
-    The train's last queue read comes before its PUT, and a cancel or hold
-    takes no ship lock; the fence's mark, read in the change's own write,
-    keeps either from reporting success for a member the train then merges
-    (review of sd:9923). A lead that stopped or was reclaimed leaves
-    `TRAIN_SENT` on each row, which refuses the same until its claim settles it.
-    """
-    lead = next((entry for entry in entries if row.get("train_of") and entry["id"] == row["train_of"]), None)
-    if lead is not None and lead.get("status") == "running" and lead.get("step") == "train":
-        raise LaneError(f"sd:{row['item']} is in the train sd:{lead['item']} is merging; cancel or hold it "
-                        "once that train ends", code=TRAIN_MERGING)
-    if TRAIN_SENT in row:  # that train's merge was sent and is not settled: it may still land this entry
-        raise LaneError(f"sd:{row['item']} is in a train whose merge is not settled; cancel or hold it once "
-                        "the next run settles it", code=TRAIN_MERGING)
-
-
 def pending_entry(entries: list[dict[str, Any]], item: int) -> dict[str, Any]:
     for row in entries:
         if row.get("item") == item and row.get("status") == "pending":
@@ -1563,48 +1532,3 @@ def newest_entry(connection: Any, repository: str, item: int | None,
     return max((row for row in stored(connection, repository) if row.get("item") == item
                 and row.get("status") not in skip),
                key=lambda row: order.get(row["id"], 0), default=None)
-#: A cancel or hold refused for a pending member the running lead's train is merging (review of sd:9923).
-TRAIN_MERGING = "train_merging"
-
-
-def default_ownership(root: pathlib.Path) -> Any:
-    """The remote's answer to the three ownership questions, asked fresh (`sd_lib.remote_permits_full`).
-
-    Asked in every written mode, as `sd-ship`'s merge asks it (`GitHub.owned`): `mode_answer` asks nothing
-    under `guest` or `minimal`, and merge still refuses there (review of sd:13125). Read at the call, so a
-    suite can replace it, as `default_runner_merge` is; None stands for an owned repository."""
-    return sd_lib.remote_permits_full(root)
-
-
-def refuse_unowned_manual(root: pathlib.Path) -> None:
-    """Refuse a `--manual` grant the runner's merge would refuse as `ownership_refused` (sd:13125).
-
-    The rule is `merge`'s, before anything is queued or pushed: a written `guest` mode has no merge
-    authority, and a mode line that does not read fails merge too. Then the remote's answer: owned
-    merges; a row that says `auto` stands in only for other pushers or for push without admin
-    (`merge_ownership`), never for a fork or no push right. A question the remote did not answer
-    refuses nothing: merge asks again.
-    """
-    import sd_lane_train  # noqa: PLC0415 -- the row reader lives above this module; loaded by now
-
-    hint = "merge by hand"
-    try:
-        why = "guest mode has no merge authority" if sd_lib.written_mode(root) == "guest" else ""
-    except sd_lib.ConfigError as error:
-        why = f"its mode line does not read: {error}"
-    if not why:
-        answer = default_ownership(root)
-        if answer is None or answer.full or not answer.answered:
-            return
-        if sd_lib.coownership_only(answer) or sd_lib.push_only(answer):
-            try:
-                if sd_lane_train.default_runner_merge(root) == "auto":
-                    return
-            except LaneError:
-                pass  # an unread row grants nothing
-            hint = ("set repo.runner_merge to auto with `sd-db repo runner-merge <path> auto` if that is "
-                    "expected, or merge by hand")
-        why = answer.reason
-    raise LaneError(f"--manual merges only where this account may merge the repository, and {why}; the "
-                    "runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
-                    f"was queued or pushed. To land it, {hint}.", code="ownership_refused")

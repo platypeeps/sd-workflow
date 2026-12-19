@@ -89,6 +89,19 @@ class HubUnreachable(RemoteError):
         super().__init__(f"the sd hub at {host}:{port} is unreachable: {reason}")
 
 
+class HubBusy(RemoteError):
+    """The hub holds its cap of sessions (sd:13656). Refused at `open`, before anything opened: a retry is safe."""
+
+
+#: How a client retries a hub at its session cap: attempts after the first, and the first wait in seconds, doubled
+#: each time up to `BUSY_WAIT_MAX`. About 4 s in all, so a caller's own bound still decides.
+BUSY_RETRIES = 4
+BUSY_WAIT = 0.25
+BUSY_WAIT_MAX = 2.0
+#: A test seam: the wait between busy retries.
+_sleep = time.sleep
+
+
 class UnknownOutcome(RemoteError):
     """The answer to `COMMIT` was lost, and the hub has not said what happened.
 
@@ -223,9 +236,10 @@ class BuildMismatch(RemoteError):
     package version is compared too, and the protocol version before both.
     `upgrade` names the side whose build is older, `hub` or `satellite`,
     or `both` when the two differ without an order. `hub_build` is the
-    hub's build digest. The remedy names `repo-sync.sh refresh` for the hub
-    and `repo-sync.sh follow` for a satellite: each moves the pack checkout,
-    and the pack's `lib/` is the one `sd_db` (sd:3280).
+    hub's build digest. The remedy names `repo-sync refresh` for the hub
+    and `repo-sync follow` for a satellite: each moves the pack checkout,
+    and the pack's `lib/` is the one `sd_db` (sd:3280). `repo-sync` is the
+    name PATH holds for the system checkout's `repo-sync.sh` (sd:14022).
     """
 
     #: The hub's build digest, whatever field differs (sd:2802). `None` from
@@ -240,11 +254,11 @@ class BuildMismatch(RemoteError):
         self.hub_build = hub_build
         self.upgrade = older(satellite, hub)
         if self.upgrade == "hub":
-            remedy = f"run `repo-sync.sh refresh` on the hub for sd_db {satellite}"
+            remedy = f"run `repo-sync refresh` on the hub for sd_db {satellite}"
         elif self.upgrade == "satellite":
-            remedy = f"run `repo-sync.sh follow` on this satellite for sd_db {hub}"
+            remedy = f"run `repo-sync follow` on this satellite for sd_db {hub}"
         else:
-            remedy = "run `repo-sync.sh refresh` on the hub, then `repo-sync.sh follow` on this satellite"
+            remedy = "run `repo-sync refresh` on the hub, then `repo-sync follow` on this satellite"
         super().__init__(
             f"sd_db build mismatch: {DESCRIBED[field]} {satellite} on this satellite, "
             f"{hub} on the hub; {remedy}. The hub ran no statement"
@@ -417,10 +431,20 @@ def decode_params(params):
 
 
 def send_frame(sock: socket.socket, frame: dict) -> None:
+    """Send one frame. A timeout on `sock` bounds each wait for the peer to take
+    bytes, not the whole frame, as `sendall` would (sd:14318). A failed send
+    carries how far it got as a note on its exception."""
     body = json.dumps(frame, separators=(",", ":")).encode("utf-8")
     if len(body) > MAX_FRAME:
         raise RemoteError(f"frame of {len(body)} bytes exceeds {MAX_FRAME}")
-    sock.sendall(_HEADER.pack(len(body)) + body)
+    data = memoryview(_HEADER.pack(len(body)) + body)
+    sent = 0
+    try:
+        while sent < len(data):
+            sent += sock.send(data[sent:])
+    except OSError as error:
+        error.add_note(f"{sent} of {len(data)} bytes sent")
+        raise
 
 
 def _read_exactly(sock: socket.socket, size: int) -> bytes:
@@ -854,6 +878,19 @@ class Connection:
         self._open()
 
     def _open(self) -> None:
+        """Dial the hub and send `open`, retrying a hub at its session cap (`HubBusy`, sd:13656)."""
+        wait = BUSY_WAIT
+        for attempt in range(BUSY_RETRIES + 1):
+            try:
+                self._open_once()
+                return
+            except HubBusy:
+                if attempt == BUSY_RETRIES:
+                    raise
+            _sleep(wait)
+            wait = min(wait * 2, BUSY_WAIT_MAX)
+
+    def _open_once(self) -> None:
         """Dial the hub and send `open`, for a new connection or a reopened session."""
         token = self._token
         try:

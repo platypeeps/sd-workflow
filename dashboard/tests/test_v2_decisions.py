@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 
 from sd_dashboard import decisions, realm_sweep, v2
-from sd_db import draft, workflow
+from sd_db import draft, records, workflow, writes
 from sd_db.errors import SdDbError
 from sd_db.writes import create_build
 from support import NOW, ScreenCase, before_5648
@@ -282,14 +282,15 @@ class TheAnswer(ScreenCase):
 
     def test_a_round_cap_question_on_an_item_its_build_parked_lists_and_takes_an_answer(self):
         """Pack sd:13655: a blocked build parks its item and Decisions listed no parked item, so a cap question
-        was hidden from the page that rules it (seen live on pack sd:14043). A park by hand still hides it, and
-        so does a build's park any other question."""
+        was hidden from the page that rules it (seen live on pack sd:14043). A park by hand still hides it.
+        Sd:14276: a blocked build's park hid the item's other open questions too; they list."""
         from sd_db import today
         from sd_db.writes import park
         built, set_aside, other = (self.item(title, status="blocked") for title in ("Capped", "Set aside", "Other"))
         asked = self.note(built, self.CAP, kind="question")
+        plain = self.note(other, "Which?\nOption: Yes\nOption: No", kind="question")
         hidden = [self.note(set_aside, self.CAP, kind="question"),
-                  self.note(other, "Which?\nOption: Yes\nOption: No", kind="question")]
+                  self.note(set_aside, "Where?\nOption: Here\nOption: There", kind="question")]
         for item in (built, other):
             park(self.connection, item, who="build")
         workflow.edit_item(self.connection, set_aside, {"parked": True}, who="operator",
@@ -298,9 +299,11 @@ class TheAnswer(ScreenCase):
                           for item in (built, set_aside, other)], ["parked"] * 3)
         rows = {row["note"]: row for row in decisions.document(self.connection)["decisions"]}
         self.assertIn(asked, rows)
+        self.assertIn(plain, rows, "a blocked build's park hides no question (sd:14276)")
         self.assertFalse(rows.keys() & set(hidden))
         counted = {row["note"] for row in today.decisions(self.connection)}
         self.assertIn(asked, counted, "Today counts what Decisions lists")
+        self.assertIn(plain, counted, "Today lists a blocked build's parked question (sd:14276)")
         self.assertFalse(counted & set(hidden))
         state = decisions.answer(self.connection, built, asked, "1: fix - a\n2: reject - b",
                                  expected_revision=rows[asked]["revision"], who="dashboard")
@@ -451,6 +454,46 @@ class TheRulings(ScreenCase):
         state = decisions.reverse(self.connection, self.ids["item"], ruling, expected_revision=revision, who="dashboard")
         self.assertIsNone(next(n for n in state["notes"] if n["id"] == self.ids["asked"])["resolved_at"])
         self.assertIn(self.ids["asked"], [row["note"] for row in decisions.document(self.connection)["decisions"]])
+
+
+class TheApproval(ScreenCase):
+    """`records.move_approved` takes this page's own answer, and not one Reverse took back (pack sd:14364)."""
+
+    RULES = records.Rules(kind="tip", prefix="pp", driver="db", stages={"inbox": "planning", "declined": "done"},
+                          fields=("status",), initial="inbox", transitions=None, human_only={"decline": "declined"},
+                          protected=(), unique=(), floor={})
+
+    def setUp(self):
+        super().setUp()
+        self.host = workflow.capture_task(self.connection, title="Clear the tips", who="agent-1")["item"]["id"]
+        self.row = records.add_row(self.connection, self.RULES, title="Old tip", who="agent-1")["id"]
+        read = workflow.item_state(self.connection, self.row)["revision"]
+        self.asked = writes.add_note(self.connection, self.host, "question", "Decline it?\n"
+                                     f"Move to declined: {self.row}@{read[:16]}\nOption: Approve (Recommended)\nOption: Leave it")
+
+    def move(self):
+        return records.move_approved(self.connection, [self.row], self.RULES, approval=self.asked, stage="declined",
+                                     who="sd store", session="agent-1")
+
+    def answered(self, option="Approve (Recommended)"):
+        revision = workflow.item_state(self.connection, self.host)["revision"]
+        return decisions.request({"item": self.host, "note": self.asked, "option": option,
+                                  "revision": revision})(self.connection)
+
+    def test_the_posted_approval_moves_the_row(self):
+        self.answered()
+        self.assertEqual(self.move(), [self.row])
+        self.assertEqual(records.get_row(self.connection, self.row)["stage"], "declined")
+
+    def test_a_reversed_approval_moves_nothing(self):
+        state = self.answered()
+        decisions.reverse_request({"item": self.host, "note": state["ruling"]["id"], "revision": state["revision"]})(
+            self.connection)
+        with self.assertRaisesRegex(records.RecordRefused, "has no answer"):
+            self.move()
+        workflow.resolve_item_note(self.connection, self.asked, who="agent-1")
+        with self.assertRaisesRegex(records.RecordRefused, "was reversed"):
+            self.move()
 
 
 class TheRoutes(BrowserSession):

@@ -33,8 +33,8 @@ if _PACK not in sys.path:
 
 import sd_check_receipts  # noqa: E402
 import sd_lib  # noqa: E402
-import sd_opencode  # noqa: E402
 import sd_registry  # noqa: E402
+import sd_review_lenses  # noqa: E402
 import sd_review_material  # noqa: E402
 import sd_review_readiness  # noqa: E402
 import sd_route  # noqa: E402
@@ -236,10 +236,10 @@ POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema", "lens"}  # `lens`: a resea
 #: The readers this build can run an entry with. The chain marks an entry
 #: whose `reader` is not here ineligible, so a tier's depth counts providers
 #: that can actually answer rather than slots an unrunnable entry occupied.
-READERS = ("codex-json", "claude-json", "agy-json", "opencode-json")
+READERS = ("codex-json", "claude-json", "agy-json")
 #: Readers whose command cannot resolve the subject from the checkout for
 #: itself, so the review material has to travel in the prompt.
-MATERIAL_READERS = ("claude-json", "agy-json", "opencode-json")
+MATERIAL_READERS = ("claude-json", "agy-json")
 
 _STRING_LIST_KEYS = ("docs_skip", "never_skip", "sensitive")
 
@@ -306,7 +306,7 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
         f"{source}: large_change_lines must be a non-negative integer",
     )
 
-    _require(policy.get("lens") in (None, *sd_lib.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_lib.REVIEW_LENSES)}")
+    _require(policy.get("lens") in (None, *sd_review_lenses.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_review_lenses.REVIEW_LENSES)}")
     floor = policy["severity_floor"]
     _require(isinstance(floor, str) and floor in BLOCKING_ORDER, f"{source}: severity_floor must be one of {', '.join(SEVERITIES)}")
 
@@ -1217,8 +1217,8 @@ URL_OUTPUT_CONTRACT = (
     'Example: {"findings": [{"path": "a.rs", "line": 12, "severity": "high", '
     '"summary": "On X, Y fails, so Z breaks.", "family": "correctness", "evidence": "f(\\"\\") from b.rs:4 panics", "instances": ["a.rs:12"], "base": "lacks"}], "verdicts": []}'
 )
-READER_OVERHEADS = {"codex-json": None, "claude-json": sd_lib.READER_PROMPTS["claude-json"] + "\n\nReview input:\n", "agy-json": "\n\nReview input:\n",
-                    "opencode-json": "\n\nReview input:\n", "url": f"\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{URL_OUTPUT_CONTRACT}"}
+READER_OVERHEADS = {"codex-json": None, "claude-json": sd_review_lenses.READER_PROMPTS["claude-json"] + "\n\nReview input:\n", "agy-json": "\n\nReview input:\n",
+                    "url": f"\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{URL_OUTPUT_CONTRACT}"}
 
 
 def codex_argv(
@@ -1330,8 +1330,6 @@ def provider_argv(provider: sd_registry.Provider, root: pathlib.Path, workdir: p
     start = provider.start or ""
     if provider.reader == "agy-json":
         return agy_argv(workdir, start, provider.model, root)
-    if provider.reader == "opencode-json":
-        return sd_opencode.opencode_argv(workdir, start, provider.model)
     return claude_argv(workdir, start) if provider.reader == "claude-json" else codex_argv(root, workdir, start)
 
 
@@ -1840,7 +1838,7 @@ def _url_attempt(provider: sd_registry.Provider, subject: Subject, request_promp
     diagnostic["model_matches_requested"] = (model.get("sha256") == hashlib.sha256((provider.model or "").encode()).hexdigest()
                                               if model.get("type") == "string" else None)
     diagnostic["response_received"] = result.launched
-    diagnostic.update(sd_lib.raw_response(result))  # opt-in (SD_REVIEW_RAW_DIR); sd-ship moves it to a file
+    diagnostic.update(sd_review_lenses.raw_response(result))  # opt-in (SD_REVIEW_RAW_DIR); sd-ship moves it to a file
     diagnostic["ledger"] = receipt
     parsed = oversized_findings() if diagnostic["category"] == "response_limit" else parse_findings(text, diagnostic, allow_json_fence=True)
     if parsed is not None and diagnostic["category"] in ("truncated", "incomplete_finish"):
@@ -1861,8 +1859,8 @@ def _url_attempt(provider: sd_registry.Provider, subject: Subject, request_promp
 
 
 def reads_checkout(provider: sd_registry.Provider) -> bool:
-    """Whether the reader launches in the checkout with file tools (sd:9536); a URL entry and opencode do not."""
-    return not provider.url and provider.reader != "opencode-json"
+    """Whether the reader launches in the checkout with file tools (sd:9536); a URL entry does not."""
+    return not provider.url
 
 
 def run_provider(
@@ -1913,7 +1911,7 @@ def run_provider(
             material = review_material(root, subject, prompt)
         except Refusal as error:
             return _outcome(provider.name, REFUSED, str(error))
-    prompt = sd_lib.reader_prompt(prompt, provider.reader)  # Claude's ranked addition (sd:7519)
+    prompt = sd_review_lenses.reader_prompt(prompt, provider.reader)  # Claude's ranked addition (sd:7519)
     request_prompt = (f"{prompt}\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{material}{URL_OUTPUT_CONTRACT}" if provider.url else
                       f"{prompt}\n\nReview input:\n{material}" if provider.reader in MATERIAL_READERS else prompt)
     if len(request_prompt.encode()) > MAX_OUTPUT_BYTES:
@@ -1921,7 +1919,7 @@ def run_provider(
     if provider.url:
         return _url_attempt(provider, subject, request_prompt, provider_env, timeout, client, ledger, root)
 
-    if provider.reader not in ("claude-json", "codex-json", "agy-json", "opencode-json"):
+    if provider.reader not in ("claude-json", "codex-json", "agy-json"):
         # Keep a missing implementation nonpassing if READERS ever gains a name.
         return _outcome(provider.name, NOT_RUN, f"{provider.name} reads back as {provider.reader!r}, "
                         "which this build lists but does not run here.")
@@ -1940,40 +1938,6 @@ def run_provider(
         workdir = pathlib.Path(raw_dir)
         argv = provider_argv(provider, root, workdir)
         launch_cwd = root if reads_checkout(provider) else workdir
-        # Denies opencode resolved beside the map: accepted, and named in the
-        # outcome so the receipt says what this run ran under (sd:3498), with
-        # the binary's version (sd:3499).
-        accepted: list[dict[str, str]] = []
-        seen: dict[str, Any] = {}
-        if provider.reader == "opencode-json":
-            # An empty config dir of the run's own: on 2.x no switch drops the
-            # operator's plugins and keeps the rest of its config (sd:2445).
-            (workdir / "opencode-config").mkdir()
-            child = sd_opencode.opencode_environment(child, workdir / "opencode-config")
-            # opencode's project root is its launch directory: it merges that
-            # root's opencode.json over our inline config and injects the root's
-            # AGENTS.md as instructions. Launched inside the reviewed checkout
-            # (the shipped default was cwd=root), a hostile checkout's
-            # opencode.json deep-merges under our `*: deny` and its specific
-            # allowances survive -- reproduced live on 1.18.30: the checkout's
-            # MCP server started and a bash `touch` wrote a file (sd:1375). So
-            # opencode launches from the neutral workdir, which holds only the
-            # attached subject; the diff is embedded (MATERIAL_READER), so no
-            # checkout access is needed. `--dir <checkout>` is NOT the fix: it
-            # sets fromDirectory to the checkout and reloads its config,
-            # measured to reopen the escape (and `--dir` before `run` only
-            # prints help, which is not evidence it is harmless). The assertion
-            # refuses a workdir the checkout could reach by config discovery.
-            try:
-                sd_opencode.assert_isolated_launch(workdir, root)
-            except sd_opencode.IsolationError as error:
-                return _outcome(provider.name, REFUSED, str(error))
-            # The neutral dir says where opencode looks; this asks what it
-            # resolved, so a widening from any source refuses the run (sd:1375).
-            breach = sd_opencode.confinement_breach(runner, provider.start or "", child, workdir, timeout,
-                                                    accepted=accepted, seen=seen)
-            if breach:
-                return _outcome(provider.name, REFUSED, breach)
         filename, content = ((CODEX_SCHEMA_FILE, json.dumps(CODEX_OUTPUT_SCHEMA)) if codex else
                              ("review-subject.md", request_prompt))
         (workdir / filename).write_text(content, encoding="utf-8")
@@ -1988,15 +1952,12 @@ def run_provider(
             parsed = parse_findings(text)
         elif provider.reader == "agy-json":
             result, parsed = agy_answer(result, provider.model)
-        elif provider.reader == "opencode-json":
-            result, parsed = sd_opencode.opencode_answer(result, parse=parse_findings, oversized=oversized_findings, limit=MAX_OUTPUT_BYTES)
         else:
             result, parsed = claude_answer(result)
     return _answer(provider.name, result, parsed, argv, removed)._replace(cost=reader_cost(provider.reader, result.stdout, result.stderr), diagnostic=(
         {"prompt_transport": "stdin", "prompt_bytes": len(prompt.encode()),
          "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-         "skill_suppression": dict(skills) if skills is not None else None} if codex else
-        {**seen, **({"accepted_after_deny": accepted} if accepted else {})} or None))
+         "skill_suppression": dict(skills) if skills is not None else None} if codex else None))
 
 
 # Disposition -- local, and only local
@@ -2564,11 +2525,11 @@ def branch_paths(subject: Subject, args: argparse.Namespace, root: pathlib.Path 
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any, policy: Any = None,
                 root: pathlib.Path | None = None) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding.
-    A lens pass stands for a prose branch where the review declaration names its lens (`sd_lib.lens_covers`, sd:13401),
+    A lens pass stands for a prose branch where the review declaration names its lens (`sd_review_lenses.lens_covers`, sd:13401),
     judged on the whole branch, not a verify pass's delta; and a chain links only passes of one kind, plain or one
     lens: a pass of another kind read the branch otherwise (round 5 of build/sd-3728)."""
     lens, whole = getattr(args, "lens", None), branch_paths(subject, args, root) if getattr(args, "lens", None) else subject.paths
-    lensed = sd_lib.lens_covers(policy, lens, whole) and sd_route._first_match(whole, (policy or {}).get("never_skip")) is None
+    lensed = sd_review_lenses.lens_covers(policy, lens, whole) and sd_route._first_match(whole, (policy or {}).get("never_skip")) is None
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:] if not (lensed and name == "lens")):  # an unread binding is none
         if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
             return subject.base  # a full pass, of the branch or of base..head (sd:13935), stands for its own base
@@ -2587,8 +2548,8 @@ def whole_files(subject: Subject, args: argparse.Namespace) -> str:
 def prepared_prompt(root: pathlib.Path, subject: Subject, args: argparse.Namespace,
                     previous: dict[str, Any] | None, env: Mapping[str, str], checklist: str) -> tuple[str, bool, list[dict[str, Any]]]:
     conventions = local_conventions(root)
-    documents, context = sd_lib.lens_documents(root, subject, getattr(args, "lens", None))  # #1199: whole, for every reader
-    prompt = build_prompt(subject, args.challenge, conventions) + checklist + sd_lib.review_lens(getattr(args, "lens", None)) + documents
+    documents, context = sd_review_lenses.lens_documents(root, subject, getattr(args, "lens", None))  # #1199: whole, for every reader
+    prompt = build_prompt(subject, args.challenge, conventions) + checklist + sd_review_lenses.review_lens(getattr(args, "lens", None)) + documents
     prompt += whole_files(subject, args)
     if previous:
         blockers = followed(root, previous, subject.head)
@@ -2894,7 +2855,7 @@ def review(
         # binding, sd-ship replays `--explain` and keeps the receipt only while this is unchanged.
         "request_sha256": hashlib.sha256(json.dumps(
             {"scope": args.scope, "prompt": prompt, "material": _material, "route": plan._asdict(),
-             "providers": providers, "requested_reviews": depth, "input_manifest": input_manifest, "readers": sd_lib.READER_PROMPTS}, sort_keys=True).encode()).hexdigest(),
+             "providers": providers, "requested_reviews": depth, "input_manifest": input_manifest, "readers": sd_review_lenses.READER_PROMPTS}, sort_keys=True).encode()).hexdigest(),
         "local_block_prepended": prepended,
         "scrubbed_env_names": list(scrubbed_names(env)),
         "check": None,
@@ -3378,8 +3339,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--challenge", action="store_true", help="add the design-challenge stance")
     parser.add_argument("--remote-ci", action="store_true",
                         help="sd-ship prepare: skip the gate when the repo's ci is github or jenkins (sd:13214)")
-    parser.add_argument("--lens", choices=sorted(sd_lib.REVIEW_LENSES), metavar="LENS",
-                        help=f"{', '.join(sorted(sd_lib.REVIEW_LENSES))}: a non-code subject")
+    parser.add_argument("--lens", choices=sorted(sd_review_lenses.REVIEW_LENSES), metavar="LENS", help=f"{', '.join(sorted(sd_review_lenses.REVIEW_LENSES))}: a non-code subject")
     parser.add_argument("--provider", default=None, metavar="NAME", help="review with this one registry entry")
     parser.add_argument("--item", default=None, metavar="NAME", help="planning scope: the work item directory")
     parser.add_argument("--preflight", action="store_true", help="one schema probe with --provider")

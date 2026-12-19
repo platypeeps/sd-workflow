@@ -428,11 +428,11 @@ Gates and reviews:
   each step, the state it moved, the failure, the recovery and the test.
   A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds.
   A build refuses to start review on a branch whose `docs/work` design.md lacks one, in it or the body.
-- **The first blocking round starts a class pass**: the fix of round 1 already covers every instance.
-  Name the class, list every instance from the code rather than the findings, add each to the failure table,
-  and fix each row that lacks a recovery or a test, fail-first. Record the trigger in `sd task note`. Split the pull request if the table shows it does too much.
-  A class pass fixes the class within the change's own scope; a new reader, audit or entry kind becomes its own item:
-  a round that added an entry kind with three readers blocked on one of them the next round.
+- **A fix covers the blocker reported, and an item ships at round 3** (operator ruling, fleet sd:14514).
+  Round 3, builder and lane rounds together, is the ruling round: a data-loss, secret-leak or normal-path
+  blocker gets one fix, fail-first; every other blocker is filed as a follow-up item.
+  Past round 3 a build files each blocker whose review trigger names no data-loss, secret-leak or
+  trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
 - **A cleared review's gate that failed only in unittest tests reruns those tests once, alone**.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.
@@ -454,6 +454,7 @@ The merge lane:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
 - **`lane cancel <item>` clears a prepared entry merged by hand**, once a `merged` ship receipt of the item holds its head.
   It also clears the item's newest failed or skipped entries, back to its last merged or prepared one: their work landed in another bundle.
+  A parked or cancelled item's prepared entry clears without that receipt; its branch stays, so `lane retry --manual` queues it again.
 - **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has pending in that lane.**
   It also waits on each item's queued or running build, and ends on one that blocks, naming its result: one watch covers a build and its lane entry.
   It prints each item's line as it ends, and the first end that is not a merge ends the watch: handle it,
@@ -555,25 +556,16 @@ A completed Copilot review must cover the merge head, or an ancestor whose diff 
     bills:
       anthropic: { cost: subscription }
       openai:    { cost: subscription }
-      moonshot:  { cost: prepaid }
-      minimax:   { cost: plan, meter: "https://www.minimax.io/v1/token_plan/remains", meter_env: MINIMAX_API_KEY }
-      baseten:   { cost: company, cap_usd_month: 50 }
-      local:     { cost: local }
+      local:     { cost: local, cap_usd_month: 50 }
     providers:
       claude:  { start: "claude -p",  vendor: anthropic, bill: anthropic, roles: [author, reviewer], reader: claude-json }
       codex:   { start: "codex exec", vendor: openai,    bill: openai,    roles: [author, reviewer], reader: codex-json }
-      opencode: { start: "opencode run", model: openai/gpt-5.5, vendor: openai, bill: openai,
-                  roles: [reviewer], reader: opencode-json }
-      kimi:    { url: "https://api.moonshot.ai/v1", model: kimi-k3, vendor: moonshot, bill: moonshot,
-                 roles: [reviewer], max_tokens: 65536, price: { in: 3.00, out: 15.00 } }
-      minimax: { url: "https://api.minimax.io/v1", model: MiniMax-M3, vendor: minimax, bill: minimax,
+      exo:     { url: "http://127.0.0.1:52415/v1", model: example-model, vendor: example, bill: local,
                  roles: [reviewer, fallback], max_tokens: 65536, price: { in: 0, out: 0 } }
-      baseten: { url: "https://inference.baseten.co/v1", model: deepseek-ai/DeepSeek-V4-Pro-0813, vendor: deepseek,
-                 bill: baseten, roles: [reviewer], max_tokens: 65536, price: { in: 1.32, out: 3.96 } }
     roles:
       author:   [claude, codex]
-      reviewer: [codex, claude, opencode]
-      fallback: [minimax]
+      reviewer: [codex, claude]
+      fallback: [exo]
 
 A capped bill takes `url` entries only, because the library makes those
 calls and can refuse one before it is sent; a `start` entry on a capped
@@ -602,7 +594,7 @@ run says which one reviewed and why the earlier ones did not. With none left,
 the review refuses by name rather than reading its own work.
 Only entries on the reviewer order participate in automatic fallback.
 Enabled reviewer-capable entries outside that order require an explicit `--provider` selection.
-With a database, the order in force is its rows: `sd providers configure` sets it, `sd providers list` shows it, and `sd-review --explain` names it on its `order from` line; the file's `roles:` lists only seed those rows. The shipped seed contains Codex, then agy, then Claude, then opencode; other providers remain explicit-only until an order names them.
+With a database, the order in force is its rows: `sd providers configure` sets it, `sd providers list` shows it, and `sd-review --explain` names it on its `order from` line; the file's `roles:` lists only seed those rows. The shipped seed contains Codex, then agy, then Claude, and an empty `fallback`; other providers remain explicit-only until an order names them.
 Existing provider files and database orders remain unchanged until the operator migrates them.
 A third list, `fallback`, is the order Scoring's Suggest labels asks: the first enabled entry, the next when a
 call fails. It may be empty, a file may leave it out, and no check pairs it with `author`; `sd providers configure` sets it.
@@ -710,7 +702,7 @@ The reserved `sd` namespace declares these settings:
   a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
-  all-mechanical bundle. It grants nothing.
+  all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.
 - `sd.lane_parallel`: how many lanes run at once on this machine, 1 to 8, counting runners an earlier hosted
   run started, since a runner outlives the run that started it. Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and

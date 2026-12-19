@@ -16,7 +16,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .reads import UNKEPT, WAITS_READ
+from .hygiene import UNKEPT, WAITS_READ
 
 #: The newest row of each ship receipt key, the one `ship.read` takes.
 _NEWEST_RECEIPT = (
