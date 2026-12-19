@@ -5,7 +5,7 @@ no close kept (`fields.kept_followups`, sd:9869), but never the lane's
 `Post-merge: ` followup (sd:10407) and never a question (pack sd:6329); it
 clears its id from every open item's `blocked_by`; the next clean run report
 of a job supersedes the older open one unless that one holds an open note.
-Migration 062 does the first two once for the rows already stranded.
+Migration 063 does the first two once for the rows already stranded.
 """
 
 import json
@@ -26,7 +26,7 @@ from sd_db.writes import add_note, set_item_fields, transition
 
 STAMP = "2026-12-01T00:00:00+00:00"
 NOW = datetime(2026, 12, 10, 13, 0, tzinfo=UTC)
-VERSION = 62
+VERSION = 63
 QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
 #: Review of sd:13586: what a done item's stored `fields` may hold, `ID` standing for its open action's id.
 #: The kept record reads when `fields` is NULL, empty, or an object whose `kept_followups` is absent or a list
@@ -298,14 +298,14 @@ class CleanRunReports(Case):
         self.assertEqual((self.status(newer), self.status(older)), ("planning", "planning"))
 
 
-class Migration062(Case):
+class Migration063(Case):
     def migrate_through(self, version):
         through = [m for m in schema_module.migrations() if m[0] <= version]
         with mock.patch("sd_db.migrate.migrations", return_value=through):
             return migrate(self.path)
 
     def stranded(self):
-        """A store at 61 with each shape 62 rewrites and a row of each kind it must keep, written raw: the
+        """A store at 62 with each shape 63 rewrites and a row of each kind it must keep, written raw: the
         library refuses a store below its version."""
         self.migrate_through(VERSION - 1)
         raw = sqlite3.connect(self.path)
@@ -329,7 +329,7 @@ class Migration062(Case):
             raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, 'status_change', ?, ?)",
                         (items[item], STAMP, "planning -> done by operator", "operator"))
         # Review blocker 1: followups written after the close, and one on a done item whose close no status
-        # note dates, are owed: 62 leaves them open.
+        # note dates, are owed: 63 leaves them open.
         for name, item in (("late", "done"), ("undated", "undated")):
             notes[name] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
                                       (items[item], STAMP, "action", "Send the summary", "operator")).lastrowid
@@ -352,9 +352,9 @@ class Migration062(Case):
     def rows(self):
         return {table: self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("item", "note")}
 
-    def test_62_resolves_stranded_actions_and_clears_done_waits_once(self):
+    def test_63_resolves_stranded_actions_and_clears_done_waits_once(self):
         self.stranded()
-        self.assertEqual(sorted(self.left().values()), [2, 2])  # the dry run: what 62 would rewrite
+        self.assertEqual(sorted(self.left().values()), [2, 2])  # the dry run: what 63 would rewrite
         rows = self.rows()
         self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
         self.assertEqual(self.left(), dict.fromkeys(self.left(), 0))
@@ -364,18 +364,18 @@ class Migration062(Case):
         self.assertEqual(still, {"post", "question", "kept", "open", "late", "undated"})
         self.assertEqual((self.waits(self.items["waiting"]), self.waits(self.items["both"]),
                           self.waits(self.items["odd"])), (None, [self.items["open"]], "x"))
-        # Each waiting item keeps the waits 62 cleared, so a reopen restores them.
+        # Each waiting item keeps the waits 63 cleared, so a reopen restores them.
         cleared = {name: json.loads(self.db.execute("SELECT fields FROM item WHERE id = ?",
                                                     (self.items[name],)).fetchone()[0]).get("cleared_waits")
                    for name in ("waiting", "both")}
         self.assertEqual(cleared, {"waiting": [self.items["done"]], "both": [self.items["kept_on"]]})
         once = list(self.db.iterdump())
-        script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        script = (Path(schema_module.__file__).parent / "schema" / "063_done_hygiene.sql").read_text()
         self.db.executescript(script)
         self.assertEqual(list(self.db.iterdump()), once)
 
     def shaped(self):
-        """A store at 61 with a done item for each `fields` shape, its action written before its close, and an
+        """A store at 62 with a done item for each `fields` shape, its action written before its close, and an
         open item holding the same shape; the actions by shape, and each item's stored fields."""
         self.migrate_through(VERSION - 1)
         raw = sqlite3.connect(self.path)
@@ -398,9 +398,9 @@ class Migration062(Case):
         self.addCleanup(self.db.close)
         return actions, fields
 
-    def test_62_resolves_an_action_only_when_the_kept_record_reads(self):
+    def test_63_resolves_an_action_only_when_the_kept_record_reads(self):
         # Review of sd:13586: `fields` that was not JSON, or no object, gave `json_each` a NULL, which named
-        # no kept followup, so 62 resolved an action the unread record may have kept. The dry run counted it.
+        # no kept followup, so 63 resolved an action the unread record may have kept. The dry run counted it.
         actions, fields = self.shaped()
         count = next(name for name in self.left() if "action" in name)
         self.assertEqual(self.left()[count], len(READS))
@@ -412,21 +412,21 @@ class Migration062(Case):
         self.assertEqual({item: self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
                           for item in fields}, fields)
         once = list(self.db.iterdump())  # a replay resolves no more
-        self.db.executescript((Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text())
+        self.db.executescript((Path(schema_module.__file__).parent / "schema" / "063_done_hygiene.sql").read_text())
         self.assertEqual(list(self.db.iterdump()), once)
 
-    def test_62_and_the_dry_run_read_the_kept_record_with_the_rule_a_done_move_reads(self):
+    def test_63_and_the_dry_run_read_the_kept_record_with_the_rule_a_done_move_reads(self):
         # One text, `hygiene.UNKEPT`, in three places: a copy that drifts resolves what another keeps.
         def flat(text):
             return " ".join(text.split())
 
-        script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        script = (Path(schema_module.__file__).parent / "schema" / "063_done_hygiene.sql").read_text()
         count = next(query for name, _, query in old_shapes.SHAPES if "action" in name and "sd:13586" in name)
         self.assertIn(flat(UNKEPT), flat(script))
         self.assertIn(flat(UNKEPT), flat(count))
 
-    def test_62_rewrites_no_wait_list_that_does_not_read(self):
-        # Review of sd:13586 (round cap): with items 1 and 2 done, 62 turned [2, true] into [1] (SQLite reads
+    def test_63_rewrites_no_wait_list_that_does_not_read(self):
+        # Review of sd:13586 (round cap): with items 1 and 2 done, 63 turned [2, true] into [1] (SQLite reads
         # `true` as 1), a list that reads, so the build it held was released.
         self.migrate_through(VERSION - 1)
         raw = sqlite3.connect(self.path)
@@ -450,23 +450,23 @@ class Migration062(Case):
         self.assertEqual({item: self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
                           for item in fields}, fields)
 
-    def test_62_and_the_dry_run_read_the_waits_with_the_rule_a_done_move_reads(self):
+    def test_63_and_the_dry_run_read_the_waits_with_the_rule_a_done_move_reads(self):
         def flat(text):
             return " ".join(text.split())
 
-        script = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        script = (Path(schema_module.__file__).parent / "schema" / "063_done_hygiene.sql").read_text()
         count = next(query for name, _, query in old_shapes.SHAPES if "waiting" in name and "sd:13586" in name)
         self.assertEqual(flat(script).count(flat(WAITS_READ)), 2)
         self.assertIn(flat(WAITS_READ), flat(count))
 
-    def test_the_documented_reverse_of_62_gives_a_61_library_its_waits_back(self):
-        # Review of sd:13586 (round cap, ruling #142758): the reverse was `PRAGMA user_version = 61` alone,
-        # so `cleared_waits` held each wait and a 61 scheduler, which reads only `blocked_by`, built the item.
+    def test_the_documented_reverse_of_63_gives_a_62_library_its_waits_back(self):
+        # Review of sd:13586 (round cap, ruling #142758): the reverse was `PRAGMA user_version = 62` alone,
+        # so `cleared_waits` held each wait and a 62 scheduler, which reads only `blocked_by`, built the item.
         self.stranded()
         before = {name: self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items[name],)).fetchone()[0]
                   for name in ("waiting", "both", "odd")}
         self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
-        text = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        text = (Path(schema_module.__file__).parent / "schema" / "063_done_hygiene.sql").read_text()
         reverse = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
         self.db.executescript(reverse)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], VERSION - 1)

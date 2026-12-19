@@ -1488,7 +1488,7 @@ class TheMove(Lane, BrowserSession):
     def unowned(self):
         """The pack's own refusal of a manual grant on a repository others may push to, as `sd-ship lane retry`
         prints it: the code and the text come from `refuse_unowned_manual`, so a renamed code fails here."""
-        checks, lib = queue_screen.pack_module("sd_lane_base"), queue_screen.pack_module("sd_lib")
+        checks, lib = queue_screen.pack_module("sd_lane_owners"), queue_screen.pack_module("sd_lib")
         others = lib.RemoteAnswer(False, True, "operator-two may push to example/pack", lib.COOWNED_QUESTION,
                                   ("operator-two",))
         with mock.patch.object(checks, "default_ownership", return_value=others), \

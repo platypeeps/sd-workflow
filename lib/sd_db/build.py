@@ -221,6 +221,7 @@ from .build_lane import names_path as names_path
 from .build_lane import outside_rebuild as outside_rebuild
 from .build_lane import pull_merged as pull_merged
 from .build_lane import queue_again as queue_again
+from .build_lane import reattach as reattach
 from .build_lane import take_over as take_over
 from .build_queue import _blocking_run as _blocking_run
 from .build_queue import _build_blocked as _build_blocked

@@ -111,6 +111,24 @@ class TheReading(Merged):
                                        "wt-busy": f"a process works in {busy}/sub"})
         self.assertEqual(self.row()["removable"], [str(built)])
 
+    def test_a_check_virtualenv_is_build_output(self):
+        """sd:14555: a repository's check virtualenv, ignored by its own `*` file, kept a merged tree."""
+        checked = self.tree("checked")
+        (checked / ".venv-check" / "bin").mkdir(parents=True)
+        (checked / ".venv-check" / ".gitignore").write_text("*\n")
+        (checked / ".venv-check" / "bin" / "python").write_text("x")
+        self.assertEqual((self.kept(), (self.row() or {}).get("removable")), ({}, [str(checked)]))
+
+    def test_a_file_named_like_the_check_virtualenv_is_data(self):
+        """sd:14555 review: `.venv-check` is build output only as a folder; an ignored file of that name may
+        be the operator's only copy, so it keeps the tree."""
+        common = Path(git("-C", str(self.alpha), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "exclude").write_text(".venv-check\n")
+        root = self.tree("rootfile")
+        (root / ".venv-check").write_text("notes")
+        self.assertEqual(self.kept(), {"wt-rootfile": "it holds ignored files that are not build output: .venv-check"})
+
     def test_a_tree_a_live_session_holds_reads_as_kept_not_removable(self):
         """pack sd:6683: the read keeps a held tree, so Remove merged is not offered for a tree it would refuse."""
         held = self.tree("held")

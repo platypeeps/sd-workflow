@@ -340,7 +340,6 @@ from sd_lane_base import Queue as Queue
 from sd_lane_base import Stop as Stop
 from sd_lane_base import add_entry as add_entry
 from sd_lane_base import breaker_holds as breaker_holds
-from sd_lane_base import default_ownership as default_ownership
 from sd_lane_base import entry_id as entry_id
 from sd_lane_base import entry_seconds as entry_seconds
 from sd_lane_base import hub_database as hub_database
@@ -351,7 +350,6 @@ from sd_lane_base import publish_git as publish_git
 from sd_lane_base import publish_head as publish_head
 from sd_lane_base import read_queue as read_queue
 from sd_lane_base import refuse_live as refuse_live
-from sd_lane_base import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_base import require_published as require_published
 from sd_lane_base import run_budget_seconds as run_budget_seconds
 from sd_lane_base import runnable as runnable
@@ -362,6 +360,7 @@ from sd_lane_base import store as store
 from sd_lane_base import this_host as this_host
 from sd_lane_base import trip_breaker as trip_breaker
 from sd_lane_base import update as update
+from sd_lane_checks import TRAIN_MERGING as TRAIN_MERGING
 from sd_lane_checks import branch_commits as branch_commits
 from sd_lane_checks import branch_parents as branch_parents
 from sd_lane_checks import check_convention as check_convention
@@ -411,6 +410,8 @@ from sd_lane_land import renew as renew
 from sd_lane_land import resolve_ended as resolve_ended
 from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
+from sd_lane_owners import default_ownership as default_ownership
+from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
@@ -429,7 +430,6 @@ from sd_lane_prune import train_may_have_landed as train_may_have_landed
 from sd_lane_queue import GATE_PASSED as GATE_PASSED
 from sd_lane_queue import TIMES_DAYS as TIMES_DAYS
 from sd_lane_queue import TRAIN_LANDED as TRAIN_LANDED
-from sd_lane_queue import TRAIN_MERGING as TRAIN_MERGING
 from sd_lane_queue import ask_wait as ask_wait
 from sd_lane_queue import cancel, move, position, retry, set_hold
 from sd_lane_queue import check_successor as check_successor

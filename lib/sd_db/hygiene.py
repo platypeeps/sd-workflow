@@ -2,7 +2,7 @@
 
 Split from `writes` and `reads` (sd:13625): a done move resolves the open action
 notes no close kept and clears the item from open items' waits; a reopen puts
-those waits back. Migration 062 and its dry run (`old_shapes`) share the SQL.
+those waits back. Migration 063 and its dry run (`old_shapes`) share the SQL.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ CLEARED_WAITS = "cleared_waits"
 #: SQL, over `item` and `note`: the item's kept followups read and do not name the note, so a done move may resolve
 #: it (sd:13586). They read when `fields` is NULL, empty, or an object whose `kept_followups` is absent or a list
 #: of integers. Any other value says nothing of what a close kept, so it resolves none. One text for the move
-#: (`done_hygiene`), migration 062 and its dry run (`old_shapes`); a test holds the three equal.
+#: (`done_hygiene`), migration 063 and its dry run (`old_shapes`); a test holds the three equal.
 UNKEPT = f"""CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
     WHEN typeof(item.fields) != 'text' THEN 0
     WHEN NOT json_valid(item.fields) THEN 0
@@ -33,7 +33,7 @@ UNKEPT = f"""CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
 #: SQL: an `item` row whose waits read, `fields.blocked_by` and `fields.cleared_waits` each absent or a list of
 #: item ids, so a done move or a reopen may rewrite them (review of sd:13586). Any other value is a wait a build
 #: reads as unknown (`workflow.item_blocked_by`); a rewrite could turn it into one that reads and release the
-#: build, so it is left for its repair. One text for the move, migration 062 and its dry run.
+#: build, so it is left for its repair. One text for the move, migration 063 and its dry run.
 WAITS_READ = """CASE WHEN typeof(item.fields) != 'text' OR NOT json_valid(item.fields) THEN 0
     WHEN json_type(item.fields) != 'object' THEN 0
     ELSE coalesce(json_type(item.fields, '$.blocked_by'), 'array') = 'array'
@@ -74,14 +74,14 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     to nobody. The lane's `Post-merge: ` followup stays (`lane_post_merge`,
     sd:10407), as does every question (pack sd:6329); an item whose kept
     followups do not read resolves none (`UNKEPT`, the rule migration
-    062 and its dry run share). The item's id leaves every open item's
+    063 and its dry run share). The item's id leaves every open item's
     `blocked_by`: a done item holds no build (pack sd:9570), so the entry
     only read as a wait. The waiting item keeps the id in its own
     `fields.cleared_waits`, so a reopen of either puts the wait back
     (`restore_waits`) and an edit of its set, which replaces the whole set,
     drops it (`workflow._blocked_by`). Waits that do not read
     (`WAITS_READ`) are left for their repair: a build holds on them,
-    and a rewrite could make them read. Migration 062 did the same once.
+    and a rewrite could make them read. Migration 063 did the same once.
     """
     # Read when the rule runs: `workflow` imports this module.
     from .workflow import lane_post_merge

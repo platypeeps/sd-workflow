@@ -5,7 +5,7 @@
 --
 -- No row is added or removed; each UPDATE matches only the old shape, so
 -- a replay changes nothing. In the reverse a resolved note reads the same
--- to a 61 library, but a cleared wait does not: a 61 scheduler reads only
+-- to a 62 library, but a cleared wait does not: a 62 scheduler reads only
 -- `blocked_by`, so the reverse moves each `cleared_waits` id back into it
 -- (review of sd:13586). Only lists of integers move, as only those read.
 --
@@ -24,7 +24,7 @@
 --                         WHERE w.type != 'integer')
 --        AND NOT EXISTS (SELECT 1 FROM json_each(fields, '$.cleared_waits') AS w
 --                        WHERE w.type != 'integer') END;
---   PRAGMA user_version = 61;
+--   PRAGMA user_version = 62;
 --   COMMIT;
 --
 -- 1. An open action note on a done item that no close kept

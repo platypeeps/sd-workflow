@@ -25,7 +25,7 @@ from . import reads, registry
 from .errors import SdDbError
 from .ledger import Released, alive, release_orphans
 
-__all__ = ["bills", "caps", "json_text", "read", "report", "text"]
+__all__ = ["bills", "caps", "json_text", "model_rows", "read", "report", "text"]
 
 
 def caps(connection: sqlite3.Connection) -> dict[str, float | None] | None:
@@ -153,6 +153,17 @@ def text(usage: reads.Usage) -> str:
             f"build {row['build'] if row['build'] is not None else '-'}: {_money(row['usd'])}"
         )
     return "\n".join(lines) + "\n"
+
+
+def model_rows(connection: sqlite3.Connection, month: str) -> list[sqlite3.Row]:
+    """sd:12593: `month`'s `run` cost rows per model the run reported, most spent first: `model`, `runs`, `usd` and
+    `unpriced`. A row from before the column, or of a run that reported none, is in the NULL row; `unpriced`
+    counts the rows with no dollar figure, which add nothing to `usd`. Metrics' By model reads it inside the
+    month's snapshot (`_snapshot`), so it is of the rows the month's `spent` sums."""
+    return connection.execute(
+        "SELECT model, COUNT(*) AS runs, COALESCE(SUM(usd), 0.0) AS usd, SUM(usd IS NULL) AS unpriced FROM cost "
+        "WHERE source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY model ORDER BY usd DESC, model",
+        (month,)).fetchall()
 
 
 def _prefix_end(prefix: str) -> str:

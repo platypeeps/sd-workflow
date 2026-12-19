@@ -43,6 +43,8 @@ SCOPE = "teammate"
 STATUS = IN_SESSION
 #: Minutes past the budget a silent run waits before Today reads it overdue; it ends nothing.
 GRACE_MINUTES = 30
+#: The longest budget a start takes, a day: a seconds value read as minutes set a 15-day run (sd:13890).
+MAX_BUDGET_MINUTES = 1440
 #: The item statuses a run may not start on.
 CLOSED = ("done", "cancelled")
 #: Why a repository may hold a second open branch beside its open bundle (pack sd:7737): a change that moves
@@ -219,6 +221,9 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
         raise TeammateRefused("name one or more distinct items")
     if type(budget_minutes) is not int or budget_minutes <= 0:
         raise TeammateRefused("the budget is a positive number of minutes")
+    if budget_minutes > MAX_BUDGET_MINUTES:
+        raise TeammateRefused(f"the budget is minutes: {budget_minutes} minutes is "
+                              f"{budget_minutes / 1440:.1f} days; at most {MAX_BUDGET_MINUTES}")
     for name, value in (("worktree", worktree), ("branch", branch), ("owner", owner)):
         if not isinstance(value, str) or not value.strip():
             raise TeammateRefused(f"a teammate run names its {name}")

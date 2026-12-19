@@ -30,6 +30,7 @@ from sd_lane_base import (
     ROUND_CAP,
     STACKED,
     STALE_REVISION,
+    TRAIN_SENT,
     UNRULED,
     LaneError,
     Queue,
@@ -45,7 +46,6 @@ from sd_lane_base import (
     queue_for,
     read_queue,
     refuse_live,
-    refuse_unowned_manual,
     require_published,
     require_sd_db,
     stamp_now,
@@ -53,6 +53,7 @@ from sd_lane_base import (
     this_host,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
+from sd_lane_owners import refuse_teammate, refuse_unowned_manual
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -98,11 +99,11 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         raise LaneError(f"{worktree} is at {current}, not the head {head}, so the lane would skip the entry as "
                         "head_moved; nothing was queued or pushed. Enqueue again without --expected-head to "
                         "queue the worktree's head.", code=HEAD_MOVED)
-    if manual:
-        refuse_unowned_manual(worktree)
     queue = queue_for(worktree, environ)
     # Read first: a hub that does not answer, or an item already queued, refuses before anything is pushed.
     queued = read_queue(queue)
+    if manual:  # after that read: a database that is down says so, whoever owns the repository (sd:14073)
+        refuse_unowned_manual(worktree)
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
     refuse_live(queued, item, branch, closes)
     body = body_file.read_text(encoding="utf-8")
@@ -374,21 +375,6 @@ def refuse_ran(entries: list[dict[str, Any]], item: int, head: str) -> None:
                 and row.get("code") not in ("no_body", "no_branch")):
             raise LaneError(f"sd:{item} at {head} already ran in this lane: an earlier version's queue ended it "
                             f"{row.get('status')}; `sd-ship lane retry {item}` runs it again")
-
-
-def refuse_teammate(connection: Any, entry: dict[str, Any]) -> None:
-    """Refuse an entry delivering an item an open teammate run holds (`sd_ship_body.refuse_teammate_held`, pack sd:7221):
-    the claimed item, each `--item` and each cited close; `sd-ship merge` checks the set again before it publishes.
-    The set is `reads.lane_delivered`, which `teammate.start` reads the other way round (pack sd:7288)."""
-    import sd_ship_body  # noqa: PLC0415
-    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
-    from sd_db.reads import lane_delivered  # noqa: PLC0415
-    from sd_ship_remote import Refusal  # noqa: PLC0415
-    try:
-        sd_ship_body.refuse_teammate_held(connection, lane_delivered(entry))
-    except Refusal as error:
-        raise LaneError(f"{error}; {error.workflow['next_action']} Nothing was queued.",
-                        code=error.workflow["blocker"]["code"]) from None
 
 
 def forwarded_to(connection: Any, queue: Queue) -> str | None:
@@ -1491,6 +1477,24 @@ def check_item(connection: Any, worktree: pathlib.Path, item: int, body: str, cl
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
 
 
+def train_merging_stop(entries: list[dict[str, Any]], row: dict[str, Any]) -> None:
+    """Refuse a change to `row` while the lead that fenced it for its train runs at `step: train`.
+
+    The train's last queue read comes before its PUT, and a cancel or hold
+    takes no ship lock; the fence's mark, read in the change's own write,
+    keeps either from reporting success for a member the train then merges
+    (review of sd:9923). A lead that stopped or was reclaimed leaves
+    `TRAIN_SENT` on each row, which refuses the same until its claim settles it.
+    """
+    lead = next((entry for entry in entries if row.get("train_of") and entry["id"] == row["train_of"]), None)
+    if lead is not None and lead.get("status") == "running" and lead.get("step") == "train":
+        raise LaneError(f"sd:{row['item']} is in the train sd:{lead['item']} is merging; cancel or hold it "
+                        "once that train ends", code=TRAIN_MERGING)
+    if TRAIN_SENT in row:  # that train's merge was sent and is not settled: it may still land this entry
+        raise LaneError(f"sd:{row['item']} is in a train whose merge is not settled; cancel or hold it once "
+                        "the next run settles it", code=TRAIN_MERGING)
+
+
 def pending_entry(entries: list[dict[str, Any]], item: int) -> dict[str, Any]:
     for row in entries:
         if row.get("item") == item and row.get("status") == "pending":
@@ -1532,3 +1536,5 @@ def newest_entry(connection: Any, repository: str, item: int | None,
     return max((row for row in stored(connection, repository) if row.get("item") == item
                 and row.get("status") not in skip),
                key=lambda row: order.get(row["id"], 0), default=None)
+#: A cancel or hold refused for a pending member the running lead's train is merging (review of sd:9923).
+TRAIN_MERGING = "train_merging"

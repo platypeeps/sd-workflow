@@ -11,11 +11,11 @@
 -- anthropic bill row keeps its rows, as the bill's foreign key needs it.
 -- The reverse moves no bill (review of sd:12595): the runner also writes
 -- anthropic with no provider when the provider row is gone, and this file
--- records no row it tagged, so an untag would take real bills away. A 62
+-- records no row it tagged, so an untag would take real bills away. A 63
 -- library reads a tagged row as one its runner wrote, and each is list
 -- price either way (ruling #132825):
 --
---   PRAGMA user_version = 62;
+--   PRAGMA user_version = 63;
 UPDATE cost
 SET bill = 'anthropic'
 WHERE provider IS NULL AND bill IS NULL AND source = 'run'

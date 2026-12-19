@@ -1,8 +1,0 @@
-#!/usr/bin/env python3
-"""`sd db` under its old name, until every caller moves (sd:11278); the real path finds `sd` through a link."""
-
-import os
-import pathlib
-import sys
-
-os.execv(sys.executable, [sys.executable, str(pathlib.Path(__file__).resolve().with_name("sd")), "db", *sys.argv[1:]])
