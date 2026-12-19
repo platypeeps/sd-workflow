@@ -8,8 +8,8 @@ Progress areas made:
   page and the CLI cannot disagree about a dollar (requirement 6). Dollars are
   the month to date, not a week: a week of spend would be a second computation
   of the same ledger. `?month=` names another month (pack sd:7524).
-- `trend`: the last 7-day-window meter reading of each day for the last week
-  (`reads.meter_days`).
+- `trend`: each provider's spent dollars per day for the last week
+  (`reads.spend_days`, sd:14281); its `window` is the vendor window the week lamps read.
 - `numbers`: the week's four numbers (`reads.weekly_numbers`).
 - `scorecard`: the providers this month (`reads.scorecard`).
 - `age`: open items by days in their current status (`reads.age_histogram`).
@@ -43,7 +43,7 @@ Progress areas made:
   (`person_merged`, sd:12591). `/api/metrics/snapshot` answers `snapshot`, the shareable file the page saves.
 - `usage.split`: with the `SPLIT_KEY` setting `on`, each bill's dollars in `usage`'s month as work, personal and
   unassigned, by `_area`'s rule (`bill_split`, sd:12604), read with `usage` in one transaction (`_month`) and kept
-  with it; None while it is off.
+  with it; None while it is off. `usage.models`: that month's run dollars per reported model (sd:12593), read so too.
 - `phases`: each bundle the lane delivered in the phases window, by workflow phase (`phases`, sd:11155): today since
   local midnight unless `?window=` names 7d or 30d.
 - `controls`: the provider registry as `provider_controls.snapshot` reads it, with its `revision`, and per bill the
@@ -83,9 +83,10 @@ from sd_db.runner import ALONE
 from . import pack_module
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
+from .usage_screen import by_model
 
-__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "SHARE_DAYS", "SPLIT_KEY", "area_weeks", "bill_split", "person_merged", "repeat_blockers", "snapshot", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
+__all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "WINDOW",
+           "AREAS", "AREA_WEEKS", "SHARE_DAYS", "SPLIT_KEY", "area_weeks", "bill_split", "by_model", "person_merged", "repeat_blockers", "snapshot", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -94,16 +95,11 @@ __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "
 #: Usage area (pack sd:7524).
 BILL_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}"
 
-#: The vendor window the trend draws: seven days, in minutes.
+#: The vendor window the week lamps read: seven days, in minutes.
 WINDOW = 10080
 
-#: Days of window readings the trend carries, ending today.
+#: Days of spend the trend carries, ending today.
 TREND_DAYS = 7
-
-#: The design's panels no reader covers, and why; the page draws each as unknown with its reason.
-UNREAD = (
-    {"id": "model", "name": "By model", "reason": "the cost ledger records bill and provider, not model; judgment.model covers Jev calls only"},
-)
 
 #: Days of lane runs CI health and the flaky heads read, ending now, at the page's default range, 7d.
 CI_DAYS = TREND_DAYS
@@ -194,9 +190,9 @@ def _trend(connection, today):
     since = today - timedelta(days=TREND_DAYS - 1)
     days = [(since + timedelta(days=n)).isoformat() for n in range(TREND_DAYS)]
     series = {}
-    for row in reads.meter_days(connection, window_minutes=WINDOW, since=since.isoformat()):
-        series.setdefault(row["provider"], {"provider": row["provider"], "bill": row["bill"], "points": []})["points"].append(
-            [row["day"], row["used_percent"], row["timestamp"]])
+    for row in reads.spend_days(connection, since=since.isoformat()):
+        series.setdefault(row["provider"], {"provider": row["provider"], "points": []})["points"].append(
+            [row["day"], row["usd"]])
     return {"error": "", "window": WINDOW, "days": days, "series": list(series.values())}
 
 
@@ -1427,13 +1423,15 @@ def _meter(connection, now: str) -> list[dict]:
 
 
 def _month(connection, month: str | None, now: str) -> dict:
-    """`month`'s usage read and its bill split (`bill_split`, sd:12604) in one read transaction, so the split is of
-    the very rows each bill's `spent` sums: a kept snapshot holds both from one moment, never a live split beside a
-    cached total (review of build/sd-4171). The split is guarded on its own: its failure is its `error` alone."""
+    """`month`'s usage read, its bill split (`bill_split`, sd:12604) and its run spend by model (`by_model`,
+    sd:12593) in one read transaction, so each is of the very rows `spent` sums: a kept snapshot holds all three from
+    one moment, never a live read beside a cached total (reviews of build/sd-4171 and build/sd-3963). The split and
+    the models are each guarded on their own: a failure is that part's `error` alone."""
     with usage._snapshot(connection):
         read = usage.read(connection, month=month, now=now).document()
         split = _guard(lambda: bill_split(connection, month=reads.month_of(month, now=now)))
-    return {"error": "", **read, "split": split}
+        models = _guard(lambda: by_model(connection, month=reads.month_of(month, now=now)))
+    return {"error": "", **read, "split": split, "models": models}
 
 
 def slow(connection, name: str, *, now: str) -> dict:
@@ -1496,6 +1494,5 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "repeats": _guard(lambda: repeat_blockers(connection, now=now)),
         "merges": _guard(lambda: person_merged(connection, now=now)),
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
-        "unread": list(UNREAD),
         **ranged,
     }

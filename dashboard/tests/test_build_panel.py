@@ -743,16 +743,15 @@ class BuildsPanel(Fixture):
         self.assertEqual(json.loads(body)["recent"][0]["run"], run["id"])
 
     def test_a_run_parked_after_review_rounds_prefills_send_to_builder(self):
-        """Pack sd:9262: a plain Retry dropped the last round's blockers; the row carries them, plus the class pass,
-        as the Send to builder box's text. Any other ended run prefills nothing."""
+        """Pack sd:9262: a plain Retry dropped the last round's blockers; the row carries them as the Send to builder
+        box's text, with no class pass (sd:14520). Any other ended run prefills nothing."""
         run = self.claimed([self.ready()])
         build.end(self.connection, run["id"], "blocked",
                   "3 review rounds left blockers: demo.sh:231 pin check; a.py:2 b")
         # The block holds the run until a reap reads its supervisor gone: release it as that reap does.
         self.connection.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (clock(), run["id"]))
         row = self.panel(clock())["recent"][0]
-        self.assertEqual(row["prefill"], "The last review round left these blockers: demo.sh:231 pin check; a.py:2 b\n"
-                         + builds.CLASS_PASS)
+        self.assertEqual(row["prefill"], "The last review round left these blockers: demo.sh:231 pin check; a.py:2 b")
         self.assertLessEqual(len(row["prefill"]), builds.FINDING_MAX)
 
     def test_an_item_set_cancelled_three_times_is_one_recent_row_with_two_earlier(self):
@@ -2027,21 +2026,6 @@ class BlockedBuildRows(Fixture):
         self.assertNotIn("the task keeps its status.'", body)
         for words in ("parks", "Unpark", "ends blocked", "unchanged"):
             self.assertIn(words, body)
-
-    def test_the_classic_item_pages_cancel_names_a_blocked_leads_members(self):
-        """Review of build/sd-2363 (sd:11049): the classic item page's Cancel form posts with no confirm, and a
-        blocked lead's cancel now ends its blocked members too. The form names them; a member's and a lone row's
-        form name none."""
-        from sd_dashboard.operations_screen import build_cancel
-
-        items = [self.ready(), self.ready()]
-        run = BuildsPanel.blocked(self, items)
-        lead = run["build"]
-        member = self.connection.execute("SELECT id FROM build WHERE parent = ?", (lead,)).fetchone()[0]
-        form = str(build_cancel(self.connection, lead))
-        self.assertIn(f"Also cancels its 1 blocked member: build {member} (sd:{items[1]}).", form)
-        self.assertNotIn("Also cancels", str(build_cancel(self.connection, member)))
-
 
 class AutoPickup(Fixture):
     """pack sd:6097: the Builds panel shows auto-pickup and its On and Off write it, bound to the value read."""

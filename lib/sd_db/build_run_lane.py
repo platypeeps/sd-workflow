@@ -22,13 +22,12 @@ from .build_run_base import (
     HUB_UNAVAILABLE,
     MERGE_CONFLICT,
     TITLE_MAX,
-    UNTABLED,
     Cancelled,
     Lost,
     _busy_refusal,
     failure_table,
 )
-from .build_run_dispatch import _ship_body, lane_entry, with_refs
+from .build_run_dispatch import lane_entry, with_refs
 from .build_run_judge import (
     READ_SECONDS,
     Unread,
@@ -49,27 +48,6 @@ class LaneSteps:
     if TYPE_CHECKING:
         def __getattr__(self, name: str) -> Any:
             """The supervisor's state and its other steps, which `Supervisor` holds."""
-
-    def delivering(self, head: str, body: str) -> list[int]:
-        """The items the lane's failure-table rule will read at enqueue (class pass of sd:12832): the members
-        the run delivers (`build.delivery_hold`), so not one the builder skipped or asked about, and each open
-        item outside the bundle a trailer cites, which the lane's merge closes, less those a `Refs:` line will
-        keep open (`outside`). Unread citations read as every member; `enqueuing` refuses those itself. A
-        citation only the lane reads (a review-fix line) comes back from its refusal (`enqueuing`)."""
-        members = [self.lead, *self.others]
-        cited = self.cited(self.work, self.base(), head, body)
-        if cited is None:
-            return members
-        delivered, asked, outside, _ = build.delivery_hold(self.db, self.row["build"], members, cited,
-                                                           self.row["asked_since"])
-        kept = {*members, *asked, *outside}
-        # The lane's own reader of what the merge closes (`sd_lane.cited_closes`): this repository's open,
-        # closable items, less a `Refs:` line's and a member left out on its own (sd:12987).
-        first = delivered[0] if delivered else self.lead
-        row = self.db.execute("SELECT repo FROM item WHERE id = ?", (first,)).fetchone()
-        others = _ship_body().open_cited(self.db, first, row["repo"], tuple(sorted(set(cited) - kept)),
-                                         tuple(delivered[1:]), body, self.row["branch"]) if row else ()
-        return [*delivered, *others]
 
     def unplanned(self, head: str, body: str) -> list[str]:
         """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
@@ -275,11 +253,6 @@ class LaneSteps:
                     raise Cancelled
                 raise Lost
         reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
-        if isinstance(answer, dict) and answer.get("code") == UNTABLED:
-            # The lane read an item the precheck did not (`delivering`): the builder adds the table, as for a
-            # precheck refusal, and the head is reviewed again; nothing was queued (class pass of sd:12832).
-            return self.precheck_fix([str(reason)], head)
-
         if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
             # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
             # still holds the branch here, so it merges main now, bounded by the run's review rounds.
