@@ -546,6 +546,19 @@ class Enqueue(Lane):
         with self.asked_gh(ambient=("operator-two",)):
             self.assertIsNone(sd_lane.default_ownership(self.feature))
 
+    def test_a_repository_reply_that_is_no_object_is_no_answer(self) -> None:
+        """Review of sd:14073: `gh` answered the repository read with `null` or `[]`; `GitHub.owned`
+        called `.get` on it and the manual enqueue ended in an AttributeError. It is no answer now."""
+        for reply in ("null", "[]"):
+            with self.subTest(reply=reply), self.asked_gh():
+                (self.tmp / "ownership-bin" / "origin").write_text(reply, encoding="utf-8")
+                answer = sd_lane.default_ownership(self.feature)
+                self.assertEqual((answer.full, answer.answered), (False, False))
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+                self.assertEqual((self.entries()[-1]["item"], self.entries()[-1]["status"]), (3, "pending"))
+                sd_lane.cancel(self.repo, 3, self.environ)
+
     def test_a_written_guest_mode_does_not_answer_for_the_remote(self) -> None:
         """The same class: a `mode: guest` line put no question at all, and merge's check asks whatever it says."""
         (self.repo / sd_lib.LOCAL_FILE_NAME).write_text(
@@ -2005,6 +2018,18 @@ class Runner(Lane):
             sd_lane.retry(self.repo, 1, self.environ, expected_head=self.entries()[-1]["expected_head"])
         self.assertEqual(caught.exception.code, "ownership_refused")
         self.assertIn("example/pack lets operator-two push too", str(caught.exception))
+
+    def test_a_retry_whose_repository_reply_is_no_object_is_no_answer(self) -> None:
+        """Review of sd:14073: a retry that kept its manual grant met a repository reply of `null`, and
+        `GitHub.owned` raised AttributeError; merge asks again, so the retry queues."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        with self.asked_gh():
+            (self.tmp / "ownership-bin" / "origin").write_text("null", encoding="utf-8")
+            retried = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((retried["authority"], [row["status"] for row in self.entries()]),
+                         ("manual", ["failed", "pending"]))
 
     def test_a_retry_keeps_the_hub_error_its_row_read_met(self) -> None:
         """Lane review of sd:14073. A hub fault in the row read was dropped, so a retry that kept its

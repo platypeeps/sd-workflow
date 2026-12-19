@@ -295,7 +295,7 @@ class GitHub:
                         raise Refusal("GitHub collaborator permissions are incomplete")
                     return people, ""
                 value = self.api(path)
-                if path == self.prefix:
+                if path == self.prefix and isinstance(value, dict):  # `null` or `[]` is no answer
                     metadata = value
                 return value, ""
             except Refusal as error:
