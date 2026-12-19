@@ -82,11 +82,13 @@
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Intake: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
   // places:start
   // sd:5663: a realm with a report family of its own id is a place (SHELL_REALMS place, the family's icon, from
-  // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a section holds, or one with a quote or a
-  // backslash (the rail finds an entry by [data-section="<label>"]), is left out.
+  // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a core section holds, or one with a quote
+  // or a backslash (the rail finds an entry by [data-section="<label>"]), is left out. sd:14763: a plugin page's label does
+  // not hide a place; the place keeps it, and the plugin page keeps its route.
+  const plugin = new Set((window.SHELL_PLUGINS || []).map(p => p && p.label));
   let placeAt = 0;
   for (const r of window.SHELL_REALMS || []) {
-    if (!r.place || !/^[a-z0-9][a-z0-9-]*$/.test(r.id) || !/^[a-z0-9-]+$/.test(r.place) || PAGES[r.label] || /["\\]/.test(r.label)) continue;
+    if (!r.place || !/^[a-z0-9][a-z0-9-]*$/.test(r.id) || !/^[a-z0-9-]+$/.test(r.place) || (PAGES[r.label] && !plugin.has(r.label)) || /["\\]/.test(r.label)) continue;
     PAGES[r.label] = `/places?realm=${r.id}`;
     GROUPS.find(([g]) => g === 'Places')[1].splice(placeAt++, 0, [r.label, r.place, '']);
   }
@@ -894,7 +896,8 @@
   // required field is empty or spaces only, and the close asks again, so no path runs the command without its text. Enter in a
   // field is OK, not the form's first button, which is Keep and would drop what was typed (the design's sd:2369).
   // A field with options ([{ value, label }]) is a choice, not text: a select whose first option is the default (sd:3450),
-  // or the option whose value is the field's value (pack sd:7708).
+  // or the option whose value is the field's value (pack sd:7708). With multiple: true it is one checkbox per option, none
+  // checked, and answers the checked values as a list (Apply proposals' subset, sd:13654 ruling #138198).
   // A text field's value, when given, is typed in already and can be changed (sd:3523).
   // multiline: true is a textarea (pack sd:8058 review): an <input> drops a value's newlines, so stored text with lines
   // came back changed and a write sent it stripped. Enter in it is a new line; OK stays the button. `rows` asks for more
@@ -902,6 +905,8 @@
   // The LF after <textarea> is the one the parser drops, so a value that opens with a LF keeps it (sd:11887 review).
   const fieldOf = f => html`<label class="label" for="cf-${f.name}">${f.label}</label>${f.multiline
     ? html`<textarea class="cap-in" id="cf-${f.name}" name="${f.name}" rows="${String(f.rows || 3)}" spellcheck="false"${f.required ? html` required aria-required="true"` : ''}${f.placeholder ? html` placeholder="${f.placeholder}"` : ''}${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>\n${f.value || ''}</textarea>`
+    : f.options && f.multiple
+    ? html`<fieldset class="cap-in" id="cf-${f.name}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.options.map(x => html`<label class="selection-option"><input type="checkbox" name="${f.name}" value="${x.value}"> ${x.label}</label>`)}</fieldset>`
     : f.options
     ? html`<select class="cap-in" id="cf-${f.name}" name="${f.name}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.options.map(x => html`<option value="${x.value}"${x.value === f.value ? html` selected` : ''}>${x.label}</option>`)}</select>`
     : html`<input class="cap-in" id="cf-${f.name}" name="${f.name}" autocomplete="off" spellcheck="false"${f.required ? html` required aria-required="true"` : ''} value="${f.value || ''}" placeholder="${f.placeholder || ''}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>`}${f.help ? html`<p id="cf-${f.name}-help">${f.help}</p>` : ''}`;
@@ -918,11 +923,14 @@
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
       // A verbatim field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
-      const values = () => Object.fromEntries(fields.map(x => { const v = f.elements[x.name].value; return [x.name, x.verbatim ? v : v.trim()]; }));
+      // A multiple field's boxes: a list when there are several, one input when there is one.
+      const boxes = x => { const e = f.elements[x.name]; return e && !e.tagName && e.length != null ? [...e] : e ? [e] : []; };
+      const values = () => Object.fromEntries(fields.map(x => { if (x.multiple) return [x.name, boxes(x).filter(b => b.checked).map(b => b.value)];
+        const v = f.elements[x.name].value; return [x.name, x.verbatim ? v : v.trim()]; }));
       // A field's check(value) answers why its value cannot be sent ('' when it can): OK stays off and the dialog stays
       // open with the reason and the text (a routine's prompt past the server's limit, sd:11887).
       const why = () => fields.map(x => x.check ? x.check(values()[x.name]) : '').find(Boolean) || '';
-      const filled = () => fields.every(x => !x.required || values()[x.name].trim()) && !why();
+      const filled = () => fields.every(x => !x.required || (x.multiple ? values()[x.name].length : values()[x.name].trim())) && !why();
       const show = () => { const c = f.querySelector('#confirm-cli'), b = f.querySelector('#confirm-said'), k = f.querySelector('#confirm-check');
         if (c) c.textContent = line(values()); if (b) b.textContent = say(values()); if (k) k.textContent = why(); yes.disabled = !filled(); };
       if (fields.length) {
@@ -931,7 +939,7 @@
       }
       confirmDlg.returnValue = '';
       confirmDlg.onclose = () => done({ yes: confirmDlg.returnValue === 'yes' && filled(), from, values: values() });
-      from = modal(confirmDlg, fields.length ? f.elements[fields[0].name] : confirmDlg.querySelector('[value="no"]'));
+      from = modal(confirmDlg, fields.length ? (fields[0].multiple ? boxes(fields[0])[0] : f.elements[fields[0].name]) : confirmDlg.querySelector('[value="no"]'));
     });
   }
   // confirm:end
@@ -1128,6 +1136,8 @@
   // build (sd:3520): the shell files every capture, so no page drops one. A task or followup is POST /api/items; a note is
   // POST /api/items/<id>/notes with the revision /api/items/<id>/capture-context reads. It answers "Captured sd:N" with the
   // new id, or throws "Not filed" with the reason; an error with no status got no answer, so whether it filed is not known.
+  // A captured note is a comment: the box is one line, and a question needs its Option lines. A note of another kind is
+  // Add note in the item's Details (task-details.js, sd:13654), and the box says so.
   // build (sd:3521): the box also picks a priority (P3 unless changed) and a repo, defaulting to the page's: a page sets
   // window.PAGE_REPO(o) → a repo path or name for the row o (or its filter), and captureRepo finds it in /api/capture-repos.
   // A p1 to p4 typed in the text is the priority, as Today's field shows it, and leaves the title.
@@ -1191,7 +1201,7 @@
       const k = f.kind.value;
       pick.disabled = k === 'note';
       // build: say what POST /api/items stores. Only a followup on a row with an item links to it (followup_of).
-      why.textContent = k === 'note' ? `A comment on #${about.item}`
+      why.textContent = k === 'note' ? `A comment on #${about.item}; Add note on its page writes the other kinds`
         : k === 'followup' && about ? `A followup of #${about.item}`
         : o ? `Files to the inbox; not linked to ${o.label}` : 'No row selected · files to the inbox';
       cli.textContent = captureCli(fields());

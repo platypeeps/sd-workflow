@@ -835,15 +835,19 @@ def pull_merged(connection, read: dict, url: str) -> bool:
         return True
 
 
-def lane_failed(connection, read: dict, reason: str, *, entry: str | None = None) -> bool:
+def lane_failed(connection, read: dict, reason: str, *, entry: str | None = None, held: bool = False) -> bool:
     """The tick ends an `enqueued` run whose lane entry failed or was skipped: `lane_failed`, released, in one write.
 
     The worktree stays for Retry; the lane's own note names the step.
     A failure that is only prepare's merge of origin/main conflicting queues the bundle again (`_rebuild`), and hands
     the lane entry the watch read, `entry` by id, back to the builder (pack sd:8601).
+    `held`: the watch read `entry` tripped. A release since that read found this run open and reopened nothing
+    (`reattach`), so the stored entry is read again in this write, and one no longer tripped ends nothing (sd:14558).
     """
     with transaction(connection):
         stamp = clock()
+        if held and not _still_tripped(connection, read["branch"], entry):
+            return False
         if connection.execute(
                 f"UPDATE runner_run SET outcome = 'lane_failed', detail = ?, released_at = ?, updated_at = ? "
                 f"WHERE id = ? AND step = 'enqueued' AND {_SAME}",
@@ -855,6 +859,57 @@ def lane_failed(connection, read: dict, reason: str, *, entry: str | None = None
         if conflict := CONFLICT.search(reason):
             _rebuild(connection, read, reason, stamp, conflict.group(1), entry)
         return True
+
+
+def _still_tripped(connection, branch: str, ident: str | None) -> bool:
+    """Whether the stored lane entry `ident` on `branch` is still held by the breaker (`reads.breaker_hold`)."""
+    if not ident:
+        return False
+    suffix = f":{ident}"
+    for (body,) in connection.execute(
+            "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+            "AND key >= ? AND key < ? AND substr(key, ?) = ? GROUP BY key)", (*reads.LANE_KEYS, -len(suffix), suffix)):
+        try:
+            entry = json.loads(body)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(entry, dict) and entry.get("branch") == branch and reads.breaker_hold(entry):
+            return True
+    return False
+
+
+def reattach(connection, entry: dict) -> str | None:
+    """The lead's `sd-ship lane release` of a tripped `entry` puts the build run its trip ended back at `enqueued`,
+    open (sd:14558): the tick then watches the entry as any, so its merge reaches `checking`, the refresh and
+    health check an auto-pickup merge gets, or `cleaning`, and a new failure ends it again. Only the lead's
+    newest run, a member of its bundle still `done` (a lead item the enqueue skipped is `cancelled`), ended
+    `lane_failed` at `enqueued` on the entry's branch, whose detail names this entry (`LANE_ENTRY`). Its id, or None. The caller's transaction holds the release too."""
+    ident, branch = entry.get("id"), entry.get("branch")
+    if not isinstance(ident, str) or not ident or not isinstance(branch, str) or not branch:
+        return None
+    for row in connection.execute(
+            "SELECT runner_run.id, runner_run.build, runner_run.detail, runner_run.released_at FROM runner_run "
+            "JOIN build ON build.id = runner_run.build WHERE build.scope = ? AND EXISTS (SELECT 1 FROM build AS "
+            "member WHERE (member.id = build.id OR member.parent = build.id) AND member.status = 'done') "
+            "AND runner_run.branch = ? AND runner_run.step = 'enqueued' AND runner_run.outcome = 'lane_failed' "
+            "AND runner_run.released_at IS NOT NULL AND runner_run.run = "
+            "(SELECT MAX(newer.run) FROM runner_run AS newer WHERE newer.build = runner_run.build)",
+            (SCOPE, branch)).fetchall():
+        named = LANE_ENTRY.match(row["detail"] or "")
+        if named is None or named.group(1) != ident:
+            continue
+        stamp = clock()
+        if connection.execute(
+                "UPDATE runner_run SET outcome = NULL, released_at = NULL, detail = ?, updated_at = ? "
+                "WHERE id = ? AND outcome = 'lane_failed' AND released_at = ?",
+                (f"lane entry {ident} released; it waits in the lane again", stamp, row["id"],
+                 row["released_at"])).rowcount != 1:
+            continue
+        lead = connection.execute("SELECT item FROM build WHERE id = ?", (row["build"],)).fetchone()
+        add_note(connection, lead["item"], "comment",
+                 f"Build run {row['id']} waits on lane entry {ident} again: the lead released its breaker hold")
+        return row["id"]
+    return None
 
 
 def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: str | None = None) -> None:

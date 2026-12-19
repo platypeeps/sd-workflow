@@ -1855,6 +1855,27 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         self.assertIn("['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]]", shell)
         self.assertEqual(r["pages"]["Tasks"], "/tasks")
 
+    def test_a_realm_place_keeps_a_label_a_plugin_page_also_holds(self):
+        """sd:14763: SHELL_PAGES carries each plugin section, so a plugin page labelled Work hid the realm place
+        Work from the rail. The place keeps the label; the plugin page stays reachable by its route."""
+        assert SHELL_PLACES is not None and SHELL_PLUGINS is not None, "shell.js lost a places or plugins block"
+        realms = [{"id": "work", "label": "Work", "place": "map"}]
+        plugins = [{"label": "Work", "route": "/wk"}, {"label": "Example", "route": "/ex"}]
+        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
+window.SHELL_REALMS = {json.dumps(realms)}; window.SHELL_PLUGINS = {json.dumps(plugins)};
+const PAGES = {{ Tasks: '/tasks', Work: '/wk', Example: '/ex' }};
+const GROUPS = [['Work', [['Tasks', 'list-todo', 'k']]], ['Places', [['Home', 'house', 'o']]], ['Fleet', []]];
+try {{
+{SHELL_PLACES.group(1)}
+{SHELL_PLUGINS.group(1)}
+R.groups = GROUPS; R.pages = PAGES;
+}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
+function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
+""")
+        self.assertEqual(r["groups"][1], ["Places", [["Work", "map", ""], ["Home", "house", "o"]]])
+        self.assertEqual(r["groups"][2], ["Plugins", [["Example", "package", ""]]])
+        self.assertEqual(r["pages"]["Work"], "/places?realm=work")
+
     def test_the_rail_and_palette_list_each_plugin_page_under_plugins(self):
         """sd:12383: a plugin page sat in no GROUPS entry, so neither the rail nor the palette listed it. Each one
         SHELL_PLUGINS names joins a Plugins group before Fleet, with no g key; a label the rail already lists, one

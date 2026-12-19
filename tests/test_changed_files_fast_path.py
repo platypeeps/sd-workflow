@@ -244,6 +244,14 @@ class TheSelection(TreeCase):
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
 
+    def test_a_path_given_twice_is_traversed_once(self) -> None:
+        """sd:14221: `bin/sd_beta.py` and `./bin/sd_beta.py` are one change."""
+        real = self.selector.modules_for
+        with unittest.mock.patch.object(self.selector, "modules_for", side_effect=real) as spy:
+            chosen, _ = self.selector.select(self.root, ["bin/sd_beta.py", "./bin/sd_beta.py", "bin/sd_beta.py"])
+        self.assertEqual(chosen, sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+        self.assertEqual(spy.call_count, 1)
+
     def test_a_helper_in_lib_sd_pack_selects_like_one_in_bin(self) -> None:
         """sd:11310: the helper modules moved to `lib/sd_pack/`, a flat folder
         `bin/` scripts import by bare name; the rest of `lib/` stays full."""
