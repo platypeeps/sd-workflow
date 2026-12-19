@@ -126,13 +126,14 @@ def done_delivered_at(body: str) -> str:
     return found.group(1) if found else ""
 
 
-def again_receipt(commit: str, ref: str, item: int) -> str:
-    """The comment `sd-ship` writes, from `RECEIPT_SESSION`, when a done item is delivered again."""
-    return f"Delivered again at {commit} on {ref}: sd:{item} was already done"
+def again_receipt(commit: str, ref: str, item: int, waived: str = "") -> str:
+    """`sd-ship`'s comment, from `RECEIPT_SESSION`, on a done item's next delivery; `waived`: its waivers (sd:14522)."""
+    return f"Delivered again at {commit} on {ref}: sd:{item} was already done{waived}"
 
 
-#: `again_receipt`'s line, its commit and item read back.
-_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:[1-9][0-9]* was already done")
+#: `again_receipt`'s line, its commit and item read back, with or without `waived_suffix`'s text.
+_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:([1-9][0-9]*) was already done"
+                    r"(?:; waived: [1-9][0-9]* criteria \(decision #[1-9][0-9]*(?:, decision #[1-9][0-9]*)*\))?")
 
 
 def _field(note: Any, name: str) -> Any:
@@ -167,9 +168,8 @@ def is_again_receipt(kind: str, body: str, session: str | None, commit: str, ite
     `RECEIPT_SESSION`. A copy from another session, or text that only starts like it, is not."""
     if kind != "comment" or session != RECEIPT_SESSION:
         return False
-    head, sep, tail = (body or "").partition(" on ")
-    return bool(sep) and head == f"Delivered again at {commit}" and bool(re.fullmatch(
-        rf"\S+: sd:{item} was already done", tail))
+    found = _AGAIN.fullmatch(body or "")
+    return found is not None and found.groups() == (commit, str(item))
 
 
 def _now(now: str | None) -> str:
