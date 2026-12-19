@@ -85,8 +85,8 @@ writes. A prose "Decision needed" comment is not listed (`sd_dashboard/decisions
 `products/system/` (`design.md`, `designs/pages/`), built one page at a time.
 `sd_dashboard/v2/` holds the ported shell, tokens and self-hosted IBM Plex
 under `static/`, served at `/ui/`; `shell.js` marks each change from the
-reference with `build:`. The assets take `/ui/` because the old screens own
-`/static/`, which serves exactly `dashboard.js`. Every
+reference with `build:`. The assets take `/ui/` because `/static/` serves
+the dashboard's icons; v1's script there went with its last page. Every
 v2 script builds markup with the `html` tag in `static/markup.js`, which
 escapes each value put in it, and puts it in the page with `put`, which takes
 only what `html` made; that file holds the one HTML sink criterion 12's grep

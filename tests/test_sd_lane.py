@@ -1757,6 +1757,19 @@ class CircuitBreaker(Lane):
         self.assertEqual(entry["released_trip"]["round"], 6)  # the trip it ended stays on record
         self.assertTrue(sd_lane.still_runs(entry, None))
 
+    def test_a_release_reattaches_the_build_run_its_trip_ended_in_its_write(self) -> None:
+        """sd:14558: the trip ended the item's build run `lane_failed`, released, and no tick reads a released run,
+        so a merge after the release got no health check. The release reopens that run in its own write."""
+        from sd_db import build
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        seen: list[tuple[str, str, bool]] = []
+        with mock.patch.object(build, "reattach", side_effect=lambda connection, entry: seen.append(
+                (entry["status"], entry["id"], connection.in_transaction))):
+            sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        [released] = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual(seen, [("pending", released["id"], True)])
+
     def test_a_held_entrys_branch_refuses_new_work_naming_the_way_out(self) -> None:
         """Lead review of pack sd:13602: a split that reuses the held entry's branch was refused with a watch,
         which ends at once on the hold. The refusal names the release and the cancel that free the branch,

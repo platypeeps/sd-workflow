@@ -1070,9 +1070,12 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
             tripped.pop("tripped_at", None)
             tripped.update(status="pending", released_trip=breaker if isinstance(breaker, dict) else {})
             require_sd_db()
+            from sd_db.build import reattach  # noqa: PLC0415
             from sd_db.workflow import place_marked  # noqa: PLC0415
 
             place_marked(hub["connection"], entries, tripped, enqueue_order(hub["connection"], queue.repository))
+            # The build run the trip ended waits on the entry again, so its merge gets the check (sd:14558).
+            reattach(hub["connection"], tripped)
             return tripped
         row = pending_entry(entries, item)
         if held:

@@ -9,15 +9,16 @@ Commands retired because Activity reads the same journal, `runner_exec.execution
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from sd_dashboard import activity_screen, pages, server
+from sd_dashboard import activity_screen, server
 from sd_db import runner_exec
 from support import NOW, ScreenCase
+from test_workflow_actions import BrowserSession
 
 PACKAGE = Path(server.__file__).resolve().parent
 
@@ -30,7 +31,6 @@ def sources():
     yield from PACKAGE.rglob("*.py")
     yield from (PACKAGE / "v2").glob("*.html")
     yield from (PACKAGE / "v2" / "static").glob("*.js")
-    yield from (PACKAGE / "static").glob("*.js")
 
 
 class TheRetiredScreens(ScreenCase):
@@ -66,51 +66,59 @@ class TheRetiredScreens(ScreenCase):
         self.assertEqual(found, [])
 
 
-class TheClassicStylesheetIsGone(ScreenCase):
-    """sd:3586 PR 6: the last classic page moved into the v2 shell, so dashboard.css, `pages.page` and its nav went."""
+class TheServerDrawnItemPageIsGone(ScreenCase):
+    """sd:13654: the last server-drawn v1 page, /item/<id>, and its modules are gone; its address opens the v2 item
+    page, /items/<id>, which task-details.js draws."""
 
-    def test_dashboard_css_is_gone_and_nothing_names_it(self):
-        self.assertFalse((PACKAGE / "static" / "dashboard.css").exists())
-        # The icons joined the script in pack sd:6322.
-        self.assertEqual(server.STATIC_FILES, ("dashboard.js", "icon.svg", "icon-warning.svg", "icon-32.png",
+    RETIRED = ("screens.py", "controls.py", "pages.py", "palette.py", "listing.py", "static/dashboard.js",
+               "static/dashboard.css", "v2/static/classic.css")
+
+    def test_the_v1_modules_and_script_are_gone(self):
+        self.assertEqual([name for name in self.RETIRED if (PACKAGE / name).exists()], [])
+        self.assertEqual(server.STATIC_FILES, ("icon.svg", "icon-warning.svg", "icon-32.png",
                                                "apple-touch-icon.png", "favicon.ico"))
-        for name in ("page", "navigation", "SECTIONS", "Section"):
-            self.assertFalse(hasattr(pages, name), name)
-        found = [path.relative_to(PACKAGE.parent).as_posix()
-                 for path in (*PACKAGE.rglob("*"), PACKAGE.parent / "README.md", PACKAGE.parent / "RUNTIME.md",
-                              PACKAGE.parent / "REFERENCE.md", PACKAGE.parent / "RUNTIME-REFERENCE.md")
-                 if path.is_file() and "__pycache__" not in path.parts
-                 and "dashboard.css" in path.read_text(encoding="utf-8", errors="replace")]
+
+    def test_nothing_names_a_retired_file(self):
+        # Whole names: `dashboard.json`, the service's config, is no `dashboard.js`.
+        names = re.compile(r"(?<![\w-])(?:dashboard\.js|dashboard\.css|classic\.css)(?![\w-])")
+        found = [f"{path.relative_to(PACKAGE).as_posix()}: {match[0]}"
+                 for path in PACKAGE.rglob("*") if path.is_file() and "__pycache__" not in path.parts
+                 for match in names.finditer(path.read_text(encoding="utf-8", errors="replace"))]
         self.assertEqual(found, [])
 
-    def test_every_server_drawn_screen_and_the_error_page_link_the_shell_stylesheets(self):
-        patcher = patch("sd_dashboard.reports_screen.collect", lambda area: {"sections": [], "rows": []})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.item("an item")
-        bodies = {path: self.render(path) for path in ("/item/1",)}
-        bodies["error"] = pages.error_page(404, "Nothing here.")
-        for path, body in bodies.items():
-            with self.subTest(path=path):
-                self.assertRegex(body, r'"/ui/classic\.css\?v=[0-9a-f]{16}"')
-                self.assertNotIn("/static/dashboard.css", body)
+    def test_an_item_address_moves_to_the_v2_item_page(self):
+        for tail, where in (("7", "/items/7"), ("7/", "/items/7"), ("123456789", "/items/123456789")):
+            with self.subTest(tail=tail):
+                with self.assertRaises(server.Moved) as moved:
+                    self.render(f"/item/{tail}")
+                self.assertEqual(moved.exception.location, where)
+        for tail in ("", "0", "x", "-1", "1/notes", "%31", "1" * 20, "\u0661"):
+            with self.subTest(tail=tail), self.assertRaises(server.NotFound):
+                self.render(f"/item/{tail}")
+
+    def test_an_error_page_escapes_its_message_and_links_today(self):
+        body = server.error_page(404, "Nothing at <script>x</script>.")
+        self.assertIn("&lt;script&gt;", body)
+        self.assertNotIn("<script>", body)
+        self.assertIn('href="/"', body)
 
 
-class EveryPickerAsksForAKnownScreen(ScreenCase):
-    """sd:4002: a page's picker names a palette screen; `runner_exec.SCREENS` is the one list, and an unknown name made
-    /api/palette answer 400, so the picker listed nothing."""
+class AnItemAddressRedirects(BrowserSession):
+    """sd:13654: the server answers /item/<id> with a 308 to /items/<id>, and a bad tail with the 404 page."""
 
-    def test_every_server_drawn_page_names_a_screen_runner_exec_knows(self):
-        patcher = patch("sd_dashboard.reports_screen.collect", lambda area: {"sections": [], "rows": []})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        item = self.item("Picker fixture")
-        rendered = {f"/item/{item}": self.render(f"/item/{item}"), "error page": pages.error_page(404, "Nothing here.")}
-        for name, body in rendered.items():
-            with self.subTest(page=name):
-                screens = re.findall(r'data-screen="([^"]*)"', body)
-                self.assertEqual(len(screens), 1)
-                self.assertIn(screens[0], runner_exec.SCREENS)
+    def answer(self, path):
+        connection = http.client.HTTPConnection(self.base.removeprefix("http://"), timeout=self.http_timeout)
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers={"Accept": "text/html"})
+        found = connection.getresponse()
+        return found.status, found.getheader("Location"), found.read().decode("utf-8")
+
+    def test_an_item_address_answers_308_to_the_v2_item_page(self):
+        status, location, _ = self.answer("/item/42")
+        self.assertEqual((status, location), (308, "/items/42"))
+        status, location, body = self.answer("/item/x")
+        self.assertEqual((status, location), (404, None))
+        self.assertIn("Nothing at", body)
 
 
 class ActivityTakesCommands(ScreenCase):

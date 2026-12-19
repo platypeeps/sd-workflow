@@ -23,10 +23,10 @@ from pathlib import Path
 #: A year, private to the browser: the dashboard sits behind its own sign-in.
 IMMUTABLE = "private, max-age=31536000, immutable"
 
-#: v1's folder, which `/static/` serves: `dashboard.js`, which `pages.shell_page` links, and the dashboard's icons (pack
-#: sd:6322). Its stylesheet went with the last classic page (sd:3586); `/ui/classic.css` styles those screens.
+#: The folder `/static/` serves: the dashboard's icons (pack sd:6322). v1's stylesheet went with the last classic
+#: page (sd:3586), its script with the last server-drawn page (sd:13654).
 STATIC = Path(__file__).resolve().parent / "static"
-STATIC_FILES = ("dashboard.js", "icon.svg", "icon-warning.svg", "icon-32.png", "apple-touch-icon.png", "favicon.ico")
+STATIC_FILES = ("icon.svg", "icon-warning.svg", "icon-32.png", "apple-touch-icon.png", "favicon.ico")
 #: Every page's icon links (pack sd:6322), files from 'self': the policy refuses a data: icon. A browser that takes
 #: the SVG skips the PNG before it; iOS takes the opaque 180 px PNG for Add to Home Screen.
 ICONS = ('<link rel="icon" href="/static/icon-32.png" type="image/png" sizes="32x32">'
@@ -96,7 +96,3 @@ def accepts_gzip(header: str | None) -> bool:
 def gzipped(body: bytes) -> bytes:
     """Gzip with no timestamp, so the same bytes always compress to the same answer."""
     return gzip.compress(body, mtime=0)
-
-
-#: v1's file under its digest, read when the module loads.
-STATIC_VERSIONS = {name: digest((STATIC / name).read_bytes()) for name in STATIC_FILES}
