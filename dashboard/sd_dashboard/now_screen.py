@@ -523,7 +523,8 @@ def _owed_by(row) -> str | None:
 
 
 def lane_rows(lanes: list[dict]) -> list[dict]:
-    """Each lane's blocked entries as Needs you rows (sd:5921): broken, and keyed on the head the entry ended at.
+    """Each lane's blocked and tripped entries as Needs you rows (sd:5921, sd:14254): broken, and keyed on the head the
+    entry ended at. A tripped one waits on the lead's split or Release in Queue, and carries its hold as `tripped`.
 
     The row carries what Queue's Retry and Approve post (`/api/queue/move`): the repo path, the item, the lane's
     revision and the full head, so Today's Retry acts on the entry the read showed and nothing newer; and, from a failed
@@ -532,12 +533,16 @@ def lane_rows(lanes: list[dict]) -> list[dict]:
     out = []
     for lane in lanes:
         for row in lane.get("rows") or []:
-            if row.get("state") != "blocked":
+            if row.get("state") not in ("blocked", "tripped"):
                 continue
             where = row.get("step") or row.get("status") or "the lane"
+            tripped = row["state"] == "tripped"
             out.append({"rank": FAILED, "kind": "lane", "id": f"lane:{lane['repo']}:{row['item']}:{row.get('head') or ''}",
-                        "what": f"{lane['repo']} sd:{row['item']} blocked at {where}",
-                        "detail": f"{row.get('who') or 'lane'}: {row.get('reason') or row.get('status')}",
+                        "what": f"{lane['repo']} sd:{row['item']} " + ("tripped the lane circuit breaker" if tripped
+                                                                       else f"blocked at {where}"),
+                        "detail": row.get("tripped") if tripped else
+                        f"{row.get('who') or 'lane'}: {row.get('reason') or row.get('status')}",
+                        "tripped": row.get("tripped") if tripped else None,
                         "source": "lane", "at": row.get("finished"), "item": row["item"], "title": row.get("title") or "",
                         "repo": lane["repo"], "repo_path": lane["path"], "repo_key": lane.get("key"),
                         "lane_revision": lane["revision"],
@@ -834,6 +839,7 @@ def lane_summary(queue: dict) -> dict:
             if row["state"] == "landed":
                 landed_in.add(lane["repo"])
     return {"merging": states.get("merging", 0), "next": states.get("next", 0), "blocked": states.get("blocked", 0),
+            "tripped": states.get("tripped", 0),
             "landed": states.get("landed", 0), "landed_lanes": len(landed_in), "gates": queue.get("gates") or {},
             "load": queue.get("load") or {}, "unread": len(problems),
             # Today's Retry claims a fresh read only for a checkout this list leaves out (pack sd:7315).
