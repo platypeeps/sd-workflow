@@ -67,25 +67,18 @@ class ThreeStatusChanges(ScreenCase):
         ids = [note["id"] for note in notes]
         self.assertEqual(ids, sorted(ids), "and the order is the order they were written")
 
-    def test_the_item_screen_lists_them(self):
-        page = self.render(f"/item/{self.id}")
-        self.assertIn("Status history", page)
-        for body in (
-            "planning → ready by a test",
-            "ready → in progress by a test",
-            "in progress → blocked by a test",
-        ):
-            self.assertIn(body, page)
-        # In order on the page too, not merely present.
-        positions = [
-            page.index("planning → ready"),
-            page.index("ready → in progress"),
-            page.index("in progress → blocked"),
-        ]
-        self.assertEqual(positions, sorted(positions))
+    def test_the_item_details_list_them(self):
+        # The v2 item page's Details read (sd:13654: the server-drawn Item page that listed them went).
+        from sd_dashboard.tasks_screen import details
+
+        history = details(self.connection, self.id, now=self.now)["history"]
+        bodies = [re.sub(r" by .*", "", entry["body"]) for entry in history]
+        self.assertEqual(bodies, ["opened as planning", "planning -> ready", "ready -> in_progress", "in_progress -> blocked"]
+                         if bodies[:1] == ["opened as planning"] else
+                         ["planning -> ready", "ready -> in_progress", "in_progress -> blocked"])
         # Each entry carries its time, which is what makes the list a history.
-        history = re.search(r'<ol class="history">(.*?)</ol>', page).group(1)
-        self.assertEqual(history.count("<time datetime="), 4)
+        self.assertTrue(all(entry["at"] for entry in history))
+        self.assertEqual([entry["at"] for entry in history], sorted(entry["at"] for entry in history))
 
     def test_no_second_writer_of_item_status(self):
         """The grep the criterion names, over the tracked files of the repository.

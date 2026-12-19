@@ -43,8 +43,7 @@ class WhatTheServerCaches(BrowserSession):
         return found[0]
 
     def test_a_page_links_each_asset_with_its_digest_and_that_answer_is_immutable(self):
-        for page, name in (("/today", "shell.js"), ("/today", "fonts.css"),
-                           ("/nowhere", "dashboard.js")):
+        for page, name in (("/today", "shell.js"), ("/today", "fonts.css")):
             with self.subTest(page=page, name=name):
                 address = self.linked(page, name)
                 self.assertRegex(address, r"\?v=[0-9a-f]{16}$")
@@ -54,7 +53,7 @@ class WhatTheServerCaches(BrowserSession):
 
     def test_without_the_matching_v_nothing_is_cached(self):
         for address in ("/ui/shell.js", "/ui/shell.js?v=0000000000000000", "/ui/shell.js?v=a&v=b",
-                        "/static/dashboard.js", "/static/dashboard.js?v=stale"):
+                        "/static/icon.svg", "/static/icon.svg?v=stale"):
             with self.subTest(address=address):
                 status, headers, _ = self.fetch(address)
                 self.assertEqual(status, 200)
@@ -69,7 +68,7 @@ class WhatTheServerCaches(BrowserSession):
             self.assertEqual(self.fetch(f"/ui/{font}")[1]["Cache-Control"], IMMUTABLE, font)
 
     def test_text_is_gzipped_when_the_browser_takes_it_and_plain_when_not(self):
-        for address in ("/ui/shell.js", "/ui/shell.css", "/static/dashboard.js"):
+        for address in ("/ui/shell.js", "/ui/shell.css"):
             with self.subTest(address=address):
                 _, plain_headers, plain = self.fetch(address)
                 self.assertIsNone(plain_headers["Content-Encoding"])

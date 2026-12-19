@@ -76,10 +76,7 @@ class PaletteActions(BrowserSession):
         self.assertEqual(self.post("/api/palette/prepare", {**payload, "revision": "0" * 64})[0], 409)
         self.assertEqual(before, self.snapshot())
 
-    def test_dialog_and_log_routes_render_and_unused_request_can_close(self):
-        body = self.request(f"/item/{self.identity}")[2]
-        self.assertIn('id="command-palette"', body)
-        self.assertIn('data-palette-open', body)
+    def test_an_unused_request_can_close(self):
         result = self.post("/api/palette/prepare", self.payload())[2]
         note = result["execution"]["note"]
         status, _, result = self.post(f"/api/palette/{note}/reconcile", {})
@@ -87,19 +84,29 @@ class PaletteActions(BrowserSession):
         self.assertEqual(result["exit_code"], 125)
         self.assertEqual(self.post(f"/api/palette/{note}/execute", {})[0], 400)
 
-    def test_item_notes_show_command_outcome_without_raw_descriptor(self):
+    def test_an_execution_keeps_its_note_and_activity_lists_it(self):
         prepared = self.post("/api/palette/prepare", self.payload())[2]
         note = prepared["execution"]["note"]
         recorded = self.connection.execute("SELECT body FROM note WHERE id=?", (note,)).fetchone()[0]
-        pending = self.request(f"/item/{self.identity}")[2]
-        self.assertIn("inspect · Unfinished · outcome pending", pending)
-        self.assertNotIn("registry_sha256", pending)
-        self.assertNotIn("entry_sha256", pending)
-        self.assertIn(f"/activity?kind=command&amp;range=all&amp;row=cmd:{note}", pending)
         self.assertEqual(self.post(f"/api/palette/{note}/execute", {})[0], 200)
-        finished = self.request(f"/item/{self.identity}")[2]
-        self.assertIn("inspect · Finished · exit 0", finished)
-        self.assertNotIn("registry_path", finished)
         self.assertEqual(self.connection.execute("SELECT body FROM note WHERE id=?", (note,)).fetchone()[0], recorded)
         history = [event for event in json.loads(self.get("/api/activity")[2])["events"] if event["k"] == "command"]
         self.assertEqual([event["note"] for event in history], [note])
+
+    def test_details_runs_a_registered_command_as_the_old_palette_did(self):
+        """sd:13654 review: the palette dialog went with the item page. Details' Run registered command reads the same
+        inventory, prepares under its revisions and executes; this is that sequence over HTTP."""
+        status, _, body = self.get(f"/api/palette?screen=item&item={self.identity}")
+        self.assertEqual(status, 200)
+        inventory = json.loads(body)
+        entry = inventory["entries"][0]
+        status, _, prepared = self.post("/api/palette/prepare", {
+            "item": inventory["item"], "command": entry["name"], "values": {}, "revision": inventory["revision"],
+            "catalog": inventory["sha256"], "screen": "item", "target": None})
+        self.assertEqual(status, 200, prepared)
+        status, _, ran = self.post(f"/api/palette/{prepared['execution']['note']}/execute", {})
+        self.assertEqual((status, ran["exit_code"]), (200, 0))
+        js = (Path(__file__).resolve().parents[1] / "sd_dashboard/v2/static/task-details.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'item.registered'", js)
+        for needle in ("/api/palette?screen=item&item=", "'/api/palette/prepare'", "`/api/palette/${n}/execute`"):
+            self.assertIn(needle, js)

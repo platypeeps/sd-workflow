@@ -103,13 +103,13 @@ class RemoteAccess(ScreenCase):
         self.assertEqual(status, 201)
         item = json.loads(body)["item"]
         self.assertEqual(item["title"], "Remote fixture task")
-        self.assertIn("Remote fixture task", self.request(f"/item/{item['id']}")[2])
+        self.assertEqual(self.request(f"/items/{item['id']}")[0], 200)
         self.assertEqual(self.checks, 3)
         self.assertEqual(self.serve, before_serve)
 
     def test_missing_wrong_or_forwarded_identity_cannot_read_even_health(self):
         before = self.snapshot()
-        for path in ("/", "/health", "/static/dashboard.js", "/api/items/1/capture-context"):
+        for path in ("/", "/health", "/static/icon.svg", "/api/items/1/capture-context"):
             for headers in (
                 [("Host", self.authority)],
                 [("Host", self.authority), ("Tailscale-User-Login", "other@example.test")],
@@ -193,7 +193,7 @@ class RemoteAccess(ScreenCase):
 
     def test_each_remote_get_head_static_health_and_post_revalidates_private_serve(self):
         cookie, csrf, _ = self.session()
-        for path, method in (("/", "GET"), ("/health", "GET"), ("/", "HEAD"), ("/static/dashboard.js", "GET")):
+        for path, method in (("/", "GET"), ("/health", "GET"), ("/", "HEAD"), ("/static/icon.svg", "GET")):
             previous = self.checks
             self.assertEqual(self.request(path, method=method)[0], 200)
             self.assertEqual(self.checks, previous + 1)
