@@ -1403,10 +1403,9 @@ OVERSIZED: dict[str, int] = {
     "bin/sd-status": 3_858,
     "bin/sd_install.py": 2_863,
     "dashboard/sd_dashboard/health_screen.py": 1_600,
-    "dashboard/sd_dashboard/metrics_screen.py": 1_501,
-    "dashboard/sd_dashboard/server.py": 1_896,
+    "dashboard/sd_dashboard/server.py": 1_887,
     "lib/sd_db/backup.py": 2_529,
-    "lib/sd_db/build_base.py": 1_643,
+    "lib/sd_db/build_base.py": 1_633,
     "lib/sd_db/build_claim.py": 1_563,
     "lib/sd_db/contributions.py": 1_829,
     "lib/sd_db/protection.py": 2_224,
@@ -1415,13 +1414,13 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/workflow.py": 1_933,
     "lib/sd_db/writes.py": 1_890,
     "lib/sd_db/writing.py": 1_599,
-    "lib/sd_pack/sd_lane_checks.py": 1_552,
+    "lib/sd_pack/sd_lane_checks.py": 1_540,
     "lib/sd_pack/sd_lane_train.py": 1_691,
     "lib/sd_pack/sd_lib.py": 4_529,
     "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_research_publish_hook.py": 1_821,
-    "lib/sd_pack/sd_ship_review.py": 2_945,
-    "lib/sd_pack/sd_skill_intake.py": 1_776,
+    "lib/sd_pack/sd_ship_review.py": 2_917,
+    "lib/sd_pack/sd_skill_intake.py": 1_775,
     "lib/sd_pack/sd_work.py": 2_093,
 }
 
@@ -1610,7 +1609,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1423,  # measured; lower it with the count
+    ("dashboard",): 1398,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"

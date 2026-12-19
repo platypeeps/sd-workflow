@@ -197,12 +197,53 @@ def try_lock(fd: int) -> bool:
     return True
 
 
+def slot_repo(cwd: str) -> str:
+    """The repository a holder's `cwd` belongs to: the main checkout of the worktree it is in, or "" outside
+    git (sd:13836). A gate's `tree` is a worktree of the repository it checks, so its common git dir names that."""
+    common = git_text(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
+    if not common:
+        return ""
+    path = pathlib.Path(common)
+    return str(path.parent if path.name == ".git" else path)
+
+
+def placement_of(cwd: str) -> str:
+    """Where a gate's folder sits (sd:13836): `ram disk`, or `off disk`, which names a Docker head that kept it off
+    the disk (sd:13435); "" when `cwd` is in no gate folder. Read from the folder, so it says where it is."""
+    try:  # here, not at the top: sd_gate_cache imports this module
+        import sd_gate_cache
+        import sd_tmpdisk
+    except ImportError:  # a lone copy of this file, as the harness fixtures make: a hint, so unknown
+        return ""
+    path = pathlib.Path(cwd)
+    folder = next((p for p in (path, *path.parents) if sd_gate_cache.GATE_FOLDER.fullmatch(p.name)), None)
+    if folder is None:
+        return ""
+    if sd_tmpdisk.within(folder):
+        return "ram disk"
+    names = (git_text(["ls-tree", "-r", "-z", "--name-only", "HEAD"], cwd) or "").split("\0")
+    docker = any(sd_gate_cache.DOCKER_FILE.fullmatch(pathlib.PurePosixPath(name).name) for name in names if name)
+    return "off disk: a Docker head (sd:13435)" if docker else "off disk"
+
+
+def git_text(argv: list[str], cwd: str) -> str | None:
+    """Git's stripped output in `cwd` through the one git policy, `sd_lib.git_output`, or None when it fails or
+    a lone copy of this file has no `sd_lib` beside it: a slot's info is only a hint."""
+    try:
+        import sd_lib
+    except ImportError:
+        return None
+    return sd_lib.git_output(argv, pathlib.Path(cwd))
+
+
 def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
-    """`slot.N.info` beside the lock: who holds it, for `status`. Only a hint, as the pid is."""
+    """`slot.N.info` beside the lock: who holds it, its repository and its folder's placement (sd:13836), for
+    `status`. Only a hint, as the pid is."""
     info = lock.with_suffix(".info")
     try:
         partial = info.with_name(f"{info.name}.{os.getpid()}")
-        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "since": time.time()}),
+        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "repo": slot_repo(cwd),
+                                       "placement": placement_of(cwd), "since": time.time()}),
                            encoding="utf-8")
         os.replace(partial, info)
     except OSError:
@@ -275,10 +316,22 @@ def read_holders(where: pathlib.Path) -> list[dict]:
             if since is None:
                 since = lock.stat().st_mtime
             holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
-                            "cwd": info.get("cwd", ""), "since": utc_stamp(since)})
+                            "cwd": info.get("cwd", ""), "repo": slot_text(info.get("repo")),
+                            "placement": slot_text(info.get("placement")), "since": utc_stamp(since)})
         finally:
             os.close(fd)
     return holders
+
+
+def slot_text(value: object) -> str:
+    """An info record's text field on one line, or "" for one missing or not text."""
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def where_text(entry: dict) -> str:
+    """A holder's repository and placement, as a clause, or ""."""
+    parts = [f"repo {entry['repo']}" if entry.get("repo") else "", entry.get("placement") or ""]
+    return f" ({', '.join(p for p in parts if p)})" if any(parts) else ""
 
 
 class LauncherExited(Exception):
@@ -1286,7 +1339,7 @@ def held_by(queue: Queue) -> str:
         return ""
     return "".join(f"; slot {entry['slot']} held by {entry['label'] or 'an unlabelled gate'} "
                    f"(pid {entry['pid'] or '?'}) since {entry['since']}"
-                   + (f" in {entry['cwd']}" if entry["cwd"] else "") for entry in holders)
+                   + (f" in {entry['cwd']}" if entry["cwd"] else "") + where_text(entry) for entry in holders)
 
 
 def snapshot(where: pathlib.Path, slots: int, rule: LoadRule, *, record: bool = True,
@@ -1344,7 +1397,7 @@ def render_queue(report: dict) -> str:
     lines.append("holding:" if report["holders"] else "holding: none")
     for entry in report["holders"]:
         lines.append(f"  slot {entry['slot']}  pid {entry['pid']}  since {entry['since']}  "
-                     f"{entry['label'] or '(no label)'}  {entry['cwd']}".rstrip())
+                     f"{entry['label'] or '(no label)'}  {entry['cwd']}{where_text(entry)}".rstrip())
     lines.append("waiting:" if report["waiters"] else "waiting: none")
     for entry in report["waiters"]:
         lines.append(f"  {entry['place']}. pid {entry['pid']}  since {entry['since']}  "

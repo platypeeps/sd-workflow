@@ -1099,11 +1099,12 @@ def register(groups: Any) -> None:
             parser.add_argument("items", nargs="+", type=item_id, help=ITEM_HELP)
             mode = parser.add_mutually_exclusive_group()
             mode.add_argument("--start", action="store_true",
-                              help="the lead registers a run for the items, the first its lead")
+                              help="the lead registers a run for the items, the first its lead; name every "
+                                   "item the branch builds: one left out has no run")
             mode.add_argument("--end", action="store_true", help="the lead ends the run once the builder reported")
             parser.add_argument("--worktree", help="with --start: the builder's worktree")
             parser.add_argument("--branch", help="with --start: the builder's branch")
-            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget")
+            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget in minutes, at most 1440 (a day)")
             parser.add_argument("--into", metavar="BRANCH",
                                 help="with --start: the open bundle branch this side branch merges into (pack sd:7737)")
             parser.add_argument("--reason", help="with --end: why it ended (default: ended by its lead); with --start: "

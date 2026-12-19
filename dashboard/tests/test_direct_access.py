@@ -120,7 +120,7 @@ class DirectRemoteAccess(test_remote_access.RemoteAccess):
             self.lookup_login = "other@example.test" if failure == "identity" else self.operator
             self.lookup_unavailable = failure == "lookup"
             self.unavailable = failure == "runtime"
-            for path in ("/", "/health", "/static/dashboard.js", "/api/items/1/capture-context"):
+            for path in ("/", "/health", "/static/icon.svg", "/api/items/1/capture-context"):
                 self.assertEqual(self.direct_request(path)[0], 403, (failure, path))
         self.assertEqual(self.snapshot(), before)
 

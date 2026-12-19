@@ -133,17 +133,17 @@ def lead_record(root: pathlib.Path, database: pathlib.Path | None, home: str | N
 
 def lane_since(connection: Any, root: pathlib.Path, repository: str, branch: str, lead: int, record: dict) -> str:
     """Why the lead record at state row `lead` is no base a fix delta may verify from, or "" (sd:14158): an early
-    review newer than it, a lead ruling of its head, or a ship pass of a head its head does not hold. A narrowed
-    review re-checks none of them. A body that does not read raises and a git that cannot answer counts as a later
-    head: unknown either way, so the review runs in full."""
+    review newer than it, a lead ruling of its head (a build's too, of a blocking one: sd:14779), or a ship pass
+    of a head its head does not hold. A narrowed review re-checks none of them. A body that does not read raises
+    and a git that cannot answer counts as a later head: unknown either way, so the review runs in full."""
     early = connection.execute("SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' AND key = ?",
                                (early_review_key(repository, branch),)).fetchone()
     if early is not None and early["id"] is not None and early["id"] > lead:
         return "the lane's early review of the landing is newer than the lead pass"
     if connection.execute(
-            "SELECT 1 FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:lead:%' AND json_extract(body, "
-            "'$.proposal.bindings.repository') = ? AND json_extract(body, '$.proposal.bindings.branch') = ? AND "
-            "json_extract(body, '$.proposal.bindings.head') = ?", (repository, branch, record.get("head"))).fetchone():
+            "SELECT 1 FROM state WHERE kind = 'checkpoint' AND (key LIKE 'ship-adjudication:lead:%' OR (? AND key LIKE "
+            "'ship-adjudication:build-run:%')) AND json_extract(body, '$.proposal.bindings.repository') = ? AND json_extract(body, "
+            "'$.proposal.bindings.branch') = ? AND json_extract(body, '$.proposal.bindings.head') = ?", (record.get("status") == "blocking", repository, branch, record.get("head"))).fetchone():
         return "a ruling answers the lead pass's findings, and judged its head alone"
     for (body,) in connection.execute(
             "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship:%' "
@@ -3515,7 +3515,7 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     # An unread policy.base may hold the trailer: unknown, never no. No library is the exception: that is
     # the revision-history path (`_from_git`), whose report names the library, so git alone answers, as it
     # did before policy.base; unknown there made every item of a fresh clone unknown. Writers stay strict.
-    absent = Answer(UNKNOWN, "sd-db repo list") if unread and import_sd_db().module else Answer(NO)
+    absent = Answer(UNKNOWN, "sd db repo list") if unread and import_sd_db().module else Answer(NO)
     if not remote:
         return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
     unfetched: list[str] = []

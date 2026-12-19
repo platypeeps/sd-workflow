@@ -1309,6 +1309,76 @@ class TheWatch(TrackedCase):
                 self.assertRaisesRegex(intake.IntakeError, "fetch failed; not recorded: .*database is locked"):
             self.tracking(refresh=self.REPO)
 
+    def lose_pin(self) -> None:
+        """The watch's pin names a commit its branch no longer holds, as a force-push leaves it."""
+        from sd_db.writes import set_setting  # noqa: PLC0415
+
+        set_setting(self.connection, intake.TRACKED_KEY, json.dumps([{**self.row()[0], "pin": "0" * 40}]))
+
+    def test_a_lost_watch_exits_nonzero(self) -> None:
+        """sd:14047: a watch whose pin left its branch is reviewed by no one until it is tracked again, and
+        the weekly run printed `lost` and exited 0, so its job read as done. The exit code says so."""
+        self.watch()
+        self.lose_pin()
+        code, output = self.tracking(review_watched=True)
+        self.assertIn(f"{self.REPO}: lost · the pin 000000000000 is not on main any more", output)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self.row()[0]["pin"], "0" * 40, "a lost pin was replaced unasked")
+        self.assertEqual(self.tracking(review_watched=True)[0], 1, "a second run read the lost watch as done")
+
+    def test_a_refused_pin_move_exits_nonzero_and_names_why(self) -> None:
+        """sd:14047: a pin `move_pin` refuses to move (the entry untracked, or its pin moved, while the review
+        ran) left the run `reviewed` at exit 0. The question is filed and the pin is not where the run put it:
+        the run names why and exits nonzero; the next run files no second question."""
+        from sd_db.writes import set_setting  # noqa: PLC0415
+
+        def repinned(prompt: str) -> str:
+            set_setting(self.connection, intake.TRACKED_KEY, json.dumps([{**self.row()[0], "pin": "1" * 40}]))
+            return "Recommendation: watch"
+
+        def untracked(prompt: str) -> str:
+            intake.untrack(self.connection, self.REPO, self.root, self.home)
+            return "Recommendation: watch"
+
+        for reviewer, why in ((repinned, "its pin moved to 111111111111 while it was reviewed"),
+                              (untracked, f"{self.REPO} is no longer watched")):
+            with self.subTest(why=why):
+                self.setUp()
+                self.changed()
+                item = self.row()[0]["item"]
+                with mock.patch.object(intake, "default_reviewer", reviewer):
+                    code, output = self.tracking(review_watched=True)
+                self.assertIn(f"pin not moved: {why}", output)
+                self.assertEqual(code, 1, output)
+                notes = self.connection.execute("SELECT count(*) FROM note WHERE item = ? AND kind = 'question'",
+                                                (item,)).fetchone()[0]
+                self.assertEqual(notes, 1)
+
+    def test_a_refused_first_pin_exits_nonzero_and_names_why(self) -> None:
+        """sd:14047: a first pin `record_refresh` refuses to write (the entry untracked while its digest ran)
+        printed `unchanged · pinned at ...`, a pin no row holds, at exit 0."""
+        self.watch()
+        real = intake.watch_digest
+
+        def digest_then_untrack(entry: dict) -> dict:
+            report = real(entry)
+            intake.untrack(self.connection, self.REPO, self.root, self.home)
+            return report
+
+        with mock.patch.object(intake, "watch_digest", digest_then_untrack):
+            code, output = self.tracking(review_watched=True)
+        self.assertIn(f"not recorded: {self.REPO} was untracked while it refreshed", output)
+        self.assertNotIn("pinned at", output, "a pin reported that was not written")
+        self.assertEqual(code, 1, output)
+
+    def test_an_unchanged_or_reviewed_watch_still_exits_zero(self) -> None:
+        """sd:14047, the other side: a first pin, no change, and a review whose pin moved are a run done."""
+        head = self.changed()
+        with mock.patch.object(intake, "default_reviewer", lambda prompt: "Recommendation: watch"):
+            code, output = self.tracking(review_watched=True)
+        self.assertEqual((code, self.row()[0]["pin"]), (0, head), output)
+        self.assertEqual(self.tracking(review_watched=True)[0], 0)
+
     def test_a_lost_pin_is_reported_not_read_as_no_change(self) -> None:
         self.watch()
         raw = json.dumps([{**self.row()[0], "pin": "0" * 40}])

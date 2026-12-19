@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import pack, paths, reads
+from .build_asked import asked, bundle_asked
 from .build_base import (
     _REPO,
     AGAIN,
@@ -81,7 +82,6 @@ from .build_base import (
     _strays,
     _work_repo,
     _worked,
-    asked,
     beside,
     branch,
     design_waits,
@@ -1305,12 +1305,12 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         # Retry to resume, so it holds as a fresh build does (review of build/sd-1306).
         resumable = (queue_state(connection, bundle[0]["id"])["run"] is not None
                      or _kept_host(connection, bundle[0]) is not None)
-        # A question asked since the press holds a fresh member before its worktree, as the press reads it; a
-        # Retry reads only its run's questions (sd:13626, sd:10819).
+        # A question asked since the press holds a fresh member, as the press reads it; a Retry, its members' bundles'
+        # alone (`bundle_asked`, sd:13626, sd:10819): a lead may take its answer back after the Retry (sd:13852).
         fresh = not resumable and all(row["parent"] is None for row in bundle)
         waiting = [(row, why) for row in bundle if (why := paused(connection, row["item"], riding=riding)
                                                     or design_waits(connection, row["item"])
-                                                    or (fresh and asked(connection, row["item"])))]
+                                                    or (asked if fresh else bundle_asked)(connection, row["item"]))]
         retried = bool(waiting) and (resumable or any(row["parent"] is not None for row in bundle))
         held = "; ".join(f"item {row['item']} {why}" for row, why in waiting)
         stamp = clock()

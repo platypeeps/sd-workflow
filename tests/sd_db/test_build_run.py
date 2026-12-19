@@ -37,6 +37,7 @@ from unittest import mock
 
 from sd_db import (
     build,
+    build_asked,
     build_run,
     build_run_base,
     build_run_heart,
@@ -174,6 +175,10 @@ FAKE = textwrap.dedent('''
             sys.exit(1)
         if mode == "asked-dirty":  # asked, then left an uncommitted file: a block the question did not cause
             Path("stray.txt").write_text("stray")
+        if mode == "rule_none":  # sd:14779: a ruling round that rules every blocker reject or file: no commit
+            named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
+            Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -276,7 +281,8 @@ FAKE = textwrap.dedent('''
             git("-c", "commit.gpgsign=false", "commit", "-q", "--no-edit")
         final = {"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                  "session_id": session, "result": f"built ({mode})", "total_cost_usd": 0.42,
-                 "usage": {"input_tokens": 10, "output_tokens": 20}}
+                 "usage": {"input_tokens": 10, "output_tokens": 20},
+                 "modelUsage": {"claude-small": {"costUSD": 0.02}, "claude-fixture": {"costUSD": 0.40}}}
         if mode == "deny-read":  # sd:9054: a read denied on the way, the work finished all the same
             final["permission_denials"] = [{"tool_name": "Bash", "tool_input": {"command": "rtk git show HEAD"}}]
         if mode == "max_turns":
@@ -352,10 +358,15 @@ FAKE = textwrap.dedent('''
         # repeat2_short, repeat2_uncovered: repeat2 in a report one reviewer missed, or that covers no delta;
         # blocking2_uncovered: blocking2 read from patches only, so the next round reviews the branch whole
         short = mode == "repeat2_short"
-        uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered")
+        # blocking2_older: blocking2 beside an older whole review of the head recorded with blocker 1 alone;
+        # blocking2_older_uncovered: the same, blocking2 read from patches only
+        older = mode in ("blocking2_older", "blocking2_older_uncovered")
+        uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered", "blocking2_older_uncovered")
         # repeat2_forked: repeat2 from the branch's real fork, with the binding `sd-review` reports (sd:10919)
         forked = mode == "repeat2_forked"
-        mode = "blocking2" if mode == "blocking2_uncovered" else "repeat2" if short or uncovered or forked else mode
+        # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
+        recorded = mode == "blocking2_recorded" or older
+        mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
         if mode in ("blocking2", "repeat2", "moved2", "twin2"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
@@ -382,6 +393,18 @@ FAKE = textwrap.dedent('''
                               "remote_reviews": {"copilot": {"automatic": False}}} if forked else {}),
                           "subject": {"head": git("-C", work, "rev-parse", "HEAD")},
                           "findings": findings if mode in ("blocking", "absolute") else []}))
+        if recorded:  # as `record_lead_review` writes a whole blocking `--scope branch` review
+            import sqlite3
+            db = sqlite3.connect(os.environ["FAKE_DB"])
+            branch = git("-C", work, "symbolic-ref", "--short", "HEAD")
+            db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, '2026-01-01T00:00:00Z', ?)", (
+                f"review:v1:fixture/repo:{branch}", json.dumps({
+                    "repository": "fixture/repo", "branch": branch, "head": git("-C", work, "rev-parse", "HEAD"),
+                    "base": git("-C", work, "merge-base", "HEAD", "refs/remotes/origin/main"), "status": "blocking",
+                    "binding": {"fixture": "binding"}, "reviewed_by": ["fixture-reader"], "challenge": False,
+                    "copilot_automatic": False, "rebuttals": 0,
+                    "findings": [row for row in findings if row.get("disposition") == "blocking"][:1 if older else None]})))
+            db.commit()
     if role == "sd-ship":
         lane = plans / "lane.json"
         entries = json.loads(lane.read_text()) if lane.exists() else []
@@ -959,10 +982,27 @@ class Supervise(Case):
         cost = self.db.execute("SELECT * FROM cost WHERE build = ?", (row["build"],)).fetchone()
         self.assertEqual((cost["source"], cost["usd"], cost["tokens_in"], cost["tokens_out"]), ("run", 0.42, 10, 20))
         self.assertEqual((cost["provider"], cost["bill"]), (None, None), "no registry: attribution stays unknown")
+        # sd:12593: the row names the models the run reported; a mixed run names both, not the costliest.
+        self.assertEqual(cost["model"], "claude-fixture + claude-small")
         note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%report%'", (self.items[0],))
         self.assertIn("built (pass)", note.fetchone()["body"])
         self.assertEqual(self.remote_branches(), "main", "the fake lane pushed nothing; the supervisor neither")
         self.assertIsNone(self.latest()["cancel_requested"])
+
+    def test_the_reported_model_is_the_one_the_run_used_or_none(self):
+        """sd:12593: a model the run did not report is None, never guessed from the one it was asked for. A run
+        that used several names them all, sorted, never only the costliest (review of sd:12593)."""
+        reported = build_run.reported_model
+        self.assertEqual(reported({"modelUsage": {"b": {"costUSD": 1}, "a": {"costUSD": 1}}}), "a + b")
+        self.assertEqual(reported({"modelUsage": {"b": {}, "a<b>": {}}}), None, "one name unread: not the rest")
+        self.assertIsNone(reported({"modelUsage": {f"m{n}": {} for n in range(build_run.MODELS_MAX + 1)}}))
+        self.assertEqual(reported({"modelUsage": {"only": {}}}), "only")
+        final: dict
+        for final in ({}, {"modelUsage": None}, {"modelUsage": []}, {"modelUsage": {}}, {"modelUsage": {"": {}}},
+                      {"modelUsage": {"x" * 201: {}}}, {"modelUsage": {"a\nb": {}}}, {"modelUsage": {"a<b>": {}}}):
+            with self.subTest(final=final):
+                self.assertIsNone(reported(final))
+        self.assertEqual(reported({"modelUsage": {"m": {"costUSD": float("nan")}}}), "m")
 
     def test_a_builder_cost_row_names_its_provider_and_bill(self):
         """sd:10400: the builder is `claude -p`, so its row names the claude entry and the bill the registry gives it."""
@@ -1062,6 +1102,24 @@ class Supervise(Case):
         self.assertIn(f"skipped by run {self.bundle['id']}", moved)
         self.assertNotIn("title", moved, "the run's blocker is not the skipped item's")
         self.assertNotEqual(item_state(self.db, self.items[1])["item"]["status"], "parked")
+
+    def test_a_run_that_ends_with_a_question_keeps_the_member_it_skipped_blocked(self):
+        """sd:13852 lane review: the builder committed the lead alone and was denied a second time, so the run ended
+        with its question on the lead. The uncited member went back to ready, for auto-pickup to build before the
+        operator answered."""
+        self.press(2)
+        self.write_pr()
+        sup = self.supervisor()
+        self.assertEqual(sup.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        (work / "lead.txt").write_text("lead\n", encoding="utf-8")
+        support.git(work, "add", "lead.txt")
+        support.git(work, "commit", "-q", "-m", f"fix: lead\n\nCloses: sd:{self.items[0]}")
+        self.assertEqual(sup.skipped(), [self.items[1]], "the fixture: the run reads the member as skipped")
+        verdict = {"tools": ["Bash"], "calls": "Bash `x`", "why": "permission denied"}
+        ended = sup.finish("blocked", verdict["why"], question=sup.denial_question(verdict))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
 
     def test_a_blocked_run_with_no_trailer_at_all_blocks_every_member(self):
         """sd:11248: a run that delivered nothing skipped nothing: each member keeps the run's block."""
@@ -1776,6 +1834,105 @@ class Supervise(Case):
                 self.assertEqual(ended["outcome"], "blocked", ended)
                 self.assertIn("work.txt:1 a blocker", self.latest()["detail"])
 
+    def test_a_ruling_round_with_no_commit_enqueues_at_the_ruled_head(self):
+        """sd:14779: every blocker ruled reject or file and no commit: the review that found them judged this
+        very tree, so the run enqueues at it; a second review only rewords a blocker (`moved2`) and parks.
+        Prepare reads the lead's blocking review of that head: the rulings answer it there, so its
+        `refuse_unruled_lead` passes and its lead review stands as the ruled pass (review of build 4397)."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_recorded", after=("moved2",))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 1, "no second review")
+        self.assertEqual(len(self.rebuttals()), 2)
+        work = Path(self.bundle["work_path"])
+        head = support.git(work, "rev-parse", "HEAD").strip()
+        sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
+        try:
+            lane = importlib.import_module("sd_ship_review")
+        finally:
+            sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
+        operation = mock.Mock(connection=self.db, repository="fixture/repo", branch=self.bundle["branch"], state={},
+                              **{"history.native.return_value": []})
+        self.assertEqual(lane.unruled_lead_blockers(operation, head), [], "prepare refuses unruled_blockers")
+        record, why = lane.lead_review(self.db, work, "fixture/repo", self.bundle["branch"], head, "main",
+                                       {"fixture": "binding"})
+        self.assertIsNotNone(record, why)
+        # A newer lead review of that head with a blocker no ruling answers: prepare refuses it.
+        extra = {**record["findings"][0], "line": 9, "summary": "an unruled blocker"}
+        key = f"review:v1:fixture/repo:{self.bundle['branch']}"
+        self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, "
+                        "'2026-01-02T00:00:00Z', ?)", (key, json.dumps({
+                            **{name: value for name, value in record.items() if name not in ("status", "head_only")},
+                            "status": "blocking", "findings": [*record["findings"], extra]})))
+        self.assertIn(extra, lane.unruled_lead_blockers(operation, head), "an unruled blocker passes prepare")
+
+    def test_a_rejected_blocker_at_the_ruled_head_blocks_again_after_a_new_caller(self):
+        """Lane review of build 4413 (build_run_review.py:934): the no-commit shortcut wrote a lead receipt of
+        its own, newer than the build's rulings; `sd-review` reads newest first and held an uncited repeat by
+        lead matching once the tree changed. The rulings alone stand there: a change since the ruled head
+        (a new caller) lapses them, so the next review raises the rejected blocker again; and a fix verified
+        from the ruled record would re-check no ruling, so that record is no fix base."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_recorded", after=("moved2",))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        review = importlib.import_module("tests.test_sd_review").sd_review
+        rows = self.db.execute(review.REBUTTED_QUERY, ("", "fixture/repo", self.bundle["branch"], 200, None)).fetchall()
+        rejected = self.rebuttals()[0]["findings"][0]["raw_finding"]
+        # A new caller in another file: the cited file is unchanged, the tree is not.
+        seen = review.rebuttals(rows, lambda _head: True, lambda _head, path: path is not None)
+        repeat = {"path": rejected["path"], "line": rejected["line"], "summary": rejected["summary"],
+                  "severity": "high", "family": "correctness", "instances": []}
+        (found,) = review.dispose([review._finding(repeat)], "high", seen)
+        self.assertEqual(found["disposition"], "blocking", "a rejected blocker stays held after a new caller")
+        sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
+        try:
+            sd_lib = importlib.import_module("sd_lib")
+        finally:
+            sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
+        key = sd_lib.lead_review_key("fixture/repo", self.bundle["branch"])
+        lead, body = self.db.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE "
+                                     "kind = 'checkpoint' AND key = ?)", (key,)).fetchone()
+        self.assertTrue(sd_lib.lane_since(self.db, Path(self.bundle["work_path"]), "fixture/repo",
+                                          self.bundle["branch"], lead, json.loads(body)), "a fix base")
+
+    def test_a_ruling_round_with_no_commit_after_an_unrecorded_review_reviews_again(self):
+        """Review of build 4397 (build_run_review.py:99): a blocking review read from patches alone, or short
+        of its readers, proves no rest of the tree clean, and `sd-review` records it for no prepare: ruling
+        its blockers is no pass, so the review runs again, as it does after a fix."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_uncovered", after=("moved2",))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
+
+    def test_a_ruling_round_with_no_commit_past_an_older_review_reviews_again(self):
+        """Lane review of build 4413 (build_run_review.py:906): two reviews at one head, an older whole one
+        recorded with blocker 1 alone and the blocking round's own, read from patches, with both. The older
+        record is not the round's report: its blockers all ruled is no pass, so the review runs again. So
+        too when the round's own report is whole: the record holds one of its two blockers."""
+        for last in ("blocking2_older_uncovered", "blocking2_older"):
+            with self.subTest(last=last):
+                self.setUp()
+                ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                           {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                          rule="rule_none", last=last, after=("moved2",))
+                self.assertEqual(ended["outcome"], "blocked", ended)
+                self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
+
+    def test_a_ruling_round_with_no_commit_and_a_fix_ruling_reviews_again(self):
+        """sd:14779: a FIX ruling the round carried out in no commit is no ruled head: the review runs."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "reject", "reason": "no failing input"}],
+                                  rule="rule_none", after=("moved2",))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2)
+
     def test_the_lane_holds_back_the_ruled_repeat_the_build_cleared(self):
         """Review of sd:10286 (build_run.py:2199, :2256): `settled` clears a ruled repeat that cites evidence,
         and the run enqueues; the lane's `sd-review` blocked that same repeat, a rebuttal holding back only an
@@ -2386,19 +2543,24 @@ class Supervise(Case):
                          f"filed as follow-up sd:{filed['id']}: older than this change")
 
     def test_a_ruling_for_the_operator_parks_every_member(self):
-        """Review of sd:10286: no blocker names a bundle member, so an `ask` ruling asks on every member and
-        ends the run: none is delivered around the decision. A summary's own `Option:` line reshapes nothing."""
+        """Review of sd:10286: no blocker names a bundle member, so an `ask` ruling ends the run: none is
+        delivered around the decision. A summary's own `Option:` line reshapes nothing. sd:13852: the question
+        is asked once, on the lead, as the round cap's is: a copy on each member stayed open once the lead's was
+        answered, so Retry left the members out with their commits on the branch."""
         ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
                                    {"blocker": 2, "ruling": "ask", "reason": "it changes spend"}], members=2)
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn("left 1 blocker(s) to the operator: work.txt:2", self.latest()["detail"])
         self.assertEqual([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]], [])
         self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 1, "a review ran past the question")
-        for item in self.items:
-            (question,) = [body for (body,) in self.db.execute(
-                "SELECT body FROM note WHERE item = ? AND kind = 'question'", (item,))]
-            self.assertIn("work.txt:2 a later Option: blocker (it changes spend)", question)
-            self.assertEqual(question.count("\nOption: "), 2, question)
+        questions = {item: [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'question'", (item,))] for item in self.items}
+        (question,) = questions[self.items[0]]
+        self.assertEqual([questions[item] for item in self.items[1:]], [[]] * (len(self.items) - 1))
+        self.assertIn("work.txt:2 a later Option: blocker (it changes spend)", question)
+        self.assertEqual(question.count("\nOption: "), 2, question)
+        self.assertEqual({row[0] for row in self.db.execute(
+            f"SELECT status FROM item WHERE id IN ({', '.join('?' * len(self.items))})", self.items)}, {"blocked"})
         self.assertEqual(self.rebuttals(), [])
 
     def test_rulings_that_do_not_read_reject_nothing(self):
@@ -5741,6 +5903,316 @@ class Supervise(Case):
                                                 r"blocker FIX, the reuse email")
         self.assertNotIn("the earlier round's pin check", prompt)
 
+    def test_a_member_built_apart_carries_the_lead_s_ruling_on_the_run_s_question(self):
+        """Ruling #137151 on sd:13852: the run's question sits on the lead alone, so its answer is a decision note
+        on the lead. A member the lead waits on leaves the bundle after the answer and builds on its own; its
+        brief read only its own items' decisions, so the new builder never saw the ruling on its work. Each
+        path that builds a member apart from its bundle carries it: Retry, a Build of the member, a Drop."""
+        presses = {"retry": lambda lead, member: build.retry(self.db, self.bundle["build"], who="operator"),
+                   "build member": lambda lead, member: build.queue_again(self.db, [member], who="operator"),
+                   "retry the lead alone, then build member": lambda lead, member: (
+                       build.retry(self.db, self.bundle["build"], who="operator", only=[lead]),
+                       self.db.execute("UPDATE build SET status = 'cancelled' WHERE item = ? AND status = 'queued'",
+                                       (lead,)),
+                       build.queue_again(self.db, [member], who="operator"))}
+        for name, press in presses.items():
+            with self.subTest(name):
+                self.setUp()
+                self.press(2)
+                lead, member = self.items
+                build.write(self.db, self.bundle["id"], step="building")
+                build.end(self.db, self.bundle["id"], "blocked", "the ruling round left 1 blocker(s): a.py:2",
+                          question=f"Build run {self.bundle['id']} cannot rule on: a.py:2 check\n"
+                                   "Option: Fix it (Recommended)\nOption: No")
+                self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+                self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run "
+                                "WHERE id = ?) WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+                asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'",
+                                        (lead,)).fetchone()[0]
+                add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix it - guard the a.py:2 check")
+                if "alone" not in name:
+                    workflow.edit_item(self.db, lead, {"blocked_by": [member]}, who="operator")
+                press(lead, member)
+                again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                    root=self.root / "worktrees")
+                assert again is not None
+                self.assertEqual([row["item"] for row in again["members"]], [member])
+                prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+                self.assertRegex(prompt, rf"- sd:{lead}, carried ruling #\d+: Ruling on note #{asked}: Fix it - guard the "
+                                         r"a\.py:2 check \(question: Build run \S+ cannot rule on: a\.py:2 check\)")
+
+    QUESTION = " cannot rule on: a.py:2 check\nOption: Fix it (Recommended)\nOption: No"
+
+    def leave_apart(self, question: str, answer: str, *, members: int = 1) -> int:
+        """The `members` the lead waits on leave by a Retry, queued to build apart, once the lead's `answer`
+        ruled the run's `question`, whose note id this returns."""
+        self.press(1 + members)
+        lead = self.items[0]
+        build.write(self.db, self.bundle["id"], step="building")
+        build.end(self.db, self.bundle["id"], "blocked", "review rounds left blockers: a.py:2",
+                  question=f"Build run {self.bundle['id']}{question}")
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (lead,)).fetchone()[0]
+        add_note(self.db, lead, "decision", f"Ruling on note #{asked}: {answer}")
+        workflow.edit_item(self.db, lead, {"blocked_by": self.items[1:]}, who="operator")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        return asked
+
+    def apart_brief(self) -> str:
+        """The brief of the run that builds `leave_apart`'s members apart from their lead."""
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([row["item"] for row in again["members"]], self.items[1:])
+        return build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+
+    def test_a_carried_ruling_is_listed_by_its_note_s_age_among_the_member_s_own(self):
+        """Blocker 1 of the round-cap ruling on sd:13852: the carried rulings were appended after the member's
+        own, and the brief says the later ruling replaces the earlier, so the lead's older `Fix the check`
+        replaced the newer `Reject the check instead` ruled on the member once it built apart."""
+        self.leave_apart(self.QUESTION, "Fix the check")
+        add_note(self.db, self.items[1], "decision", "Lead ruling: Reject the check instead")
+        prompt = self.apart_brief()
+        ruled = prompt[prompt.index("The lead recorded these rulings"):]
+        self.assertLess(ruled.index("Fix the check"), ruled.index("Reject the check instead"))
+
+    def test_a_member_built_apart_carries_no_round_cap_answer_of_its_former_bundle(self):
+        """Blocker 2 of the round-cap ruling on sd:13852: a round cap's answer rules numbered blockers for the
+        ruling round of its own build (`cap_answer`, `ruled`); a member built apart is another build, and read
+        `1: fix - fix lead.py` as an ordinary ruling to carry out on its own branch."""
+        self.leave_apart(": past the cap of 3 blocking review rounds per item (sd:1 4), so no fix round runs. "
+                         "Rule every blocker below:\n1. lead.py:2 check\n"
+                         "Option: Fix each blocker in the next build (Recommended)\n"
+                         "Option: Reject each blocker and deliver", "1: fix - fix lead.py")
+        prompt = self.apart_brief()
+        self.assertNotIn("fix lead.py", prompt)
+        self.assertNotIn("The lead recorded these rulings", prompt)
+
+    def test_a_carried_ruling_is_briefed_as_it_stands_on_the_lead(self):
+        """Class pass of the round-cap ruling on sd:13852: the carried path reads the former lead's decisions on
+        its own, so it applies what the brief applies to the bundle's. An answer the lead took back is no
+        ruling, and its question holds the member's claim again; the answer that follows replaces the first."""
+        asked = self.leave_apart(self.QUESTION, "Fix the check")
+        lead = self.items[0]
+        first = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'", (lead,)).fetchone()[0]
+        add_note(self.db, lead, "decision", f"Reversed ruling #{first}: question #{asked} asks again.")
+        self.assertEqual(build.carried_rulings(self.db, self.items[1], 0), [])
+        add_note(self.db, lead, "decision", f"Ruling on note #{asked}: No, leave the check")
+        prompt = self.apart_brief()
+        self.assertIn("No, leave the check", prompt)
+        for gone in ("Fix the check", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_two_members_built_apart_together_carry_the_lead_s_ruling_once(self):
+        """Class pass of the round-cap ruling on sd:13852: each member of the new bundle rode in the run that
+        asked, so each carries the lead's answer; the brief lists a ruling once, by its note."""
+        self.leave_apart(self.QUESTION, "Fix the check", members=2)
+        self.assertEqual(self.apart_brief().count(": Fix the check"), 1)
+
+    def parks(self, ident: str, detail: str, *, question: str = "", step: str = "building") -> None:
+        """Run `ident` ends blocked at `step` with `detail`, asking `question` when one is given, and is released
+        as the reap releases it."""
+        build.write(self.db, ident, step=step)
+        build.end(self.db, ident, "blocked", detail, question=f"Build run {ident}{question}" if question else None)
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (ident,))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (ident, ident))
+
+    def asked_then_ran_again(self) -> tuple[int, int]:
+        """A bundle of two whose first run asks, the lead answers `Fix the check`, and whose Retry's run then
+        blocks before its builder with no question of its own. (the question's note id, the answer's)."""
+        self.press(2)
+        lead = self.items[0]
+        self.parks(self.bundle["id"], "the ruling round left 1 blocker(s): a.py:2", question=self.QUESTION)
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (lead,)).fetchone()[0]
+        answer = add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix the check")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([row["item"] for row in again["members"]], self.items)
+        self.parks(again["id"], "git fetch failed", step="worktree")
+        return asked, answer
+
+    def test_a_ruling_is_carried_past_a_later_run_of_the_bundle_that_asked_nothing(self):
+        """Blocker 2 of the round-cap ruling #138947 on sd:13852: the carried path read the newest run the member
+        rode in. The bundle's Retry ran once more and blocked at its worktree, with no question, so the member
+        the lead then waited on built apart without the answer to the first run's question."""
+        asked, _ = self.asked_then_ran_again()
+        workflow.edit_item(self.db, self.items[0], {"blocked_by": self.items[1:]}, who="operator")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.assertRegex(self.apart_brief(), rf"- sd:{self.items[0]}, carried ruling #\d+: Ruling on note "
+                                             rf"#{asked}: Fix the check")
+
+    def test_a_question_asked_again_holds_the_bundle_past_a_later_run(self):
+        """Blocker 2 of the round-cap ruling #138947 on sd:13852, its sibling readers: the hold read the newest
+        run alone too. The lead took its answer back after the bundle's Retry had run and blocked with no
+        question, so the question waited again and nothing held: not the member built apart, not a Retry."""
+        asked, answer = self.asked_then_ran_again()
+        lead, member = self.items
+        self.assertEqual(build_asked.bundle_asked(self.db, member), "")
+        add_note(self.db, lead, "decision", f"Reversed ruling #{answer}: question #{asked} asks again.")
+        self.assertEqual(build_asked.bundle_asked(self.db, member),
+                         f"waits on question note #{asked} on its bundle's lead sd:{lead}")
+        with self.assertRaisesRegex(build.BuildRefused, f"Retry refused: its lead sd:{lead} waits on question "
+                                                        f"note #{asked}; answer it, then Retry"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+        # A Build of the blocked member is a Retry of its bundle, so it is refused as one.
+        with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{lead} waits on question note #{asked}"):
+            build.queue_again(self.db, [member], who="operator")
+
+    def test_a_delivered_item_built_again_carries_no_ruling_of_the_bundle_that_shipped_it(self):
+        """Class pass of the round-cap ruling #138947 on sd:13852: every run an item rode in is read, so the
+        read needs an end. A run that ended done with the item's row done landed its work: the answer ruled
+        work that shipped, and a later build of the item is new work that carries none of it. The question
+        of that bundle holds it no more either, whatever the lead does with its answer since."""
+        self.press(2)
+        lead, member = self.items
+        self.parks(self.bundle["id"], "the ruling round left 1 blocker(s): a.py:2", question=self.QUESTION)
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (lead,)).fetchone()[0]
+        answer = add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix the check")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([note["id"] for note in build.carried_rulings(self.db, member, 0)], [answer])
+        self.assertTrue(build.enqueued(self.db, again["id"]))
+        build.end(self.db, again["id"], "done", "landed")
+        self.assertEqual(build.carried_rulings(self.db, member, 0), [])
+        add_note(self.db, lead, "decision", f"Reversed ruling #{answer}: question #{asked} asks again.")
+        self.assertEqual(build_asked.bundle_asked(self.db, member), "")
+        # The member is built again, alone, and that run asks: read as the newest though every run here shares
+        # one second, where the delivered run's higher number had sorted it first and ended the read.
+        for item in self.items:
+            writes.transition(self.db, item, "done", who="operator", reason="landed", unpark=True)
+        writes.transition(self.db, member, "ready", who="operator", reason="built again")
+        build.queue(self.db, [member], who="operator")
+        fresh = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert fresh is not None
+        self.assertEqual([row["item"] for row in fresh["members"]], [member])
+        self.parks(fresh["id"], "the ruling round left 1 blocker(s): b.py:2", question=self.QUESTION)
+        self.db.execute("UPDATE runner_run SET created_at = '2026-01-01T00:00:00+00:00'")
+        again_asked = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'question'",
+                                      (member,)).fetchone()[0]
+        self.assertEqual(build_asked.bundle_asked(self.db, member), f"waits on question note #{again_asked}")
+        self.assertEqual(build.carried_rulings(self.db, member, fresh["build"]), [])
+
+    def test_a_former_lead_carries_its_own_run_s_ruling_into_another_bundle(self):
+        """Blocker 1 of the round-cap ruling #138947 on sd:13852, the role test: the carried path left out the
+        run's own lead, and the brief left out a carried note on an item the bundle holds. A former lead's
+        answer predates its new build's window, so once it built under another lead, or under a new build of
+        its own, neither path briefed the ruling: it was read through no path at all."""
+        orders = {"under its former member": lambda lead, member: [member, lead],
+                  "under a new build of its own": lambda lead, member: [lead, member],
+                  "alone": lambda lead, member: [lead]}
+        for name, order in orders.items():
+            with self.subTest(name):
+                self.setUp()
+                self.press(2)
+                lead, member = self.items
+                self.parks(self.bundle["id"], "the ruling round left 1 blocker(s): a.py:2", question=self.QUESTION)
+                asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'",
+                                        (lead,)).fetchone()[0]
+                add_note(self.db, lead, "decision", f"Ruling on note #{asked}: Fix the check")
+                # The operator cancels the blocked bundle and builds its items again, fresh.
+                self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ? OR parent = ?",
+                                (self.bundle["build"], self.bundle["build"]))
+                fresh = order(lead, member)
+                for item in self.items:
+                    writes.transition(self.db, item, "ready", who="operator", reason="built again", unpark=True)
+                build.queue(self.db, fresh, who="operator")
+                again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                    root=self.root / "worktrees")
+                assert again is not None
+                self.assertEqual([row["item"] for row in again["members"]], fresh)
+                prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+                self.assertEqual(len(re.findall(rf"- sd:{lead}, carried ruling #\d+: Ruling on note #{asked}: "
+                                                r"Fix the check", prompt)), 1, prompt)
+
+    def under_another_lead(self) -> tuple[int, int, int, int]:
+        """The member `leave_apart` released builds under another lead, whose bundle then blocks with no
+        question, and the former lead takes its answer back. (the former lead, the member, the new lead,
+        the question's note id)."""
+        asked = self.leave_apart(self.QUESTION, "Fix the check")
+        former, member = self.items
+        answer = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'",
+                                 (former,)).fetchone()[0]
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE item = ? AND status = 'queued'", (member,))
+        other = create_item(self.db, kind="task", title="Other lead", repo=str(self.repo), status="ready")
+        build.queue(self.db, [other, member], who="operator")
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual([row["item"] for row in again["members"]], [other, member])
+        self.bundle = again
+        self.parks(again["id"], "review rounds left blockers: b.py:2")
+        add_note(self.db, former, "decision", f"Reversed ruling #{answer}: question #{asked} asks again.")
+        return former, member, other, asked
+
+    def test_a_member_s_former_bundle_question_holds_it_under_another_lead(self):
+        """Blocker 1 of the round-cap ruling #139805 on sd:13852: Retry and Drop read the question of the
+        bundle's own lead alone, and the claim of a retried bundle none. A member released from bundle A by
+        A's answer and built under lead C rebuilt after A took the answer back: each path that queues or
+        claims a member under a lead now reads that member's own bundle questions (`bundle_asked`)."""
+        presses = {"retry": ("Retry", lambda other: build.retry(self.db, self.bundle["build"], who="operator")),
+                   "build the member": ("Retry", lambda other: build.queue_again(self.db, [self.items[1]],
+                                                                                 who="operator")),
+                   "drop": ("Drop", lambda other: build.drop_plan(self.db, other)),
+                   # Blocker 2 of ruling #140985: the dropped member builds alone, so its own question holds it.
+                   "drop the member": ("Drop", lambda other: build.drop_plan(self.db, self.items[1]))}
+        for name, (verb, press) in presses.items():
+            with self.subTest(name):
+                self.setUp()
+                former, member, other, asked = self.under_another_lead()
+                with self.assertRaisesRegex(build.BuildRefused, re.escape(
+                        f"{verb} refused: item {member} waits on question note #{asked} on its bundle's lead "
+                        f"sd:{former}")):
+                    press(other)
+        with self.subTest("claim"):
+            self.setUp()
+            former, member, other, asked = self.under_another_lead()
+            last = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'",
+                                   (former,)).fetchone()[0]
+            # Answered again, Retried, then taken back once more before the claim.
+            add_note(self.db, former, "decision", f"Ruling on note #{asked}: Fix the check")
+            build.retry(self.db, self.bundle["build"], who="operator")
+            again = self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'decision'",
+                                    (former,)).fetchone()[0]
+            self.assertGreater(again, last)
+            add_note(self.db, former, "decision", f"Reversed ruling #{again}: question #{asked} asks again.")
+            claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                  root=self.root / "worktrees")
+            self.assertIsNone(claimed)
+            rows = self.db.execute("SELECT status, result FROM build WHERE id = ? OR parent = ? ORDER BY id",
+                                   (self.bundle["build"],) * 2).fetchall()
+            self.assertEqual({row["status"] for row in rows}, {"blocked"})
+            self.assertIn(f"item {member} waits on question note #{asked} on its bundle's lead sd:{former}",
+                          rows[-1]["result"])
+
+    def test_the_brief_says_what_a_carried_ruling_rules(self):
+        """Blocker 1 of the round-cap ruling #138947 on sd:13852, the dropped side: a carried ruling answered a
+        bundle's question, so it may rule another item's work, and the brief told the builder to carry out each
+        ruling. It is marked `carried`, and the brief says to carry out only what rules its own items' work;
+        a ruling of the bundle's own is not marked, and without a carried one the brief does not say so."""
+        self.leave_apart(self.QUESTION, "Fix lead.py")
+        add_note(self.db, self.items[1], "decision", "Lead ruling: keep the member's check")
+        prompt = self.apart_brief()
+        self.assertRegex(prompt, rf"- sd:{self.items[0]}, carried ruling #\d+: Ruling on note #\d+: Fix lead\.py")
+        self.assertRegex(prompt, rf"- sd:{self.items[1]}, ruling #\d+: Lead ruling: keep the member's check")
+        self.assertIn("A carried ruling answered the question of a bundle", prompt)
+        self.assertIn("carry out only what\nrules the work of this build's items", prompt)
+        self.setUp()
+
+        def ruled(item: int) -> None:
+            add_note(self.db, item, "decision", "Lead ruling: FIX the pin")
+
+        own = self.retried_brief(ruled)
+        self.assertIn("Lead ruling: FIX the pin", own)
+        self.assertNotIn("carried ruling", own)
+
     def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
                       claimed: Callable[[int], None] = lambda item: None) -> str:
         """The brief of a Retry's run after `rulings(item)` notes decisions; `before_run` dates the parked run."""
@@ -8033,10 +8505,10 @@ class Tick(Case):
                                   root=self.root / "worktrees",
                                   **{"load": 1.0, "load_cap": 40.0, "interactive": [], **inputs})
 
-    def enqueued(self, count=1, skip_lead=False):
+    def enqueued(self, count=1, skip_lead=False, who="operator"):
         self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
                       for _ in range(count)]
-        build.queue(self.db, self.items, who="operator")
+        build.queue(self.db, self.items, who=who)
         self.tick()
         run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")  # this item's, not an older
         build.write(self.db, run["id"], step="enqueuing")
@@ -8247,6 +8719,70 @@ class Tick(Case):
         self.assertIn(reason, row["detail"])
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "no rebuild: the lead splits or releases")
+
+    def tripped_run(self, count=1, skip_lead=False):
+        """An auto-pickup run its entry's breaker trip ended `lane_failed`, released (pack sd:13602)."""
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        run = self.enqueued(count, skip_lead, who=build.PICKUP)
+        self.entries[self.items[-1]] = {"id": "e1", "status": "tripped", "breaker": self.BREAKER}
+        self.tick()
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        return run
+
+    def test_a_released_trip_that_merges_reaches_the_health_check(self):
+        """sd:14558: a breaker hold ended the run `lane_failed`, released; the lead's `sd-ship lane release`
+        let the entry merge, and no tick read a released run, so the merge got no refresh or health check.
+        The release puts the run back at `enqueued`, and the merge then moves it to `checking`."""
+        run = self.tripped_run()
+        entry = {**self.stored("e1"), "status": "pending", "released_trip": self.BREAKER}
+        entry.pop("breaker")
+        self.store(entry, entry["branch"])
+        self.assertEqual(build.reattach(self.db, entry), run["id"])
+        self.assertEqual(build.reattach(self.db, entry), None, "a second release reopens nothing")
+        self.entries[self.items[0]] = {"id": "e1", "status": "merged"}
+        self.tick()
+        row = build.run(self.db, run["id"])
+        self.assertEqual((row["step"], row["outcome"], row["released_at"]), ("checking", None, None))
+        self.assertIn(run["id"], self.spawned)
+
+    def test_a_release_reopens_a_run_whose_lead_item_was_skipped(self):
+        """Review of sd:14558: `reattach` asked the lead build to be `done`, but a lead item the enqueue skipped
+        leaves the lead build `cancelled` while its bundle's other member rides the entry. Any delivered
+        member is enough."""
+        run = self.tripped_run(2, skip_lead=True)
+        self.assertEqual(build.run(self.db, run["id"])["members"][0]["status"], "cancelled")
+        self.assertEqual(build.reattach(self.db, self.stored("e1")), run["id"])
+
+    def test_a_release_reopens_only_the_run_its_trip_ended(self):
+        """sd:14558: another entry, another branch, or a newer run of the lead reopens nothing."""
+        run = self.tripped_run()
+        entry = self.stored("e1")
+        for name, other in (("entry", {**entry, "id": "e2"}), ("branch", {**entry, "branch": "build/sd-other"}),
+                            ("no id", {**entry, "id": None}), ("no branch", {"id": "e1"})):
+            with self.subTest(name):
+                self.assertIsNone(build.reattach(self.db, other))
+        row = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        newer = {**row, "id": "newer", "run": row["run"] + 1, "step": "claimed", "outcome": "cancelled"}
+        with self.db:
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(newer)}) VALUES ({', '.join('?' * len(newer))})",
+                            tuple(newer.values()))
+        self.assertIsNone(build.reattach(self.db, entry), "a newer run of the lead holds the bundle")
+
+    def test_a_release_before_the_tick_reads_the_trip_leaves_the_run_open(self):
+        """sd:14558: the tick read the entry tripped from `sd-ship lane list`, then the lead's release landed
+        before the tick's write. The write reads the stored entry again and ends nothing, so the run waits on
+        the lane as any; a release that reopened nothing would otherwise leave the merge unchecked."""
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        run = self.enqueued(who=build.PICKUP)
+        tripped = {"id": "e1", "status": "tripped", "breaker": self.BREAKER}
+
+        def lane(row, items):
+            self.store(tripped, row["branch"])
+            self.store({"id": "e1", "status": "pending", "released_trip": self.BREAKER}, row["branch"])
+            return tripped
+        build_run.watch(self.db, lane=lane)
+        row = build.run(self.db, run["id"])
+        self.assertEqual((row["step"], row["outcome"], row["released_at"]), ("enqueued", None, None))
 
     def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
         """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
