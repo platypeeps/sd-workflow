@@ -236,12 +236,16 @@ FAST_PATH_MARK="test selection: changed files"
 # Set by `make test SUITE=<name>` alone: each word is a module, dotted or as
 # its path, matched whole. A word no module matches fails the run, rather
 # than running everything past the caller's timeout. It wins over CHANGED.
-if [ -n "${TEST_SUITE:-}" ]; then
+# Read once and unset: a selected module that starts its own runner must not
+# inherit it, since that runner's tree holds none of these modules.
+suite="${TEST_SUITE:-}"
+unset TEST_SUITE
+if [ -n "$suite" ]; then
   selected=()
   seen=" "
   set -f
   # shellcheck disable=SC2086 # one module per word; set -f keeps globs literal
-  for want in $TEST_SUITE; do
+  for want in $suite; do
     want="${want%.py}"
     want="${want//\//.}"
     found=""
