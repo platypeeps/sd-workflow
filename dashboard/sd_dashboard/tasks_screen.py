@@ -699,6 +699,27 @@ def _artifact(item) -> dict | None:
     return {**out, "text": done.stdout} if done.returncode == 0 else out
 
 
+FRONTMATTER = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|$)", re.S)
+
+
+def _writing(connection, item) -> dict | None:
+    """A writing piece's current draft, frontmatter off, and its review checks, read from one snapshot as v1's item
+    page read them (sd:14818); `draft` is None when the file does not read, `problems` names a read that failed.
+    None for any other item."""
+    if item["kind"] != "idea" or item["piece"] is None:
+        return None
+    from sd_db import writing
+
+    try:
+        detail = writing.piece_state(connection, item["id"])["writing"]
+    except (WorkflowError, ValueError, KeyError) as error:
+        # The page still opens, and says the checks were not read rather than that they pass.
+        return {"stage": item["stage"], "ok": False, "problems": [f"not read: {error}"], "draft": None}
+    document = detail["document"]
+    return {"stage": detail["stage"], "ok": detail["gates"]["ok"], "problems": detail["gates"]["problems"],
+            "draft": None if document is None else FRONTMATTER.sub("", document, count=1)}
+
+
 def _report_truncated(item, fields: dict | None) -> bool | None:
     """Whether a report's kept output is cut, for the item page's notice (sd:14819); None for any other item."""
     from .reports_screen import _cut
@@ -759,6 +780,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "base": _base(state),
         "brief": _brief(state["item"]),
         "artifact": _artifact(state["item"]),
+        "writing": _writing(connection, state["item"]),
         "proposals": _proposals(state),
         "experiment": _experiment(connection, state, fields),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
