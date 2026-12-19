@@ -212,25 +212,6 @@ class TheRead(UsageCase):
         self.assertEqual([(row["window_minutes"], row["used_percent"]) for row in found.meter], [(300, 70)])
         self.assertIn("capped (company): spent $5.00", self.sd_db("usage", "--month", "2026-09").stdout)
 
-    def test_model_rows_sums_the_months_run_rows_per_reported_model(self):
-        """sd:12593, review of build/sd-3963: the By model read is the library's (criterion 12). The month's `run`
-        rows per model the run reported, most spent first; a row with no model is the NULL row, one with no
-        dollars is `unpriced` and adds nothing, and a `bound` row or another month's row is not read."""
-        for source, usd, model, at in (("run", 2.5, "claude-fixture", "2026-09-04T10:00:00+00:00"),
-                                       ("run", None, "claude-fixture", "2026-09-05T10:00:00+00:00"),
-                                       ("run", 4.0, None, "2026-09-06T10:00:00+00:00"),
-                                       ("run", None, "claude-unpriced", "2026-09-07T10:00:00+00:00"),
-                                       ("bound", 7.0, "claude-fixture", "2026-09-08T10:00:00+00:00"),
-                                       ("run", 9.0, "claude-fixture", "2026-08-31T23:59:00+00:00")):
-            row = writes.record_cost(self.db, source=source, provider="claude", bill="open", role="author", usd=usd,
-                                     model=model)
-            self.db.execute("UPDATE cost SET timestamp = ? WHERE id = ?", (at, row))
-        self.db.commit()
-        self.assertEqual([tuple(row) for row in usage.model_rows(self.db, "2026-09")],
-                         [(None, 1, 4.0, 0), ("claude-fixture", 2, 2.5, 1), ("claude-unpriced", 1, 0.0, 1)])
-        self.assertEqual([tuple(row) for row in usage.model_rows(self.db, "2026-08")], [("claude-fixture", 1, 9.0, 0)])
-        self.assertEqual(usage.model_rows(self.db, "2026-07"), [])
-
     def test_a_row_on_no_bill_is_in_the_months_spend(self):
         """pack sd:7219: a start session's row may name no bill. The bill list
         leaves it out, so the month's total read it as nothing."""
@@ -280,6 +261,29 @@ class TheRead(UsageCase):
         self.assertFalse(inner.in_transaction)
         # After the read, the row is there for the next one.
         self.assertEqual(reads.usage_month(self.db, month="2026-09").bills[0].spent, 3.0)
+
+
+class TheModelRows(UsageCase):
+    """Not `hub_only`: a plain read of the cost table, which the wire carries."""
+
+    def test_model_rows_sums_the_months_run_rows_per_reported_model(self):
+        """sd:12593, review of build/sd-3963: the By model read is the library's (criterion 12). The month's `run`
+        rows per model the run reported, most spent first; a row with no model is the NULL row, one with no
+        dollars is `unpriced` and adds nothing, and a `bound` row or another month's row is not read."""
+        for source, usd, model, at in (("run", 2.5, "claude-fixture", "2026-09-04T10:00:00+00:00"),
+                                       ("run", None, "claude-fixture", "2026-09-05T10:00:00+00:00"),
+                                       ("run", 4.0, None, "2026-09-06T10:00:00+00:00"),
+                                       ("run", None, "claude-unpriced", "2026-09-07T10:00:00+00:00"),
+                                       ("bound", 7.0, "claude-fixture", "2026-09-08T10:00:00+00:00"),
+                                       ("run", 9.0, "claude-fixture", "2026-08-31T23:59:00+00:00")):
+            row = writes.record_cost(self.db, source=source, provider="claude", bill="open", role="author", usd=usd,
+                                     model=model)
+            self.db.execute("UPDATE cost SET timestamp = ? WHERE id = ?", (at, row))
+        self.db.commit()
+        self.assertEqual([tuple(row) for row in usage.model_rows(self.db, "2026-09")],
+                         [(None, 1, 4.0, 0), ("claude-fixture", 2, 2.5, 1), ("claude-unpriced", 1, 0.0, 1)])
+        self.assertEqual([tuple(row) for row in usage.model_rows(self.db, "2026-08")], [("claude-fixture", 1, 9.0, 0)])
+        self.assertEqual(usage.model_rows(self.db, "2026-07"), [])
 
 
 class TheMergedCaps(UsageCase):
