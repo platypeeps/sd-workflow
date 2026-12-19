@@ -429,6 +429,9 @@ window.TODAY_PINNED = [];
   const folder = k => k.replace(/\/+$/, '').split('/').pop();
   const HM = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const at = s => s ? HM.format(new Date(s)) : 'not recorded';
+  // sd:14490: a time from an earlier day names its date (the same local zone `at` reads), so 09:00 is not read as today's.
+  const DAY = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  const atOn = s => !s || !Number.isFinite(+new Date(s)) || DAY.format(new Date(s)) === DAY.format(new Date()) ? at(s) : `${DAY.format(new Date(s))} ${at(s)}`;
   const dur = s => s == null ? 'not recorded' : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
   const WORD = { ok: 'running', caution: 'look', warning: 'needs you', queued: 'waiting', unknown: 'not known' };
   const marker = (s, type) => html`<td class="mk"><span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span><span class="sr">${WORD[s]} · </span>${type}</td>`;
@@ -944,7 +947,7 @@ window.TODAY_PINNED = [];
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
     // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
     const lift = pk && (pk.lifted || [])[0];
-    const pkBy = html`${pk && pk.since ? html` Set ${at(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${at(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
+    const pkBy = html`${pk && pk.since ? html` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
     put($('queue-pickup'), !pk ? html`` : pk.error ? html`Auto-pickup not read: ${pk.error}`
       : pk.on ? html`Auto-pickup is on: each tick queues ready items into free builder room.${pkBy} <button class="btn quiet sm" type="button" data-pickup="off"${QV.busy ? html` disabled` : ''}>Turn off</button>`
       : html`Auto-pickup is off.${pkBy} <button class="btn quiet sm" type="button" data-pickup="on" aria-label="Turn auto-pickup on"${QV.busy ? html` disabled` : ''}>Turn on</button>`);
@@ -952,7 +955,7 @@ window.TODAY_PINNED = [];
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
     const pauseBtn = (g, name) => { if (!pk || pk.error || !g.key) return ''; const on = pausedKey(g);
-      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${at(pk.paused[on].since)} by ${pk.paused[on].by}: ${pk.paused[on].reason || 'no reason recorded'}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
+      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${atOn(pk.paused[on].since)} by ${pk.paused[on].by}: ${pk.paused[on].reason || 'no reason recorded'}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
     const shared = name => groups.filter(x => x.key && folder(x.key) === name).length > 1;
     const parent = g => { const on = qOpen === g.key, name = !g.key ? 'Unassociated' : shared(folder(g.key)) ? g.key : folder(g.key);
       return html`<tr class="repo" data-repo="${g.key}" aria-expanded="${String(on)}">${marker(g.s, 'repo')}

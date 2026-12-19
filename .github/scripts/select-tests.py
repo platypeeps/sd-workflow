@@ -820,7 +820,8 @@ def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, st
         if reason:
             return None, reason
         assert rel is not None
-        paths.append(rel)
+        if rel not in paths:  # sd:14221: `a` and `./a` are one change; one traversal
+            paths.append(rel)
     # Read once for every path: a closure per path re-read the whole tree.
     sources = (Sources(root) if any(rel.startswith(tuple(f"{tree}/" for tree in IMPORTING_TREES))
                                     for rel in paths) else None)

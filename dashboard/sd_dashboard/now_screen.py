@@ -799,6 +799,26 @@ def decide_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
              "links": [{"label": "Ideas", "n": waiting, "href": "/decide#view=ideas"}]}]
 
 
+def writing_rows(connection: sqlite3.Connection) -> list[dict]:
+    """Today's Writing line (sd:11230): "Writing: N in review, N ready to publish", the open pieces waiting on the
+    operator, each stage a link to the sdw plugin's Board at it (pack sd:11262); no line when none waits, and a read
+    that failed is a dark row, never zero."""
+    from sd_db import writing
+
+    try:
+        stages = [piece["stage"] for piece in writing.list_pieces(connection)]
+    except (SdDbError, sqlite3.Error) as failure:
+        return [{**dark_row("queues", str(failure) or "the pieces could not be read"), "id": "dark:writing",
+                 "what": "pieces not read for the Writing line"}]
+    review, ready = stages.count("review"), stages.count("ready")
+    if not review and not ready:
+        return []
+    return [{"id": "writing", "kind": "triage", "rank": QUIET, "source": "queues",
+             "what": f"Writing: {review} in review, {ready} ready to publish", "detail": "pieces wait on you",
+             "links": [{"label": label, "n": n, "href": f"/sdw/writing?stage={stage}"}
+                       for label, stage, n in (("Review", "review", review), ("Ready", "ready", ready)) if n]}]
+
+
 def needs(rows: list[dict], *, work: list[dict], live: set[int], today: str, lanes: list[dict],
           briefs: list[dict]) -> list[dict]:
     """Needs you (sd:5921): every fact that asks the operator to act, ranked in the bands, as one list.
@@ -1245,7 +1265,8 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     stuck = stranded_rows(connection, now)
     # A stranded item is its own look row, not one of the quiet "in progress, no session" (pack sd:10167).
     held_items = {member["item"] for row in stuck for member in row.get("members") or [row] if member.get("item")}
-    listed = needs([*shown, *dark, *report_needs(reports), *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *stuck],
+    listed = needs([*shown, *dark, *report_needs(reports), *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *writing_rows(connection),
+                    *stuck],
                    work=[row for row in work if row.get("item") not in held_items], live=live, today=now[:10], lanes=queue.get("lanes") or [], briefs=reported["briefs"])
     summary = lane_summary(queue)
     motion(connection, active, queue.get("lanes") or [])

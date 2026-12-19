@@ -78,8 +78,8 @@ def reader_prompt(prompt: str, reader: str | None) -> str:
 
 #: sd:2998. Directories whose files run or steer an agent, prose included: a
 #: path under one is never docs-only, whatever a repository's `docs_skip` says.
-#: `skills/` is the pack's payload, so a `SKILL.md` is code here.
-CODE_DIRECTORIES = frozenset({"bin", "tests", "skills", "hooks", "scripts"})
+#: `skills/` is the pack's payload, so a `SKILL.md` is code here; so is an `agents/` definition (sd:14037).
+CODE_DIRECTORIES = frozenset({"bin", "tests", "skills", "hooks", "scripts", "agents"})
 #: sd:2998. Agent-instruction files by name, compared case-folded, anywhere in
 #: the tree: they steer automation however Markdown-shaped they are.
 AGENT_INSTRUCTION_NAMES = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md",

@@ -289,11 +289,12 @@ def queue_builds(args: argparse.Namespace) -> int:
         else:
             import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
 
-            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404).
-            build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
-                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
-            queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
-                                       expected_branch=args.expected_branch, closed=args.closed)
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404), in the
+            # press's own transaction: a press that refuses settles nothing (sd:14567).
+            queued = build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]),
+                press=lambda: build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
+                                                expected_branch=args.expected_branch, closed=args.closed))[1]
     except (sd_db.SdDbError, ValueError) as error:
         raise WorkRefusal(str(error)) from error
     except sd_bundle_drop.DropRefused as error:
@@ -624,7 +625,9 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     The lane's own line check over the title, the body and each commit
     `head` adds to `base`, then the leak guard over the same range when
     the repository's pre-push hook runs it. A guard that cannot answer
-    adds nothing: the push still checks.
+    adds nothing: the push still checks. So does a check whose policy read
+    the hub did not answer (`hub_unavailable`): the builder has no fix for
+    it, and the enqueue reads the policy again (review of build/sd-4275).
     """
     import sd_lane
     import sd_lib
@@ -635,7 +638,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     try:
         skip = sd_lane.imported(worktree, branch, head, environ)
     except sd_lane.LaneError as error:
-        found.append(str(error))
+        found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     else:
         # The line checks, then the repository's declared commit convention, each as enqueue applies it
         # (sd:13357); one refusal hides neither. The answer is stored and sent to the builder, so the
@@ -647,7 +650,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
             try:
                 check()
             except sd_lane.LaneError as error:
-                found.append(str(error))
+                found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""
     try:
         guarded = "local-leak-guard" in (Path(worktree) / hook).read_text(encoding="utf-8")
@@ -1098,11 +1101,12 @@ def register(groups: Any) -> None:
             parser.add_argument("items", nargs="+", type=item_id, help=ITEM_HELP)
             mode = parser.add_mutually_exclusive_group()
             mode.add_argument("--start", action="store_true",
-                              help="the lead registers a run for the items, the first its lead")
+                              help="the lead registers a run for the items, the first its lead; name every "
+                                   "item the branch builds: one left out has no run")
             mode.add_argument("--end", action="store_true", help="the lead ends the run once the builder reported")
             parser.add_argument("--worktree", help="with --start: the builder's worktree")
             parser.add_argument("--branch", help="with --start: the builder's branch")
-            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget")
+            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget in minutes, at most 1440 (a day)")
             parser.add_argument("--into", metavar="BRANCH",
                                 help="with --start: the open bundle branch this side branch merges into (pack sd:7737)")
             parser.add_argument("--reason", help="with --end: why it ended (default: ended by its lead); with --start: "

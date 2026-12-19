@@ -51,6 +51,8 @@ GATE_FILES = (
     # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
     # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
     "sd_repo_policy.py",
+    # sd:14037: the review kind a branch asks for, split out of sd_ship_review.py; reuse and merge read it live.
+    "sd_ship_kind.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",

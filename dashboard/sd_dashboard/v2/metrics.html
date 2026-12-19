@@ -8,7 +8,7 @@
   /api/metrics?range=6mo: each of the last six months by bill, the providers and CI over those months (pack sd:7208).
   Lane times (pack sd:7233, Queue's Last 7 days moved here): each managed lane's median wait and gate time and its
   slowest entry over 7 days, whatever the range (pack sd:6006). A part that did not read is
-  unknown with its reason. By model has no reader and shows as unknown. Writes: Cap and Configure post /api/bills/<bill>/cap and /api/providers/configure with the
+  unknown with its reason. By model sums the shown month's run cost rows per reported model, read and kept with its usage (sd:12593). Writes: Cap and Configure post /api/bills/<bill>/cap and /api/providers/configure with the
   registry revision the page read (sd:3387). Phases (sd:11155): the document's `phases`, each bundle the lane
   delivered in ?window= (today, 7d or 30d) by phase, drawn as one stacked bar per bundle. Lane queue (sd:14215):
   lane-runs.js reads /api/metrics/lane-runs, 1, 7 or 30 days and any set of repositories. Nothing here is sample data.
@@ -70,7 +70,7 @@
         </div>
         <p class="sub gap">Burn against each cap</p>
         <div id="state-burns" hidden></div><div class="multi" id="burns"></div>
-        <p class="sub gap">7-day window, last reading each day</p>
+        <p class="sub gap">Spend per day, by provider</p>
         <div id="state-trends" hidden></div><div class="multi" id="trends"></div>
         <p class="sub gap">By model</p>
         <div id="state-model" hidden></div><div id="model"></div>
