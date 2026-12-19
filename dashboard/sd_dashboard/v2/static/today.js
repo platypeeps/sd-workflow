@@ -298,7 +298,7 @@ window.TODAY_PINNED = [];
              failed: r.kind === 'job' && !!r.retry, retry: r.retry, job: job && job[1], service: r.service,
              exit: r.exit, revision: r.revision, capability: r.capability, repo: pr ? pr[1] : r.repo, number: pr && +pr[2], seen: r.seen,
              item: r.item, itemKind: r.item_kind, state: r.state, url: r.url, fieldsRead: r.fields_read, until: r.until, login: r.login, claim: r.claim,
-             repoPath: r.repo_path, repoKey: r.repo_key, laneRevision: r.lane_revision, head: r.expected_head, runnerMerge: r.runner_merge, unchanged: r.unchanged, failure: r.failure, held: r.held,
+             repoPath: r.repo_path, repoKey: r.repo_key, laneRevision: r.lane_revision, head: r.expected_head, runnerMerge: r.runner_merge, unchanged: r.unchanged, failure: r.failure, held: r.held, tripped: r.tripped,
              members: r.members && r.members.map(m => ({ id: m.id, seen: m.seen, until: m.until, item: m.item })), group: r.id,
              band: r.band, detail: r.detail, source: r.source };
   }
@@ -479,6 +479,8 @@ window.TODAY_PINNED = [];
   // Each lane state's glyph, type and fact line. A cancelled or landed entry is an ended row.
   const ENTRY = {
     merging: r => [r.lease_passed ? 'caution' : 'ok', 'merging', html`<b>${r.step || 'step not recorded'}</b> on <b>${r.host || 'host not recorded'}</b> · claimed ${r.claim_age == null ? 'at a time not recorded' : `${dur(r.claim_age)} ago`} · ${r.lease_until ? `lease ${r.lease_passed ? 'passed' : 'to'} ${at(r.lease_until)}` : 'lease not recorded'} · head ${r.head || 'not recorded'}`],
+    // sd:14254: a tripped entry is no next one: it counts as stopped, with the next row's line and Release.
+    tripped: r => ['caution', 'blocked', ENTRY.next(r)[2]],
     next: r => [r.held ? 'caution' : 'queued', 'next', html`${r.tripped ? 'tripped, no place' : `${r.held ? 'held' : 'position'} ${r.position}`} · gate <b>${r.gate}</b>${r.gate_summary ? ` (${r.gate_summary})` : ''} · head ${r.head || 'not recorded'}${r.tripped ? ` · ${r.tripped}` : r.held ? ' · skipped until released' : ''}`],
     building: r => [{ running: 'ok', pass: 'ok', fail: 'warning' }[r.gate] || 'unknown', 'working', html`gate <b>${r.gate}</b>${r.summary ? ` · ${r.summary}` : ''}${r.head ? ` · head ${r.head}` : ''} · log changed ${at(new Date(r.changed * 1000).toISOString())}`],
     blocked: r => ['warning', 'blocked', html`<b>${r.who} acts</b> · ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason} · head ${r.head || 'not recorded'}${moved(r)}${answered(r.failure)}`],
@@ -527,7 +529,7 @@ window.TODAY_PINNED = [];
     if (((QV.lanes || {}).prs || {}).error || !QV.built || QV.built.error) return new Set();
     const runs = (QV.built.runs || []).filter(r => (r.items || []).some(m => is(m.item)));
     const named = (QV.lanes ? QV.lanes.lanes || [] : []).flatMap(l => l.rows || []).filter(r => is(r.item) || (r.closes || []).some(is));
-    const live = named.filter(r => ['merging', 'next'].includes(r.state)), stopped = named.filter(r => r.state === 'blocked');
+    const live = named.filter(r => ['merging', 'next'].includes(r.state)), stopped = named.filter(r => ['blocked', 'tripped'].includes(r.state));
     const source = runs.length ? runs : live.length ? live : stopped;
     const pulls = nums(source.map(r => r.pull));
     return source.length && source.every(r => pullNo(r.pull) != null) && pulls.size === 1 ? pulls : new Set(); };
@@ -557,7 +559,7 @@ window.TODAY_PINNED = [];
     // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
     // with or without a PR wait read: it counts in review, never blocked.
     const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
-    const ctl = html`${r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
+    const ctl = html`${['next', 'tripped'].includes(r.state) ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : itemLink(r.item, r.title, !['cancelled', 'landed'].includes(r.state))}</td>
@@ -1565,12 +1567,16 @@ window.TODAY_PINNED = [];
       { id: 'today.lane.retry', on: 'lane entry', label: 'Retry', does: 'Queues the entry again at the head it ended at.', key: 'r', icon: 'rotate-ccw', risk: 'safe', primary: () => true,
         askFirst: o => o.unchanged === true || repeated(o), consequence: o => repeated(o) ? warning(o) : o.unchanged === true ? repeats(o) : '',
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head}`, sends: () => 'POST /api/queue/move {action: retry}',
-        when: o => !o.head ? 'the entry recorded no head; retry it from Queue' : true, run: o => lane('retry')(o).then(() => `Queued again · sd:${o.item}`) },
+        when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : !o.head ? 'the entry recorded no head; retry it from Queue' : true, run: o => lane('retry')(o).then(() => `Queued again · sd:${o.item}`) },
       // Approve grants the merge, which nothing takes back, so it asks first as Queue's does; Retry runs at once there too.
       { id: 'today.lane.approve', on: 'lane entry', label: 'Approve', does: 'Asks first, then queues the entry again and lets the runner merge it.', key: 'p', risk: 'safe', askFirst: true,
         consequence: o => `The entry is queued again at head ${String(o.head).slice(0, 12)}, and the runner may merge it to the default branch. A merge is not taken back.`,
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head} --manual`, sends: () => 'POST /api/queue/move {action: approve}',
-        when: o => o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
+        when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
+      // sd:14254: a tripped entry (pack sd:13602) waits on a split of its item or Queue's Release, which runs it once.
+      { id: 'today.lane.release', on: 'lane entry', label: 'Release', does: 'Runs the entry the lane circuit breaker holds once more.', key: 'e', risk: 'safe', primary: () => true,
+        cli: o => `sd-ship -C ${o.repoPath} lane release ${o.item}`, sends: () => 'POST /api/queue/move {action: release}',
+        when: o => o.tripped ? true : 'only a tripped entry takes Release', run: o => lane('release')(o).then(() => `Released · sd:${o.item}`) },
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
         cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); qReveal(qOpen); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
       // A group row (sd:5921): one act for every member.
