@@ -8,17 +8,21 @@ one that appears twice drifts in two places.
 
 from __future__ import annotations
 
+import ast
 import pathlib
+import re
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKILL_DIR = REPO_ROOT / "skills" / "sd-ship"
+RULES = SKILL_DIR / "references" / "lane-rules.md"
+TEAMMATE = REPO_ROOT / "lib" / "sd_db" / "teammate.py"
 
 MOVED = {
     "runner_merge": "never prose; set it with `sd db repo runner-merge <path> manual|auto`",
     "prepare then merge": "say which PR merged and at which commit",
     "second-PR reasons": "A second PR needs one of three reasons",
-    "non-P1 file waits": "A non-P1 item touching a file a lane branch changes waits for the next bundle",
+    "non-urgent file waits": "A non-urgent item touching a file a lane branch changes waits for the next bundle",
     "beat --reason": "`sd builds beat --start` refuses a second open branch for a repo",
     "blocking finding": "A review finding blocks only when it names a concrete failing input",
     "round 3": "At round 3, builder and lane rounds counted together",
@@ -51,6 +55,24 @@ class MovedLaneRules(unittest.TestCase):
     def test_the_skill_links_the_file_that_holds_them(self) -> None:
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue("`skills/sd-ship/references/lane-rules.md`" in skill, "SKILL.md links no lane-rules reference")
+
+    def test_the_second_branch_reasons_are_the_ones_beat_takes(self) -> None:
+        """Review of build/sd-4455: the rules named `--reason p1`, which beat refuses, and a P1 item, while
+        priority grants no branch; the reasons are teammate.SECOND_BRANCH, the urgent mark the third."""
+        source = TEAMMATE.read_text(encoding="utf-8")
+        taken = ast.literal_eval(re.search(r"^SECOND_BRANCH = (\(.*\))$", source, re.MULTILINE).group(1))
+        rules = RULES.read_text(encoding="utf-8")
+        named = re.search(r"`--reason ([a-z0-9|-]+)`", rules).group(1).split("|")
+        self.assertEqual(named, list(taken))
+        self.assertEqual(re.findall(r"\bP1\b", rules), [], "a priority grants no second branch")
+
+    def test_a_restarted_item_watch_leaves_out_the_item_that_failed(self) -> None:
+        """Review of build/sd-4455: a watch restarted on every lane item ends again at its first read of the entry
+        that failed, so it names the items still pending, the failed one only once it is queued again."""
+        rules = RULES.read_text(encoding="utf-8")
+        for phrase, want in (("for all your lane items", False), ("naming the items still pending", True),
+                             ("once it is queued again", True)):
+            self.assertEqual(phrase in rules, want, phrase)
 
 
 if __name__ == "__main__":
