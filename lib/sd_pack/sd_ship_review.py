@@ -1940,7 +1940,7 @@ class SharedReview:
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),
                        # sd:13131: the receipt keeps only its newest closing set; `reads.review_costs` reads this.
-                       "closing": list(self.co_delivered()),
+                       "closing": list(self.co_delivered()), "lens": lens,  # its kind, if no report (`evidence_lens`)
                        # pack sd:13602: the cap it ran under; a request is read past it (`unrequested_below`).
                        "automatic_cap": self.history.cap(self.state)})
         if request:

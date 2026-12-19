@@ -9135,7 +9135,14 @@ roles:
                                      # build/sd-4289): the evidence before it decides, or nothing does.
                                      ([lensed, {"head": "b" * 40}], None, True),
                                      ([plain, {"head": "b" * 40}], "research-brief", True),
-                                     ([plain, {"head": "b" * 40}], None, False)):
+                                     ([plain, {"head": "b" * 40}], None, False),
+                                     # A reservation keeps the kind it ran, as `lens` or, in a receipt written
+                                     # before it was stored, its switch's target (lane review, round 4).
+                                     ([plain, {"head": "b" * 40, "lens": "research-brief"}], "research-brief", False),
+                                     ([lensed, {"head": "b" * 40, "lens": None}], None, False),
+                                     ([plain, {"head": "b" * 40, "review_kind_switch": {"to": "research-brief"}}],
+                                      "research-brief", False),
+                                     ([{"head": "b" * 40, "lens": "research-brief"}], None, True)):
             with self.subTest(passes=passes, lens=lens):
                 self.assertEqual(review.switches_kind(passes, False, lens), wanted)
         marked = [lensed, {"head": "b" * 40}, {"head": "c" * 40}]
@@ -9317,7 +9324,15 @@ roles:
         """A lens branch whose first pass a watchdog kill ended: the pass stored no report."""
         calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
                                    policy='{"docs_skip": [], "lens": "research-brief"}')
-        head, original = _git(self.root, "rev-parse", "HEAD"), ship.review_process
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.kill_the_next_pass(head)
+        before = self.operation().state["passes"]
+        self.assertEqual((len(before), "report" in before[0]), (1, False))
+        return calls, head, before
+
+    def kill_the_next_pass(self, head: str) -> None:
+        """Prepare at `head` once, its reader ended by the watchdog: the pass it reserved stores no report."""
+        original = ship.review_process
 
         def killed(root, argv, **kwargs):
             if "--explain" in argv:
@@ -9327,9 +9342,47 @@ roles:
         with patch_family(ship, "review_process", side_effect=killed), contextlib.redirect_stderr(io.StringIO()), \
                 self.assertRaisesRegex(ship.Refusal, "execution watchdog expired"):
             self.operation("prepare").review(head)
+        self.assertNotIn("report", self.operation().state["passes"][-1])
+
+    def assert_the_killed_switch_asks_for_the_retry(self, calls: pathlib.Path, head: str) -> None:
+        """A killed pass that switched kind is still the pass the next one continues: the retry, not a pass."""
         before = self.operation().state["passes"]
-        self.assertEqual((len(before), "report" in before[0]), (1, False))
-        return calls, head, before
+        self.assertIn("review_kind_switch", before[-1])
+        with self.assertRaises(ship.Refusal) as caught:
+            self.operation().review_inputs(head)
+        self.assertNotIn("another review kind", str(caught.exception))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.operation("prepare").review(head)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_incomplete")
+        self.assertFalse(calls.exists(), "a pass was spent instead of the retry the lane asks for")
+        self.assertEqual(self.operation().state["passes"], before)
+
+    def test_a_killed_switch_to_the_lens_still_asks_for_the_retry(self):
+        """Lane review of build/sd-4289, round 4: a plain pass, then a lens declared and the switch pass killed.
+        The kind check skipped the reportless pass and read the plain one, so it saw a switch again and spent
+        a pass instead of the review_incomplete refusal. A reserved pass keeps the kind it ran."""
+        calls, head = self.lane_reviewed_prose()
+        self.declare_review({"docs_skip": [], "lens": "research-brief"})
+        self.kill_the_next_pass(head)
+        self.assertEqual(self.operation().state["passes"][-1]["lens"], "research-brief")
+        self.assert_the_killed_switch_asks_for_the_retry(calls, head)
+
+    def test_a_killed_switch_to_the_plain_review_still_asks_for_the_retry(self):
+        """The same class the other way: a lens pass, then code added and the plain pass killed. The older lens
+        report read as the evidence, so the next prepare switched again past the retry requirement."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(self.operation().state["passes"][-1]["report"]["lens"], "research-brief")
+        (self.root / "src.py").write_text("value = 1\n")
+        _git(self.root, "add", "src.py")
+        _git(self.root, "commit", "-q", "-m", "code\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.kill_the_next_pass(head)
+        self.assertIsNone(self.operation().state["passes"][-1]["lens"])
+        self.assert_the_killed_switch_asks_for_the_retry(calls, head)
 
     def test_a_killed_pass_in_a_lens_branch_still_asks_for_the_retry(self):
         """Lane review of build/sd-4289: a watchdog kill leaves a pass with no report, which the kind check read

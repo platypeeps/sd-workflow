@@ -78,10 +78,17 @@ def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> st
 
 
 def evidence_lens(passes: list[dict], additional: bool) -> tuple[bool, str | None]:
-    """`(read, lens)` of the evidence a next pass continues: the report of the pass it verifies, or, past passes
-    that stored none (a reservation a kill left), the newest stored before it. Such a pass read no kind, so it
-    is never a plain one (lane review of build/sd-4289); `(False, None)` when no pass stored a report."""
+    """`(read, lens)` of the evidence a next pass continues: the kind of the pass it verifies, its report's or,
+    for a reservation a kill left with none, the kind it was dispatched as (`lens`; in a receipt from before that
+    was stored, its switch's target). A reservation that records neither ran the kind before it, so the newest
+    pass that records one decides (lane review of build/sd-4289); `(False, None)` when none does."""
     index = verified_index(passes) if additional else None
-    stored = [entry["report"] for entry in passes[:None if index is None else index + 1]
-              if isinstance(entry.get("report"), dict)]
-    return bool(stored), stored[-1].get("lens") if stored else None
+    for entry in reversed(passes[:None if index is None else index + 1]):
+        switch = entry.get("review_kind_switch")
+        if isinstance(entry.get("report"), dict):
+            return True, entry["report"].get("lens")
+        if "lens" in entry:
+            return True, entry["lens"]
+        if isinstance(switch, dict):
+            return True, switch.get("to")
+    return False, None
