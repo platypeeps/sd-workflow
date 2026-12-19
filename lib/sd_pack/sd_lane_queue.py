@@ -61,7 +61,6 @@ from sd_lane_checks import (
     check_revision,
     newest_entry,
     pending_entry,
-    refuse_unowned_manual,
     refuse_unruled,
     refuse_untabled,
     session_field,
@@ -69,6 +68,7 @@ from sd_lane_checks import (
     train_merging_stop,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
+from sd_lane_owners import refuse_unowned_manual
 
 
 def reclaim(row: dict[str, Any], *, released: bool = False) -> dict[str, Any]:

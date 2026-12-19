@@ -370,13 +370,11 @@ from sd_lane_checks import check_docs as check_docs
 from sd_lane_checks import check_item as check_item
 from sd_lane_checks import check_lines as check_lines
 from sd_lane_checks import cited_closes as cited_closes
-from sd_lane_checks import default_ownership as default_ownership
 from sd_lane_checks import enqueue_entry, from_build, queue_revision
 from sd_lane_checks import imported as imported
 from sd_lane_checks import left_stop as left_stop
 from sd_lane_checks import newest_entry as newest_entry
 from sd_lane_checks import refuse_ran as refuse_ran
-from sd_lane_checks import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_checks import refuse_untabled as refuse_untabled
 from sd_lane_checks import ruled as ruled
 from sd_lane_checks import session_field as session_field
@@ -415,6 +413,8 @@ from sd_lane_land import renew as renew
 from sd_lane_land import resolve_ended as resolve_ended
 from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
+from sd_lane_owners import default_ownership as default_ownership
+from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
