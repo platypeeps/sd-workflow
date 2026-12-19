@@ -72,7 +72,6 @@ from .build_base import REBUILD as REBUILD
 from .build_base import REPO_CAP as REPO_CAP
 from .build_base import RESTORING as RESTORING
 from .build_base import RETRIES as RETRIES
-from .build_base import REVIEW_CLASS_PASS as REVIEW_CLASS_PASS
 from .build_base import REVIEWED as REVIEWED
 from .build_base import RISK_DAYS as RISK_DAYS
 from .build_base import ROUND_BLOCKERS as ROUND_BLOCKERS
@@ -222,6 +221,7 @@ from .build_lane import names_path as names_path
 from .build_lane import outside_rebuild as outside_rebuild
 from .build_lane import pull_merged as pull_merged
 from .build_lane import queue_again as queue_again
+from .build_lane import reattach as reattach
 from .build_lane import take_over as take_over
 from .build_queue import _blocking_run as _blocking_run
 from .build_queue import _build_blocked as _build_blocked
@@ -241,6 +241,7 @@ from .build_queue import drop_plan as drop_plan
 from .build_queue import drop_release as drop_release
 from .build_queue import drop_reserve as drop_reserve
 from .build_queue import drop_writes as drop_writes
+from .build_queue import lane_said as lane_said
 from .build_queue import left as left
 from .build_queue import left_mark as left_mark
 from .build_queue import left_out as left_out

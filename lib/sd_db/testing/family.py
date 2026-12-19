@@ -32,7 +32,7 @@ FAMILIES: dict[str, tuple[str, ...]] = {
                         "sd_db.build_run_lane"),
     # The pack's flat helper folder, lib/sd_pack: top-level modules, no package (sd:11310).
     "sd_lane": ("sd_lane_base", "sd_lane_git", "sd_lane_checks", "sd_lane_queue", "sd_lane_train",
-                "sd_lane_process", "sd_lane_land", "sd_lane_prune", "sd_lane_run", "sd_lane_watch"),
+                "sd_lane_process", "sd_lane_land", "sd_lane_prune", "sd_lane_run", "sd_lane_watch", "sd_lane_owners"),
     "sd_ship_cli": ("sd_ship_cli_base", "sd_ship_cli_renewal", "sd_ship_cli_copilot", "sd_ship_cli_gate",
                     "sd_ship_cli_prepare", "sd_ship_cli_close", "sd_ship_cli_merge", "sd_ship_cli_observe"),
     "sd_main": ("sd_main_base", "sd_main_manifest", "sd_main_plugin", "sd_main_config", "sd_main_sections",

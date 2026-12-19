@@ -29,7 +29,6 @@ from .build_base import (
     RESERVED,
     RESERVED_KEYS,
     RESTORING,
-    REVIEW_CLASS_PASS,
     REVIEW_PARKED,
     REVIEWED,
     SCOPE,
@@ -310,13 +309,12 @@ def _design_first(item: int) -> str:
 
 
 def parked_finding(detail: str | None) -> str:
-    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers, then the class pass; "" for any
-    other run. Send to builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
+    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers; "" for any other run. Send to
+    builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
     parked = REVIEW_PARKED.search(detail or "")
     if not parked:
         return ""
-    return (f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX - len(REVIEW_CLASS_PASS) - 1]
-            + "\n" + REVIEW_CLASS_PASS)
+    return f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX]
 
 
 def retry_state(connection, run: dict, *, held: bool = False) -> dict:
@@ -607,9 +605,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         if back and last:
             # Stamped after the lead's own queueing, so a later leave of one still reads as after it (`_strays`).
             stamp = clock()
+            # The failure of the entry handed back, read before the hand-back rewrites it: the run's detail may
+            # name an older one (`lane_said`, sd:14474). A draft pull request has no entry; its detail says it.
+            failed = lane_said(entry[1]) if entry else last["detail"]
+            told = finding or f"the lane entry failed; fix what it names: {failed}"[:2000]
             if entry:
                 _hand_back(connection, entry[0], entry[1], ran, who=who, by="Retry", stamp=stamp)
-            told = finding or f"the lane entry failed; fix what it names: {last['detail']}"[:2000]
             _send_back(connection, back, FINDING + told, stamp, who=who, why=how, result=how, said=how)
         return {"run": ran, "queued": queued + [{**member, "status": "queued"} for member in back]}
 
@@ -779,6 +780,15 @@ def drop_plan(connection, item: int) -> dict:
                            if one in states and states[one]["status"] == "done"),
             "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
             "lane_entry": entry}
+
+
+def lane_said(entry: dict) -> str:
+    """How lane entry `entry` ended, as the watch writes it in a `lane_failed` run's detail (`LANE_ENTRY`): its
+    reason, else its code. A send-back with no finding tells its builder this of the entry it hands back, read
+    before `_hand_back` rewrites it: the run's detail names the entry the watch read, and a lane Retry of it since
+    may have failed otherwise (sd:14474)."""
+    return (f"lane entry {entry.get('id')} {entry.get('status')}: "
+            f"{entry.get('reason') or entry.get('code') or 'no reason'}")
 
 
 def _failed_entry(connection, last: dict, *, actor: str = "Drop") -> tuple[str, dict]:

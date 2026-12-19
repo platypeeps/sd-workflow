@@ -34,6 +34,8 @@ BIN = sd_lib.BIN_ROOT
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
     "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py",
+    # sd:13871: the lenses and the docs-only path test, split out of sd_lib.py.
+    "sd_review_lenses.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
@@ -49,6 +51,8 @@ GATE_FILES = (
     # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
     # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
     "sd_repo_policy.py",
+    # sd:14037: the review kind a branch asks for, split out of sd_ship_review.py; reuse and merge read it live.
+    "sd_ship_kind.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",

@@ -84,7 +84,6 @@ from .build_run_base import (
     exec_in_place,
 )
 from .build_run_base import BRIEF as BRIEF
-from .build_run_base import CLASS_PASS as CLASS_PASS
 from .build_run_base import CONFLICT_FIX as CONFLICT_FIX
 from .build_run_base import ENQUEUE_TRIES as ENQUEUE_TRIES
 from .build_run_base import ESCALATE_AFTER as ESCALATE_AFTER
@@ -100,12 +99,9 @@ from .build_run_base import REVIEW_ROUNDS as REVIEW_ROUNDS
 from .build_run_base import ROUND_HEAD as ROUND_HEAD
 from .build_run_base import RULED as RULED
 from .build_run_base import STRONGEST as STRONGEST
-from .build_run_base import TABLE_ROUNDS as TABLE_ROUNDS
-from .build_run_base import UNTABLED as UNTABLED
 from .build_run_base import _busy_refusal as _busy_refusal
 from .build_run_base import failure_table as failure_table
 from .build_run_base import start_again as start_again
-from .build_run_base import untabled_rounds as untabled_rounds
 from .build_run_build import BuildSteps
 from .build_run_dispatch import HEARTBEAT as HEARTBEAT
 from .build_run_dispatch import (

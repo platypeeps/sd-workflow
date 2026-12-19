@@ -79,8 +79,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     if (sm && !sm.error) sm.months.forEach(m => put1(`mo:${m.month}`, { kind: 'Spend · month', title: m.rows ? `${m.month} · ${money(m.spent)}` : `${m.month} · no rows`, s: m.rows ? 'ok' : 'unknown',
       facts: m.rows ? [...sm.bills.map(b => [b.name, windowed(b) && !m.bills[b.name] ? 'window, not dollars' : money(m.bills[b.name])]), ['No bill', money(m.unbilled)]] : [['Ledger', 'no run or bound row this month']],
       note: m.rows ? '' : 'No row is not a zero: the ledger holds nothing for this month.', cli: `sd db usage --month ${m.month}` }));
-    if (!d.trend.error) d.trend.series.forEach(s => s.points.forEach(([day, p, at], i) => put1(`t:${s.provider}:${day}`, { kind: 'Window reading', title: `${s.provider} · ${day}`, s: pctState(p),
-      facts: [['Used', `${p}%`], ['Window', `${d.trend.window} min (7 days)`], ['Reading', `last meter row of the day · ${at}`], ['Source', 'reads.meter_days']], cli: 'sd db usage --json' })));
+    if (!d.trend.error) d.trend.series.forEach(s => s.points.forEach(([day, v]) => put1(`t:${s.provider}:${day}`, { kind: 'Spend · day', title: `${s.provider ?? '—'} · ${day}`, s: 'ok',
+      facts: [['Spent', money(v)], ['Rows', 'run and bound, UTC day'], ['Source', 'reads.spend_days']], cli: 'sd db usage --json' })));
     if (!d.numbers.error) d.numbers.rows.forEach(n => put1(`num:${n.key}`, { kind: 'The week', title: n.label, s: n.value == null ? 'unknown' : 'ok', facts: [['Value', numText(n)], ...n.inputs, ['Source', 'reads.weekly_numbers']], cli: '—' }));
     const order = (role, name) => { const at = (d.controls.orders?.[role] || []).indexOf(name); return d.controls.error ? '— (not read)' : at < 0 ? 'not in the order' : `${at + 1} of ${d.controls.orders[role].length}`; };
     const sc = part('scorecard');
@@ -204,16 +204,17 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   function trends() {
     const t = DOC?.trend;
     if (!t || t.error) { put($('trends'), unknownBlock(t ? t.error : 'the Metrics document did not arrive')); return; }
-    if (!t.series.length) { put($('trends'), html`<p class="why">No ${t.window}-minute meter reading in the last ${t.days.length} days.</p>`); return; }
-    const W = 300, H = 80, n = t.days.length, step = W / n, X = i => (i + 0.5) * step, Y = p => H - 4 - (Math.min(p, 110) / 110) * (H - 8);
-    put($('trends'), html`${t.series.map(s => { const pts = s.points.map(([day, p]) => [t.days.indexOf(day), p, day]).filter(x => x[0] >= 0), last = s.points[s.points.length - 1];
-      return html`<figure class="spark" data-series="${s.provider}"><header><span class="label">${s.provider} · 7-day window</span><span class="now">${last[1]}% <small>${String(last[2]).slice(5, 16).replace('T', ' ')}Z</small></span></header>
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${s.provider} 7-day window, percent used, last reading per day ${t.days[0]} to ${t.days[n - 1]}">
-        <line class="grid" x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}"/><line class="cap" x1="0" x2="${W}" y1="${Y(100)}" y2="${Y(100)}"/>
-        <polyline class="ln" points="${pts.map(([i, p]) => `${X(i)},${Y(p)}`).join(' ')}"/>
-        ${pts.map(([i, p, day]) => html`<circle class="${p >= 100 ? 'full' : 'mk'}${`t:${s.provider}:${day}` === selected ? ' sel' : ''}" cx="${X(i)}" cy="${Y(p)}" r="3.5" data-ev="t:${s.provider}:${day}" tabindex="0" role="button" aria-label="${s.provider} ${day}: ${p}%"/>`)}
-      </svg><div class="axis"><span>${t.days[0].slice(5)}</span><span>dashed = 100%</span><span>${t.days[n - 1].slice(5)}</span></div>
-      <table class="sr"><caption>${s.provider} 7-day window, percent used</caption><tbody>${s.points.map(([day, p]) => html`<tr><th scope="row">${day}</th><td>${p}%</td></tr>`)}</tbody></table></figure>`; })}`);
+    if (!t.series.length) { put($('trends'), html`<p class="why">No spend recorded in the last ${t.days.length} days.</p>`); return; }
+    const W = 300, H = 80, n = t.days.length, step = W / n, X = i => (i + 0.5) * step;
+    put($('trends'), html`${t.series.map(s => { const who = s.provider ?? '—', pts = s.points.map(([day, v]) => [t.days.indexOf(day), +v, day]).filter(x => x[0] >= 0),
+        top = Math.max(0.01, ...pts.map(x => x[1])), Y = v => H - 4 - (v / top) * (H - 8), total = pts.reduce((a, x) => a + x[1], 0);
+      return html`<figure class="spark" data-series="${who}"><header><span class="label">${who} · spend per day</span><span class="now">${money(total)} <small>${n} days</small></span></header>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${who} spend per day, ${t.days[0]} to ${t.days[n - 1]}, ${money(total)} in all">
+        <line class="grid" x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}"/>
+        <polyline class="ln" points="${pts.map(([i, v]) => `${X(i)},${Y(v)}`).join(' ')}"/>
+        ${pts.map(([i, v, day]) => html`<circle class="mk${`t:${s.provider}:${day}` === selected ? ' sel' : ''}" cx="${X(i)}" cy="${Y(v)}" r="3.5" data-ev="t:${s.provider}:${day}" tabindex="0" role="button" aria-label="${who} ${day}: ${money(v)}"/>`)}
+      </svg><div class="axis"><span>${t.days[0].slice(5)}</span><span>a day with no row has no mark</span><span>${t.days[n - 1].slice(5)}</span></div>
+      <table class="sr"><caption>${who} spend per day</caption><tbody>${pts.map(([, v, day]) => html`<tr><th scope="row">${day}</th><td>${money(v)}</td></tr>`)}</tbody></table></figure>`; })}`);
   }
   // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0. Areas and By model
   // share it, so unknown, a measured zero and a part-priced sum read differently in both (lane review of sd:12593).

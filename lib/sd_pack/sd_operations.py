@@ -289,11 +289,12 @@ def queue_builds(args: argparse.Namespace) -> int:
         else:
             import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
 
-            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404).
-            build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
-                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
-            queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
-                                       expected_branch=args.expected_branch, closed=args.closed)
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404), in the
+            # press's own transaction: a press that refuses settles nothing (sd:14567).
+            queued = build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]),
+                press=lambda: build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
+                                                expected_branch=args.expected_branch, closed=args.closed))[1]
     except (sd_db.SdDbError, ValueError) as error:
         raise WorkRefusal(str(error)) from error
     except sd_bundle_drop.DropRefused as error:

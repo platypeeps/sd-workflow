@@ -768,8 +768,9 @@ class DropRound14(Repo):
         again = self.claim()
         # The claim opens the new lead's first run a while after the drop: at test speed both share one second.
         self.db.execute("UPDATE runner_run SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (again["id"],))
-        # The brief carries the body lint argv (sd:11664): the fake tools name one.
-        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"]),
+        # The brief carries the body lint argv (sd:11664) and reads the build's base (sd:14564): the fake tools
+        # name a lint and a git.
+        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"], git=["git"]),
                                           log_root=self.root / "logs", cited=mock.Mock(), environ={})
         findings = supervisor.brief()["findings"]
         self.assertIn("already holds the commits of an earlier run", findings)
@@ -836,8 +837,9 @@ class DropRound16(Repo):
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         again = self.claim()
         self.assertEqual(again["build"], lead)
-        # The brief carries the body lint argv (sd:11664): the fake tools name one.
-        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"]),
+        # The brief carries the body lint argv (sd:11664) and reads the build's base (sd:14564): the fake tools
+        # name a lint and a git.
+        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"], git=["git"]),
                                           log_root=self.root / "logs", cited=mock.Mock(), environ={})
         self.assertIn(f"sd:{items[1]} left this bundle", supervisor.brief()["findings"])
 
