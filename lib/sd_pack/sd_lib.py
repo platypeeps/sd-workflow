@@ -3515,7 +3515,7 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     # An unread policy.base may hold the trailer: unknown, never no. No library is the exception: that is
     # the revision-history path (`_from_git`), whose report names the library, so git alone answers, as it
     # did before policy.base; unknown there made every item of a fresh clone unknown. Writers stay strict.
-    absent = Answer(UNKNOWN, "sd-db repo list") if unread and import_sd_db().module else Answer(NO)
+    absent = Answer(UNKNOWN, "sd db repo list") if unread and import_sd_db().module else Answer(NO)
     if not remote:
         return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
     unfetched: list[str] = []
