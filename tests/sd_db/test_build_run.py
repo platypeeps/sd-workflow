@@ -359,7 +359,9 @@ FAKE = textwrap.dedent('''
         uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered")
         # repeat2_forked: repeat2 from the branch's real fork, with the binding `sd-review` reports (sd:10919)
         forked = mode == "repeat2_forked"
-        mode = "blocking2" if mode == "blocking2_uncovered" else "repeat2" if short or uncovered or forked else mode
+        # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
+        recorded = mode == "blocking2_recorded"
+        mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") else "repeat2" if short or uncovered or forked else mode
         if mode in ("blocking2", "repeat2", "moved2", "twin2"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
@@ -386,6 +388,18 @@ FAKE = textwrap.dedent('''
                               "remote_reviews": {"copilot": {"automatic": False}}} if forked else {}),
                           "subject": {"head": git("-C", work, "rev-parse", "HEAD")},
                           "findings": findings if mode in ("blocking", "absolute") else []}))
+        if recorded:  # as `record_lead_review` writes a whole blocking `--scope branch` review
+            import sqlite3
+            db = sqlite3.connect(os.environ["FAKE_DB"])
+            branch = git("-C", work, "symbolic-ref", "--short", "HEAD")
+            db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, '2026-01-01T00:00:00Z', ?)", (
+                f"review:v1:fixture/repo:{branch}", json.dumps({
+                    "repository": "fixture/repo", "branch": branch, "head": git("-C", work, "rev-parse", "HEAD"),
+                    "base": git("-C", work, "merge-base", "HEAD", "refs/remotes/origin/main"), "status": "blocking",
+                    "binding": {"fixture": "binding"}, "reviewed_by": ["fixture-reader"], "challenge": False,
+                    "copilot_automatic": False, "rebuttals": 0,
+                    "findings": [row for row in findings if row.get("disposition") == "blocking"]})))
+            db.commit()
     if role == "sd-ship":
         lane = plans / "lane.json"
         entries = json.loads(lane.read_text()) if lane.exists() else []
@@ -1782,13 +1796,40 @@ class Supervise(Case):
 
     def test_a_ruling_round_with_no_commit_enqueues_at_the_ruled_head(self):
         """sd:14779: every blocker ruled reject or file and no commit: the review that found them judged this
-        very tree, so the run enqueues at it; a second review only rewords a blocker (`moved2`) and parks."""
+        very tree, so the run enqueues at it; a second review only rewords a blocker (`moved2`) and parks.
+        Prepare reads the lead's blocking review of that head: the rulings answer it there, so its
+        `refuse_unruled_lead` passes and its lead review stands as the ruled pass (review of build 4397)."""
         ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
                                    {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
-                                  rule="rule_none", after=("moved2",))
+                                  rule="rule_none", last="blocking2_recorded", after=("moved2",))
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 1, "no second review")
         self.assertEqual(len(self.rebuttals()), 2)
+        work = Path(self.bundle["work_path"])
+        head = support.git(work, "rev-parse", "HEAD").strip()
+        sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
+        try:
+            lane = importlib.import_module("sd_ship_review")
+        finally:
+            sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
+        operation = mock.Mock(connection=self.db, repository="fixture/repo", branch=self.bundle["branch"], state={},
+                              **{"history.native.return_value": []})
+        self.assertEqual(lane.unruled_lead_blockers(operation, head), [], "prepare refuses unruled_blockers")
+        record, why = lane.lead_review(self.db, work, "fixture/repo", self.bundle["branch"], head, "main",
+                                       {"fixture": "binding"})
+        self.assertIsNotNone(record, why)
+
+    def test_a_ruling_round_with_no_commit_after_an_unrecorded_review_reviews_again(self):
+        """Review of build 4397 (build_run_review.py:99): a blocking review read from patches alone, or short
+        of its readers, proves no rest of the tree clean, and `sd-review` records it for no prepare: ruling
+        its blockers is no pass, so the review runs again, as it does after a fix."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_uncovered", after=("moved2",))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
 
     def test_a_ruling_round_with_no_commit_and_a_fix_ruling_reviews_again(self):
         """sd:14779: a FIX ruling the round carried out in no commit is no ruled head: the review runs."""
