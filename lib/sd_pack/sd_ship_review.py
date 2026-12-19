@@ -704,6 +704,7 @@ class ReviewRuntime:
 
 
 GATE_NOT_RUN = sd_ship_dispositions.GATE_NOT_RUN
+Kind = sd_ship_kind.Kind | None
 
 
 #: The report fields `timing_plan` judges, kept whole in a refused plan's diagnostic (sd:2646): the stdout tail cut them off.
@@ -902,7 +903,8 @@ class SharedReview:
                 command = f"sd-ship review --no-item --review-id {getattr(self.args, 'review_id', None) or '<review_id>'}"
             raise Refusal(f"no completed local review receipt for this head; run `{command}`, which reviews it",
                           next_action=f"Run `{command}` at this head, then run `sd-ship {self.args.command}` again.")
-        if other := self.other_kind(head):
+        self.known_lens(head, kind := self.asked_kind(head))  # an unread kind is retryable, no policy block (sd:14037)
+        if other := self.other_kind(head, kind):
             raise Refusal(other)
         if not self.binding_holds():
             raise self.binding_refusal()
@@ -1472,11 +1474,11 @@ class SharedReview:
             except (ReviewTimeout, ValueError, AttributeError):
                 return None
 
-    def reusable_review(self, head: str, prior: dict, retry: bool, additional: bool) -> bool:
+    def reusable_review(self, head: str, prior: dict, retry: bool, additional: bool, kind: Kind = None) -> bool:
         """Whether a recorded pass stands for `head`: never for a request, nor for a head that asks for another
         review kind than that pass ran (`other_kind`), checked before any reuse or carry."""
         self.drop_lapsed_hotfix_carry()
-        if additional or self.other_kind(head):
+        if additional or self.other_kind(head, kind):
             return False
         return self.reused_review(head, prior, retry)
 
@@ -1555,7 +1557,7 @@ class SharedReview:
         self.save(reviewed_head=head, review_clearance=clearance)
         return True
 
-    def validate_dispatch(self, head: str, prior: dict, retry: bool, additional: bool) -> None:
+    def validate_dispatch(self, head: str, prior: dict, retry: bool, additional: bool, kind: Kind = None) -> None:
         passes, cap = self.history.native(self.state), self.history.cap(self.state)
         if not additional and (self.history.spent(self.state) >= cap
                                or self.history.requires_continuation(self.state)):
@@ -1563,21 +1565,19 @@ class SharedReview:
                           "further review requires an explicit new request")
         if retry and (not passes or completed_depth(prior)):
             raise Refusal("--retry-review can continue only an incomplete review")
-        # A moved binding re-reviews the branch at the head it already covered,
-        # so neither refusal below applies: the fix-verification shape is not
-        # what is being dispatched, and the already-reviewed head is the whole
-        # point. Leaving them in place only moves the deadlock one line down.
-        # The cap above still holds and is read first -- a re-review spends a
-        # pass, and a pass past the cap is refused before the binding is even
-        # asked for, which is why `binding_moved` is last in this condition.
-        if passes and not retry and not additional and not self.binding_moved():
+        # A moved binding or a switch of review kind (sd:14037) re-reviews the branch at the head it covered, so
+        # neither refusal below applies: no fix verification is dispatched, and the reviewed head is the point.
+        # The cap above is read first -- a re-review spends a pass -- so the binding and the kind are read last.
+        # A kind that does not read refuses there, retryable, and neither refusal below masks it.
+        if (passes and not retry and not additional and not self.binding_moved()
+                and (not completed_depth(prior) or passes[-1].get("head") == head)
+                and not self.switches_kind(passes, False, self.known_lens(head, kind))):
             if not completed_depth(prior):
                 # The code is what the lane reads to spend its one automatic retry (sd:3037).
                 raise Refusal("the preceding review did not complete its requested depth; use --retry-review for a full-branch retry",
                               code="review_incomplete", boundary="review", state="operator_decision",
                               next_action="Prepare again with --retry-review; it spends one automatic pass.")
-            if passes[-1].get("head") == head:
-                raise Refusal("this head was already reviewed; address its findings before the fix verification")
+            raise Refusal("this head was already reviewed; address its findings before the fix verification")
         for previous in self.history.ancestry_heads(self.state):
             if not is_ancestor(self.root, previous, head):
                 item = getattr(self.identity, "item", None)
@@ -1732,12 +1732,12 @@ class SharedReview:
         a declared lens was never read there, and `sd-ship review --no-item` passed no `--lens`."""
         return sd_ship_kind.branch_lens(self.root, self.state.get("base"), head)
 
-    def other_kind(self, head: str) -> str:
+    def other_kind(self, head: str, kind: Kind = None) -> str:
         """Why the last pass does not stand for `head`, "" when it does: `head` asks for another review kind,
         plain or a declared lens, than that pass ran, so no reuse, carry or merge read of it stands (review of
         build/sd-3728 at 25710d813). A kind that did not read is another kind too, named (sd:14037): read as
-        plain, a plain pass cleared a declared lens branch git could not list."""
-        known, lens, why = self.asked_kind(head)
+        plain, a plain pass cleared a declared lens branch git could not list. `kind` is a reading already made."""
+        known, lens, why = kind or self.asked_kind(head)
         if not known:
             return f"the review kind {head[:12]} asks for (plain or a declared lens) is unknown: {why}"
         if self.switches_kind(self.history.native(self.state), False, lens):
@@ -1745,11 +1745,11 @@ class SharedReview:
                     "(plain or a declared lens); prepare reviews it again")
         return ""
 
-    def known_lens(self, head: str) -> str | None:
+    def known_lens(self, head: str, kind: Kind = None) -> str | None:
         """The lens this pass reviews through, None for the plain review. A kind that did not read refuses
         here, before a pass is reserved (sd:14037): no pass of either kind would stand for `head`, so a
-        retry while it does not read spends none."""
-        known, lens, why = self.asked_kind(head)
+        retry while it does not read spends none. `kind` is a reading already made."""
+        known, lens, why = kind or self.asked_kind(head)
         if not known:
             raise Refusal(f"the review kind {head[:12]} asks for (plain or a declared lens) is unknown: {why}; "
                           "no review pass was spent", boundary="review", state="retryable_failure",
@@ -1914,9 +1914,9 @@ class SharedReview:
         # follows, where one would; only a request with no such pass reviews
         # the whole branch again.
         whole = additional and not self.request_verifies_fix(passes, head)
-        if self.reusable_review(head, prior, retry, additional):
+        if self.reusable_review(head, prior, retry, additional, kind := self.asked_kind(head)):  # one kind reading
             return
-        self.validate_dispatch(head, prior, retry, additional)
+        self.validate_dispatch(head, prior, retry, additional, kind)
         # Only past the cap check, so a spent item refuses before the manifest
         # is read. A re-review forced by a moved binding at the same head is a
         # full-branch pass, not a fix verification: `--base <previous head>`
@@ -1927,7 +1927,7 @@ class SharedReview:
         # marked too, so a later request cannot verify past it if it fails
         # (`verified_index`). sd:10222: at a moved head after a completed
         # pass, the fix delta is verified under the new tools instead.
-        lens = self.known_lens(head)
+        lens = self.known_lens(head, kind)
         moved, caught_up, fix_only = self.dispatch_scope(passes, prior, head, whole, retry, additional)
         # A retry resumes its own pass's kind; any other switch of kind is a full pass, marked so the history
         # checks it as one (`review_kind_switch`, review of build/sd-3728 at dc9ec1cb2).

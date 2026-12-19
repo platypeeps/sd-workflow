@@ -9227,6 +9227,98 @@ roles:
         self.assertFalse(calls.exists(), "the lens pass of the head was not reused at the same head")
         self.assertEqual(len(self.operation().state["passes"]), 2)
 
+    def plain_pass_of_a_lens_branch(self, *, incomplete: bool = False) -> tuple[pathlib.Path, str]:
+        """A prose branch in a repository that declares a lens, whose lane pass read it as plain, as the code
+        before sd:14037 read it. The declaration is in place first, so no binding moves after the pass."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        module, provider = sys.modules["sd_ship_review"], self.programs / "review-fixture"
+        working = provider.read_text()
+        if incomplete:
+            provider.write_text("#!/usr/bin/env python3\nprint('not a review')\n")
+        with patch.object(module.sd_ship_kind, "branch_lens", return_value=(True, None, "")), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                (self.assertRaises(ship.Refusal) if incomplete else contextlib.nullcontext()):
+            self.prepare()
+        provider.write_text(working)
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(self.operation().state["passes"][-1]["head"], head)
+        self.assertFalse(self.operation().binding_moved())
+        calls.unlink(missing_ok=True)
+        return calls, head
+
+    def assert_reviewed_again_through_the_lens(self, calls: pathlib.Path, head: str) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(calls.exists(), "no reader read the head through the lens it asks for")
+        lensed = self.operation().state["passes"][-1]
+        self.assertEqual((lensed["head"], lensed["base"], lensed["report"]["lens"]), (head, None, "research-brief"))
+        self.assertEqual(lensed["review_kind_switch"]["to"], "research-brief")
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
+
+    def test_a_kind_switch_at_a_reviewed_head_reviews_it_again_with_no_binding_move(self):
+        """Lane review of build/sd-4289 at 22a39fd48: the merge's read said a plain pass of a head that asks
+        for the lens was another kind and "prepare reviews it again"; prepare refused the head as already
+        reviewed, since only a moved binding lifted that refusal and the kind code is outside the binding."""
+        calls, head = self.plain_pass_of_a_lens_branch()
+        with self.assertRaisesRegex(ship.Refusal, "another review kind"):
+            self.operation().review_inputs(head)
+        self.assert_reviewed_again_through_the_lens(calls, head)
+
+    def test_a_kind_switch_after_an_incomplete_pass_is_a_full_pass_not_a_retry_demand(self):
+        """The same class, its second refusal: an incomplete pass of another kind asked for `--retry-review`,
+        which resumes that pass, though the switch already makes the next pass a full one."""
+        calls, head = self.plain_pass_of_a_lens_branch(incomplete=True)
+        self.assert_reviewed_again_through_the_lens(calls, head)
+
+    def lens_pass_then_unlisted(self) -> tuple[pathlib.Path, str, list, object]:
+        """A lens branch its lane pass cleared, then a patch under which git cannot list the branch."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        module, head = sys.modules["sd_ship_review"], _git(self.root, "rev-parse", "HEAD")
+        before, real = self.operation().state["passes"], module.sd_lib.git_output
+        calls.unlink()
+
+        def unlisted(argv, *more, **named):
+            return None if argv[:2] == ["diff", "--name-only"] else real(argv, *more, **named)
+        return calls, head, before, patch.object(module.sd_lib, "git_output", side_effect=unlisted)
+
+    def test_an_unknown_kind_at_a_reviewed_head_refuses_retryable_not_as_already_reviewed(self):
+        """Lane review of build/sd-4289: with a pass at this head, the dispatch refused it as already reviewed
+        before the kind was read, so a kind that did not read, retryable, read as a fault to fix."""
+        calls, head, before, unlisted = self.lens_pass_then_unlisted()
+        with unlisted, contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ship.Refusal, "is unknown: .*no review pass was spent") as caught:
+            self.operation("prepare").review(head)
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+        self.assertFalse(calls.exists())
+        self.assertEqual(self.operation().state["passes"], before)
+
+    def test_an_unknown_kind_refuses_the_merge_read_retryable_not_as_a_policy_block(self):
+        """The same class at the merge's read: `review_inputs` raised the unknown kind with the default
+        policy block, so a lane read a kind that would read on a retry as a fault to fix."""
+        _calls, head, _before, unlisted = self.lens_pass_then_unlisted()
+        with unlisted, self.assertRaisesRegex(ship.Refusal, "is unknown") as caught:
+            self.operation().review_inputs(head)
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+
+    def test_one_dispatch_reads_the_review_kind_once(self):
+        """Lane review of build/sd-4289: the reuse check and the dispatch each read the kind, so a declaration
+        that changed between them judged one pass by two readings. One reading serves the whole dispatch; the
+        receipt's check after the reader ran reads it again, as the merge does."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        module, head, read = sys.modules["sd_ship_review"], _git(self.root, "rev-parse", "HEAD"), []
+        real = module.sd_ship_kind.branch_lens
+        with patch.object(module.sd_ship_kind, "branch_lens",
+                          side_effect=lambda *a, **k: read.append(calls.exists()) or real(*a, **k)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.operation("prepare").review_stored_history(head)
+        self.assertEqual(read.count(False), 1, read)  # readings before the reader was called
+        self.assertTrue(calls.exists())
+
     def test_no_pass_stands_or_is_spent_while_the_declaration_does_not_read(self):
         """sd:14037: with the declaration unread, the review ran as the plain one, and the kind check read a
         plain pass as the review the head asks for, lens declared or not. The kind is unknown: the dispatch,

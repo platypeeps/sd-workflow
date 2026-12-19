@@ -10,6 +10,8 @@ from typing import Any
 
 import sd_lib
 
+#: `branch_lens`'s answer: (known, lens, why).
+Kind = tuple[bool, str | None, str]
 
 def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any, str]:
     """The lens the review declaration names, its policy, `sd-review`'s router and why the declaration did not
@@ -25,7 +27,7 @@ def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any, str]:
     return policy.get("lens"), policy, review.sd_route, ""
 
 
-def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> tuple[bool, str | None, str]:
+def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> Kind:
     """`(known, lens, why)`: the lens the review declaration names when it stands for this branch's review
     (sd:13401), else None; whether that read; and why it did not.
 
