@@ -72,7 +72,6 @@ from .build_base import REBUILD as REBUILD
 from .build_base import REPO_CAP as REPO_CAP
 from .build_base import RESTORING as RESTORING
 from .build_base import RETRIES as RETRIES
-from .build_base import REVIEW_CLASS_PASS as REVIEW_CLASS_PASS
 from .build_base import REVIEWED as REVIEWED
 from .build_base import RISK_DAYS as RISK_DAYS
 from .build_base import ROUND_BLOCKERS as ROUND_BLOCKERS
@@ -186,7 +185,6 @@ from .build_claim import paused_repos as paused_repos
 from .build_claim import pickup as pickup
 from .build_claim import pickup_off as pickup_off
 from .build_claim import pickup_state as pickup_state
-from .build_claim import queued_fresh as queued_fresh
 from .build_claim import rate_hold as rate_hold
 from .build_claim import release_stale_claims as release_stale_claims
 from .build_claim import repo_cap as repo_cap
@@ -198,6 +196,10 @@ from .build_claim import set_pickup as set_pickup
 from .build_claim import stop_on_blocks as stop_on_blocks
 from .build_claim import unclaimed as unclaimed
 from .build_claim import unread as unread
+from .build_closed import CLOSED as CLOSED
+from .build_closed import closed_items as closed_items
+from .build_closed import closed_with as closed_with
+from .build_closed import queued_fresh as queued_fresh
 from .build_lane import BOUND as BOUND
 from .build_lane import LANE_PENDING_CAP as LANE_PENDING_CAP
 from .build_lane import _last_builds as _last_builds
@@ -220,6 +222,7 @@ from .build_lane import names_path as names_path
 from .build_lane import outside_rebuild as outside_rebuild
 from .build_lane import pull_merged as pull_merged
 from .build_lane import queue_again as queue_again
+from .build_lane import reattach as reattach
 from .build_lane import take_over as take_over
 from .build_queue import _blocking_run as _blocking_run
 from .build_queue import _build_blocked as _build_blocked
@@ -239,6 +242,7 @@ from .build_queue import drop_plan as drop_plan
 from .build_queue import drop_release as drop_release
 from .build_queue import drop_reserve as drop_reserve
 from .build_queue import drop_writes as drop_writes
+from .build_queue import lane_said as lane_said
 from .build_queue import left as left
 from .build_queue import left_mark as left_mark
 from .build_queue import left_out as left_out

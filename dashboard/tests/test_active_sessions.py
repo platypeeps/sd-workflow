@@ -532,7 +532,7 @@ class TodayDraws(ScreenCase):
         """sd:11820: each repo row carries Pause builds, a paused one Resume builds; a press posts the repo and the
         paused setting the read saw."""
         self.grouped()
-        paused = {"/repos/alpha": {"since": NOW, "by": "operator"}}
+        paused = {"/repos/alpha": {"since": NOW, "by": "operator", "reason": "fixture <hold>"}}
         value = json.dumps(paused)
         builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
                   "pickup": {"on": False, "value": None, "paused": paused, "paused_value": value, "error": ""}}
@@ -549,6 +549,8 @@ class TodayDraws(ScreenCase):
         alpha, beta = act("/repos/alpha").split("</td>")[0], act("/repos/beta").split("</td>")[0]
         self.assertIn('data-pause="resume" data-repo-path="/repos/alpha"', alpha)
         self.assertIn(">Resume builds</button>", alpha)
+        # Review advisory of sd:12628: the held row says why, not only since when and by whom.
+        self.assertRegex(alpha, r'title="Paused since [^"]* by operator: fixture &lt;hold&gt;"')
         self.assertIn('data-pause="pause" data-repo-path="/repos/beta"', beta)
         self.assertIn(">Pause builds</button>", beta)
         self.assertEqual(out["R"]["said"], "Builds resumed.")
@@ -571,6 +573,7 @@ class TodayDraws(ScreenCase):
         for repo in ("/repos/gamma", "/repos/delta"):
             act = out["R"]["rows"].split(f'<tr class="repo" data-repo="{repo}"')[1].split('<td class="act">')[1]
             self.assertIn(f'data-pause="resume" data-repo-path="{repo}"', act.split("</td>")[0])
+            self.assertIn(' by operator: no reason recorded"', act.split("</td>")[0], "a pause from before reasons")
 
     def test_auto_pickup_on_shows_no_end(self):
         """pack sd:8930: on reads as plain on with Turn off; it names no 09:00 end."""

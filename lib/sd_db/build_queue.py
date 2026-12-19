@@ -1,10 +1,11 @@
 """Build queue verbs: queue, Retry, the bundle drop, and the split and left marks.
 
-Part of `build`, split by verb (pack sd:11310); it imports `build_base` only.
+Part of `build`, split by verb (pack sd:11310); it imports `build_base` and `build_closed` only.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Collection
 from pathlib import Path
@@ -28,7 +29,6 @@ from .build_base import (
     RESERVED,
     RESERVED_KEYS,
     RESTORING,
-    REVIEW_CLASS_PASS,
     REVIEW_PARKED,
     REVIEWED,
     SCOPE,
@@ -83,6 +83,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
+from .build_closed import CLOSED, closed_refusal
 from .database import transaction
 from .needs_sweep import cap_waits
 from .runner import (
@@ -194,8 +195,33 @@ def _pressed_rides(connection, items: Collection[int]) -> set[int]:
                                and design_waits(connection, item) is None])
 
 
-def queue(connection, items: list[int], *, who: str, expected_revisions: dict | None = None) -> list[dict]:
-    """The Build: one queued build per item, or the whole selection refused."""
+def _in_bundle(connection, item: int) -> str:
+    """Why `item` is another open bundle's, or "" (sd:14119): a queued or running build holds it, named by its
+    bundle's lead. A closed press asks before the Build's own checks, whose refusal names a status alone."""
+    held = connection.execute(f"SELECT id, parent, status FROM build WHERE item = ? AND scope = ? "  # nosec B608 - a constant
+                              f"AND status IN {OWNING} ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
+    return (f"item {item} is in the open bundle of build {held['parent'] or held['id']}, {held['status']}; a closed "
+            f"bundle takes only items no bundle holds") if held else ""
+
+
+def _close(connection, items: list[int], builds: list[int]) -> None:
+    """Write a closed press's mark (`CLOSED`), the builds it queued, on each of its items, or refuse: an item
+    whose `fields` are no JSON object cannot carry it, and its row would read open and bundle with any other."""
+    for item in items:
+        try:
+            fields = json.loads(connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0] or "{}")
+        except (TypeError, ValueError, RecursionError):
+            fields = None
+        if not isinstance(fields, dict):
+            raise BuildRefused(f"item {item}'s fields are no JSON object, so they cannot name its closed bundle")
+        set_item_fields(connection, item, fields={**fields, CLOSED: builds})
+
+
+def queue(connection, items: list[int], *, who: str, expected_revisions: dict | None = None,
+          closed: bool = False) -> list[dict]:
+    """The Build: one queued build per item, or the whole selection refused. `closed` (sd:14119) names the
+    selection a closed bundle: one claim takes its rows together, and no other row with them (`CLOSED`). The
+    press refuses what that claim would not take whole (`closed_refusal`), so none is split unseen."""
     if not items or len(set(items)) != len(items) or any(type(item) is not int for item in items):
         raise BuildRefused("select one or more distinct items")
     if not isinstance(who, str) or not who.strip():
@@ -218,7 +244,11 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
             # Auto-pickup lifts none: it reads ready items alone, and a stale one refuses a parked item (sd:11275).
             if who != PICKUP:
                 unpark(connection, item)
+            if closed and (taken := _in_bundle(connection, item)):
+                raise BuildRefused(taken)
             _item(connection, item, riding=riding)
+        if closed and (refused := closed_refusal(connection, items)):
+            raise BuildRefused(refused)
         created = []
         for item in items:
             status = reads.items_by_ids(connection, [item])[item]["status"]
@@ -236,6 +266,8 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
             else:
                 ident = queue_row(connection, item, who=who, riding=riding)
             created.append(ident)
+        if closed:
+            _close(connection, items, created)
         return [queue_state(connection, ident) for ident in created]
 
 
@@ -277,13 +309,12 @@ def _design_first(item: int) -> str:
 
 
 def parked_finding(detail: str | None) -> str:
-    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers, then the class pass; "" for any
-    other run. Send to builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
+    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers; "" for any other run. Send to
+    builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
     parked = REVIEW_PARKED.search(detail or "")
     if not parked:
         return ""
-    return (f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX - len(REVIEW_CLASS_PASS) - 1]
-            + "\n" + REVIEW_CLASS_PASS)
+    return f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX]
 
 
 def retry_state(connection, run: dict, *, held: bool = False) -> dict:
@@ -574,9 +605,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         if back and last:
             # Stamped after the lead's own queueing, so a later leave of one still reads as after it (`_strays`).
             stamp = clock()
+            # The failure of the entry handed back, read before the hand-back rewrites it: the run's detail may
+            # name an older one (`lane_said`, sd:14474). A draft pull request has no entry; its detail says it.
+            failed = lane_said(entry[1]) if entry else last["detail"]
+            told = finding or f"the lane entry failed; fix what it names: {failed}"[:2000]
             if entry:
                 _hand_back(connection, entry[0], entry[1], ran, who=who, by="Retry", stamp=stamp)
-            told = finding or f"the lane entry failed; fix what it names: {last['detail']}"[:2000]
             _send_back(connection, back, FINDING + told, stamp, who=who, why=how, result=how, said=how)
         return {"run": ran, "queued": queued + [{**member, "status": "queued"} for member in back]}
 
@@ -746,6 +780,15 @@ def drop_plan(connection, item: int) -> dict:
                            if one in states and states[one]["status"] == "done"),
             "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
             "lane_entry": entry}
+
+
+def lane_said(entry: dict) -> str:
+    """How lane entry `entry` ended, as the watch writes it in a `lane_failed` run's detail (`LANE_ENTRY`): its
+    reason, else its code. A send-back with no finding tells its builder this of the entry it hands back, read
+    before `_hand_back` rewrites it: the run's detail names the entry the watch read, and a lane Retry of it since
+    may have failed otherwise (sd:14474)."""
+    return (f"lane entry {entry.get('id')} {entry.get('status')}: "
+            f"{entry.get('reason') or entry.get('code') or 'no reason'}")
 
 
 def _failed_entry(connection, last: dict, *, actor: str = "Drop") -> tuple[str, dict]:

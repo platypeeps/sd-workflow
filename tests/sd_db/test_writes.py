@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,14 @@ from sd_db import (
 )
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
-from sd_db.writes import SNOOZE_FOREVER, TransitionRefused, now, stamp
+from sd_db.ship import delivery_key
+from sd_db.writes import (
+    SNOOZE_FOREVER,
+    TransitionRefused,
+    end_freeze_after_merge,
+    now,
+    stamp,
+)
 
 
 class WriteCase(unittest.TestCase):
@@ -351,45 +359,75 @@ class TheFreeze(WriteCase):
         self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown")
 
 
-    def test_a_window_with_an_exception_ends_when_that_item_merges_in_that_repository(self):
-        """sd:13166: `except` names the one item a window lets run; its merged entry in this repository, stored after
-        the window, ends it. A merge in another repository, of another item, or before the window ends nothing."""
-        lane = "lane:v1:{}:{}"
-        record_state(self.connection, "checkpoint", key=lane.format("Example/Pack", "e0"), body={"item": 7, "status": "merged"})
-        set_freeze(self.connection, "example/pack", "2026-10-11T00:00:00Z", "paid round", now=self.NOW, except_item=7)
+    UNTIL = "2026-10-11T00:00:00Z"
+
+    def set_at(self) -> datetime:
+        """When the newest `freeze` row of example/pack was stored: the row's own time, not the `now` it was checked by."""
+        row = self.connection.execute("SELECT timestamp FROM state WHERE kind = 'freeze' ORDER BY id DESC LIMIT 1").fetchone()
+        return datetime.fromisoformat(row["timestamp"])
+
+    def test_an_exception_is_one_item_id_and_one_that_does_not_read_freezes_everything(self):
+        """sd:13166: `except` names the one item a window lets run."""
+        set_freeze(self.connection, "example/pack", self.UNTIL, "paid round", now=self.NOW, except_item=7)
         self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 7)
-        for key, body in ((lane.format("Example/Pack-two", "e1"), {"item": 7, "status": "merged"}),
-                          (lane.format("Example/Pack", "e2"), {"item": 8, "status": "merged"}),
-                          (lane.format("Example/Pack", "e3"), {"item": 7, "status": "running"}),
-                          (lane.format("Example/Pack", "e4"), "not an entry")):
-            record_state(self.connection, "checkpoint", key=key, body=body)
-            self.assertIsNotNone(freeze_window(self.connection, "example/pack", now=self.NOW), key)
-        record_state(self.connection, "checkpoint", key=lane.format("Example/Pack", "e3"), body={"item": 7, "status": "merged"})
-        self.assertIsNone(freeze_window(self.connection, "example/pack", now=self.NOW))
         bad: Any
         for bad in (0, -1, "7", 7.0, True):
             with self.subTest(bad=bad), self.assertRaises(SdDbError):
-                set_freeze(self.connection, "example/pack", "2026-10-11T00:00:00Z", "r", now=self.NOW, except_item=bad)
-        record_state(self.connection, "freeze", key="example/pack", body={"until": "2026-10-11T00:00:00Z", "reason": "r",
-                                                                          "except": "7"})
+                set_freeze(self.connection, "example/pack", self.UNTIL, "r", now=self.NOW, except_item=bad)
+        record_state(self.connection, "freeze", key="example/pack", body={"until": self.UNTIL, "reason": "r", "except": "7"})
         self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown",
                          "an exception that does not read freezes everything")
 
-    def test_a_rewritten_row_of_an_entry_merged_before_the_window_ends_nothing(self):
-        """Lane review of sd:13166. The lane writes a row per change, so an entry merged before the window gets
-        rows after it (post-merge, release); only an entry whose first merged row follows the window ends it."""
+    def test_an_exception_past_the_largest_stored_integer_is_refused_and_reads_as_unreadable(self):
+        """Review advisory of sd:12628: an id SQLite cannot hold was saved, and every reader of the window then
+        raised `OverflowError`. The writer refuses it, and a row that already holds one freezes, unread."""
+        for bad in (2**63, 10**30):
+            with self.subTest(bad=bad):
+                with self.assertRaises(SdDbError):
+                    set_freeze(self.connection, "example/pack", self.UNTIL, "r", now=self.NOW, except_item=bad)
+                record_state(self.connection, "freeze", key="example/pack",
+                             body={"until": self.UNTIL, "reason": "r", "except": bad})
+                self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown")
+                self.assertFalse(end_freeze_after_merge(self.connection, "example/pack", bad, "a" * 40, now()))
+        set_freeze(self.connection, "example/pack", self.UNTIL, "r", now=self.NOW, except_item=2**63 - 1)
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 2**63 - 1)
+
+    def test_a_merge_done_before_the_window_and_recorded_after_it_ends_nothing(self):
+        """Review advisory of sd:12628: the delivery row dates when a merge was verified, so a merge done before
+        the window and reconciled after it lifted the window. The pull request's own merge time decides: one
+        before the window was set, or one that does not read, lifts nothing."""
+        commit = "a" * 40
+        # The lift reads the real clock, so the window is one still open on it.
+        set_freeze(self.connection, "example/pack", "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=7)
+        record_state(self.connection, "verified", key=delivery_key(7, commit), body={})
+        early = (self.set_at() - timedelta(hours=1)).isoformat()
+        unread: Any
+        for unread in (early, early.replace("+00:00", "Z"), None, "", "soon", "2099-01-01T00:00:00", 7):
+            with self.subTest(merged_at=unread):
+                self.assertFalse(end_freeze_after_merge(self.connection, "example/pack", 7, commit, unread))
+        self.assertEqual((freeze_window(self.connection, "example/pack") or {}).get("except"), 7)
+        # The second the window was set counts as inside it; another zone's spelling of that second does too.
+        same = self.set_at().astimezone(timezone(timedelta(hours=-7))).isoformat()
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, commit, same))
+        self.assertIsNone(freeze_window(self.connection, "example/pack"))
+        self.assertFalse(end_freeze_after_merge(self.connection, "example/pack", 7, commit, same), "a replay lifts nothing")
+
+    def test_a_lane_row_ends_no_window_and_the_read_asks_no_checkpoint_row(self):
+        """Review advisories of sd:12628. A lane row dates no merge: a merged row first stored after the window
+        is a lane completion of a merge verified before it, or the newest row compaction kept of an old one, so
+        it ends nothing. The window's read is its own row alone: no scan of every repository's checkpoints."""
         lane = "lane:v1:example/pack:{}"
         record_state(self.connection, "checkpoint", key=lane.format("e0"), body={"item": 7, "status": "pending"})
+        set_freeze(self.connection, "example/pack", self.UNTIL, "paid round", now=self.NOW, except_item=7)
         record_state(self.connection, "checkpoint", key=lane.format("e0"), body={"item": 7, "status": "merged"})
-        set_freeze(self.connection, "example/pack", "2026-10-11T00:00:00Z", "next slice", now=self.NOW, except_item=7)
-        record_state(self.connection, "checkpoint", key=lane.format("e0"),
-                     body={"item": 7, "status": "merged", "post_merge": {"ran": "passed"}, "release": "done"})
-        self.assertIsNotNone(freeze_window(self.connection, "example/pack", now=self.NOW),
-                             "a later row of an entry merged before the window lifted it")
-        record_state(self.connection, "checkpoint", key=lane.format("e1"), body={"item": 7, "status": "pending"})
-        self.assertIsNotNone(freeze_window(self.connection, "example/pack", now=self.NOW))
         record_state(self.connection, "checkpoint", key=lane.format("e1"), body={"item": 7, "status": "merged"})
-        self.assertIsNone(freeze_window(self.connection, "example/pack", now=self.NOW))
+        asked: list[str] = []
+        self.connection.set_trace_callback(asked.append)
+        self.addCleanup(self.connection.set_trace_callback, None)
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 7)
+        self.assertEqual([sql for sql in asked if "checkpoint" in sql], [])
+        self.assertEqual(len(asked), 1, asked)
 
 
 class TheSnooze(WriteCase):

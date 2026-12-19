@@ -122,8 +122,10 @@ def watch_builds(args: argparse.Namespace) -> int:
     place of session-written poll scripts (pack sd:8793). One line per state change, flushed; once every build
     has ended, one JSON line `{ok, builds: [{id, item, state, worktree, report}]}`. Exit 0 when each ended,
     with `--until merged` only when each one's lane entry merged too (pack sd:8798, sd:9923); 1 at `--timeout`
-    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). An `--item` follows
-    the item's newest build at the start."""
+    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). With `--until merged`
+    a lane entry the circuit breaker holds ends the watch at once, exit 1, though another build still runs: that
+    build's `state` in the last line says so (pack sd:13997). An `--item` follows the item's newest build at the
+    start."""
     if not (args.identity or args.items):
         raise WorkRefusal("name the builds to watch: build IDs, or --item N")
     if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
@@ -156,7 +158,12 @@ def watch_builds(args: argparse.Namespace) -> int:
 
 def watch_ended(states: list[dict], *, merged: bool) -> bool:
     """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
-    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
+    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279).
+    A lane entry the circuit breaker holds ends the watch after the read that found it, whatever the other
+    builds do: it runs only once the lead releases it, and a watch that waited on a build still running kept
+    the hold unseen (pack sd:13997), as `lane watch` ends on a failure (sd:11184)."""
+    if any((state.get("lane") or {}).get("breaker") for state in states):
+        return True
     lanes = [(state.get("lane") or {}).get("status") for state in states]
     unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
                               and not state.get("off_lane") and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
@@ -261,14 +268,14 @@ def run(args: argparse.Namespace) -> int:
 def queue_builds(args: argparse.Namespace) -> int:
     """`sd builds build`: the Build, one queued build per item (pack sd:6093); an item whose
     latest bundle ended blocked or cancelled is Retry of that bundle instead (pack sd:8785), and one whose lane entry
-    failed is the panel's Fix (pack sd:8791)."""
+    failed is the panel's Fix (pack sd:8791). `--closed` names the items a closed bundle (sd:14119)."""
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.build as build
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
-    if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None):
-        raise WorkRefusal("--drop takes one item and no --finding or --expected-branch")
+    if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None or args.closed):
+        raise WorkRefusal("--drop takes one item and no --finding, --expected-branch or --closed")
     helpers = str(Path(__file__).resolve().parent)  # lib/sd_pack, beside this module (sd:11310)
     sys.path.insert(0, helpers)
     try:  # by name from lib/sd_pack, as `holders` loads the dashboard: a caller may not have it on its path
@@ -282,11 +289,12 @@ def queue_builds(args: argparse.Namespace) -> int:
         else:
             import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
 
-            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404).
-            build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
-                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]))
-            queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
-                                       expected_branch=args.expected_branch)
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404), in the
+            # press's own transaction: a press that refuses settles nothing (sd:14567).
+            queued = build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]),
+                press=lambda: build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
+                                                expected_branch=args.expected_branch, closed=args.closed))[1]
     except (sd_db.SdDbError, ValueError) as error:
         raise WorkRefusal(str(error)) from error
     except sd_bundle_drop.DropRefused as error:
@@ -364,7 +372,8 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 def pickup_reason(args: argparse.Namespace) -> str:
     """`--reason` as one line; on or off needs one, a bare read takes none (sd:12628)."""
     if args.repo is not None and args.state is None:
-        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH --reason TEXT` "
+                          "pauses that repository")
     reason = " ".join((args.reason or "").split())
     if args.state is not None and not reason:
         raise WorkRefusal("on or off takes --reason TEXT: the row names who turned it and why (sd:12628)")
@@ -1063,6 +1072,10 @@ def register(groups: Any) -> None:
             parser.add_argument("--expected-branch", metavar="BRANCH",
                                 help="refuse, writing nothing, unless each item retries or fixes a bundle on this "
                                      "branch, the one you read (sd:10897)")
+            parser.add_argument("--closed", action="store_true",
+                                help="name the items a closed bundle: one build takes exactly these, each built "
+                                     "fresh, and no other queued item joins it; refused, writing nothing, when "
+                                     "one bundle would not take them all or another bundle holds one (sd:14119)")
             parser.add_argument("--drop", action="store_true",
                                 help="take the one item out of its ended bundle: the kept items' commits go on a "
                                      "fresh branch under a kept lead, and the item builds alone (pack sd:9709)")
@@ -1086,11 +1099,12 @@ def register(groups: Any) -> None:
             parser.add_argument("items", nargs="+", type=item_id, help=ITEM_HELP)
             mode = parser.add_mutually_exclusive_group()
             mode.add_argument("--start", action="store_true",
-                              help="the lead registers a run for the items, the first its lead")
+                              help="the lead registers a run for the items, the first its lead; name every "
+                                   "item the branch builds: one left out has no run")
             mode.add_argument("--end", action="store_true", help="the lead ends the run once the builder reported")
             parser.add_argument("--worktree", help="with --start: the builder's worktree")
             parser.add_argument("--branch", help="with --start: the builder's branch")
-            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget")
+            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget in minutes, at most 1440 (a day)")
             parser.add_argument("--into", metavar="BRANCH",
                                 help="with --start: the open bundle branch this side branch merges into (pack sd:7737)")
             parser.add_argument("--reason", help="with --end: why it ended (default: ended by its lead); with --start: "

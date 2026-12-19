@@ -537,8 +537,13 @@ class SharedReviewCapacity(AdversarialCase):
     def test_an_engine_the_registry_does_not_hold_as_a_reviewer_is_refused(self):
         text = self.registry.read_text().replace("roles: [author, reviewer], reader: codex-json",
                                                  "roles: [author], reader: codex-json")
-        self.registry.write_text(text.replace("reviewer: [codex, agy, claude, opencode]",
-                                              "reviewer: [agy, claude, opencode]"))
+        self.assertIn("roles: [author], reader: codex-json", text)
+        # The order is the file's own line: a copy pinned here stopped matching when a seed left it (sd:13595).
+        order = next(line for line in text.splitlines() if line.startswith("  reviewer: ["))
+        names = [name.strip() for name in order.partition("[")[2].rstrip("]").split(",")]
+        self.assertIn("codex", names)
+        kept = ", ".join(name for name in names if name != "codex")
+        self.registry.write_text(text.replace(order, f"  reviewer: [{kept}]"))
         status, _, refused = self.review("task", self.task())
         self.assertEqual(status, 409, refused)
         self.assertIn("codex", refused["error"])

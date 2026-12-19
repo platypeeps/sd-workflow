@@ -22,6 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def _clock() -> str:
+    """Now, as GitHub writes a time."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class RemoteRefusal(Exception):
     """The remote refused, the way GitHub refuses: a status and a message.
 
@@ -60,6 +65,8 @@ class PullRequest:
     merge_state_status: str = "CLEAN"
     review_decision: str = ""
     merge_commit_sha: str | None = None
+    #: When the remote merged it, as GitHub's `merged_at`: the remote's clock, not the reader's.
+    merged_at: str | None = None
     checks: list[dict] = field(default_factory=list)
     author: str = "operator"
 
@@ -210,9 +217,10 @@ class FixtureRemote:
         title = pull.title or f"{pull.head} (#{number})"
         if method == "rebase":
             # GitHub replays each commit with its own message and a new
-            # committer, so every landed SHA differs from the branch's.
+            # committer, so every landed SHA differs from the branch's. A commit
+            # the base already carries replays empty and is dropped (sd:14075).
             for commit in _git(work, "rev-list", "--reverse", "--no-merges", f"{pull.base}..FETCH_HEAD").split():
-                _git(work, "-c", "user.name=GitHub", "cherry-pick", "--allow-empty", commit)
+                _git(work, "-c", "user.name=GitHub", "cherry-pick", "--empty=drop", commit)
         elif method == "merge":
             _git(work, "merge", "-q", "--no-ff", "-m", title, "FETCH_HEAD")
         else:
@@ -220,7 +228,7 @@ class FixtureRemote:
             _git(work, "commit", "-m", title)
         _git(work, "push", "-q", "origin", pull.base)
         pull.merge_commit_sha = _git(work, "rev-parse", "HEAD")
-        pull.state = "MERGED"
+        pull.state, pull.merged_at = "MERGED", _clock()
         self._mark_reached(pull.base, before)
         if self.delete_branch_on_merge:
             _git(self.path, "update-ref", "-d", f"refs/heads/{pull.head}")
@@ -240,7 +248,7 @@ class FixtureRemote:
             head = other.head_sha(self)
             found = next((commit for commit, _first, *later in merges if head in later), None)
             if found is not None:
-                other.merge_commit_sha, other.state = found, "MERGED"
+                other.merge_commit_sha, other.state, other.merged_at = found, "MERGED", _clock()
 
     def fail_next(self, route: str, status: int, message: str) -> None:
         """Make the next `route` call (`"create issue"` or `"list issues"`) answer `status` with `message`, once."""
@@ -260,7 +268,7 @@ class FixtureRemote:
 
     def add_issue(self, title: str, body: str = "") -> Issue:
         """An issue someone else filed: no fault applies and nothing is recorded."""
-        created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        created = _clock()
         issue = Issue(number=self._next_number, title=title, body=body, created_at=created)
         self._next_number += 1
         self.issues[issue.number] = issue

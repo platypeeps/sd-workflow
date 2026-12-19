@@ -48,8 +48,6 @@ ENDED_MAX = 500
 KICKSTART_SECONDS = 5
 #: The longest finding Send to builder takes, as a note line the brief quotes.
 FINDING_MAX = build.FINDING_MAX
-#: The Review rounds rule's class pass, the second line of a review-parked run's Send to builder text (pack sd:9262).
-CLASS_PASS = build.REVIEW_CLASS_PASS
 #: The steps a builder writes its log in; a quiet log elsewhere (a review, the lane) is not a stall.
 LOGGING = ("building", "fixing")
 
@@ -414,6 +412,8 @@ def _open_row(connection, run: dict, now: str) -> dict:
     return {"run": run["id"], "attempt": run["run"], "repo": run["repo"], "name": Path(run["repo"]).name, "host": host,
             "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "items": members, "model": run["model"] or "", "step": step, "state": state, "why": waiting,
+            # The items of the run's closed press, [] for an open bundle (sd:14119).
+            "closed": build.closed_items(connection, run["build"]),
             # pack sd:10306: a run at a lane step released its builder slot (`build.LANE_STEPS`).
             "builder": state in ("working", "stalled") and step not in build.LANE_STEPS,
             "outcome": run["outcome"], "started": run["created_at"], "elapsed": _seconds(run["created_at"], now),

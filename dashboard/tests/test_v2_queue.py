@@ -44,7 +44,7 @@ from sd_db.writes import create_item, set_setting
 from support import NOW, ScreenCase
 from test_v2_registry import GROUP_BLOCK
 from test_v2_today import OSASCRIPT
-from test_v2_today_reader import TODAY_JS, ReaderCase
+from test_v2_today_reader import BAR, TODAY_JS, ReaderCase
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
@@ -3048,6 +3048,19 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("build 41 · merge · since", out["R"]["sd"])
         self.assertIn(" · work claims nothing: the load was not read</td>", out["R"]["sd"])
 
+    def test_a_closed_bundle_is_named_on_its_queued_builds_and_on_its_run(self):
+        """sd:14119: a closed press's queued rows name the items that build together, and its run says it
+        is closed; an open row says neither."""
+        builds, runner = json.loads(json.dumps(self.BUILDS)), json.loads(json.dumps(self.RUNNER))
+        out = self.run_view("open('sd'); R.sd = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;")
+        self.assertNotIn("closed bundle", out["R"]["sd"] + out["R"]["alpha"])
+        runner["live"][1]["closed"] = [41, 42, 43]
+        builds["runs"][0]["closed"] = [7, 8]
+        out = self.run_view("open('sd'); R.sd = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;",
+                            answers={"/api/queue/builds?show=all": [200, builds], "/api/queue/runner": [200, runner]})
+        self.assertIn(" · closed bundle: sd:41, sd:42, sd:43</td>", out["R"]["sd"])
+        self.assertRegex(out["R"]["alpha"], r"<b>stalled</b> · build r1 (?:(?!</td>).)* · closed bundle</td>")
+
     def test_the_working_rows_hold_live_items_build_runs_the_lane_builders_and_free_builds(self):
         out = self.run_view("open('system'); R.system = ELS.queue.html; open('alpha'); R.alpha = ELS.queue.html;"
                             " open('sd'); R.sd = ELS.queue.html; R.count = OUT.counts.queue;")
@@ -3416,10 +3429,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         want = {False: {"open": 1, "suggested": 1, "parked": 1}, True: {"open": 4, "suggested": 2, "parked": 2}}
         for ext in (False, True):
             for v in ("open", "ended", "suggested", "parked"):
-                # Suggested on moves the ready items off All items' count, and its press turns Suggested off: that
-                # disagreement is External's no more than it is any filter's, so All items starts without it.
-                show = [s for s in ("open", "ended", "suggested", "parked") if not (v == "open" and s == "suggested")]
-                search = "?show=" + ",".join(show + (["external"] if ext else []))
+                # sd:13977: All items' press turns Suggested off, so its count holds the suggested items too.
+                search = "?show=open,ended,suggested,parked" + (",external" if ext else "")
                 with self.subTest(external=ext, count=v):
                     out = self.run_view(self.COUNT + f" R.n = shown('{v}'); count('{v}'); await flush(); await flush();"
                                         f" await flush(); R.rows = every('{v}'); R.filters = ELS['queue-filters'].html;",
@@ -3455,6 +3466,133 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             (NOW, NOW))
         rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(rows[made["Jira one"]]["external"], {"by": "unknown", "owner": "unknown"})
+
+    TICKS = "var TICKS = []; setInterval = f => TICKS.push(f);\n"  # the 30 s read: the tasks read alone
+
+    @staticmethod
+    def tick(doc, key, status=200):
+        return (f" window.shell.view.current = () => 'queue'; QDOCS['/api/tasks'] = [{status}, {json.dumps(doc)}];"
+                f" TICKS[0](); await flush(); await flush(); await flush(); R.{key} = ELS.details.html;")
+
+    def test_details_owner_follows_a_tracker_sync_at_the_same_revision(self):
+        """sd:13977: a tracker sync writes the shadow row, not the item, so the revision holds. The row the
+        Details read kept (SROW) was dropped only at another revision: Details still named the old owner.
+        Lane review: the first owner change dropped SROW, so the next tasks read had no row to compare and
+        the change back was missed. The 30 s read is the tasks read alone: no Details read draws for it."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n = made["Jira one"]
+        answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        first, synced = {r["id"]: r for r in answers["/api/tasks"][1]["rows"]}[n]["revision"], {}
+        for owner in ("owner-b", "owner-a", "owner-c"):
+            self.connection.execute("UPDATE shadow SET assignee = ? WHERE url LIKE '%/ABC-1'", (owner,))
+            synced[owner] = tasks_screen.document(self.connection, now=NOW)
+            self.assertEqual({r["id"]: r for r in synced[owner]["rows"]}[n]["revision"], first, "the sync moves no revision")
+        out = self.run_view(self.PICK.replace("ID", str(n)) + " R.before = ELS.details.html;"
+                            f" QDOCS['/api/tasks'] = [200, {json.dumps(synced['owner-b'])}]; refresh(); await flush(); await flush();"
+                            " await flush(); R.after = ELS.details.html;" + self.tick(synced["owner-a"], "back")
+                            + self.tick(synced["owner-c"], "third"), search="?show=open,external", answers=answers,
+                            before=self.TICKS)
+        self.assertIn("owner owner-a", out["R"]["before"])
+        self.assertIn("owner owner-b", out["R"]["after"])
+        self.assertIn("owner owner-a", out["R"]["back"], "the second sync, back to the first owner")
+        self.assertIn("owner owner-c", out["R"]["third"])
+
+    def test_a_details_read_newer_than_the_tasks_read_keeps_its_owner(self):
+        """sd:13977 review, class: a kept Details row dropped against an older tasks read. The list read says
+        owner-a; a sync, then the Details read says owner-b. A filter press (qAdopt) or a Today read whose
+        tasks read has not answered (adopt) compared the old list with it and drew owner-a again."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n = made["Jira one"]
+        self.connection.execute("UPDATE shadow SET assignee = 'owner-b' WHERE url LIKE '%/ABC-1'")
+        answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        # The tasks read, and a second Details read that would draw the owner again, wait: only adopt runs.
+        hang = ("const getJSON = window.shell.getJSON; window.shell.getJSON = (p, ...a) => p.startsWith('/api/tasks')"
+                " ? new Promise(() => {}) : getJSON.call(window.shell, p, ...a);")
+        for name, step in (("filter press", "press('suggested'); await flush(); await flush();"),
+                           ("today read", hang + " refresh(); await flush(); await flush(); await flush();")):
+            with self.subTest(path=name):
+                out = self.run_view(self.PICK.replace("ID", str(n)) + f" {step} R.after = ELS.details.html;",
+                                    search="?show=open,external", answers=answers)
+                self.assertIn("owner owner-b", out["R"]["details"])
+                self.assertIn("owner owner-b", out["R"]["after"])
+
+    def test_a_selected_row_that_holds_no_read_row_follows_the_next_tasks_reads(self):
+        """sd:13977 lane review, class: the selected row held no row to compare, so a tasks read that moved its
+        owner drew nothing. Each way it comes to hold none: the tasks read failed and the row left the lists,
+        its Details read failed, All items went off and on, a count press hid its row. Each later sync draws.
+        Review round 3, class: that draw ran before the row's command object was put again, so a row back on
+        the lists drew as retired: fields off, no action. Each draw keeps the fields on and the first draw's bar."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n, synced = made["Jira one"], {}
+        details = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        for owner in ("owner-b", "owner-c"):
+            self.connection.execute("UPDATE shadow SET assignee = ? WHERE url LIKE '%/ABC-1'", (owner,))
+            synced[owner] = tasks_screen.document(self.connection, now=NOW)
+        again = " press('open'); await flush(); await flush(); await flush();"
+        back = f" QDOCS['/api/tasks'] = [200, {json.dumps(synced['owner-b'])}];{again} R.back = ELS.details.html;"
+        for name, read, lost in (
+                ("tasks read failed", details, self.tick({"error": "down"}, "lost", 500) + self.tick(synced["owner-b"], "back")),
+                ("Details read failed", [500, {"error": "down"}], self.tick(synced["owner-b"], "back")),
+                ("All items off, then on", details, again + back),
+                ("a count press, then All items on", details, self.COUNT + " count('parked'); await flush(); await flush();" + back)):
+            with self.subTest(path=name):
+                out = self.run_view(BAR + self.PICK.replace("ID", str(n)) + lost + self.tick(synced["owner-c"], "next"),
+                                    search="?show=open,external", answers={**answers, f"/api/tasks/{n}": read}, before=self.TICKS)
+                acts = re.findall(r'data-cmd="([^"]+)"', out["R"]["details"])
+                self.assertTrue(acts, "the first draw has its actions")
+                for key, owner in (("details", "owner-a"), ("back", "owner-b"), ("next", "owner-c")):
+                    self.assertIn(f"owner {owner}", out["R"][key])
+                    self.assertNotIn("The fields are off", out["R"][key], key)
+                    self.assertEqual(re.findall(r'data-cmd="([^"]+)"', out["R"][key]), acts, key)
+
+    def test_a_row_back_on_the_lists_draws_its_notes_live_after_a_details_read_that_answered_off_them(self):
+        """sd:13977 review round 3, class: the draw of a row back on the lists read command objects still
+        retired. A Details read that answers while All items is off retires the notes' objects (putAll, the
+        row's object is retired then); back on, the row and its notes are put live before the draw."""
+        from sd_dashboard import tasks_screen
+        made, answers = self.external_answers()
+        n = made["Jira one"]
+        note = self.note(n, "Check the owner first")
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        answers[f"/api/tasks/{n}"] = [200, tasks_screen.details(self.connection, n, now=NOW)]
+        pick = self.PICK.replace("ID", str(n))
+        hold = (f"const getJSON = window.shell.getJSON; let answer; window.shell.getJSON = (p, ...a) => p === '/api/tasks/{n}'"
+                " ? new Promise(ok => { answer = () => ok(getJSON.call(window.shell, p, ...a)); }) : getJSON.call(window.shell, p, ...a);")
+        again = f" ELS.queue.listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{n}' }} }} : null }} }});"
+        press = " press('open'); await flush(); await flush(); await flush();"
+        out = self.run_view(f"{BAR}{pick} R.first = C.get('note:{note}').type; {hold}{again}{press} answer(); await flush();"
+                            f" await flush(); R.off = [C.get('{n}').type, C.get('note:{note}').type];{press}"
+                            f" R.on = [C.get('{n}').type, C.get('note:{note}').type]; R.back = ELS.details.html;",
+                            search="?show=open,external", answers=answers)
+        self.assertEqual(out["R"]["first"], "note")
+        self.assertEqual(out["R"]["off"], ["not listed", "not listed"], "off the lists, neither runs a command")
+        self.assertEqual(out["R"]["on"], ["item", "note"])
+        self.assertIn(f'data-note="{note}"', out["R"]["back"])
+        self.assertNotIn("The fields are off", out["R"]["back"])
+        self.assertTrue(re.findall(r'data-cmd="([^"]+)"', out["R"]["back"]), "the Act bar is back")
+
+    def test_a_suggested_rows_details_follow_each_revision_its_tasks_row_moves_to(self):
+        """sd:13977 lane review, class: no Details read follows a suggested row's new revision (TD.adopt reads
+        All items', Parked's and Advisories' rows), so its kept row was dropped at the first one and the
+        second drew nothing."""
+        from sd_dashboard import tasks_screen
+        item, answers = self.suggested()
+        answers["/api/tasks"], moved = [200, tasks_screen.document(self.connection, now=NOW)], []
+        for title in ("Title two", "Title three"):
+            self.connection.execute("UPDATE item SET title = ? WHERE id = ?", (title, item))
+            moved.append(tasks_screen.document(self.connection, now=NOW))
+        revisions = [{r["id"]: r for r in doc["rows"]}[item]["revision"] for doc in (answers["/api/tasks"][1], *moved)]
+        self.assertEqual(len(set(revisions)), 3, "each title is another revision")
+        out = self.run_view(self.PICK.replace("ID", str(item)) + self.tick(moved[0], "one") + self.tick(moved[1], "two")
+                            + " R.reads = OUT.gets.filter(p => p.startsWith('/api/tasks/')).length;",
+                            search="?show=suggested", answers=answers, before=self.TICKS)
+        self.assertEqual(out["R"]["reads"], 1, "no Details read follows the tasks reads")
+        self.assertIn("<h2>Ship the pickup</h2>", out["R"]["details"])
+        self.assertIn("<h2>Title two</h2>", out["R"]["one"])
+        self.assertIn("<h2>Title three</h2>", out["R"]["two"])
 
     def test_a_pull_request_task_is_no_external_issue_row(self):
         """sd:13784 re-review: GitHub Merge files a pull request's task under github:owner/repo#N, the form an

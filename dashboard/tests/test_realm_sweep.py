@@ -92,6 +92,7 @@ case "$1 $2 $3" in
 esac
 case "$1 $2" in
   "task show") [ -n "$STUB_SHOW_ITEM_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+               case "$3" in *[!0]*) ;; *) echo "sd: item must be a positive integer" >&2; exit 1 ;; esac  # as sd does
                [ -f "$STUB_ITEMS/$3.json" ] || { echo "sd: no item $3" >&2; exit 1; }
                cat "$STUB_ITEMS/$3.json" ;;
   "task status") [ -n "$STUB_STATUS_FAILS" ] && { case "$STUB_STATUS_FAILS" in
@@ -548,6 +549,18 @@ class Run(unittest.TestCase):
         self.assertEqual(record["state"], "failed")
         self.assertIn("sd:7", record["reason"])
         self.assertFalse([call for call in self.sd_calls() if call.startswith("reports brief add")])
+
+    def test_a_named_zero_is_no_item_number_and_stops_no_run(self):
+        """Review of sd:13023, filed as sd:14037: sd refuses item 0 with other words than `no item`, so a reply
+        that named it, from mail anyone can send, read as a lookup that failed: the run ended before it filed
+        its brief, on every run that read that mail. Zero is no item number: it is not looked up or asked about."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="0, sd:00, 7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        record = self.record("personal")
+        self.assertEqual((record["state"], record["asked"], record["not_asked"]), ("done", [7], ["0", "sd:00"]))
+        self.assertEqual([call for call in self.sd_calls() if call.startswith("task show")], ["task show 7 --json"])
+        self.assertTrue([call for call in self.sd_calls() if call.startswith("reports brief add")])
 
     def test_a_wait_lookup_that_fails_fails_the_run(self):
         """Review of build/sd-3728 at dc9ec1cb2: a lookup sd could not answer (a locked database, a timeout,

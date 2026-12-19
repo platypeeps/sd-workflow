@@ -320,8 +320,8 @@ class TwoHomes(HomeCase):
 EQUALITY_LOOKUPS = {
     "build_base.py": (1, "`_riding` binds the queued row's item `repo` its one caller, `_press_refusal`, "
                       "read (sd:10096)"),
-    "build_claim.py": (1, "`queued_fresh` binds the item row's `repo` the Build plan grouped by "
-                       "(pack sd:9484)"),
+    "build_closed.py": (1, "`queued_fresh` binds the item row's `repo` the Build plan grouped by "
+                        "(pack sd:9484)"),
     "build_lane.py": (1, "`lane_holds` binds the queued row's item `repo` to `runner_run.repo`, which the "
                       "claim wrote from that same item `repo` (sd:11408)"),
     "build_queue.py": (1, "a bundle drop's lane host lookup binds the ended run row's `repo` (pack sd:9709)"),

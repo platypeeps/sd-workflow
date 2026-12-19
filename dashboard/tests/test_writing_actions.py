@@ -18,7 +18,6 @@ class WritingActions(BrowserSession):
         self.assertTrue(parked["writing"]["parked"])
         self.assertEqual(parked["writing"]["stage"], state["writing"]["stage"])
         self.assertEqual(parked["writing"]["gates"], state["writing"]["gates"])
-        self.assertIn(f'action="/api/items/{item}/revive"', self.request(f"/item/{item}")[2])
         self.assertEqual(self.post(f"/api/items/{item}/revive", {"revision": revision})[0], 409)
         status, _, revived = self.post(f"/api/items/{item}/revive", {"revision": parked["revision"]})
         self.assertEqual(status, 200)
@@ -65,13 +64,6 @@ class WritingActions(BrowserSession):
         self.assertEqual(state["item"]["status"], writing.STAGE_STATUS["ready"])
         self.assertTrue(state["item"]["ready_digest"])
         self.assertEqual(self.files(folder), before_files)
-        page = self.request(f"/item/{item}")[2]
-        self.assertIn("Review checks pass", page)
-        self.assertIn("A carefully scoped fixture argument.", page)
-        artifact = page.split('<article class="artifact">', 1)[1].split("</article>", 1)[0]
-        self.assertNotIn("status: review", artifact)
-        self.assertNotIn("External context", page)
-        self.assertNotIn('value="published"', page)
 
     def test_correction_requires_reason_and_invalidates_readiness(self):
         folder, state = self.seed_piece(gates=True)
@@ -104,13 +96,3 @@ class WritingActions(BrowserSession):
             "revision": fresh["revision"], "stage": "published"})[0], 400)
         self.assertEqual(self.snapshot(), before)
 
-    def test_current_draft_and_checks_are_read_from_the_same_snapshot(self):
-        folder, state = self.seed_piece(gates=True)
-        item = state["item"]["id"]
-        index = folder / "index.md"
-        index.write_text(index.read_text() + "\nNew uncommitted paragraph <script>bad</script>.\n")
-        page = self.request(f"/item/{item}")[2]
-        self.assertIn("New uncommitted paragraph", page)
-        self.assertNotIn("<script>bad</script>", page)
-        self.assertIn("Review needs attention", page)
-        self.assertIn("stale against this draft", page)

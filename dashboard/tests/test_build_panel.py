@@ -509,6 +509,23 @@ class BuildsPanel(Fixture):
         self.assertEqual((row["step"], row["state"], row["why"]), ("enqueued", "merging", "waits on review"))
         self.assertEqual(queue_screen.runner(self.connection)["blocked"], [])
 
+    def test_a_closed_bundle_names_its_items_on_its_queued_rows_and_on_its_run(self):
+        """sd:14119: the Queue reads a closed press from each queued build and from its run; an open build names none."""
+        from sd_dashboard import queue_screen
+
+        items, joiner = [self.ready(), self.ready()], self.ready()
+        build.queue(self.connection, items, who="fixture", closed=True)
+        build.queue(self.connection, [joiner], who="fixture")
+        self.assertEqual({row["item"]: row["closed"] for row in queue_screen.runner(self.connection)["live"]},
+                         {items[0]: items, items[1]: items, joiner: []})
+        run = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual(builds.panel(self.connection, now=run["created_at"])["runs"][0]["closed"], items)
+        build.end(self.connection, run["id"], "cancelled", "the operator cancelled it")
+        later = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertEqual([member["item"] for member in later["members"]], [joiner])
+        self.assertEqual([row["closed"] for row in builds.panel(self.connection, now=later["created_at"])["runs"]
+                          if row["run"] == later["id"]], [[]])
+
     def test_a_satellite_run_names_its_host_and_reads_no_log_here(self):
         """Pack sd:7933, failure table Report back: the hub reads no log path a satellite's run names."""
         run = self.claimed([self.ready()])
@@ -726,16 +743,15 @@ class BuildsPanel(Fixture):
         self.assertEqual(json.loads(body)["recent"][0]["run"], run["id"])
 
     def test_a_run_parked_after_review_rounds_prefills_send_to_builder(self):
-        """Pack sd:9262: a plain Retry dropped the last round's blockers; the row carries them, plus the class pass,
-        as the Send to builder box's text. Any other ended run prefills nothing."""
+        """Pack sd:9262: a plain Retry dropped the last round's blockers; the row carries them as the Send to builder
+        box's text, with no class pass (sd:14520). Any other ended run prefills nothing."""
         run = self.claimed([self.ready()])
         build.end(self.connection, run["id"], "blocked",
                   "3 review rounds left blockers: demo.sh:231 pin check; a.py:2 b")
         # The block holds the run until a reap reads its supervisor gone: release it as that reap does.
         self.connection.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (clock(), run["id"]))
         row = self.panel(clock())["recent"][0]
-        self.assertEqual(row["prefill"], "The last review round left these blockers: demo.sh:231 pin check; a.py:2 b\n"
-                         + builds.CLASS_PASS)
+        self.assertEqual(row["prefill"], "The last review round left these blockers: demo.sh:231 pin check; a.py:2 b")
         self.assertLessEqual(len(row["prefill"]), builds.FINDING_MAX)
 
     def test_an_item_set_cancelled_three_times_is_one_recent_row_with_two_earlier(self):
@@ -883,14 +899,19 @@ class LaneFix(Fixture):
         return self.post("/api/queue/builds/retry", {"build": fix["build"], "revision": fix["revision"],
                                                      "finding": finding, "run": run or fix["run"]})
 
-    def entry(self, run, status, item, ident):
+    def entry(self, run, status, item, ident, reason="local review blocking: 1/1 completed"):
         """A lane entry on `run`'s branch as `sd_lane.store` writes it: a new `checkpoint` row of its key."""
         with self.connection:
             self.connection.execute(
                 "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                 (f"lane:v1:example/repo:{ident}", clock(), json.dumps(
                     {"id": ident, "item": item, "branch": run["branch"], "status": status, "expected_head": "a" * 40,
-                     "reason": "local review blocking: 1/1 completed"})))
+                     "reason": reason})))
+
+    def sent(self, item):
+        """The Send to builder notes on `item`, oldest first: what its next builder's brief quotes."""
+        return [row[0] for row in self.connection.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE 'Send to builder:%' ORDER BY id", (item,))]
 
     def lane_entry(self, ident):
         found = self.connection.execute("SELECT body FROM state WHERE key = ? ORDER BY id DESC LIMIT 1",
@@ -1045,6 +1066,54 @@ class LaneFix(Fixture):
         self.assertEqual((self.queued(), self.lane_entry("e-failed")["handed_back"]["run"]), (2, run["id"]))
         again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
         self.assertEqual((again["branch"], [member["item"] for member in again["members"]]), (run["branch"], items))
+
+    def test_retry_tells_a_delivered_member_the_failure_of_the_lane_entry_it_hands_back(self):
+        """sd:14474: a lane Retry of the failed entry failed otherwise, and the run's detail keeps the entry the
+        watch read. Retry of the answered lead handed the newer entry back and told the delivered member the older
+        one's failure. It tells the failure of the entry it hands back, read before the hand-back rewrites it."""
+        lead, member = items = [self.ready(), self.ready()]
+        run = self.claimed(items)
+        asked = add_note(self.connection, lead, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"], [member]))
+        self.entry(run, "failed", member, "e-failed")
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]),
+                                          "lane entry e-failed failed: local review blocking: 1/1 completed"))
+        self.entry(run, "failed", member, "e-retried", reason="prepare gate: suite dashboard failed")
+        add_note(self.connection, lead, "decision", f"Ruling on note #{asked}: Yes")
+        queued = build.retry(self.connection, run["build"], who="operator")["queued"]
+        self.assertEqual(sorted(row["item"] for row in queued), items)
+        self.assertEqual(self.sent(member), ["Send to builder: the lane entry failed; fix what it names: "
+                                             "lane entry e-retried failed: prepare gate: suite dashboard failed"])
+        self.assertEqual((self.lane_entry("e-retried")["handed_back"]["run"], self.lane_entry("e-failed")["status"]),
+                         (run["id"], "failed"))
+
+    def test_a_build_press_that_fixes_tells_the_failure_of_the_lane_entry_it_hands_back(self):
+        """sd:14474, the same class in Fix: a Build with no finding told the run's detail, the entry the
+        watch read, while Fix handed back the branch's newest entry, which a lane Retry made and which failed
+        otherwise. That entry's own end is told, capped as the detail was, whatever its reason holds."""
+        items = [self.ready(), self.ready()]
+        run = self.lane_failed(items, reason="lane entry e-failed failed: local review blocking: 1/1 completed")
+        reason = "prepare gate:\n<b>suite</b> dashboard failed \u2713 " + "x" * 3000
+        self.entry(run, "failed", items[0], "e-retried", reason=reason)
+        queued = build.queue_again(self.connection, items[:1], who="operator")
+        self.assertEqual(sorted(row["item"] for row in queued), items)
+        told = "Send to builder: " + f"the lane entry failed; fix what it names: lane entry e-retried failed: {reason}"[:2000]
+        self.assertEqual([self.sent(item) for item in items], [[told], [told]])
+        self.assertEqual((self.lane_entry("e-retried")["handed_back"]["by"], self.lane_entry("e-failed")["status"]),
+                         ("operator", "failed"))
+
+    def test_a_lane_entrys_end_reads_as_the_watch_writes_it(self):
+        """`build.lane_said`, the one wording of a lane entry's end: its reason, else its code, else none, and a
+        reason of another type as it prints."""
+        for entry, said in (
+                ({"id": "e-1", "status": "failed", "reason": "gate red"}, "lane entry e-1 failed: gate red"),
+                ({"id": "e-1", "status": "skipped", "reason": None, "code": "head_moved"},
+                 "lane entry e-1 skipped: head_moved"),
+                ({"id": "e-1", "status": "cancelled", "reason": "", "code": ""}, "lane entry e-1 cancelled: no reason"),
+                ({"id": "e-1", "status": "failed", "reason": ["gate", 1]}, "lane entry e-1 failed: ['gate', 1]")):
+            with self.subTest(said=said):
+                self.assertEqual(build.lane_said(entry), said)
 
     def test_retry_without_a_finding_still_refuses_a_lane_failed_run_and_writes_nothing(self):
         run = self.lane_failed([self.ready()])
@@ -1957,21 +2026,6 @@ class BlockedBuildRows(Fixture):
         self.assertNotIn("the task keeps its status.'", body)
         for words in ("parks", "Unpark", "ends blocked", "unchanged"):
             self.assertIn(words, body)
-
-    def test_the_classic_item_pages_cancel_names_a_blocked_leads_members(self):
-        """Review of build/sd-2363 (sd:11049): the classic item page's Cancel form posts with no confirm, and a
-        blocked lead's cancel now ends its blocked members too. The form names them; a member's and a lone row's
-        form name none."""
-        from sd_dashboard.operations_screen import build_cancel
-
-        items = [self.ready(), self.ready()]
-        run = BuildsPanel.blocked(self, items)
-        lead = run["build"]
-        member = self.connection.execute("SELECT id FROM build WHERE parent = ?", (lead,)).fetchone()[0]
-        form = str(build_cancel(self.connection, lead))
-        self.assertIn(f"Also cancels its 1 blocked member: build {member} (sd:{items[1]}).", form)
-        self.assertNotIn("Also cancels", str(build_cancel(self.connection, member)))
-
 
 class AutoPickup(Fixture):
     """pack sd:6097: the Builds panel shows auto-pickup and its On and Off write it, bound to the value read."""

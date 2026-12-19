@@ -571,7 +571,7 @@ def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
                         repo=row["repo"])
     add_note(connection, filed, "comment",
              f"Build run {row['id']} was lost at checking a second time, so the health check after its merge has no "
-             f"answer. Auto-pickup ({AUTO_PICKUP}) is off. Run `repo-sync.sh refresh` and `dashboard.sh health`, "
+             f"answer. Auto-pickup ({AUTO_PICKUP}) is off. Run `repo-sync refresh` and `dashboard.sh health`, "
              f"then turn it on again. Log {row['log_path'] or 'none'}.")
     retry = _open_run(connection, row["build"], repo=row["repo"], owner=row["owner"], step="cleaning",
                       model=row["model"] or OPUS, work=Path(row["work_path"]), stamp=stamp,

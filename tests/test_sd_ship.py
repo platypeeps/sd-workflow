@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
 import sd_ship_cli as ship  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
@@ -187,7 +188,8 @@ class ShipDouble(GitHubDouble):
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 # GitHub's pull rows always carry merged_at: null until a merge (lane review of sd:13020).
-                "merged_at": (getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z") if pull.state == "MERGED" else None,
+                "merged_at": ((pull.merged_at or getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z")
+                              if pull.state == "MERGED" else None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head,
                          "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
@@ -2140,16 +2142,17 @@ roles:
             set_freeze,
         )
         repository, old, new = "example/pack", "a" * 40, "b" * 40
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old))
+        at = "2098-12-31T12:00:00Z"  # inside the window by the pull request's clock: the rows decide here
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7, old, at))
         record_state(self.connection, "verified", key=delivery_key(7, old), body={})
         set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
                    except_item=7)
         for other, commit in ((8, new), (None, new), (7, new), (7, old)):
             record_state(self.connection, "verified", key=delivery_key(8, new), body={})
-            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit), (other, commit))
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other, commit, at), (other, commit))
         self.assertIsNotNone(freeze_window(self.connection, repository))
         record_state(self.connection, "verified", key=delivery_key(7, new), body={})
-        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new))
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, new, at))
         self.assertIsNone(freeze_window(self.connection, repository))
 
     def test_a_replayed_merge_leaves_a_newer_excepting_window_up(self):
@@ -2171,7 +2174,29 @@ roles:
         self.assertIsNotNone(freeze_window(self.connection, repository), "a merge retry lifted a newer window")
         self.assertEqual(self.prepare()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository), "a reprepare lifted a newer window")
-        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"]))
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, self.item, first["merge_commit"],
+                                                "2098-12-31T12:00:00Z"), "a late merge time does not date an old delivery row")
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+
+    def test_a_merge_done_before_the_window_and_reconciled_after_it_leaves_the_window_up(self):
+        """Review advisory of sd:12628. The pull request merges on GitHub, by hand, before the window is set;
+        the reconcile that first records it runs inside the window. Its delivery row is newer than the window,
+        but the merge is not: the pull request's own merge time decides, and the window stays."""
+        from sd_db.writes import freeze_window, set_freeze
+        self.prepare()
+        repository = self.operation().repository
+        head = self.remote.pull(1).head_sha(self.remote)
+        self.remote.merge(1, sha=head)
+        self.remote.pull(1).merged_head = head
+        self.remote.pull(1).merged_at = "2020-01-01T00:00:00Z"
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=self.item)
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+        self.assertEqual((freeze_window(self.connection, repository) or {}).get("except"), self.item,
+                         "a merge done before the window lifted it")
+        # A merge time that does not read lifts nothing either: the window is left to its end time.
+        self.remote.pull(1).merged_at = "soon"
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
         self.assertIsNotNone(freeze_window(self.connection, repository))
 
     def test_a_reconcile_after_a_kill_before_the_lift_ends_the_window(self):
@@ -6269,6 +6294,27 @@ roles:
         self.assertTrue(self.delivered_reason().endswith(
             f"on origin/main; waived: 1 criteria (decision #{note})"), self.delivered_reason())
 
+    def test_a_second_delivery_with_a_waiver_names_it(self):
+        """sd:14522: a done item's second delivery wrote its receipt before the waived suffix, so the
+        receipt dropped the waivers it carried; a replay still writes it once and reads as a delivery."""
+        from sd_db.reads import deliveries
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        note = self.decision("Waive: runs offline")
+        self.prepare("--deliver", "--acceptance-file", str(self.waiver_file(self.waived_row("runs offline", note))))
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        self.merge()
+        commit = result["merge_commit"]
+        rows = self.connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY id",
+                                       (self.item,)).fetchall()
+        receipts = [row[1] for row in rows if row[1].startswith(f"Delivered again at {commit}")]
+        self.assertEqual(receipts, [f"Delivered again at {commit} on origin/main: sd:{self.item} was already done"
+                                    f"; waived: 1 criteria (decision #{note})"])
+        self.assertEqual(deliveries({"kind": r[0], "body": r[1], "session": r[2]} for r in rows), [commit, "f" * 40])
+
     def test_a_waiver_without_an_exact_decision_note_on_this_item_refuses(self):
         """A mention is not a waiver, a shorter or longer criterion is not
         this one, and a note on another item or of another kind waives
@@ -9052,7 +9098,7 @@ roles:
 
     def test_a_lens_stands_for_research_prose_alone(self):
         """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
-        lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
+        lib, declared = sys.modules["sd_ship_review"].sd_ship_kind.sd_review_lenses, {"lens": "research-brief"}
         self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
         for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
                       ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],
@@ -9062,7 +9108,9 @@ roles:
                       ["hooks/h.md"], ["scripts/s.md"], ["docs/work/x/notes.md"], ["a/x.instructions.md"],
                       ["CLAUDE.local.md"], ["sub/copilot-instructions.md"], ["a.mdc"],
                       # Round 3: a skill, design or spec file by name, wherever it sits (note #123040).
-                      ["notes/SKILL.md"], ["plans/design.md"], ["Design.MD"], ["a/b/skill.md"], ["x/spec.md"]):
+                      ["notes/SKILL.md"], ["plans/design.md"], ["Design.MD"], ["a/b/skill.md"], ["x/spec.md"],
+                      # sd:14037: an agent definition, wherever its `agents` folder sits.
+                      ["agents/reader.md"], ["briefs/a.md", "plugin/agents/reader.md"]):
             with self.subTest(paths=paths):
                 self.assertFalse(lib.lens_covers(declared, "research-brief", paths))
         for held, lens in (({}, "research-brief"), (None, "research-brief"), ({"lens": "other"}, "other"),
@@ -9123,15 +9171,372 @@ roles:
         plain, lensed = {"head": "a" * 40, "report": {"lens": None}}, {"head": "a" * 40, "report": {"lens": "research-brief"}}
         for passes, lens, wanted in (([plain], "research-brief", True), ([lensed], None, True),
                                      ([plain], None, False), ([lensed], "research-brief", False),
-                                     ([{"head": "a" * 40}], "research-brief", True), ([], "research-brief", False)):
+                                     ([{"head": "a" * 40}], "research-brief", False), ([], "research-brief", False),
+                                     # A pass a kill left stored no report and read no kind (lane review of
+                                     # build/sd-4289): the evidence before it decides, or nothing does.
+                                     ([lensed, {"head": "b" * 40}], None, True),
+                                     ([plain, {"head": "b" * 40}], "research-brief", True),
+                                     ([plain, {"head": "b" * 40}], None, False),
+                                     # A reservation keeps the kind it ran, as `lens` or, in a receipt written
+                                     # before it was stored, its switch's target (lane review, round 4).
+                                     ([plain, {"head": "b" * 40, "lens": "research-brief"}], "research-brief", False),
+                                     ([lensed, {"head": "b" * 40, "lens": None}], None, False),
+                                     ([plain, {"head": "b" * 40, "review_kind_switch": {"to": "research-brief"}}],
+                                      "research-brief", False),
+                                     ([{"head": "b" * 40, "lens": "research-brief"}], None, True)):
             with self.subTest(passes=passes, lens=lens):
                 self.assertEqual(review.switches_kind(passes, False, lens), wanted)
+        marked = [lensed, {"head": "b" * 40}, {"head": "c" * 40}]
+        review.mark_full(SimpleNamespace(runtime=SimpleNamespace(clock=lambda: "now"),
+                                         verified_pass=review.verified_pass), marked, None, True, False, None)
+        self.assertEqual(marked[-1]["review_kind_switch"]["from"], "research-brief")
         # The lane's history check refuses a verify link across kinds, so a stored one cannot clear either.
         history = sys.modules["sd_ship_history"]
         earlier = {"head": "a" * 40, "report": {"lens": None}}
         report = {"subject": {"base": "a" * 40}, "verification_report_digest": history.digest({"lens": None})}
         self.assertTrue(history.verification_link(earlier, report))
         self.assertFalse(history.verification_link(earlier, {**report, "lens": "research-brief"}))
+
+    def unread_review(self, after: int = 0):
+        """sd:14037. The review declaration does not read, as a locked database leaves it, once it was read
+        `after` times; every other declaration reads as it did."""
+        real, reads = ship.sd_lib.repo_declaration, []
+
+        def read(root, kind, *more):
+            if kind == "review":
+                reads.append(kind)
+                if len(reads) > after:
+                    raise ship.sd_lib.DatabaseUnreadable("locked")
+            return real(root, kind, *more)
+        return patch.object(ship.sd_lib, "repo_declaration", side_effect=read)
+
+    def lane_reviewed_prose(self) -> tuple[pathlib.Path, str]:
+        """A prose branch the lane's plain pass cleared, in a repository that declares no lens yet."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
+        calls.unlink()
+        return calls, head
+
+    def test_an_unread_declaration_is_an_unknown_review_kind_never_plain(self):
+        """sd:14037: `declared_lens` read a declaration that did not read as one that names no lens, so every
+        reader took the branch for a plain one. It is unknown: no receipt of either kind stands for it."""
+        module = sys.modules["sd_ship_review"]
+        self.tiered_branch({"briefs/brief.md": "A claim.\n"}, policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.assertEqual(module.sd_ship_kind.branch_lens(self.root, "main")[:2], (True, "research-brief"))
+        with self.unread_review():
+            self.assertIsNone(module.sd_ship_kind.declared_lens(self.root)[1],
+                              "an unread declaration read as a policy")
+            known, lens, why = module.sd_ship_kind.branch_lens(self.root, "main")
+            self.assertEqual((known, lens), (False, None))
+            self.assertIn("the review declaration did not read", why)
+            for kind in (None, "research-brief"):
+                with self.subTest(kind=kind):
+                    self.assertIn("the review declaration did not read",
+                                  module.sd_ship_kind.other_review_kind(self.root, "main", "HEAD", kind) or "")
+        # A record that names no base branch is measured against the reviewer base, read now (lead review of
+        # build/sd-4289); while that base does not read, its kind is unknown too.
+        self.assertEqual(module.sd_ship_kind.branch_lens(self.root, None)[:2], (True, "research-brief"))
+        with patch.object(module.sd_lib, "branch_base", side_effect=module.sd_lib.ConfigError("no base")):
+            self.assertEqual(module.sd_ship_kind.branch_lens(self.root, None),
+                             (False, None, "the base it is measured against did not read (no base)"))
+
+    def test_a_docs_branch_is_never_docs_only_while_the_declaration_does_not_read(self):
+        """sd:14037: the docs-only tier read its skip lists, then the lens. A declaration that read for the
+        first and not for the second named no lens, so a declared lens repository's prose merged unread."""
+        self.tiered_branch({"docs/brief.md": "A claim.\n"}, policy='{"lens": "research-brief"}')
+        head, operation = _git(self.root, "rev-parse", "HEAD"), self.operation()
+        operation.state["base"] = "main"
+        self.assertIn("declares the research-brief lens", operation.review_tier(head)["reason"])
+        with self.unread_review(after=1) as read:  # the skip lists read; the lens read after them does not
+            tiered = operation.review_tier(head)
+        self.assertEqual([call.args[1] for call in read.call_args_list].count("review"), 2)
+        self.assertEqual(tiered["tier"], "code", tiered)
+        self.assertIn("did not read", tiered["reason"])
+
+    def test_a_plain_lane_pass_is_reviewed_again_through_a_lens_declared_since(self):
+        """sd:14037, untested until now: the lane's own plain pass of a head is no review of it once the
+        repository declares a lens that covers the branch. The merge's read refuses it, and the next prepare
+        at the same head reviews the whole branch through the lens, marked as a switch of kind."""
+        calls, head = self.lane_reviewed_prose()
+        self.declare_review({"docs_skip": [], "lens": "research-brief"})
+        with self.assertRaisesRegex(ship.Refusal, "another review kind"):
+            self.operation().review_inputs(head)
+        module, seen = sys.modules["sd_ship_review"], []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(calls.exists(), "no reader read the head through the lens declared since its plain pass")
+        self.assertTrue(seen and all("--lens" in argv and "--base" not in argv for argv in seen), seen)
+        plain, lensed = self.operation().state["passes"]
+        self.assertEqual((lensed["head"], lensed["base"]), (head, None))
+        self.assertEqual((lensed["review_kind_switch"]["from"], lensed["review_kind_switch"]["to"]),
+                         (None, "research-brief"))
+        self.assertEqual(lensed["report"]["lens"], "research-brief")
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertFalse(calls.exists(), "the lens pass of the head was not reused at the same head")
+        self.assertEqual(len(self.operation().state["passes"]), 2)
+
+    def plain_pass_of_a_lens_branch(self, *, incomplete: bool = False) -> tuple[pathlib.Path, str]:
+        """A prose branch in a repository that declares a lens, whose lane pass read it as plain, as the code
+        before sd:14037 read it. The declaration is in place first, so no binding moves after the pass."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        module, provider = sys.modules["sd_ship_review"], self.programs / "review-fixture"
+        working = provider.read_text()
+        if incomplete:
+            provider.write_text("#!/usr/bin/env python3\nprint('not a review')\n")
+        with patch.object(module.sd_ship_kind, "branch_lens", return_value=(True, None, "")), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                (self.assertRaises(ship.Refusal) if incomplete else contextlib.nullcontext()):
+            self.prepare()
+        provider.write_text(working)
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(self.operation().state["passes"][-1]["head"], head)
+        self.assertFalse(self.operation().binding_moved())
+        calls.unlink(missing_ok=True)
+        return calls, head
+
+    def assert_reviewed_again_through_the_lens(self, calls: pathlib.Path, head: str) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(calls.exists(), "no reader read the head through the lens it asks for")
+        lensed = self.operation().state["passes"][-1]
+        self.assertEqual((lensed["head"], lensed["base"], lensed["report"]["lens"]), (head, None, "research-brief"))
+        self.assertEqual(lensed["review_kind_switch"]["to"], "research-brief")
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
+
+    def test_a_kind_switch_at_a_reviewed_head_reviews_it_again_with_no_binding_move(self):
+        """Lane review of build/sd-4289 at 22a39fd48: the merge's read said a plain pass of a head that asks
+        for the lens was another kind and "prepare reviews it again"; prepare refused the head as already
+        reviewed, since only a moved binding lifted that refusal and the kind code is outside the binding."""
+        calls, head = self.plain_pass_of_a_lens_branch()
+        with self.assertRaisesRegex(ship.Refusal, "another review kind"):
+            self.operation().review_inputs(head)
+        self.assert_reviewed_again_through_the_lens(calls, head)
+
+    def test_a_kind_switch_after_an_incomplete_pass_is_a_full_pass_not_a_retry_demand(self):
+        """The same class, its second refusal: an incomplete pass of another kind asked for `--retry-review`,
+        which resumes that pass, though the switch already makes the next pass a full one."""
+        calls, head = self.plain_pass_of_a_lens_branch(incomplete=True)
+        self.assert_reviewed_again_through_the_lens(calls, head)
+
+    def lens_pass_then_unlisted(self) -> tuple[pathlib.Path, str, list, object]:
+        """A lens branch its lane pass cleared, then a patch under which git cannot list the branch."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        module, head = sys.modules["sd_ship_review"], _git(self.root, "rev-parse", "HEAD")
+        before, real = self.operation().state["passes"], module.sd_lib.git_output
+        calls.unlink()
+
+        def unlisted(argv, *more, **named):
+            return None if argv[:2] == ["diff", "--name-only"] else real(argv, *more, **named)
+        return calls, head, before, patch.object(module.sd_lib, "git_output", side_effect=unlisted)
+
+    def test_an_unknown_kind_at_a_reviewed_head_refuses_retryable_not_as_already_reviewed(self):
+        """Lane review of build/sd-4289: with a pass at this head, the dispatch refused it as already reviewed
+        before the kind was read, so a kind that did not read, retryable, read as a fault to fix."""
+        calls, head, before, unlisted = self.lens_pass_then_unlisted()
+        with unlisted, contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ship.Refusal, "is unknown: .*no review pass was spent") as caught:
+            self.operation("prepare").review(head)
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+        self.assertFalse(calls.exists())
+        self.assertEqual(self.operation().state["passes"], before)
+
+    def test_an_unknown_kind_refuses_the_merge_read_retryable_not_as_a_policy_block(self):
+        """The same class at the merge's read: `review_inputs` raised the unknown kind with the default
+        policy block, so a lane read a kind that would read on a retry as a fault to fix."""
+        _calls, head, _before, unlisted = self.lens_pass_then_unlisted()
+        with unlisted, self.assertRaisesRegex(ship.Refusal, "is unknown") as caught:
+            self.operation().review_inputs(head)
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+
+    def killed_pass_of_a_lens_branch(self) -> tuple[pathlib.Path, str, list]:
+        """A lens branch whose first pass a watchdog kill ended: the pass stored no report."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.kill_the_next_pass(head)
+        before = self.operation().state["passes"]
+        self.assertEqual((len(before), "report" in before[0]), (1, False))
+        return calls, head, before
+
+    def kill_the_next_pass(self, head: str) -> None:
+        """Prepare at `head` once, its reader ended by the watchdog: the pass it reserved stores no report."""
+        original = ship.review_process
+
+        def killed(root, argv, **kwargs):
+            if "--explain" in argv:
+                return original(root, argv, **kwargs)
+            raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": kwargs["timeout"],
+                                      "stdout": {"bytes": 0, "tail": "", "truncated": False}})
+        with patch_family(ship, "review_process", side_effect=killed), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ship.Refusal, "execution watchdog expired"):
+            self.operation("prepare").review(head)
+        self.assertNotIn("report", self.operation().state["passes"][-1])
+
+    def assert_the_killed_switch_asks_for_the_retry(self, calls: pathlib.Path, head: str) -> None:
+        """A killed pass that switched kind is still the pass the next one continues: the retry, not a pass."""
+        before = self.operation().state["passes"]
+        self.assertIn("review_kind_switch", before[-1])
+        with self.assertRaises(ship.Refusal) as caught:
+            self.operation().review_inputs(head)
+        self.assertNotIn("another review kind", str(caught.exception))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.operation("prepare").review(head)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_incomplete")
+        self.assertFalse(calls.exists(), "a pass was spent instead of the retry the lane asks for")
+        self.assertEqual(self.operation().state["passes"], before)
+
+    def test_a_killed_switch_to_the_lens_still_asks_for_the_retry(self):
+        """Lane review of build/sd-4289, round 4: a plain pass, then a lens declared and the switch pass killed.
+        The kind check skipped the reportless pass and read the plain one, so it saw a switch again and spent
+        a pass instead of the review_incomplete refusal. A reserved pass keeps the kind it ran."""
+        calls, head = self.lane_reviewed_prose()
+        self.declare_review({"docs_skip": [], "lens": "research-brief"})
+        self.kill_the_next_pass(head)
+        self.assertEqual(self.operation().state["passes"][-1]["lens"], "research-brief")
+        self.assert_the_killed_switch_asks_for_the_retry(calls, head)
+
+    def test_a_killed_switch_to_the_plain_review_still_asks_for_the_retry(self):
+        """The same class the other way: a lens pass, then code added and the plain pass killed. The older lens
+        report read as the evidence, so the next prepare switched again past the retry requirement."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(self.operation().state["passes"][-1]["report"]["lens"], "research-brief")
+        (self.root / "src.py").write_text("value = 1\n")
+        _git(self.root, "add", "src.py")
+        _git(self.root, "commit", "-q", "-m", "code\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.kill_the_next_pass(head)
+        self.assertIsNone(self.operation().state["passes"][-1]["lens"])
+        self.assert_the_killed_switch_asks_for_the_retry(calls, head)
+
+    def test_a_killed_pass_in_a_lens_branch_still_asks_for_the_retry(self):
+        """Lane review of build/sd-4289: a watchdog kill leaves a pass with no report, which the kind check read
+        as plain. In a lens branch that was a switch of kind, so prepare dispatched a full pass instead of the
+        review_incomplete refusal the lane spends its one retry on."""
+        calls, head, before = self.killed_pass_of_a_lens_branch()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.operation("prepare").review(head)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_incomplete")
+        self.assertFalse(calls.exists(), "a pass was spent instead of the retry the lane asks for")
+        self.assertEqual(self.operation().state["passes"], before)
+
+    def test_the_merge_read_names_a_killed_pass_incomplete_not_another_kind(self):
+        """The same class at the merge's read: the killed pass was called another kind, "prepare reviews it
+        again", though it read no kind and the retry is the way on."""
+        _calls, head, _before = self.killed_pass_of_a_lens_branch()
+        with self.assertRaises(ship.Refusal) as caught:
+            self.operation().review_inputs(head)
+        self.assertNotIn("another review kind", str(caught.exception))
+
+    def test_one_dispatch_reads_the_review_kind_once(self):
+        """Lane review of build/sd-4289: the reuse check and the dispatch each read the kind, so a declaration
+        that changed between them judged one pass by two readings. One reading serves the whole dispatch; the
+        receipt's check after the reader ran reads it again, as the merge does."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        module, head, read = sys.modules["sd_ship_review"], _git(self.root, "rev-parse", "HEAD"), []
+        real = module.sd_ship_kind.branch_lens
+        with patch.object(module.sd_ship_kind, "branch_lens",
+                          side_effect=lambda *a, **k: read.append(calls.exists()) or real(*a, **k)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.operation("prepare").review_stored_history(head)
+        self.assertEqual(read.count(False), 1, read)  # readings before the reader was called
+        self.assertTrue(calls.exists())
+
+    def test_no_pass_stands_or_is_spent_while_the_declaration_does_not_read(self):
+        """sd:14037: with the declaration unread, the review ran as the plain one, and the kind check read a
+        plain pass as the review the head asks for, lens declared or not. The kind is unknown: the dispatch,
+        the same-head reuse and the merge's read name the fault, and no reader is called, so a retry spends
+        no pass."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.unread_review():
+            for _ in range(2):  # a retry refuses the same way and charges nothing
+                with contextlib.redirect_stderr(io.StringIO()), \
+                        self.assertRaisesRegex(ship.Refusal, "is unknown: the review declaration did not read "
+                                                             r"\(.*locked\); no review pass was spent") as caught:
+                    self.operation("prepare").review(head)
+                self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+        self.assertFalse(calls.exists(), "a reader was called for a head whose review kind is unknown")
+        self.assertEqual(self.operation().state.get("passes") or [], [], "a pass was spent on an unknown kind")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        before = self.operation().state["passes"]
+        self.assertEqual(len(before), 1)
+        with self.unread_review():
+            self.assertIn("the review declaration did not read", self.operation().other_kind(head))
+            with self.assertRaisesRegex(ship.Refusal, "is unknown: the review declaration did not read"):
+                self.operation().review_inputs(head)
+        self.assertEqual(self.operation().state["passes"], before)
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")  # it reads again: the pass stands
+
+    def test_no_pass_stands_or_is_spent_for_a_declared_lens_branch_git_cannot_list(self):
+        """Review of sd:13023, filed as sd:14037: `other_kind` dropped whether the branch listed, so a declared
+        lens branch git could not list read as a plain one: prepare ran the plain review, and that pass cleared
+        the merge's read. Unknown is no kind: prepare refuses before it reserves a pass, and names the fault."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        module, head = sys.modules["sd_ship_review"], _git(self.root, "rev-parse", "HEAD")
+        real = module.sd_lib.git_output
+
+        def unlisted(argv, *more, **named):
+            return None if argv[:2] == ["diff", "--name-only"] else real(argv, *more, **named)
+        for _ in range(2):
+            with patch.object(module.sd_lib, "git_output", side_effect=unlisted), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaisesRegex(ship.Refusal, "is unknown: git could not list the branch"):
+                self.prepare()
+        self.assertFalse(calls.exists(), "a reader was called for a head whose review kind is unknown")
+        self.assertEqual(self.operation().state.get("passes") or [], [])
+        with patch.object(module.sd_lib, "git_output", side_effect=unlisted):
+            self.assertIn("git could not list the branch", self.operation().other_kind(head))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()  # git lists the branch again: the lens reads it
+        self.assertEqual(self.operation().state["passes"][-1]["report"]["lens"], "research-brief")
+
+    def test_a_retry_after_the_declaration_changed_resumes_through_the_new_lens(self):
+        """sd:14037, untested until now: a retry resumes its own incomplete pass, so it marks no switch of
+        kind, and it reads the whole branch through the lens declared since (`validate_retry` checks both)."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        provider = self.programs / "review-fixture"
+        working = provider.read_text()
+        provider.write_text("#!/usr/bin/env python3\nprint('not a review')\n")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal):
+            self.prepare()
+        first = self.operation().state["passes"][0]
+        self.assertEqual(first["report"]["completed_reviews"], 0)
+        self.declare_review({"docs_skip": [], "lens": "research-brief"})
+        provider.write_text(working)
+        module, seen = sys.modules["sd_ship_review"], []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--retry-review")
+        self.assertTrue(calls.exists())
+        self.assertTrue(seen and all("--lens" in argv and "--base" not in argv for argv in seen), seen)
+        kept, retried = self.operation().state["passes"]
+        self.assertEqual(kept, first)
+        self.assertNotIn("review_kind_switch", retried)
+        self.assertEqual(retried["report"]["lens"], "research-brief")
+        self.assertEqual(retried["report"]["subject"]["base"], retried["report"]["authorship_base"])
+        self.assertEqual(self.operation().review_inputs(_git(self.root, "rev-parse", "HEAD"))["status"], "clean")
 
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
@@ -9549,7 +9954,7 @@ roles:
         for reader in ("lead", "ruled", "early"):
             for recorded, wanted in itertools.product(kinds, kinds):
                 with self.subTest(reader=reader, recorded=recorded, wanted=wanted), \
-                        patch.object(lane, "branch_lens", return_value=(True, wanted)), \
+                        patch.object(lane.sd_ship_kind, "branch_lens", return_value=(True, wanted, "")), \
                         patch.object(lane, "lead_ruled", return_value=True):
                     unread = {"binding": {"moved": True}}  # the other record covers nothing, so one reader answers
                     record_state(self.connection, "checkpoint", key=self.LEAD_KEY + ":early", body={
@@ -10569,7 +10974,9 @@ roles:
     def test_every_agent_instruction_shape_steers_agents(self):
         for path in ("CLAUDE.local.md", "docs/GEMINI.md", "docs/claude.md", ".github/copilot-instructions.md",
                      "docs/rules.mdc", "docs/api.instructions.md", ".cursorrules", "docs/.agents/x.md",
-                     "skills/sd-x/SKILL.md", "hooks/notes.md"):
+                     "skills/sd-x/SKILL.md", "hooks/notes.md",
+                     # sd:14037: an agent definition is markdown that steers the agent it defines.
+                     "agents/sd-reader.md", "plugin/agents/reader.md"):
             with self.subTest(path=path):
                 self.assertTrue(ship.steers_agents(path))
         for path in ("README.md", "docs/guide.md", "guide/usage.md", "docs/instructions.md"):
@@ -14175,7 +14582,7 @@ class DeclaredGapCase(unittest.TestCase):
         head = self.commit(files)
         api = self.adapter()
         self.assertIsNone(api.declared_gap(head))
-        self.assertEqual(api.declaration_faults, [f"{ship.sd_lib.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
+        self.assertEqual(api.declaration_faults, [f"{sd_workflow_files.ACKNOWLEDGEMENT_SOURCE} carries no `unprotected` entry "
                                                   "pinning branch_protection: false"])
         set_declaration(self.connection, str(self.operator), "status", self.DECLARATION)
         self.assertEqual(self.adapter().declared_gap(head), {"declared_gap": "unprotected", "until": "a second account with push or merge rights exists"})

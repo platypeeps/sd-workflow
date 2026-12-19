@@ -1060,7 +1060,8 @@ def _repo_freeze(connection, rest: list[str]) -> int:
         at = rest.index("--except")
         word = rest[at + 1] if at + 1 < len(rest) else ""
         word = word[3:] if word.startswith("sd:") else word
-        if not word.isascii() or not word.isdigit() or int(word) <= 0:
+        # 19 digits hold the largest id a row can; a longer word is no id, and `int` refuses a very long one.
+        if not word.isascii() or not word.isdigit() or len(word) > 19 or not 0 < int(word) <= 2**63 - 1:
             print("sd-db repo freeze: --except takes one item id, as 123 or sd:123", file=sys.stderr)
             return 1
         excepted, rest = int(word), rest[:at] + rest[at + 2:]

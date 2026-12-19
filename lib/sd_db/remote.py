@@ -236,9 +236,10 @@ class BuildMismatch(RemoteError):
     package version is compared too, and the protocol version before both.
     `upgrade` names the side whose build is older, `hub` or `satellite`,
     or `both` when the two differ without an order. `hub_build` is the
-    hub's build digest. The remedy names `repo-sync.sh refresh` for the hub
-    and `repo-sync.sh follow` for a satellite: each moves the pack checkout,
-    and the pack's `lib/` is the one `sd_db` (sd:3280).
+    hub's build digest. The remedy names `repo-sync refresh` for the hub
+    and `repo-sync follow` for a satellite: each moves the pack checkout,
+    and the pack's `lib/` is the one `sd_db` (sd:3280). `repo-sync` is the
+    name PATH holds for the system checkout's `repo-sync.sh` (sd:14022).
     """
 
     #: The hub's build digest, whatever field differs (sd:2802). `None` from
@@ -253,11 +254,11 @@ class BuildMismatch(RemoteError):
         self.hub_build = hub_build
         self.upgrade = older(satellite, hub)
         if self.upgrade == "hub":
-            remedy = f"run `repo-sync.sh refresh` on the hub for sd_db {satellite}"
+            remedy = f"run `repo-sync refresh` on the hub for sd_db {satellite}"
         elif self.upgrade == "satellite":
-            remedy = f"run `repo-sync.sh follow` on this satellite for sd_db {hub}"
+            remedy = f"run `repo-sync follow` on this satellite for sd_db {hub}"
         else:
-            remedy = "run `repo-sync.sh refresh` on the hub, then `repo-sync.sh follow` on this satellite"
+            remedy = "run `repo-sync refresh` on the hub, then `repo-sync follow` on this satellite"
         super().__init__(
             f"sd_db build mismatch: {DESCRIBED[field]} {satellite} on this satellite, "
             f"{hub} on the hub; {remedy}. The hub ran no statement"

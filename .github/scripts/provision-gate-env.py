@@ -11,10 +11,7 @@ calls this first, and it builds `.venv` in the worktree:
 * `requirements-dev.txt` and `requirements-security.txt` under
   `--require-hashes`;
 * no `sd_db`: the suite and `bin/` read the worktree's own `lib/`, so a
-  caller that still reads an installed copy fails here first;
-* nothing for opencode: the live confinement check is the opt-in
-  `tests/opencode_escape_probe.py`, run by hand, so the gate does not depend
-  on which opencode the machine holds (sd:3486).
+  caller that still reads an installed copy fails here first.
 
 A `.venv` that is a link, or a real one this script did not build, is refused
 and left alone: gate mode rebuilds its environment, and the operator's

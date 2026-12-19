@@ -209,7 +209,7 @@ HOTFIX_PASSED = "hotfix_passed"
 #: The ids of the entries running when an operator moved this hot entry (`sd_lane.move`), whenever it was marked:
 #: a requeued one goes behind it and moves no entry past it, so the latest move holds. A hot entry placed while
 #: it ran that no move touched moves to just ahead of it instead, as its placement would have had it waited
-#: (sd:13593). A new placement of the entry (`place_hot`) drops the ids running then.
+#: (sd:13593). A new placement (`place_hot`) drops the ids running then; a move down, those not passed (sd:14050).
 HOTFIX_MOVED = "hotfix_moved"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"

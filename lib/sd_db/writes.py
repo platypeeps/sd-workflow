@@ -1088,7 +1088,8 @@ def set_freeze(
     """Freeze `target`, a repository's `owner/name`, until `until`, or lift it (sd:6879).
 
     `except_item` lets that one item's lane entry run inside the window, so a paid round keeps main still for
-    everything else; the window then ends at `until` or when that item's entry merges (sd:13166).
+    everything else; the window then ends at `until` or at that item's verified merge (`end_freeze_after_merge`,
+    sd:13166). It is an id a row can hold (`workflow.is_item_id`): a larger one was saved and never read.
 
     One `freeze` row per write, through `record_state`, as `snooze` writes:
     the latest row for a key is the answer (`freeze_window`), so a lift is the
@@ -1101,8 +1102,10 @@ def set_freeze(
         return record_state(connection, "freeze", key=target.lower(), body={"until": None, "reason": None})
     if not isinstance(reason, str) or not reason.strip() or len(reason) > FREEZE_REASON_LENGTH:
         raise SdDbError(f"a freeze needs a reason, 1 to {FREEZE_REASON_LENGTH} characters")
-    if except_item is not None and (type(except_item) is not int or except_item <= 0):
-        raise SdDbError(f"a freeze's exception is an item id, not {except_item!r}")
+    from .workflow import is_item_id  # noqa: PLC0415 - workflow imports this module
+
+    if except_item is not None and not is_item_id(except_item):
+        raise SdDbError("a freeze's exception is an item id, a whole number from 1 to 2**63 - 1")
     until = stamp(until)
     moment = datetime.fromisoformat(until)
     start = datetime.fromisoformat(stamp(now)) if now else datetime.now(UTC)
@@ -1117,18 +1120,21 @@ def set_freeze(
 def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | None = None) -> dict[str, Any] | None:
     """`target`'s open freeze window at `now`, `{"until", "reason", "except"}`, or None (sd:6879).
 
-    `except` is the one item whose lane entry may run inside it, or None (sd:13166); once that item's entry
-    of `target` merges after the window was set, the window is over. A body this cannot read freezes, with no
-    exception: a window someone set is not lifted by a reader that cannot parse it.
+    `except` is the one item whose lane entry may run inside it, or None (sd:13166). The read is the window's own
+    row: that item's verified merge ends the window by a lift row (`end_freeze_after_merge`), never by a lane row,
+    which dates no merge. A body this cannot read freezes, with no exception: a window someone set is not lifted
+    by a reader that cannot parse it.
     """
     found = _open_freeze(connection, target, now=now)
-    return found[1] if found else None
+    return found[2] if found else None
 
 
 def _open_freeze(connection: sqlite3.Connection, target: str, *,
-                 now: str | None = None) -> tuple[int, dict[str, Any]] | None:
-    """`freeze_window`'s answer with the id of the `freeze` row that set it, or None."""
-    row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT max(id) FROM state "
+                 now: str | None = None) -> tuple[int, str, dict[str, Any]] | None:
+    """`freeze_window`'s answer with the id of the `freeze` row that set it and when it was stored, or None."""
+    from .workflow import is_item_id  # noqa: PLC0415 - workflow imports this module
+
+    row = connection.execute("SELECT id, timestamp, body FROM state WHERE id = (SELECT max(id) FROM state "
                              "WHERE kind = 'freeze' AND key = ?)", (target.lower(),)).fetchone()
     if row is None:
         return None
@@ -1139,53 +1145,46 @@ def _open_freeze(connection: sqlite3.Connection, target: str, *,
         moment = datetime.fromisoformat(stamp(body["until"]))
         reason = str(body["reason"])
         excepted = body.get("except")
-        if excepted is not None and (type(excepted) is not int or excepted <= 0):
-            raise ValueError(excepted)
+        if excepted is not None and not is_item_id(excepted):
+            raise ValueError("except")
     except (TypeError, ValueError, AttributeError, KeyError, SdDbError):
-        return row["id"], {"until": "unknown", "reason": f"an unreadable freeze row: {row['body']!r}", "except": None}
+        unread = {"until": "unknown", "reason": f"an unreadable freeze row: {str(row['body'])[:200]!r}", "except": None}
+        return row["id"], row["timestamp"], unread
     at = datetime.fromisoformat(stamp(now)) if now else datetime.now(UTC)
-    if moment <= at or excepted is not None and _merged_since(connection, target, excepted, row["id"]):
+    if moment <= at:
         return None
-    return row["id"], {"until": moment.isoformat(timespec="seconds"), "reason": reason, "except": excepted}
+    return row["id"], row["timestamp"], {"until": moment.isoformat(timespec="seconds"), "reason": reason, "except": excepted}
 
 
-def end_freeze_after_merge(connection: sqlite3.Connection, target: str, item: int | None, commit: str) -> bool:
-    """Lift `target`'s window when it excepts `item` and `item` merged at `commit` after it; whether it lifted
+def end_freeze_after_merge(connection: sqlite3.Connection, target: str, item: int | None, commit: str,
+                           merged_at: Any) -> bool:
+    """Lift `target`'s window when it excepts `item` and `item` merged at `commit` inside it; whether it lifted
     (sd:13166).
 
-    `sd-ship merge` and `reconcile` call it on a verified merge by any path, a manual merge included: the lane's
-    merged row (`_merged_since`) is only one of them. The merge's own event is its `ship.delivery_key` row,
-    which `note_merge` writes once, at the first verification: a replay of a merge recorded before the window
-    finds that row older than the window and lifts nothing (lane review of sd:13166). A run killed between
-    that row and this write leaves the window up until a `reconcile` of the item, which reads the same row and
-    lifts it, or its `until`."""
+    `sd-ship merge` and `reconcile` call it on a verified merge by any path, a manual merge included. Two facts
+    must both place the merge inside the window. `merged_at`, the pull request's own merge time, is not before
+    the second the window was stored: a merge done before the window and reconciled after it lifts nothing, and
+    neither does a time that does not read, which leaves the window to its `until`. And the merge's
+    `ship.delivery_key` row, which `note_merge` writes once at the first verification, is newer than the window:
+    a replay of a merge recorded before it lifts nothing (lane review of sd:13166). A run killed between that
+    row and this write leaves the window up until a `reconcile` of the item, which reads the same row and merge
+    time and lifts it, or its `until`."""
     from .ship import delivery_key  # noqa: PLC0415 - ship imports this module
 
     with transaction(connection):
         found = _open_freeze(connection, target)
-        if item is None or found is None or found[1].get("except") != item:
+        if item is None or found is None or found[2].get("except") != item:
+            return False
+        try:
+            inside = datetime.fromisoformat(stamp(merged_at)) >= datetime.fromisoformat(stamp(found[1]))
+        except (TypeError, ValueError, AttributeError, SdDbError):
             return False
         first = connection.execute("SELECT min(id) FROM state WHERE kind = 'verified' AND key = ?",
                                    (delivery_key(item, commit),)).fetchone()[0]
-        if first is None or first <= found[0]:
+        if first is None or first <= found[0] or not inside:
             return False
         record_state(connection, "freeze", key=target.lower(), body={"until": None, "reason": None, "ended_by": item})
     return True
-
-
-def _merged_since(connection: sqlite3.Connection, target: str, item: int, since: int) -> bool:
-    """Whether a lane entry of `target` for `item` first read merged in a row stored after the state row `since`.
-    The lane writes a row per change, so an entry merged before `since` gets later rows that still read merged
-    (post-merge, release); its first merged row is the merge, and only that counts (lane review of sd:13166).
-    Retention keeps a lane key's first and newest rows, and the newest of a merged entry reads merged, so a
-    compacted entry's first merged row is still no later than its merge.
-    The lane keys its rows `lane:v1:<owner/name>:<id>` (`workflow.LANE_PREFIX`); the name compares as the
-    freeze keys it, lower case, and exactly: `owner/name` never matches `owner/name-two`."""
-    prefix = f"lane:v1:{target.lower()}:"
-    return connection.execute(
-        "SELECT 1 FROM state WHERE kind = 'checkpoint' AND substr(lower(key), 1, ?) = ? "
-        "AND json_valid(body) AND json_extract(body, '$.item') = ? AND json_extract(body, '$.status') = 'merged' "
-        "GROUP BY key HAVING min(id) > ? LIMIT 1", (len(prefix), prefix, item, since)).fetchone() is not None
 
 
 #: A view key is a Documents root key and a file under it (`system/index.html`).
@@ -1731,18 +1730,18 @@ def record_cost(
     usd: float | None = None,
     window_minutes: int | None = None,
     used_percent: float | None = None,
+    model: str | None = None,
 ) -> int:
-    """One cost row. `source` says what kind of number it is."""
+    """One cost row. `source` says what kind of number it is; `model` the one the run reported (sd:12593)."""
     repo = paths.key(repo)
     with transaction(connection):
         cursor = connection.execute(
-            "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, "
-            "build, pass, owner_pid, tokens_in, tokens_out, usd, "
-            "window_minutes, used_percent, source) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, build, pass, "
+            "owner_pid, tokens_in, tokens_out, usd, window_minutes, used_percent, source, model) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (call_id, now(), provider, bill, role, repo, build, pass_,
              owner_pid, tokens_in, tokens_out, usd, window_minutes,
-             used_percent, source),
+             used_percent, source, model),
         )
     return int(cursor.lastrowid)
 

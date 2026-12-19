@@ -45,8 +45,6 @@ Shared contributors do not revoke merge permission; ownership gates still apply.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md), then run `make check` before
   publishing a change.
 - Read [docs/current-architecture.md](docs/current-architecture.md) before changing the installer or command set.
-- Read each `docs/spec/**` notice before using that page.
-  Some pages describe the retired pre-3e model.
 - Work items are rows (`sd task add`). [docs/work](docs/work/README.md) holds one directory per
   item that moves state in steps, with a single `design.md`.
 

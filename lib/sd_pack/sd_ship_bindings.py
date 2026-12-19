@@ -33,7 +33,9 @@ BIN = sd_lib.BIN_ROOT
 # `sd_opencode.py` for longer (sd:1834).
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
-    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py", "sd_opencode.py",
+    "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py",
+    # sd:13871: the lenses and the docs-only path test, split out of sd_lib.py.
+    "sd_review_lenses.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
@@ -44,9 +46,13 @@ GATE_FILES = (
     "sd_ship_cli.py", "sd_ship_cli_base.py", "sd_ship_cli_renewal.py", "sd_ship_cli_copilot.py",
     "sd_ship_cli_gate.py", "sd_ship_cli_prepare.py", "sd_ship_cli_close.py", "sd_ship_cli_merge.py",
     "sd_ship_cli_observe.py",
+    # sd:13625: the workflow and acknowledgement reader merge decides with, split out of sd_lib.py.
+    "sd_workflow_files.py",
     # sd:13575: sd_ship_remote imports COPILOT_LOGINS from it. It holds the merge method, the bot order and
     # the check recipe, which prepare and the merge gate read live each run, so it is `gate`, not `verdict`.
     "sd_repo_policy.py",
+    # sd:14037: the review kind a branch asks for, split out of sd_ship_review.py; reuse and merge read it live.
+    "sd_ship_kind.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",
@@ -60,10 +66,10 @@ CHECK_FILES = (
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,
-#: `opencode_answer`, `url_response`). An unchanged review request does not
+#: `url_response`). An unchanged review request does not
 #: make an unchanged verdict when one of these moved, so a moved binding that
 #: names one re-reviews instead of replaying `--explain` (sd:1397, option A).
-FINDING_FILES = ("sd-review", "sd_opencode.py", "sd_registry.py")
+FINDING_FILES = ("sd-review", "sd_registry.py")
 #: Imported by a review tool but never on the review path.
 IMPORT_EXEMPT = {
     "sd_setup_github.py": "sd-review imports it only for the `setup-github` subcommand",

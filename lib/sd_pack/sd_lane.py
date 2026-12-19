@@ -9,8 +9,7 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), or from the item's 2nd blocking review round a
-           body with no failure table (sd:12832), publish the head,
+           (sd:5989), publish the head,
            then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
@@ -334,7 +333,6 @@ from sd_lane_base import STACKED as STACKED
 from sd_lane_base import TRAIN as TRAIN
 from sd_lane_base import TRAIN_SENT as TRAIN_SENT
 from sd_lane_base import UNRULED as UNRULED
-from sd_lane_base import UNTABLED as UNTABLED
 from sd_lane_base import WRITE_PAUSE as WRITE_PAUSE
 from sd_lane_base import WRITE_RETRY_SECONDS as WRITE_RETRY_SECONDS
 from sd_lane_base import BuildRefused as BuildRefused
@@ -375,7 +373,6 @@ from sd_lane_checks import imported as imported
 from sd_lane_checks import left_stop as left_stop
 from sd_lane_checks import newest_entry as newest_entry
 from sd_lane_checks import refuse_ran as refuse_ran
-from sd_lane_checks import refuse_untabled as refuse_untabled
 from sd_lane_checks import ruled as ruled
 from sd_lane_checks import session_field as session_field
 from sd_lane_checks import unreverted as unreverted
@@ -413,6 +410,8 @@ from sd_lane_land import renew as renew
 from sd_lane_land import resolve_ended as resolve_ended
 from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
+from sd_lane_owners import default_ownership as default_ownership
+from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
@@ -508,6 +507,7 @@ from sd_lane_train import train_message as train_message
 from sd_lane_train import train_pull as train_pull
 from sd_lane_train import train_stack as train_stack
 from sd_lane_train import train_state as train_state
+from sd_lane_watch import FOLLOW_READS as FOLLOW_READS
 from sd_lane_watch import RIDES as RIDES
 from sd_lane_watch import build_ended_last as build_ended_last
 from sd_lane_watch import design_holds as design_holds

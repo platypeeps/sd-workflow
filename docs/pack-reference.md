@@ -53,7 +53,6 @@ Provenance names the same repository, with the commits that added it.
 
 - `~/.claude/skills/sd-*/SKILL.md`
 - `~/.codex/skills/sd-*/SKILL.md`
-- `~/.config/opencode/commands/sd-*.md`
 - `~/.claude/agents/sd-*.md` — `sd-slice-builder`'s
   frontmatter runs the `sd-builder-guard` hook by name, before Bash and at
   Stop, through the link below.

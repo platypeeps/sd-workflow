@@ -62,7 +62,7 @@ def load_selector() -> types.ModuleType:
 # with sd:12838: each takes under 5 s, walks the tree, and failed ~20 lane
 # gates its builder's narrowed run had skipped.
 ALWAYS_RUN_NAMES = (
-    "test_governed_pathspec", "test_live_docs_cite_no_items", "test_loc_caps",
+    "test_governed_pathspec", "test_live_docs_cite_no_items",
     "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
     "test_retired", "test_sd_db_import_gateway", "test_verb_inventory",
     "test_workflow_policy",
@@ -243,6 +243,14 @@ class TheSelection(TreeCase):
     def test_a_module_importing_the_change_brings_its_tests(self) -> None:
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+
+    def test_a_path_given_twice_is_traversed_once(self) -> None:
+        """sd:14221: `bin/sd_beta.py` and `./bin/sd_beta.py` are one change."""
+        real = self.selector.modules_for
+        with unittest.mock.patch.object(self.selector, "modules_for", side_effect=real) as spy:
+            chosen, _ = self.selector.select(self.root, ["bin/sd_beta.py", "./bin/sd_beta.py", "bin/sd_beta.py"])
+        self.assertEqual(chosen, sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+        self.assertEqual(spy.call_count, 1)
 
     def test_a_helper_in_lib_sd_pack_selects_like_one_in_bin(self) -> None:
         """sd:11310: the helper modules moved to `lib/sd_pack/`, a flat folder

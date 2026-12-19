@@ -271,7 +271,7 @@ The installer records surfaces only, so its receipt read as a partial install wh
 
 Set `BIN_CAP` to 20,803, adding fifty-eight lines of capacity and no reserve.
 The fifty-eight lines are measured on the written change, not forecast: `command_report()` is 49 lines, `_resolves_to()` is 3, and the 6 lines of glue are the `shutil` import, one call in `cmd_status`, and four blank separators.
-The derivation is recorded beside `BIN_CAP` in `tests/test_loc_caps.py`.
+The derivation was recorded beside `BIN_CAP` in `tests/test_loc_caps.py`, deleted since; git history keeps it.
 The review-lane ceiling remains at 1,986; `sd_install.py` is not in that lane.
 The inventory remains 41 runtime files, with zero reserve after the change.
 
@@ -288,8 +288,9 @@ This capacity decision neither proves implementation correctness nor increases t
 successor mechanism. This is a removal, not a raise, and it is the last entry
 this document will carry for that ceiling.
 
-The record it is argued from is `CEILING_HISTORY["BIN_CAP"]`, which is kept in
-`tests/test_loc_caps.py` after the constant is gone:
+The record it is argued from is `CEILING_HISTORY["BIN_CAP"]`, which was kept
+in `tests/test_loc_caps.py` after the constant was gone; git history keeps
+that file:
 
 | | |
 | --- | --- |

@@ -283,6 +283,9 @@ class SharedBindingTests(unittest.TestCase):
         seed_declaration(self.home, self.root, "review", {})
         sd_lib.import_sd_db().module.default_path(self.home).write_bytes(b"not a database")
         with self.assertRaisesRegex(ship.Refusal, "review binding input cannot be read"):
+            bindings.policy_files(self.root)
+        # sd:14037: the merge's read meets the same fault first, in its kind check, and names it there.
+        with self.assertRaisesRegex(ship.Refusal, "is unknown: the review declaration did not read"):
             self.operation.review_inputs(self.head)
 
     def test_a_receipt_without_a_manifest_refuses_once_and_says_why(self):
@@ -376,7 +379,7 @@ class SharedBindingTests(unittest.TestCase):
         when the code that parses reviewer output or disposes findings moved; no replay is asked."""
         self.operation.state["passes"][-1]["review_request"] = {"sha256": "asked", "verify": None, "resume": None}
         stored = {key: self.operation.state[key] for key in ("binding", "binding_manifest")}
-        for name in ("sd-review", "sd_opencode.py", "sd_registry.py"):
+        for name in ("sd-review", "sd_registry.py"):
             self.operation.state.update(stored)
             calls = self.replaying("asked")
             with self.subTest(name=name), self.edited(bindings.tool_path(name)):
@@ -384,7 +387,7 @@ class SharedBindingTests(unittest.TestCase):
                     self.operation.review_inputs(self.head)
             self.assertEqual(calls, [], name)
         self.assertNotIn("review_binding_kept", self.operation.state)
-        self.assertEqual(set(getattr(bindings, "FINDING_FILES", ())), {"sd-review", "sd_opencode.py", "sd_registry.py"})
+        self.assertEqual(set(getattr(bindings, "FINDING_FILES", ())), {"sd-review", "sd_registry.py"})
         self.assertLessEqual(set(bindings.FINDING_FILES), set(bindings.VERDICT_FILES))
 
     def test_a_policy_change_is_never_kept_by_a_replay(self):

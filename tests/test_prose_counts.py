@@ -55,7 +55,7 @@ from tests.test_doc_citations import contained  # noqa: E402
 #: out: a planning page is a record, and the design says its counts are
 #: measurements once they carry a commit, which its convention requires.
 CORPUS = ("skills/*.md", "skills/**/*.md", "README.md", "AGENTS.md",
-          "docs/spec/**", ".claude/rules/**")
+          ".claude/rules/**")
 
 #: The nouns a count restates something enumerable with.
 ENUMERABLE = ("tools", "commands", "skills", "tests", "rules", "files", "verbs",
@@ -186,23 +186,22 @@ class ProseCounts(unittest.TestCase):
         Two halves. The roots: every top-level name the corpus names is
         represented. The depth: the walk reaches a page more than one level
         under its root, and a page outside every pathspec is not reached --
-        `docs/work` is tracked markdown under a corpus root's parent, and it
-        is the one subtree the module docstring keeps out. The depth half
-        holds the walk and not the spelling of `CORPUS`: a `*` in a git
-        pathspec crosses `/` unless `:(glob)` is asked for, so
-        `docs/spec/*.md` lists the same pages `docs/spec/**` does, and a
+        `docs/work` is tracked markdown the module docstring keeps out. The
+        depth half holds the walk and not the spelling of `CORPUS`: a `*` in
+        a git pathspec crosses `/` unless `:(glob)` is asked for, so
+        `skills/*.md` lists the same pages `skills/**/*.md` does, and a
         walk that stopped one level down is what this would catch.
         """
 
         paths = [path.relative_to(REPO_ROOT).parts for path in tracked()]
         seen = {parts[:2] for parts in paths}
-        self.assertLessEqual({"skills", "README.md", "AGENTS.md", "docs", ".claude"},
+        self.assertLessEqual({"skills", "README.md", "AGENTS.md", ".claude"},
                              {parts[0] for parts in seen})
         self.assertIn((".claude", "rules"), seen,
                       "the rules subtree is a corpus root and the walk missed it")
         self.assertTrue([parts for parts in paths
-                         if parts[:2] == ("docs", "spec") and len(parts) > 3],
-                        "no page two levels under `docs/spec/` was reached")
+                         if parts[0] == "skills" and len(parts) > 3],
+                        "no page two levels under `skills/` was reached")
         self.assertEqual([parts for parts in paths if parts[:2] == ("docs", "work")],
                          [], "a `docs/work` page is outside the corpus and was read")
 

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -63,6 +64,7 @@ if str(_BIN.parent / "lib" / "sd_pack") not in sys.path:
 import sd_lib  # noqa: E402
 import sd_protection  # noqa: E402
 import sd_registry  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 # Nothing here imports from `dashboard/`. The issues section used to fall
 # back to that package's index reader, guarded so a copy of `bin/` alone --
@@ -209,19 +211,19 @@ def setup_section(root: pathlib.Path) -> dict[str, Any]:
 # same `status` declaration from the repo row (sd:5109), and two readers of one
 # source is the drift this pack refuses. The private names stay bound here so
 # section 5 reads as it did; each is the `sd_lib` definition, not a copy.
-_KEY_RE = sd_lib.YAML_KEY_RE
-_ITEM_RE = sd_lib.YAML_ITEM_RE
-PR_TRIGGERS = sd_lib.PR_TRIGGERS
-_scalar = sd_lib.yaml_scalar
-_indent = sd_lib.yaml_indent
-_significant = sd_lib.yaml_lines
-_children = sd_lib.yaml_children
-_entries = sd_lib.yaml_entries
-_field = sd_lib.yaml_field
-_sub = sd_lib.yaml_sub
-_inline_list = sd_lib.yaml_inline_list
-_sequence = sd_lib.yaml_sequence
-_triggers = sd_lib.workflow_triggers
+_KEY_RE = sd_workflow_files.YAML_KEY_RE
+_ITEM_RE = sd_workflow_files.YAML_ITEM_RE
+PR_TRIGGERS = sd_workflow_files.PR_TRIGGERS
+_scalar = sd_workflow_files.yaml_scalar
+_indent = sd_workflow_files.yaml_indent
+_significant = sd_workflow_files.yaml_lines
+_children = sd_workflow_files.yaml_children
+_entries = sd_workflow_files.yaml_entries
+_field = sd_workflow_files.yaml_field
+_sub = sd_workflow_files.yaml_sub
+_inline_list = sd_workflow_files.yaml_inline_list
+_sequence = sd_workflow_files.yaml_sequence
+_triggers = sd_workflow_files.workflow_triggers
 
 
 def _mappings(lines: list[str]) -> list[dict[str, str]]:
@@ -237,13 +239,13 @@ def _mappings(lines: list[str]) -> list[dict[str, str]]:
             found.append(current)
             inner = _KEY_RE.match(item.group("rest"))
             if inner:
-                current[sd_lib.yaml_key(inner)] = _scalar(inner.group("value"))
+                current[sd_workflow_files.yaml_key(inner)] = _scalar(inner.group("value"))
             continue
         if not found or _indent(line) <= base:
             continue
         match = _KEY_RE.match(line)
         if match:
-            found[-1][sd_lib.yaml_key(match)] = _scalar(match.group("value"))
+            found[-1][sd_workflow_files.yaml_key(match)] = _scalar(match.group("value"))
     return found
 
 
@@ -341,7 +343,7 @@ def _literal_mappings(lines: list[str], inline: str) -> list[dict[str, str]] | N
         value = _literal(match.group("value")) if match else None
         if match is None or value is None:
             return None
-        found[-1][sd_lib.yaml_key(match)] = value
+        found[-1][sd_workflow_files.yaml_key(match)] = value
     return found
 
 
@@ -535,11 +537,11 @@ def _job_names(
     produced.update(names)
 
 
-ACKNOWLEDGEMENT_SOURCE = sd_lib.ACKNOWLEDGEMENT_SOURCE
-ACKNOWLEDGED_FACTS = sd_lib.ACKNOWLEDGED_FACTS
-ACKNOWLEDGEABLE_GAPS = sd_lib.ACKNOWLEDGEABLE_GAPS
-load_acknowledgements = sd_lib.load_acknowledgements
-_entry_problems = sd_lib.acknowledgement_problems
+ACKNOWLEDGEMENT_SOURCE = sd_workflow_files.ACKNOWLEDGEMENT_SOURCE
+ACKNOWLEDGED_FACTS = sd_workflow_files.ACKNOWLEDGED_FACTS
+ACKNOWLEDGEABLE_GAPS = sd_workflow_files.ACKNOWLEDGEABLE_GAPS
+load_acknowledgements = sd_workflow_files.load_acknowledgements
+_entry_problems = sd_workflow_files.acknowledgement_problems
 
 
 def _gap(gap_id: str, text: str) -> dict[str, str]:
@@ -1974,22 +1976,21 @@ def _branch_names(root: pathlib.Path) -> set[str] | None:
 
 
 def _closing_items(root: pathlib.Path, refs: tuple[str, ...]) -> set[str]:
-    """Read each default ref once; the shared trailer parser decides closure."""
+    """Read each default ref once; the shared trailer parser decides closure. The commits delivery reads
+    (`sd_lib._closed_by`): the first-parent line alone, and a rebase merge's tip by its own ancestor."""
     closed: set[str] = set()
     grep = f"{sd_lib.DELIVERS_TRAILER}|{sd_lib.CLOSES_TRAILER}"
     for ref in dict.fromkeys(refs):
-        raw = sd_lib.git_output(
-            ["log", "--format=%H%x1f%P%x1f%B%x1e", "-E", "--grep", grep, ref], root
-        ) or ""
+        raw = sd_lib.git_output(["log", "--first-parent", "--format=%H%x1f%P%x1f%B%x1e", "-E", "--grep", grep, ref], root) or ""
         for commit in raw.split("\x1e"):
             if commit.count("\x1f") < 2:
                 continue
-            _, parents, message = commit.split("\x1f", 2)
+            sha, parents, message = commit.split("\x1f", 2)
             for line in message.splitlines():
                 name, _, value = line.rstrip().partition(" ")
                 item = value.strip()
-                if (name in (sd_lib.DELIVERS_TRAILER, sd_lib.CLOSES_TRAILER) and item
-                        and sd_lib._closes(message, item, parents)):
+                if (name in (sd_lib.DELIVERS_TRAILER, sd_lib.CLOSES_TRAILER) and item and sd_lib._closes(
+                        message, item, parents, functools.partial(sd_lib._ancestor, root, sha.strip()))):
                     closed.add(item)
     return closed
 

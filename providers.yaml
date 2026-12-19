@@ -24,9 +24,6 @@
 bills:
   anthropic: { cost: subscription }
   openai:    { cost: subscription }
-  moonshot:  { cost: prepaid }
-  minimax:   { cost: plan, meter: "https://www.minimax.io/v1/token_plan/remains", meter_env: MINIMAX_API_KEY }
-  baseten:   { cost: company }
   local:     { cost: local }
   google:    { cost: subscription }
 
@@ -35,26 +32,6 @@ providers:
              roles: [author, reviewer], reader: claude-json, env: [] }
   codex:   { start: "codex exec", vendor: openai,    bill: openai,
              roles: [author, reviewer], reader: codex-json, env: [OPENAI_API_KEY] }
-  # A client, not a vendor: `-m provider/model` picks the model per run, so
-  # the pin below is what `vendor` and `bill` describe (a ChatGPT credential
-  # in opencode's own auth store). Repoint the model in the machine registry
-  # and rename both to match; the reader refuses an entry that pins none.
-  opencode: { start: "opencode run", model: openai/gpt-5.5, vendor: openai, bill: openai,
-              roles: [reviewer], reader: opencode-json, env: [] }
-  # kimi alone sends the findings schema strict (sd:1827): MiniMax-M3 ignores
-  # response_format, and Baseten's DeepSeek is untested.
-  kimi:    { url: "https://api.moonshot.ai/v1", model: kimi-k3, vendor: moonshot,
-             bill: moonshot, roles: [reviewer], max_tokens: 65536,
-             price: { in: 3.00, out: 15.00 }, env: [MOONSHOT_API_KEY],
-             response_format: json_schema }
-  minimax: { url: "https://api.minimax.io/v1", model: MiniMax-M3, vendor: minimax,
-             bill: minimax, roles: [reviewer, fallback], max_tokens: 65536,
-             price: { in: 0, out: 0 }, env: [MINIMAX_API_KEY] }
-  baseten: { url: "https://inference.baseten.co/v1",
-             model: deepseek-ai/DeepSeek-V4-Pro-0813, vendor: deepseek,
-             bill: baseten, roles: [reviewer], max_tokens: 65536,
-             price: { in: 1.32, out: 3.96 }, env: [BASETEN_API_KEY] }
-
   # Antigravity's CLI, on a Google subscription login. It runs beside codex
   # as the second primary reader (operator 2026-12-05, sd:12530). `vendor`
   # names the model's maker, which the independence guard compares.
@@ -66,7 +43,8 @@ roles:
   # A seed, not the order in force once a database exists: the rows
   # `sd providers configure` writes win, and `sd providers list` shows them.
   # Entries outside the order in force need an explicit --provider request.
-  reviewer: [codex, agy, claude, opencode]
+  reviewer: [codex, agy, claude]
   # Scoring's Suggest labels (sd:12212): the first enabled entry here, the
-  # next on failure. A file with no `fallback` list offers no suggestion.
-  fallback: [minimax]
+  # next on failure. It reaches `url` entries only, so it stays empty until
+  # a local OpenAI-compatible endpoint is added; empty offers no suggestion.
+  fallback: []

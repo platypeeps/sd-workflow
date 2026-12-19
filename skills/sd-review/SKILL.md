@@ -113,20 +113,6 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
 4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run.
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
-### A blocking finding class
-
-Trigger: the first blocking round.
-Fix no single finding; run one class pass:
-
-1. Name the class.
-2. Enumerate every instance from the code, not from the findings.
-3. Put each instance in a table in `design.md` or the PR body: step, state moved, failure, recovery, test.
-4. Fix each row that lacks a recovery or a test, with a test that fails first.
-5. Send the next round with the table.
-
-Keep the pass within the change's own scope: a new reader, audit or entry kind becomes its own item.
-If the table shows the PR does too much, split it.
-
 ## Flags and results
 
 Read `skills/sd-review/references/flags-and-providers.md` in the sd-workflow checkout for the flags, the result fields, how local conventions reach the prompt, and the skill-suppression key.
@@ -144,7 +130,6 @@ Environment filtering is not filesystem isolation.
 Providers still run as the operator and can read accessible files.
 
 The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode, no custom MCP servers and no saved session.
-The `opencode-json` reader attaches that review file with `--file`, runs as a private agent whose permission map is default-deny with a read-only allow-list, so inherited MCP tools and every write, command and fetch are refused without being named, and takes its model from the registry entry, which must pin one.
 Its temporary review file contains the exact diff and required untracked or planning contents.
 URL providers receive equivalent material in the request.
 Neither these arguments nor protocol fixtures prove OS read confinement.
