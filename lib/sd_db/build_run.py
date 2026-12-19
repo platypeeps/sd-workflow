@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil as shutil
 import signal
 import sqlite3
@@ -148,6 +149,29 @@ from .database import transaction as transaction
 from .errors import SchemaTooNew as SchemaTooNew
 from .registry import read as read_registry
 from .writes import add_note, now, policy_base, record_cost
+
+#: A model name a cost row keeps: the vendor's id, `[1m]` suffix included; anything else is not recorded (sd:12593).
+MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
+#: The most models one row names; a run that reports more records none.
+MODELS_MAX = 8
+#: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
+MIXED = " + "
+
+
+def reported_model(final: dict) -> str | None:
+    """The model a `claude -p` result reports in `modelUsage`; several, sorted and joined by `MIXED` (sd:12593).
+
+    A row holds the run's one cost, so a run that used several models names them all and is never charged to one
+    (review of sd:12593). None for a result with no `modelUsage`, an empty one, more than `MODELS_MAX` models, or
+    any name that is not a model id: a row never guesses from the model the run was asked for, nor drops a name.
+    """
+    usage = final.get("modelUsage")
+    if not isinstance(usage, dict) or not 1 <= len(usage) <= MODELS_MAX:
+        return None
+    names = list(usage)
+    if not all(isinstance(name, str) and MODEL_NAME.fullmatch(name) for name in names):
+        return None
+    return MIXED.join(sorted(names))
 
 
 class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
@@ -642,7 +666,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                    pass_=self.ident, owner_pid=os.getpid(),
                    tokens_in=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
                    tokens_out=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
-                   usd=float(usd) if isinstance(usd, (int, float)) else None)
+                   usd=float(usd) if isinstance(usd, (int, float)) else None, model=reported_model(final))
         provider, bill = self.attribution()
         if provider is None and bill is None:
             record_cost(self.db, **row)

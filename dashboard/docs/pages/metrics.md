@@ -21,8 +21,9 @@ provider's spent dollars per day for a week (`reads.spend_days`): a usage
 heartbeat keeps only its newest reading, so it has no days to draw.
 
 Each part is guarded on its own: one that fails is unknown with its reason,
-and the page reports a partial read. By model has no reader and always shows
-as unknown with the reason: the cost ledger has no model column.
+and the page reports a partial read. By model sums this month's run cost
+rows per model the run reported (`cost.model`, sd:12593); a row with none
+reads "not recorded", never a guessed model.
 
 CI health reads the merge lane's gate runs (sd:5473): the last
 checkpoint of each lane entry (`reads.lane_entries`) that ended in the last 7

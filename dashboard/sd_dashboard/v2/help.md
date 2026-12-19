@@ -68,7 +68,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 ## The repositories
 
-- `sd-workflow`: this command pack (`sd`, `sd-ship`, `sd-review`, `sd-db`, the dashboard, the skills). It is cloned under `~/repos/`; the hub runs a pinned checkout that only the lane or a hub refresh moves, and the skills are served from `~/.local/share/sd-ai-command-pack`.
+- `sd-workflow`: this command pack (`sd`, `sd-ship`, `sd-review`, the dashboard, the skills). It is cloned under `~/repos/`; the hub runs a pinned checkout that only the lane or a hub refresh moves, and the skills are served from `~/.local/share/sd-ai-command-pack`.
 - `system`: machine setup (`machine-setup.sh`), the scheduled jobs (`local-cron-jobs`) and `repo-sync`. It is cloned under `~/repos/`; the lane moves the hub's pinned checkout, and each satellite moves to the hub-pin tag.
 - The private config repository at `SYSTEM_TOOLS_CONFIG` (default `~/.config/system`): the values `system` reads and never commits, per machine and shared: each tool's `.env`, the cron jobs, the machine-setup profiles, the repo-sync lists and `agent-prompt/local.md`. Every machine has it cloned at that path; you commit and push a change there yourself, and each machine's nightly machine-setup pulls and applies it, which moves it.
 - `sd-plugins`: the plugins. It is cloned under `~/repos/`; `sd plugin add` registers it and `sd plugin update` moves it.
@@ -95,7 +95,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
-- Hub failover: `sd config get sd.hub_name` names the machine that holds the hub role; `sd-db fence` answers only whether this machine holds it, from its own database. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
+- Hub failover: `sd config get sd.hub_name` names the machine that holds the hub role; `sd db fence` answers only whether this machine holds it, from its own database. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Load and capacity
