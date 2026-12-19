@@ -326,9 +326,12 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 
     sd_db = sd_handoff_rows.library()
     try:
-        from sd_db import repos, workflow
+        from sd_db import repos, sessions, workflow
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
+    # sd:14659: the session running prune read a merged tree by path, and its own hold kept the tree.
+    own = sessions.harness()
+    exclude = (own,) if own else ()
     sys.path.insert(0, str(BIN.parent / "dashboard"))
     connection = sd_handoff_rows.connect(sd_db, write=False)
     try:
@@ -342,11 +345,11 @@ def prune_worktrees(args: argparse.Namespace) -> int:
             return 1
         keys = [row["path"]]
         found = collectors.merged_worktrees(collectors.Walk(cleanup.WRITE_SECONDS, "the merged worktree read"), keys,
-                                            collectors.merged_heads(connection))
+                                            collectors.merged_heads(connection, exclude=exclude))
         kept = [{"name": tree["path"], "why": tree["kept"]} for tree in found["trees"] if tree["kept"]]
         result: Any = {"ok": True, "done": [], "refused": kept}
         if len(kept) < len(found["trees"]):
-            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys)
+            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys, exclude=exclude)
     except (ValueError, workflow.StaleItem, sd_db.SdDbError, sqlite3.Error) as error:
         print(f"sd builds prune: {error}", file=sys.stderr)
         return 1
