@@ -466,14 +466,16 @@ class CloseSteps(ShipState):
         block = sd_lib.trailer_block(message).splitlines()
         if not any(line.partition(":")[0] == "Delivers" and line.partition(":")[2].strip() == wanted for line in block):
             raise ValueError(f"{commit} carries no `Delivers: {wanted}` trailer")
+        from sd_db.progress import waived_suffix
+        suffix = waived_suffix(waived or [])
         if again:
             from sd_db.reads import RECEIPT_SESSION, again_receipt, is_again_receipt
             from sd_db.writes import add_note
             # Written once, and only sd-ship's own copy counts, as the lane reads it (`teammate._paid`).
             if not any(is_again_receipt(note["kind"], note["body"], note["session"], commit, number) for note in notes):
-                add_note(self.connection, number, "comment", again_receipt(commit, ref, number), session=RECEIPT_SESSION)
+                add_note(self.connection, number, "comment", again_receipt(commit, ref, number, suffix),
+                         session=RECEIPT_SESSION)
             return
-        from sd_db.progress import waived_suffix
         change_status(self.connection, number, "done", who="sd-ship",
-                      reason=f"delivered at {commit} on {ref}{waived_suffix(waived or [])}",
+                      reason=f"delivered at {commit} on {ref}{suffix}",
                       followups=settled_followups(self.connection, number))
