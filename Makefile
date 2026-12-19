@@ -245,6 +245,10 @@ ifeq ($(NIGHTLY_FRESH),)
 $(warning lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
 endif
 endif
+# sd:14821. One suite cannot pass `make check`: it skips the full test and coverage gates.
+ifneq ($(and $(filter check,$(MAKECMDGOALS)),$(filter command line,$(origin SUITE))),)
+$(error make check runs every suite: drop SUITE, or run make test SUITE=$(SUITE))
+endif
 ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
 TEST_RUNNER_ENV =
