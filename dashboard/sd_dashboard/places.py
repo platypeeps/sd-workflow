@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import fnmatch
 import importlib
+import json
 import os
 import re
 import sqlite3
@@ -50,7 +51,7 @@ from sd_db import reads, repos, workflow
 
 from .documents import pipe_lines
 
-__all__ = ["AREAS", "area_of", "briefs", "checkout", "parse_realms", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
+__all__ = ["AREAS", "PLUGIN_KINDS", "area_of", "briefs", "checkout", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
            "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
 
 #: The places, by family key, and their labels.
@@ -171,6 +172,28 @@ def area_of(repo: str | None, kind: str, hoa: str | None, own: str | None = None
     return "hoa" if hoa is not None and os.path.expanduser(repo) == os.path.expanduser(hoa) else None
 
 
+#: Each kind a registered plugin declares, to its plugin's checkout: `v2.plugins.install` fills it at the
+#: dashboard's start from `sd plugin list --json` (sd:13827).
+PLUGIN_KINDS: dict[str, str] = {}
+
+
+def placed_repo(repo: str | None, item) -> str | None:
+    """The repo that places a row: its own, else, for a row with no repo and no own area (`workflow.item_area`)
+    whose `fields.kind` a registered plugin declares (`PLUGIN_KINDS`), that plugin's checkout (sd:13827).
+
+    A vault idea's `area:` often holds a topic, such as Observability, which is no area id; without this it sat in
+    Home. Its plugin's checkout puts it in that checkout's realm instead (`realm_of`).
+    """
+    if repo or workflow.item_area(item):
+        return repo
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError, KeyError, IndexError):
+        return repo
+    kind = fields.get("kind") if isinstance(fields, dict) else None
+    return PLUGIN_KINDS.get(kind, repo) if isinstance(kind, str) else repo
+
+
 def series_job(series: str) -> str:
     """The job name a brief series spells: lower case, runs of spaces as one hyphen."""
     return re.sub(r"\s+", "-", series.strip().lower())
@@ -258,7 +281,7 @@ def task_rows(connection, owns, *, now: str) -> tuple[list[dict], list[dict]]:
     from .tasks_screen import _rows, is_scheduled
 
     found = [row for row in reads.backlog_items(connection, now=now)
-             if not is_scheduled(row) and owns(row["repo"], row["kind"], item_area(row))]
+             if not is_scheduled(row) and owns(placed_repo(row["repo"], row), row["kind"], item_area(row))]
     rows = _rows(connection, found, realms(connection), now=now)
     return [row for row in rows if row["status"] != "done"], [row for row in rows if row["status"] == "done"]
 

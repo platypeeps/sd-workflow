@@ -299,7 +299,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db.today import landing_ids
 
     from .email_draft import _swept_by
-    from .places import area_of, checkout, realm_of, report_realm
+    from .places import area_of, checkout, placed_repo, realm_of, report_realm
 
     label = repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
@@ -360,14 +360,15 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # The place Tasks' Realm HOA and Home filter on: the HOA and Home pages' Tasks rule (`places.area_of`).
             # pack sd:8010: an item's own area (`fields.area`) wins, and `area_set` says so: such a row sits in its
             # area's tab alone, not in Personal or a realm tab.
-            "area": area_of(row["repo"], row["kind"], hoa, own := workflow.item_area(state["item"])),
+            "area": area_of(placed := placed_repo(row["repo"], state["item"]), row["kind"], hoa,
+                            own := workflow.item_area(state["item"])),
             "area_set": bool(own) and row["kind"] != "report",
             # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
             "hotfix": workflow.item_hotfix(state["item"]) or "off",
             "hotfix_off": hotfix_unread(state["item"]),
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
             "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
-                      else realm_of(row["repo"], row["kind"], rules, hoa)),
+                      else realm_of(placed, row["kind"], rules, hoa)),
             # File GitHub issue and File Jira issue (sd:5103): where each would file, or why it is off; and the
             # issue the item's ref names, for the row's link icon.
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
