@@ -34,8 +34,9 @@ __version__ = "0.1.0"
 #: consent Suggest labels checks before it sends a row (sd:12212).
 #: `runtime.build_digests` hashes each, so a pack update to one restarts the server like a library update.
 #: `sd_lane`'s and `sd_research_publish`'s verb modules ride with them since sd:11310.
-PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_lane_land", "sd_lane_process",
-                "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch", "sd_lib",
+PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_lane_land", "sd_lane_owners",
+                "sd_lane_process", "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch",
+                "sd_lib",
                 "sd_registry", "sd_release", "sd_ship_workflow", "sd_research_publish",
                 "sd_research_publish_base", "sd_research_publish_delivery", "sd_research_publish_hook",
                 "sd_research_publish_images", "sd_research_publish_queue", "sd_research_publish_requests",
