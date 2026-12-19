@@ -557,3 +557,10 @@ class AnswerRoute(BrowserSession):
         self.assertEqual(answered["item"]["id"], item)
         self.assertEqual(contributions.snapshot(self.connection, key)["attention"], [])
 
+    def test_a_note_id_past_the_sqlite_range_answers_not_found(self):
+        # The route's digit pattern takes any length; SQLite holds 64-bit ids, so a longer one names no note.
+        for number in ("9223372036854775808", "1" + "0" * 40):
+            with self.subTest(number=number):
+                status, _, answered = self.post(f"/api/notes/{number}/answer", {"revision": "a" * 64})
+                self.assertEqual(status, 404, answered)
+
