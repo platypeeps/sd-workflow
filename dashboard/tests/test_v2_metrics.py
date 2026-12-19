@@ -2,7 +2,7 @@
 
 What this slice promises: `/metrics` answers under the shared policy and loads
 its script before `shell.js`; `/api/metrics` carries the month exactly as
-`sd usage` reads it, the 7-day window's last meter reading of each day for a
+`sd usage` reads it, each provider's spend per day for a
 week, the week's numbers, the provider scorecard, age in
 status and observed activity. Each part is guarded
 on its own, so one that fails is that part's error and the page shows it as
@@ -211,11 +211,18 @@ class TheDocument(Fixture):
             self.assertEqual(past["meter"], live["meter"])
             self.assertEqual({key: past[key] for key in ("observed", "stale") if key in past}, flags)
 
-    def test_the_trend_is_the_last_7_day_window_reading_of_each_of_seven_days(self):
+    def test_the_trend_is_each_days_spend_per_provider_and_reads_no_meter_row(self):
+        """sd:14281: meter rows are retired and a heartbeat keeps one row per key, so the trend is the spend ledger's
+        `run` and `bound` rows per day. setUp's meter rows sit on the same days and must not show."""
+        self.cost("run", "2026-08-30T10:00:00Z", provider="kimi", bill="capped", role="author", usd=5)  # before the 7 days
+        self.cost("run", "2026-09-02T11:00:00Z", provider="kimi", bill="capped", role="author", usd=1.5)
+        self.cost("bound", "2026-09-06T09:00:00Z", provider="claude", bill="plan", role="author", usd=2)
+        self.cost("reserved", "2026-09-06T09:30:00Z", provider="claude", bill="plan", role="author", usd=9)  # held, not spent
         trend = self.doc()["trend"]
         self.assertEqual((trend["days"][0], trend["days"][-1], len(trend["days"])), ("2026-08-31", "2026-09-06", 7))
-        self.assertEqual([(s["provider"], [p[:2] for p in s["points"]]) for s in trend["series"]],
-                         [("claude", [["2026-09-01", 30.0], ["2026-09-06", 80.0]])])
+        self.assertEqual([(s["provider"], s["points"]) for s in trend["series"]],
+                         [("claude", [["2026-09-03", 0.0], ["2026-09-06", 2.0]]),
+                          ("kimi", [["2026-09-02", 81.5]])])
 
     def test_age_counts_open_items_and_splits_out_ready_to_send(self):
         buckets = self.doc()["age"]["buckets"]
@@ -2716,7 +2723,7 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         r = out["R"]
         self.assertRegex(r["bills"], r'data-ev="bill:capped".*?<rect class="fill caution" width="80.0".*?<span class="g-caution" aria-hidden="true">▲</span>\$80.00')
         self.assertRegex(r["bills"], r'data-ev="bill:plan".*?class="track hatch".*?▨ window')
-        self.assertEqual(re.findall(r'data-ev="(t:[^"]+)"', r["trends"]), ["t:claude:2026-09-01", "t:claude:2026-09-06"])
+        self.assertEqual(re.findall(r'data-ev="(t:[^"]+)"', r["trends"]), ["t:claude:2026-09-03", "t:kimi:2026-09-02"])
         self.assertIn("<b>▨ Not read.</b> the cost ledger records bill and provider, not model", r["model"])
         self.assertEqual(re.findall(r'data-ev="sc:([^"]+)"', r["sc"]), ["claude", "kimi"])
         self.assertIn('aria-label="3-6d: 1 items, 1 ready to send"', r["hist"])

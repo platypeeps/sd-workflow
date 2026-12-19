@@ -33,10 +33,8 @@ from sd_db import operations, reads, reporting
 from sd_db.errors import SdDbError
 
 from . import job_failures
-from .controls import form
 from .documents import pipe_lines
 from .management_screen import log_tail, unreadable
-from .markup import join, tag
 
 VIEWS = (("toolbox", "Toolbox"), ("vault", "Vault"), ("research", "Research"))
 # The child each view runs: one plugin tile, owned by this dashboard checkout
@@ -139,61 +137,6 @@ def view(area):
         return collect(area)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return 503, {"error": f"{dict(VIEWS)[area]} could not be observed: {error}"}
-
-
-def report_controls(connection, row, revision):
-    # A routine brief is a report row filed done for good (sd:3459): no source to show, nothing to acknowledge.
-    if row["kind"] != "report" or row["source"] == "brief":
-        return ""
-    try:
-        # The library's parse, so the verdict is the one retention and the
-        # bulk clean give (`reporting.UNREADABLE_FIELDS`): NULL, '', text that
-        # is not JSON, `NaN`, and nesting past SQLite's depth are one case.
-        # Before sd:873 the parse was `json.loads(row["fields"] or "{}")`,
-        # which turned NULL and '' into an empty document: every provenance
-        # field read "Not recorded" and the acknowledge form was offered.
-        fields = reporting.fields_document(connection, row["fields"])
-    except reporting.UnreadableFields:
-        # sd:775. `item.fields` has no `json_valid` check on it, so a row the
-        # page cannot parse is a row the store permits; unguarded, the parse
-        # raised through `screens.item` and `do_GET` -- which catches
-        # `MissingItem`, `NotFound` and the database errors and not this --
-        # and the reader got no response at all, not even an error page.
-        # Fail closed the way the same column is treated elsewhere: one
-        # meaning for NULL, '' and text that is not JSON, the
-        # `reporting.UNREADABLE_FIELDS` predicate retention and the bulk
-        # clean read (sd:754 I11, sd:755, sd:873). Such a report is for a
-        # person to look at, and this page is that person's surface: it
-        # renders, the reason is plain, and the acknowledge form is withheld
-        # rather than offered beside a source nothing could read, because
-        # one click here would close unexamined the row those two declined.
-        # `reporting.acknowledge` never parses `fields`, so the CLI, whose
-        # acknowledge takes a named `who`, still finishes such a report and
-        # the notice names it.
-        return tag("section", tag("h2", "Report source"),
-            tag("p", "This report's stored fields are missing or not valid JSON, so its source cannot be read. "
-                     "This page withholds Acknowledge: one click would close a report nobody has read. "
-                     f"Read its log, then acknowledge report {row['id']} in a terminal: ",
-                tag("code", f"sd reports acknowledge {row['id']}"), ".", class_="notice"),
-            class_="control-panel")
-    provenance = fields.get("report", {}) if isinstance(fields, dict) else {}
-    if not isinstance(provenance, dict):
-        provenance = {}
-    # sd:920: a job failing the same way on a schedule folds into one report,
-    # and `fields.repeats` carries the count and the last run. One row, only
-    # when the key exists; a single failure's page is unchanged.
-    repeats = fields.get("repeats") if isinstance(fields, dict) else None
-    repeated = (tag("div", tag("dt", "Repeats"),
-                    tag("dd", f"{repeats.get('count', '?')} runs, last {repeats.get('last_ended', 'Not recorded')}"))
-                if isinstance(repeats, dict) else "")
-    return tag("section", tag("h2", "Report source"),
-        tag("dl", join(tag("div", tag("dt", label), tag("dd", provenance.get(key, "Not recorded")))
-            for key, label in (("job", "Job"), ("started", "Started"), ("ended", "Ended"), ("exit_code", "Exit code"),
-                               ("source_path", "Source log"))),
-            tag("div", tag("dt", "Attention evidence"), tag("dd", _basis(provenance, repeats) or "Not recorded")), repeated),
-        tag("p", "Output was truncated. The complete source remains in the log.", class_="notice") if _cut(provenance, repeats) else "",
-        form(f"/api/reports/{row['id']}/acknowledge", label="Acknowledge report", command=f"sd reports acknowledge {row['id']}", revision=revision)
-        if row["status"] != "done" else tag("p", "Acknowledged"), class_="control-panel")
 
 
 # ---------- The default UI's Reports page (sd:2121) ----------

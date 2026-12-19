@@ -1,0 +1,95 @@
+"""The review kind a branch asks for: the plain review, or the lens its repository declares (sd:13401).
+
+Gate code: prepare, the reuse of a recorded pass and the merge's read call it live against the stored report.
+"""
+
+from __future__ import annotations
+
+import pathlib
+from typing import Any
+
+import sd_lib
+import sd_review_lenses
+from sd_ship_history import verified_index
+
+#: `branch_lens`'s answer: (known, lens, why).
+Kind = tuple[bool, str | None, str]
+
+def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any, str]:
+    """The lens the review declaration names, its policy, `sd-review`'s router and why the declaration did not
+    read, read through `sd-review`'s validated loader as the docs-only tier reads it (sd:13401).
+
+    A declaration that does not read is unknown, never one that names no lens (sd:14037): its policy is None
+    and the last field says why. `branch_lens` and every other reader check that before the lens."""
+    review = sd_lib.sibling("sd_review_policy_ship_gate", "sd-review")
+    try:
+        policy, _source = review.load_policy(root)
+    except Exception as error:  # noqa: BLE001 - any fault is unknown; the caller reads the None policy
+        return None, None, review.sd_route, " ".join(f"{type(error).__name__}: {error}".split())[:300]
+    return policy.get("lens"), policy, review.sd_route, ""
+
+
+def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> Kind:
+    """`(known, lens, why)`: the lens the review declaration names when it stands for this branch's review
+    (sd:13401), else None; whether that read; and why it did not.
+
+    Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
+    (`sd_review_lenses.lens_covers`: no design record, nothing that steers agents) and outside the policy's
+    `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
+    list (round 3 of build/sd-3728). A declaration that did not read, or a declared lens whose branch diff did
+    not list, is unknown, never plain: no receipt of either kind stands for it (round 5 there; sd:14037).
+
+    The kind is judged over the change the reviewer reads, so the fork is read now. A record that names no base
+    branch (a no-item record) is measured against the ref `sd-review --scope branch` measures a branch against
+    (`sd_lib.branch_base`), never a fork it stored: once the base moves and the branch catches up, a code file
+    the branch puts back as it was at the stored fork lists nothing from there, and the lens read a branch that
+    changes code (lead review of build/sd-4289). A base that does not read is unknown too."""
+    lens, policy, route, unread = declared_lens(root)
+    if policy is None:
+        return False, None, f"the review declaration did not read ({unread})"
+    if not lens:
+        return True, None, ""
+    try:
+        against = f"refs/remotes/origin/{base}" if base else sd_lib.branch_base(root)
+    except sd_lib.ConfigError as error:
+        return False, None, f"the base it is measured against did not read ({' '.join(str(error).split())[:300]})"
+    fork = sd_lib.git_output(["merge-base", head, against], root)
+    changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", fork, head], root) if fork else None
+    if changed is None:
+        return False, None, "git could not list the branch to tell which review it asks for"
+    paths = sorted(set(filter(None, changed.split("\0"))))
+    return True, (lens if (sd_review_lenses.lens_covers(policy, lens, paths)
+                           and route._first_match(paths, policy.get("never_skip")) is None) else None), ""
+
+
+def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> str | None:
+    """Why a receipt of review kind `lens` (None, a plain pass) does not stand for `head`, or None when it does.
+
+    Round 5 of build/sd-3728: the kind must be the review the branch asks for, both ways: a lens pass stands only
+    for the prose its declared lens covers, and a plain pass never for a branch that lens reads. A branch git
+    cannot list, or a declaration that does not read, is unknown, and no kind stands for it."""
+    known, wanted, why = branch_lens(root, base, head)
+    if not known:
+        return why
+    if lens == wanted:
+        return None
+    return (f"its {lens} lens pass stands only for research prose in a repository whose review declaration "
+            "names that lens" if lens is not None else
+            f"it is a plain pass, and this branch's review is the declared {wanted} lens")
+
+
+def evidence_lens(passes: list[dict], additional: bool) -> tuple[bool, str | None]:
+    """`(read, lens)` of the evidence a next pass continues: the kind of the pass it verifies, its report's or,
+    for a reservation a kill left with none, the kind it was dispatched as (`lens`; in a receipt from before that
+    was stored, its switch's target). A reservation that records neither ran the kind before it, so the newest
+    pass that records one decides (lane review of build/sd-4289); `(False, None)` when none does."""
+    index = verified_index(passes) if additional else None
+    for entry in reversed(passes[:None if index is None else index + 1]):
+        switch = entry.get("review_kind_switch")
+        if isinstance(entry.get("report"), dict):
+            return True, entry["report"].get("lens")
+        if "lens" in entry:
+            return True, entry["lens"]
+        if isinstance(switch, dict):
+            return True, switch.get("to")
+    return False, None

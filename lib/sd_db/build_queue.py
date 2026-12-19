@@ -29,7 +29,6 @@ from .build_base import (
     RESERVED,
     RESERVED_KEYS,
     RESTORING,
-    REVIEW_CLASS_PASS,
     REVIEW_PARKED,
     REVIEWED,
     SCOPE,
@@ -310,13 +309,12 @@ def _design_first(item: int) -> str:
 
 
 def parked_finding(detail: str | None) -> str:
-    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers, then the class pass; "" for any
-    other run. Send to builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
+    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers; "" for any other run. Send to
+    builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
     parked = REVIEW_PARKED.search(detail or "")
     if not parked:
         return ""
-    return (f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX - len(REVIEW_CLASS_PASS) - 1]
-            + "\n" + REVIEW_CLASS_PASS)
+    return f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX]
 
 
 def retry_state(connection, run: dict, *, held: bool = False) -> dict:

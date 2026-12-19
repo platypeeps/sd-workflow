@@ -16,8 +16,9 @@ registry beside it, and writes nothing.
 Dollars are the month to date, as `sd usage` reads them (`usage.read`), so the
 page and the CLI agree. The design asked for dollars
 this week by bill and provider; a week of spend would be a second computation
-of the same ledger, so the bars show the month. The window trend is the last
-7-day-window meter reading of each day for a week (`reads.meter_days`).
+of the same ledger, so the bars show the month. The trend is each
+provider's spent dollars per day for a week (`reads.spend_days`): a usage
+heartbeat keeps only its newest reading, so it has no days to draw.
 
 Each part is guarded on its own: one that fails is unknown with its reason,
 and the page reports a partial read. By model has no reader and always shows
