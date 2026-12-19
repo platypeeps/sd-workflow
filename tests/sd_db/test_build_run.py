@@ -174,6 +174,10 @@ FAKE = textwrap.dedent('''
             sys.exit(1)
         if mode == "asked-dirty":  # asked, then left an uncommitted file: a block the question did not cause
             Path("stray.txt").write_text("stray")
+        if mode == "rule_none":  # sd:14779: a ruling round that rules every blocker reject or file: no commit
+            named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
+            Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -352,10 +356,15 @@ FAKE = textwrap.dedent('''
         # repeat2_short, repeat2_uncovered: repeat2 in a report one reviewer missed, or that covers no delta;
         # blocking2_uncovered: blocking2 read from patches only, so the next round reviews the branch whole
         short = mode == "repeat2_short"
-        uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered")
+        # blocking2_older: blocking2 beside an older whole review of the head recorded with blocker 1 alone;
+        # blocking2_older_uncovered: the same, blocking2 read from patches only
+        older = mode in ("blocking2_older", "blocking2_older_uncovered")
+        uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered", "blocking2_older_uncovered")
         # repeat2_forked: repeat2 from the branch's real fork, with the binding `sd-review` reports (sd:10919)
         forked = mode == "repeat2_forked"
-        mode = "blocking2" if mode == "blocking2_uncovered" else "repeat2" if short or uncovered or forked else mode
+        # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
+        recorded = mode == "blocking2_recorded" or older
+        mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
         if mode in ("blocking2", "repeat2", "moved2", "twin2"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
@@ -382,6 +391,18 @@ FAKE = textwrap.dedent('''
                               "remote_reviews": {"copilot": {"automatic": False}}} if forked else {}),
                           "subject": {"head": git("-C", work, "rev-parse", "HEAD")},
                           "findings": findings if mode in ("blocking", "absolute") else []}))
+        if recorded:  # as `record_lead_review` writes a whole blocking `--scope branch` review
+            import sqlite3
+            db = sqlite3.connect(os.environ["FAKE_DB"])
+            branch = git("-C", work, "symbolic-ref", "--short", "HEAD")
+            db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, '2026-01-01T00:00:00Z', ?)", (
+                f"review:v1:fixture/repo:{branch}", json.dumps({
+                    "repository": "fixture/repo", "branch": branch, "head": git("-C", work, "rev-parse", "HEAD"),
+                    "base": git("-C", work, "merge-base", "HEAD", "refs/remotes/origin/main"), "status": "blocking",
+                    "binding": {"fixture": "binding"}, "reviewed_by": ["fixture-reader"], "challenge": False,
+                    "copilot_automatic": False, "rebuttals": 0,
+                    "findings": [row for row in findings if row.get("disposition") == "blocking"][:1 if older else None]})))
+            db.commit()
     if role == "sd-ship":
         lane = plans / "lane.json"
         entries = json.loads(lane.read_text()) if lane.exists() else []
@@ -1775,6 +1796,105 @@ class Supervise(Case):
                                           after=after)
                 self.assertEqual(ended["outcome"], "blocked", ended)
                 self.assertIn("work.txt:1 a blocker", self.latest()["detail"])
+
+    def test_a_ruling_round_with_no_commit_enqueues_at_the_ruled_head(self):
+        """sd:14779: every blocker ruled reject or file and no commit: the review that found them judged this
+        very tree, so the run enqueues at it; a second review only rewords a blocker (`moved2`) and parks.
+        Prepare reads the lead's blocking review of that head: the rulings answer it there, so its
+        `refuse_unruled_lead` passes and its lead review stands as the ruled pass (review of build 4397)."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_recorded", after=("moved2",))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 1, "no second review")
+        self.assertEqual(len(self.rebuttals()), 2)
+        work = Path(self.bundle["work_path"])
+        head = support.git(work, "rev-parse", "HEAD").strip()
+        sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
+        try:
+            lane = importlib.import_module("sd_ship_review")
+        finally:
+            sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
+        operation = mock.Mock(connection=self.db, repository="fixture/repo", branch=self.bundle["branch"], state={},
+                              **{"history.native.return_value": []})
+        self.assertEqual(lane.unruled_lead_blockers(operation, head), [], "prepare refuses unruled_blockers")
+        record, why = lane.lead_review(self.db, work, "fixture/repo", self.bundle["branch"], head, "main",
+                                       {"fixture": "binding"})
+        self.assertIsNotNone(record, why)
+        # A newer lead review of that head with a blocker no ruling answers: prepare refuses it.
+        extra = {**record["findings"][0], "line": 9, "summary": "an unruled blocker"}
+        key = f"review:v1:fixture/repo:{self.bundle['branch']}"
+        self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, "
+                        "'2026-01-02T00:00:00Z', ?)", (key, json.dumps({
+                            **{name: value for name, value in record.items() if name not in ("status", "head_only")},
+                            "status": "blocking", "findings": [*record["findings"], extra]})))
+        self.assertIn(extra, lane.unruled_lead_blockers(operation, head), "an unruled blocker passes prepare")
+
+    def test_a_rejected_blocker_at_the_ruled_head_blocks_again_after_a_new_caller(self):
+        """Lane review of build 4413 (build_run_review.py:934): the no-commit shortcut wrote a lead receipt of
+        its own, newer than the build's rulings; `sd-review` reads newest first and held an uncited repeat by
+        lead matching once the tree changed. The rulings alone stand there: a change since the ruled head
+        (a new caller) lapses them, so the next review raises the rejected blocker again; and a fix verified
+        from the ruled record would re-check no ruling, so that record is no fix base."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_recorded", after=("moved2",))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        review = importlib.import_module("tests.test_sd_review").sd_review
+        rows = self.db.execute(review.REBUTTED_QUERY, ("", "fixture/repo", self.bundle["branch"], 200, None)).fetchall()
+        rejected = self.rebuttals()[0]["findings"][0]["raw_finding"]
+        # A new caller in another file: the cited file is unchanged, the tree is not.
+        seen = review.rebuttals(rows, lambda _head: True, lambda _head, path: path is not None)
+        repeat = {"path": rejected["path"], "line": rejected["line"], "summary": rejected["summary"],
+                  "severity": "high", "family": "correctness", "instances": []}
+        (found,) = review.dispose([review._finding(repeat)], "high", seen)
+        self.assertEqual(found["disposition"], "blocking", "a rejected blocker stays held after a new caller")
+        sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
+        try:
+            sd_lib = importlib.import_module("sd_lib")
+        finally:
+            sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
+        key = sd_lib.lead_review_key("fixture/repo", self.bundle["branch"])
+        lead, body = self.db.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE "
+                                     "kind = 'checkpoint' AND key = ?)", (key,)).fetchone()
+        self.assertTrue(sd_lib.lane_since(self.db, Path(self.bundle["work_path"]), "fixture/repo",
+                                          self.bundle["branch"], lead, json.loads(body)), "a fix base")
+
+    def test_a_ruling_round_with_no_commit_after_an_unrecorded_review_reviews_again(self):
+        """Review of build 4397 (build_run_review.py:99): a blocking review read from patches alone, or short
+        of its readers, proves no rest of the tree clean, and `sd-review` records it for no prepare: ruling
+        its blockers is no pass, so the review runs again, as it does after a fix."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_uncovered", after=("moved2",))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
+
+    def test_a_ruling_round_with_no_commit_past_an_older_review_reviews_again(self):
+        """Lane review of build 4413 (build_run_review.py:906): two reviews at one head, an older whole one
+        recorded with blocker 1 alone and the blocking round's own, read from patches, with both. The older
+        record is not the round's report: its blockers all ruled is no pass, so the review runs again. So
+        too when the round's own report is whole: the record holds one of its two blockers."""
+        for last in ("blocking2_older_uncovered", "blocking2_older"):
+            with self.subTest(last=last):
+                self.setUp()
+                ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                           {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                          rule="rule_none", last=last, after=("moved2",))
+                self.assertEqual(ended["outcome"], "blocked", ended)
+                self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
+
+    def test_a_ruling_round_with_no_commit_and_a_fix_ruling_reviews_again(self):
+        """sd:14779: a FIX ruling the round carried out in no commit is no ruled head: the review runs."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "reject", "reason": "no failing input"}],
+                                  rule="rule_none", after=("moved2",))
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2)
 
     def test_the_lane_holds_back_the_ruled_repeat_the_build_cleared(self):
         """Review of sd:10286 (build_run.py:2199, :2256): `settled` clears a ruled repeat that cites evidence,
