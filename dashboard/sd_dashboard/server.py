@@ -1289,7 +1289,7 @@ class Dashboard(BaseHTTPRequestHandler):
         Unversioned and never cached, since the badges change. A request without a session gets the map alone: the
         badges are workflow state, and a page on another site that loads this script sends no cookie (SameSite).
         """
-        from . import places, v2
+        from . import documents, places, v2
 
         badges, realms = {}, []
         if self._session(context):
@@ -1310,7 +1310,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms), "text/javascript; charset=utf-8")
+        self._send(200, v2.sections(badges, realms, documents.pinned() if self._session(context) else []), "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
         """The live pages' rail badges, read on the `Badges` thread (sd:9310). It takes no read slot: `refresh_later`
@@ -1439,7 +1439,7 @@ class Dashboard(BaseHTTPRequestHandler):
         rather than fought: the document gets its own address and its own,
         tighter policy.
         """
-        from .documents import located, policy
+        from .documents import frame_headers, located, policy
 
         key, _, name = tail.partition("/")
         found = located(key, name)
@@ -1453,8 +1453,8 @@ class Dashboard(BaseHTTPRequestHandler):
             body = target.read_bytes()
         except OSError as problem:
             return self._page(503, str(problem))
-        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502).
-        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body))
+        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502); a pinned one may be framed (sd:14637).
+        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body), overrides=frame_headers(root, name, target))
 
     def _home_assistant(self, context) -> None:
         """Home's web UI tile (sd:6163): a 302 to Home Assistant from local-ha-mcp's settings, or a 503 naming why not."""

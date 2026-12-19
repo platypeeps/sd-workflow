@@ -107,3 +107,11 @@ and on each Read again after. The 24h and 7d tiles pick the window the axis,
 the marks and the table draw; `?range=7d` keeps the longer one. A kind whose
 read failed draws a hatched lane with the reason, even in a window with no
 mark. A tick links to its event on Activity, at 7 days when the tile says 7d. The key's Landed counts the last 24 hours.
+
+Pinned views (sd:14637) come after Timeline, one per `pin|` line of
+`documents.conf` whose page is served now, which `/ui/sections.js` writes
+as `TODAY_PINS` to a signed-in page. Each holds its label, an Open in its own
+tab link and, from its first show, the page in a frame sandboxed with
+`allow-scripts allow-downloads` and no `allow-same-origin`. Read again
+reloads a frame that has shown and reads the page's `Last-Modified` by
+`HEAD` for its Written line; a failed read says why there.

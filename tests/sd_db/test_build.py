@@ -1312,6 +1312,16 @@ class Claim(Case):
         build.set_paused(self.db, B, False, by="dashboard", reason="Resume on the Queue panel")
         self.assertEqual([x["repo"] for x in build.lifted_pauses(self.db)], [B, A], "newest first")
 
+    def test_an_unreadable_pause_history_entry_records_no_resume(self):
+        """sd:14407: a row with no readable value says nothing about what was held, so it lifts no pause."""
+        bad: dict[str, Any]
+        for bad in ({}, {"value": ""}, {"value": False}, {"value": []}, {"value": 0}, {"value": "[]"}):
+            with self.subTest(entry=bad):
+                self.db.execute("DELETE FROM state WHERE kind = 'setting'")
+                build.set_paused(self.db, A, True, by="operator", reason="lane hold")
+                record_state(self.db, "setting", key=build.PAUSED, body={**bad, "who": "x", "reason": "y"})
+                self.assertEqual(build.lifted_pauses(self.db), [], f"unreadable entry {bad} lifted a pause")
+
     def test_pickup_queues_an_unmanaged_task(self):
         """Pack sd:7868: auto-pickup, once on, picks what a press takes."""
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
@@ -3282,7 +3292,7 @@ class Reap(Case):
 
     def test_a_plain_retry_of_a_review_parked_run_sends_its_blockers(self):
         """pack sd:9498: Retry of a run parked after REVIEW_ROUNDS dropped the last round's blockers, which only
-        Send to builder's prefill carried; the retry's finding note now names them, with the class pass."""
+        Send to builder's prefill carried; the retry's finding note now names them (no class pass, sd:14520)."""
         build.write(self.db, self.bundle["id"], step="reviewing")
         build.end(self.db, self.bundle["id"], "blocked", "3 review rounds left blockers: a.py:2 pin check; "
                                                        "check the group, then requeue or cancel; worktree kept")
@@ -3293,7 +3303,7 @@ class Reap(Case):
         reviewed = [note for note in notes if note.startswith(build.REVIEWED)]
         self.assertEqual([note.split("\n")[0] for note in reviewed],
                          [build.REVIEWED + "The last review round left these blockers: a.py:2 pin check"], notes)
-        self.assertEqual(reviewed[0].split("\n")[1:], [build.REVIEW_CLASS_PASS])
+        self.assertEqual(reviewed[0].split("\n")[1:], [], "sd:14520: no class pass follows them")
         self.assertFalse([note for note in notes if note.startswith(build.FINDING)],
                          "lead review of sd:9498: reviewer text is no operator instruction")
         self.assertTrue(any(note.endswith(f"Retry of build run {self.bundle['id']}") for note in notes), notes)

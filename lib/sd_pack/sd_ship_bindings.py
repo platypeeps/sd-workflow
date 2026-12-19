@@ -34,6 +34,8 @@ BIN = sd_lib.BIN_ROOT
 VERDICT_FILES = (
     "sd-review", "sd_lib.py", "sd_registry.py", "sd_route.py", "sd_codex.py",
     "sd_review_material.py", "sd_review_readiness.py", "sd_review_request.py", "sd_review_slots.py",
+    # sd:13871: the lenses and the docs-only path test, split out of sd_lib.py.
+    "sd_review_lenses.py",
 )
 GATE_FILES = (
     "sd-ship", "sd-docs-lint", "sd_ship_dispositions.py", "sd_ship_remote.py", "sd_ship_review.py",
