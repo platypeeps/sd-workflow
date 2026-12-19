@@ -607,6 +607,27 @@ class TheOperatorAttention(Fixture):
                                                "hours": 2.0})
         self.assertEqual(self.doc()["asks"]["share"], 0.5)
 
+    def test_the_median_splits_by_who_answered(self):
+        """sd:14378: Decide, a person's session or a relayed `Operator` ruling, and an agent's own ruling each get
+        their median; the first answer decides who answered."""
+        items = [self.item(name, kind="task") for name in ("One", "Two", "Three", "Four", "Five")]
+        asked = [self.written(item, "2026-09-01T10:00:00+00:00", "question", "Which?") for item in items]
+        answers = [("2026-09-01T11:00:00+00:00", "a", "dashboard"),
+                   ("2026-09-01T12:00:00+00:00", "a", "operator"),
+                   ("2026-09-01T14:00:00+00:00", "Operator 2026-09-01: a", self.LEAD),
+                   ("2026-09-01T18:00:00+00:00", "a", self.LEAD + ":builder"),
+                   ("2026-09-01T20:00:00+00:00", "a", self.LEAD)]
+        for item, note, (at, ruling, session) in zip(items, asked, answers, strict=True):
+            self.written(item, at, "decision", f"Ruling on note #{note}: {ruling}", session=session)
+        # A later answer to the same question changes nothing.
+        self.written(items[0], "2026-09-02T11:00:00+00:00", "decision", f"Ruling on note #{asked[0]}: b")
+        self.connection.commit()
+        found = self.read()
+        self.assertEqual(found["by"], {"dashboard": {"answered": 1, "hours": 1.0},
+                                       "session": {"answered": 2, "hours": 3.0},
+                                       "agent": {"answered": 2, "hours": 9.0}})
+        self.assertEqual((found["answered"], found["hours"]), (5, 4.0))
+
     def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
         one = self.item("One", kind="task")
         self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")
@@ -614,6 +635,7 @@ class TheOperatorAttention(Fixture):
         self.connection.commit()
         found = self.read()
         self.assertEqual((found["questions"], found["answered"], found["hours"], found["share"]), (1, 0, None, None))
+        self.assertEqual(found["by"]["agent"], {"answered": 0, "hours": None})
 
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(metrics_screen, "operator_attention",
@@ -2938,6 +2960,12 @@ await flush();"""
         out = self.run_page("R.line = ELS['ask-line'].textContent; R.body = ELS['ask-body'].html;", doc)
         self.assertEqual(out["R"]["line"],
                          "2 questions to you in 30 days, answered in a median 2.0 h; 50% of 2 lead rulings reversed.")
+        # sd:14378: the median per answerer follows, the kinds with an answer only.
+        doc["asks"]["by"] = {"dashboard": {"answered": 1, "hours": 1.0}, "session": {"answered": 0, "hours": None},
+                             "agent": {"answered": 1, "hours": 3.0}}
+        split = self.run_page("R.line = ELS['ask-line'].textContent;", doc)
+        self.assertEqual(split["R"]["line"], "2 questions to you in 30 days, answered in a median 2.0 h "
+                                             "(on Decide 1.0 h, by an agent 3.0 h); 50% of 2 lead rulings reversed.")
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]), ["2", "2.0 h", "0", "0"])
         card = self.card("cost")
         self.assertIn('<p class="headline" id="ask-line">', card)

@@ -1332,24 +1332,25 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
     item that answers it (`Ruling on note #N:`), None while none is answered. `rulings`: decisions a lead or builder
     session wrote that day (`AGENT`), not relaying the operator (`OPERATOR`) and not answering a question; `reversed`:
     those a later operator decision on the same item reverses by its note id (`REVERSES`). A decision is the
-    operator's when a person's session wrote it or it opens with `Operator`."""
-    end = _stamp(now)
-    start = end - timedelta(days=ATTENTION_DAYS)
+    operator's when a person's session wrote it or it opens with `Operator`. `by`: `answered` and `hours` per answerer
+    (sd:14378): `dashboard` (Decide), `session` (the operator's own, or a relayed `Operator` ruling) or `agent`."""
+    start = (end := _stamp(now)) - timedelta(days=ATTENTION_DAYS)
     rows = reads.asks_and_rulings(connection, start.isoformat(timespec="seconds"))
-    answered: dict[tuple[int, int], float] = {}
+    answered: dict[tuple[int, int], tuple[float, str]] = {}
     reversed_: set[tuple[int, int]] = set()
     for row in rows:
         at = _seconds(row["timestamp"])
         if row["kind"] != "decision" or at is None:
             continue
         if (asked := ANSWERS.match(row["body"] or "")) and (row["item"], int(asked[1])) not in answered:
-            answered[(row["item"], int(asked[1]))] = at
+            agent = AGENT.match(row["session"] or "") and not OPERATOR.match(row["body"][asked.end():])
+            answered[(row["item"], int(asked[1]))] = (at, "dashboard" if row["session"] == "dashboard"
+                                                      else "agent" if agent else "session")
         if not AGENT.match(row["session"] or "") or OPERATOR.match(row["body"] or ""):
             reversed_.update((row["item"], int(found)) for found in REVERSES.findall(row["body"] or "")
                              if int(found) < row["id"])
     days: dict[str, dict] = {}
-    waits: list[float] = []
-    lead = reversed_lead = 0
+    by: dict[str, list[float]] = {"dashboard": [], "session": [], "agent": []}
     for row in rows:
         at = _seconds(row["timestamp"])
         if at is None or not start.timestamp() <= at <= end.timestamp():
@@ -1359,22 +1360,21 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
         if row["kind"] == "question":
             day["questions"] += 1
             # The answer is on the question's own item: a ruling naming another item's note answers nothing here.
-            if (done := answered.get((row["item"], row["id"]))) is not None and done >= at:
-                day["waits"].append((done - at) / 3600)
-                waits.append((done - at) / 3600)
+            if (answer := answered.get((row["item"], row["id"]))) is not None and answer[0] >= at:
+                day["waits"].append((answer[0] - at) / 3600)
+                by[answer[1]].append((answer[0] - at) / 3600)
         elif (AGENT.match(row["session"] or "") and not OPERATOR.match(row["body"] or "")
               and not ANSWERS.match(row["body"] or "")):
             day["rulings"] += 1
-            lead += 1
-            hit = (row["item"], row["id"]) in reversed_
-            day["reversed"] += hit
-            reversed_lead += hit
+            day["reversed"] += (row["item"], row["id"]) in reversed_
+    waits = [wait for held in by.values() for wait in held]
+    lead, reversed_lead = (sum(day[key] for day in days.values()) for key in ("rulings", "reversed"))
     return {"error": "", "days": ATTENTION_DAYS,
             "questions": sum(day["questions"] for day in days.values()),
             "hours": statistics.median(waits) if waits else None, "answered": len(waits),
+            "by": {who: {"answered": len(held), "hours": statistics.median(held) if held else None} for who, held in by.items()},
             "rulings": lead, "reversed": reversed_lead, "share": reversed_lead / lead if lead else None,
-            "per_day": [{"day": key, "questions": day["questions"], "rulings": day["rulings"],
-                         "reversed": day["reversed"],
+            "per_day": [{"day": key, "questions": day["questions"], "rulings": day["rulings"], "reversed": day["reversed"],
                          "hours": statistics.median(day["waits"]) if day["waits"] else None}
                         for key, day in sorted(days.items())]}
 
