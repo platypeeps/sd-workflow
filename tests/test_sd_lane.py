@@ -594,6 +594,49 @@ class Enqueue(Lane):
         self.assertEqual(refused.code, "ownership_refused")
         self.assertIn("the database did not answer: disk I/O error", str(refused))
 
+    def test_a_manual_enqueue_asks_the_remote_in_every_written_mode(self) -> None:
+        """Review of sd:13125 (round cap): `minimal` asked the remote nothing (`mode_answer`), so a co-owned
+        repository queued, pushed and prepared; merge asks GitHub in every mode and refused it then."""
+        for written in ("full", "minimal"):
+            with self.subTest(mode=written):
+                (self.repo / sd_lib.LOCAL_FILE_NAME).write_text(
+                    f"{sd_lib.LOCAL_BLOCK_START}\nmode: {written}\n{sd_lib.LOCAL_BLOCK_END}\n", encoding="utf-8")
+                self.assertIn("example/pack lets operator-two push too",
+                              self.manual_refused_for(origin=("operator-two",)))
+
+    def test_a_manual_enqueue_in_guest_mode_refuses_before_any_push(self) -> None:
+        """Review of sd:13125 (round cap): merge refuses every guest-mode merge; enqueue said nothing."""
+        with mock.patch.object(sd_lib, "written_mode", return_value="guest"):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertIn("guest", str(caught.exception))
+        self.assertEqual(self.entries(), [])
+
+    def test_an_auto_row_clears_only_what_merge_lets_it_clear(self) -> None:
+        """Review of sd:13125 (round cap): an `auto` row queued every manual entry, but merge lets it stand
+        in only for other pushers or for push without admin (`merge_ownership`); a fork, or no push right,
+        still refuses there, after a full prepare."""
+        refused = (sd_lib.RemoteAnswer(False, True, "example/pack is a fork of example/upstream",
+                                       sd_lib.FORK_QUESTION),
+                   sd_lib.RemoteAnswer(False, True, "you do not administer example/pack", sd_lib.ADMIN_QUESTION))
+        pushes = sd_lib.RemoteAnswer(False, True, "you do not administer example/pack", sd_lib.ADMIN_QUESTION,
+                                     push=True)
+        with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
+            for answer in refused:
+                with self.subTest(answer=answer.reason), \
+                        patch_family(sd_lane, "default_ownership", lambda root, answer=answer: answer):
+                    with self.assertRaises(sd_lane.LaneError) as caught:
+                        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                              claim="deliver")
+                    self.assertEqual(caught.exception.code, "ownership_refused")
+            self.assertEqual(self.entries(), [])
+            with patch_family(sd_lane, "default_ownership", lambda root: pushes):
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
         with self.assertRaisesRegex(sd_lane.LaneError, "already queued"):
