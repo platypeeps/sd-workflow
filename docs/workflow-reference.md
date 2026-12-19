@@ -431,8 +431,8 @@ Gates and reviews:
 - **A fix covers the blocker reported, and an item ships at round 3** (operator ruling, fleet sd:14514).
   Round 3, builder and lane rounds together, is the ruling round: a data-loss, secret-leak or normal-path
   blocker gets one fix, fail-first; every other blocker is filed as a follow-up item.
-  Past round 3 a build files each blocker on no data-loss or secret-leak path and enqueues; one on such a
-  path asks the lead to rule it fix, file or reject.
+  Past round 3 a build files each blocker whose review trigger names no data-loss, secret-leak or
+  trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
 - **A cleared review's gate that failed only in unittest tests reruns those tests once, alone**.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.

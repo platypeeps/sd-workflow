@@ -6549,8 +6549,8 @@ class ItemCap(Case):
 
     def setUp(self):
         super().setUp()
-        # Past the cap only a data-loss or secret-leak blocker still blocks (sd:14520): each case here asks the
-        # lead about one, but the ones that unlink this file.
+        # Past the cap a data-loss or secret-leak blocker, or one with no known trigger, still blocks
+        # (sd:14520): each case here asks the lead about one, but the ones that name another trigger.
         (self.plans / "trigger.txt").write_text("loss_or_leak")
 
     def follow_ups(self):
@@ -6561,7 +6561,7 @@ class ItemCap(Case):
         """sd:14520, operator ruling (fleet sd:14514): past 3 blocking rounds, builder and lane together, a
         blocker on no data-loss or secret-leak path is filed as a follow-up item, held back in the lane by
         its ruled rebuttal, and the build enqueues: no fix round, no question."""
-        (self.plans / "trigger.txt").unlink()
+        (self.plans / "trigger.txt").write_text("caller")
         self.runs_before(2, 1)
         self.plan(claude=["pass"], sd_review=["blocking"])
         ended = self.supervisor().run()
@@ -6578,6 +6578,20 @@ class ItemCap(Case):
         self.assertIs(finding["ruled"], True, "the lane's review holds back its cited repeat too")
         self.assertIn("filed as follow-up sd:", finding["reason"])
 
+    def test_past_the_cap_a_blocker_with_no_trigger_still_asks_the_lead(self):
+        """sd:14520 review: a finding whose `trigger` is missing or unknown may be on a data-loss or secret-leak
+        path, so past the cap it is not filed: it blocks, fail closed, and asks the lead."""
+        for trigger in (None, "a made-up trigger"):
+            with self.subTest(trigger=trigger):
+                self.setUp()
+                if trigger is None:
+                    (self.plans / "trigger.txt").unlink()
+                else:
+                    (self.plans / "trigger.txt").write_text(trigger)
+                self.capped_run()
+                self.assertEqual(self.follow_ups(), [])
+                self.assertEqual(len(self.questions()), 1)
+
     def test_past_the_cap_a_loss_or_leak_blocker_still_asks_the_lead(self):
         """sd:14520: a data-loss or secret-leak blocker past the cap files nothing and asks the lead."""
         self.capped_run()
@@ -6588,7 +6602,7 @@ class ItemCap(Case):
         """sd:14520: the item's 3rd blocking round, here this run's first after 2 in an earlier run, is the
         ruling round: fix a data-loss, secret-leak or normal-path blocker, file the rest. A finding the review
         after it raises is filed too, and the build enqueues."""
-        (self.plans / "trigger.txt").unlink()
+        (self.plans / "trigger.txt").write_text("caller")
         self.runs_before(2)
         (self.plans / "rulings.txt").write_text(json.dumps([
             {"blocker": 1, "ruling": "fix", "reason": "a normal path"},

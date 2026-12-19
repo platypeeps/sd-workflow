@@ -65,6 +65,10 @@ from .database import transaction
 from .errors import SdDbError
 from .writes import add_note, create_item, record_state, reopen_note
 
+#: `sd-review` triggers past the item's ruling round that name no data-loss, secret-leak or trust-boundary path:
+#: `file_past_cap` files these, and any other trigger, or none, still blocks (sd:14520).
+FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
+
 
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
@@ -184,8 +188,9 @@ class ReviewSteps:
     def file_past_cap(self, answer: dict, head: str) -> dict:
         """The review past the item's ruling round (`ITEM_ROUNDS`, operator ruling, fleet sd:14514), less each
         blocker on no data-loss or secret-leak path (`sd-review`'s `trigger`), filed as a follow-up item: the
-        build ships without it. A `loss_or_leak` one still blocks, for the lead to rule (`capped_end`)."""
-        kept = [row for row in answer["blockers"] if row.get("trigger") == "loss_or_leak"]
+        build ships without it. Any other still blocks, for the lead to rule (`capped_end`): `loss_or_leak`,
+        `untrusted` (a trust boundary), and a trigger missing or unknown, fail closed (sd:14520 review)."""
+        kept = [row for row in answer["blockers"] if row.get("trigger") not in FILED_TRIGGERS]
         for index, row in enumerate(row for row in answer["blockers"] if row not in kept):
             self.once(f"past-cap:{head}:{index}", functools.partial(self.file_follow_up, row, head, past_cap=True))
         return dict(answer, status="blocking" if kept else "advisory", blockers=kept)

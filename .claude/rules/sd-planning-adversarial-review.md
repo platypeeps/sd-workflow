@@ -24,8 +24,9 @@ Non-blocking findings hold nothing.
 
 The two code rows count different things: a build run's own reviews, and every automatic `sd-ship` pass on the
 item's branch, the lane's prepares included. Round 3, counting builder and lane rounds together, is the
-ruling round; after it the item ships: a blocker on no data-loss or secret-leak path is filed as an item, and
-the lead records fix, file or reject for one on such a path (operator ruling, fleet sd:14514).
+ruling round; after it the item ships: a blocker whose review trigger names no data-loss, secret-leak or
+trust-boundary path is filed as an item, and the lead records fix, file or reject for any other, or one with
+no trigger (operator ruling, fleet sd:14514).
 
 This file holds the only copy of that table. A skill that runs a review names its point here and reads its cap from
 that row; no skill carries a cap of its own.
