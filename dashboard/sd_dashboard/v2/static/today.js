@@ -1465,10 +1465,12 @@ window.TODAY_PINNED = [];
     // A lane row's Retry and Approve (pack sd:7315): a press clears the line above Needs you; a write that did not land
     // reads Today again first, then says why on that line, as Queue's does, until the next press. Nothing retries itself.
     const needsSaid = text => { const s = $('needs-said'); s.hidden = !text; s.textContent = text || ''; s.setAttribute('role', text ? 'alert' : 'status'); };
+    // queue_screen.move admits head only for retry and approve: Release posting it got a 400 (sd:14779).
     const lane = action => async o => {
       needsSaid('');
       try {
-        const out = await window.shell.post('/api/queue/move', { repo: o.repoPath, item: o.item, action, revision: o.laneRevision, head: o.head });
+        const out = await window.shell.post('/api/queue/move', { repo: o.repoPath, item: o.item, action, revision: o.laneRevision,
+          ...(action === 'release' ? {} : { head: o.head }) });
         await reading.reread();
         return out;
       } catch (err) {
