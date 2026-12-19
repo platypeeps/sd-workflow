@@ -8248,11 +8248,11 @@ class Tick(Case):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "no rebuild: the lead splits or releases")
 
-    def tripped_run(self):
+    def tripped_run(self, count=1, skip_lead=False):
         """An auto-pickup run its entry's breaker trip ended `lane_failed`, released (pack sd:13602)."""
         build.set_pickup(self.db, True, who="operator", reason="fixture")
-        run = self.enqueued(who=build.PICKUP)
-        self.entries[self.items[0]] = {"id": "e1", "status": "tripped", "breaker": self.BREAKER}
+        run = self.enqueued(count, skip_lead, who=build.PICKUP)
+        self.entries[self.items[-1]] = {"id": "e1", "status": "tripped", "breaker": self.BREAKER}
         self.tick()
         self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
         return run
@@ -8272,6 +8272,14 @@ class Tick(Case):
         row = build.run(self.db, run["id"])
         self.assertEqual((row["step"], row["outcome"], row["released_at"]), ("checking", None, None))
         self.assertIn(run["id"], self.spawned)
+
+    def test_a_release_reopens_a_run_whose_lead_item_was_skipped(self):
+        """Review of sd:14558: `reattach` asked the lead build to be `done`, but a lead item the enqueue skipped
+        leaves the lead build `cancelled` while its bundle's other member rides the entry. Any delivered
+        member is enough."""
+        run = self.tripped_run(2, skip_lead=True)
+        self.assertEqual(build.run(self.db, run["id"])["members"][0]["status"], "cancelled")
+        self.assertEqual(build.reattach(self.db, self.stored("e1")), run["id"])
 
     def test_a_release_reopens_only_the_run_its_trip_ended(self):
         """sd:14558: another entry, another branch, or a newer run of the lead reopens nothing."""

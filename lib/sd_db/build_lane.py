@@ -882,14 +882,15 @@ def reattach(connection, entry: dict) -> str | None:
     """The lead's `sd-ship lane release` of a tripped `entry` puts the build run its trip ended back at `enqueued`,
     open (sd:14558): the tick then watches the entry as any, so its merge reaches `checking`, the refresh and
     health check an auto-pickup merge gets, or `cleaning`, and a new failure ends it again. Only the lead's
-    newest run, its lead build still `done`, ended `lane_failed` at `enqueued` on the entry's branch, whose
-    detail names this entry (`LANE_ENTRY`). Its id, or None. The caller's transaction holds the release too."""
+    newest run, a member of its bundle still `done` (a lead item the enqueue skipped is `cancelled`), ended
+    `lane_failed` at `enqueued` on the entry's branch, whose detail names this entry (`LANE_ENTRY`). Its id, or None. The caller's transaction holds the release too."""
     ident, branch = entry.get("id"), entry.get("branch")
     if not isinstance(ident, str) or not ident or not isinstance(branch, str) or not branch:
         return None
     for row in connection.execute(
             "SELECT runner_run.id, runner_run.build, runner_run.detail, runner_run.released_at FROM runner_run "
-            "JOIN build ON build.id = runner_run.build WHERE build.scope = ? AND build.status = 'done' "
+            "JOIN build ON build.id = runner_run.build WHERE build.scope = ? AND EXISTS (SELECT 1 FROM build AS "
+            "member WHERE (member.id = build.id OR member.parent = build.id) AND member.status = 'done') "
             "AND runner_run.branch = ? AND runner_run.step = 'enqueued' AND runner_run.outcome = 'lane_failed' "
             "AND runner_run.released_at IS NOT NULL AND runner_run.run = "
             "(SELECT MAX(newer.run) FROM runner_run AS newer WHERE newer.build = runner_run.build)",
