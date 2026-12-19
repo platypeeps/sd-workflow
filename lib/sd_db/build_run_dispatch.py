@@ -147,9 +147,11 @@ def settle_pressed(connection, items: Collection[int], *, lane: Callable[[dict, 
     A run whose members moved since that read is unread, as `watch` takes it.
     """
     holding = {row["id"] for item in items for row in connection.execute(build._holding("?"), (item,))}
-    hosts = build.lane_hosts(connection) if holding else ()
+    if not holding:
+        return [], press()
+    hosts = build.lane_hosts(connection)
     read: dict[tuple[str, tuple[int, ...]], dict | None] = {}
-    for row in build.open_runs(connection, hosts) if holding else ():
+    for row in build.open_runs(connection, hosts):
         if row["id"] in holding and row["step"] == "enqueued" and row["outcome"] is None:
             delivered = [member["item"] for member in build.run(connection, row["id"])["members"]
                          if member["status"] == "done"]
@@ -161,8 +163,8 @@ def settle_pressed(connection, items: Collection[int], *, lane: Callable[[dict, 
             raise Unread("the lane was not read for these members")
         return read[(row["id"], tuple(delivered))]
     with transaction(connection):
-        moved = watch(connection, lane=known, probe=probe, hosts=hosts, only=holding) if holding else []
-        for row in build.open_runs(connection, hosts) if holding else ():
+        moved = watch(connection, lane=known, probe=probe, hosts=hosts, only=holding)
+        for row in build.open_runs(connection, hosts):
             if row["id"] in holding and row["outcome"] in build.HELD and build._release(connection, row, probe=probe):
                 moved.append({"run": row["id"], "released": True})
         return moved, press()
