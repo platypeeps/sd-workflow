@@ -70,11 +70,6 @@ from .writes import add_note, create_item, record_state, reopen_note
 FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
 
 
-def _digest(value: Any) -> str:
-    """`sd_ship_dispositions.digest`, which prepare binds a lead ruling with; this package imports no pack module."""
-    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
-
-
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
 
@@ -105,8 +100,7 @@ class ReviewSteps:
             return rerun
         if rerun:
             return self.blocked_round(rerun, head)
-        lead = self.ruled_unchanged(head) if ruled else None
-        if lead is not None:
+        if ruled and self.ruled_unchanged(head):
             # The review that found the blockers judged this very tree; a second one only rewords them (sd:14779).
             # Its blocking report ran no gate: the repository's checks run here, once.
             failed = rerun if rerun is not None else self.own_checks(head)
@@ -114,10 +108,8 @@ class ReviewSteps:
                 return failed
             if failed:
                 return self.blocked_round(failed, head)
-            # Where prepare's `refuse_unruled_lead` reads the rulings: one key per run and head, so a replay
-            # rewrites the same ruling (review of build 4397).
-            record_state(self.db, "checkpoint", key=f"ship-adjudication:lead:build-run:{self.ident}:{head}",
-                         body={"decision": "accepted", "proposal": lead, "proposal_digest": _digest(lead)})
+            # No receipt of its own: prepare reads the rulings `rule` recorded (`sd_ship_review.build_ruled`), and
+            # `sd-review` keeps their evidence and lapse rules (lane review of build 4413).
             self.once(f"ruled-unchanged:{head}", lambda: self.note(
                 self.lead, f"Build run {self.ident}: the ruling round ruled every blocker reject or file and added "
                            f"no commit, so no second review runs; enqueuing at the ruled head {head[:12]}"))
@@ -882,11 +874,11 @@ class ReviewSteps:
         self.rulings.unlink(missing_ok=True)
         return None
 
-    def ruled_unchanged(self, head: str) -> dict | None:
-        """The lead ruling prepare reads (`sd_ship_review.lead_rulings`) when `ruled` applied a REJECT or FILE
-        ruling at `head` for every blocker of the last blocking round, `head` is that round's own head (no
-        commit since, sd:14779), and each blocker of the lead's blocking review of `head` is one of them; else
-        None, and the review runs. A FIX, an `ask`, a lapsed ruling or a gate line writes no `RULED` record.
+    def ruled_unchanged(self, head: str) -> bool:
+        """Whether `ruled` applied a REJECT or FILE ruling at `head` for every blocker of the last blocking round,
+        `head` is that round's own head (no commit since, sd:14779), and each blocker of the lead's blocking
+        review of `head` is one of them, so prepare reads that review as ruled (`sd_ship_review.build_ruled`);
+        else False, and the review runs. A FIX, an `ask`, a lapsed ruling or a gate line writes no `RULED` record.
         `sd-review` records only a whole review that covers the branch, so a patch-only or short one, which
         proves no rest of the tree clean, leaves no record here and reviews again (review of build 4397).
         Bound to the round's own report (`review_files`): whole, covering the branch, its blockers the round's,
@@ -894,12 +886,12 @@ class ReviewSteps:
         of the round (lane review of build 4413). A report that does not read reviews again (fail closed)."""
         blockers = self.round_blockers()
         if not blockers or head != self.round_head():
-            return None
+            return False
         places = sorted(self.place(row) for row in blockers)
         report = self.review_answer(self.review_files()[0], head)
         if not report or report["status"] != "blocking" or not (report["complete"] and report["covers"]) \
                 or sorted(self.place(row) for row in report["blockers"]) != places:
-            return None
+            return False
         key = f"{RULED}{self.ident}:{head}:"
         ruled: dict[str, Any] = {}
         for name, body in self.db.execute("SELECT key, body FROM state WHERE kind = 'checkpoint' "
@@ -907,35 +899,23 @@ class ReviewSteps:
             try:
                 ruled[name[len(key):]] = json.loads(body)
             except (TypeError, ValueError, RecursionError):
-                return None
+                return False
         if set(ruled) != {str(number) for number in range(1, len(blockers) + 1)}:
-            return None
+            return False
         repository, branch = self.github(), self.row["branch"]
         found = self.db.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = "
                                 "'checkpoint' AND key = ?)", (f"review:v1:{repository}:{branch}",)).fetchone()
         try:
             record = json.loads(found[0]) if found and repository else None
         except (TypeError, ValueError, RecursionError):
-            return None
+            return False
         if not isinstance(record, dict) or [record.get(name) for name in ("repository", "branch", "head", "status")] \
                 != [repository, branch, head, "blocking"] or not isinstance(record.get("findings"), list) \
                 or not record.get("base"):
-            return None
-        numbers = {self.place(row): number for number, row in ruled.items() if isinstance(row, dict)}
+            return False
         recorded = [row for row in record["findings"] if isinstance(row, dict) and row.get("disposition") == "blocking"]
-        if sorted(self.place(row) for row in recorded) != places:
-            return None
-        rows = []
-        for index, row in enumerate(recorded, 1):
-            number = numbers.get(self.place(row))
-            if number is None:
-                return None
-            rows.append({"index": index, "finding_digest": _digest(row), "raw_finding": row,
-                         "response_disposition": "rebutted", "test": [],
-                         "reason": f"build run {self.ident} ruling {number} at {head[:12]}, noted on sd:{self.lead}"})
-        return {"schema_version": 1, "findings": rows, "bindings": {
-            "repository": repository, "branch": branch, "head": head, "source": "lead-review",
-            "lead_review_digest": _digest(record)}} if rows else None
+        return sorted(self.place(row) for row in recorded) == places == sorted(
+            self.place(row) for row in ruled.values() if isinstance(row, dict))
 
     def rulings_applied(self) -> bool:
         """Whether `ruled` applied rulings for the blockers of the last blocking round (`round_mark`), in this

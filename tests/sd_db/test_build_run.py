@@ -1824,6 +1824,38 @@ class Supervise(Case):
                                        {"fixture": "binding"})
         self.assertIsNotNone(record, why)
 
+    def test_a_rejected_blocker_at_the_ruled_head_blocks_again_after_a_new_caller(self):
+        """Lane review of build 4413 (build_run_review.py:934): the no-commit shortcut wrote a lead receipt of
+        its own, newer than the build's rulings; `sd-review` reads newest first and held an uncited repeat by
+        lead matching once the tree changed. The rulings alone stand there: a change since the ruled head
+        (a new caller) lapses them, so the next review raises the rejected blocker again; and a fix verified
+        from the ruled record would re-check no ruling, so that record is no fix base."""
+        ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                  rule="rule_none", last="blocking2_recorded", after=("moved2",))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        review = importlib.import_module("tests.test_sd_review").sd_review
+        rows = self.db.execute(review.REBUTTED_QUERY, ("", "fixture/repo", self.bundle["branch"], 200, None)).fetchall()
+        rejected = self.rebuttals()[0]["findings"][0]["raw_finding"]
+        # A new caller in another file: the cited file is unchanged, the tree is not.
+        seen = review.rebuttals(rows, lambda _head: True, lambda _head, path: path is not None)
+        repeat = {"path": rejected["path"], "line": rejected["line"], "summary": rejected["summary"],
+                  "severity": "high", "family": "correctness", "instances": []}
+        (found,) = review.dispose([review._finding(repeat)], "high", seen)
+        self.assertEqual(found["disposition"], "blocking", "a rejected blocker stays held after a new caller")
+        sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
+        try:
+            sd_lib = importlib.import_module("sd_lib")
+        finally:
+            sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
+        key = sd_lib.lead_review_key("fixture/repo", self.bundle["branch"])
+        lead, body = self.db.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE "
+                                     "kind = 'checkpoint' AND key = ?)", (key,)).fetchone()
+        self.assertTrue(sd_lib.lane_since(self.db, Path(self.bundle["work_path"]), "fixture/repo",
+                                          self.bundle["branch"], lead, json.loads(body)), "a fix base")
+
     def test_a_ruling_round_with_no_commit_after_an_unrecorded_review_reviews_again(self):
         """Review of build 4397 (build_run_review.py:99): a blocking review read from patches alone, or short
         of its readers, proves no rest of the tree clean, and `sd-review` records it for no prepare: ruling

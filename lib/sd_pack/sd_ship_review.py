@@ -393,7 +393,7 @@ def ruled_findings(rows: list) -> set:
 def lead_ruled(connection: Any, record: Any) -> bool:
     """sd:11501. Whether `record`, a blocking lead review, has every blocker ruled: an accepted lead
     ruling (`lead_rulings`) binds this exact record (its digest, repository, branch and head) and rules each
-    blocking finding. Such a review is a pass at its head alone, as a build's settled pass is (`head_only`)."""
+    blocking finding, or a build's rulings at its head rebut each one (`sd_ship_dispositions.build_ruled`). Such a review is a pass at its head alone, as a build's settled pass is (`head_only`)."""
     if not isinstance(record, dict) or record.get("status") != "blocking" or not isinstance(
             record.get("findings"), list):
         return False
@@ -405,9 +405,9 @@ def lead_ruled(connection: Any, record: Any) -> bool:
         return False
     wanted = {"source": sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": whole, "repository": record.get("repository"),
               "branch": record.get("branch"), "head": record.get("head")}
-    return bool(blockers) and any(
+    return bool(blockers) and (sd_ship_dispositions.build_ruled(connection, record, record["findings"]) or any(
         all(bindings.get(name) == value for name, value in wanted.items()) and blockers <= ruled_findings(rows)
-        for bindings, rows in lead_rulings(connection))
+        for bindings, rows in lead_rulings(connection)))
 
 
 #: sd:12331. The refusal code of a prepare whose head the lead's blocking review left unruled: `sd_lane.UNRULED`.
@@ -421,14 +421,14 @@ def unruled_lead_blockers(operation: Any, head: str) -> list[dict]:
 
     The review `sd-ship adjudicate` would rule (`lead_context`: this repository, branch and head, and no ship
     pass of `head`). Prepare once read it as another subject and reviewed in full, so a later clean lane review
-    merged a blocker the lead had found. A ruling binds this very review, as `lead_ruled` reads it."""
+    merged a blocker the lead had found. A ruling binds this very review, as `lead_ruled` reads it, or a build's rebut each blocker at `head`."""
     lead = sd_ship_dispositions.lead_context(operation, head)
     if lead is None:
         return []
     bindings, rows = lead
-    blockers = {row["finding_digest"] for row in rows}
-    if any(all(found.get(name) == value for name, value in bindings.items()) and blockers <= ruled_findings(ruled)
-           for found, ruled in lead_rulings(operation.connection)):
+    if sd_ship_dispositions.build_ruled(operation.connection, bindings, [row["raw_finding"] for row in rows]) or any(
+            all(found.get(name) == value for name, value in bindings.items())
+            and {row["finding_digest"] for row in rows} <= ruled_findings(ruled) for found, ruled in lead_rulings(operation.connection)):
         return []
     return [row["raw_finding"] for row in rows]
 
