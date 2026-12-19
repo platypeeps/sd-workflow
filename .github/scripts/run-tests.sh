@@ -238,6 +238,7 @@ FAST_PATH_MARK="test selection: changed files"
 # than running everything past the caller's timeout. It wins over CHANGED.
 if [ -n "${TEST_SUITE:-}" ]; then
   selected=()
+  seen=" "
   set -f
   # shellcheck disable=SC2086 # one module per word; set -f keeps globs literal
   for want in $TEST_SUITE; do
@@ -252,10 +253,11 @@ if [ -n "${TEST_SUITE:-}" ]; then
       rm -rf "$work_dir"
       exit 1
     fi
-    case " ${selected[*]} " in *" $found "*) ;; *) selected+=("$found") ;; esac
+    # A string, not "${selected[*]}": bash 3.2 calls an empty array unbound under set -u.
+    case "$seen" in *" $found "*) ;; *) selected+=("$found"); seen="$seen$found " ;; esac
   done
   set +f
-  printf '%s\n' "test selection: suite ${selected[*]}" > "$run_log"
+  printf '%s\n' "test selection: suite${seen% }" > "$run_log"
   modules=("${selected[@]}")
 elif [ -n "${TEST_CHANGED_FILES+set}" ]; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
