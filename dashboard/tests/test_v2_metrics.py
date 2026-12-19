@@ -1112,6 +1112,23 @@ class TheShares(Fixture):
         self.assertEqual((found["error"], found["merged"], found["by_person"], found["share"], found["unread"]),
                          ("", 3, 1, 0.3333, 1))
 
+    def test_retention_expiring_a_repository_s_lane_history_keeps_its_manual_merges_in_the_share(self):
+        """sd:13584: the share reads which repositories the lane serves from the lane entries. Retention expired a
+        repository's last entry, and that repository's recent manual merges left the share. Its newest entry stays."""
+        from sd_db import retention
+
+        done = self.item("Landed long ago", kind="task", repo=self.repo())
+        workflow.change_status(self.connection, done, "done", who="test")
+        self.connection.execute(
+            "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', 'lane:v1:example/alpha:old', ?, ?)",
+            ("2026-01-01T10:00:00Z", json.dumps({"id": "old", "repository": "example/alpha", "item": done,
+                                                 "status": "merged", "branch": "build/sd-1"})))
+        self.pull("example/alpha", 13, "fix/hand", "2026-09-03T10:00:00Z")      # a person merged it, in the window
+        before = metrics_screen.person_merged(self.connection, now=NOW)
+        self.assertEqual((before["merged"], before["by_person"], before["share"]), (1, 1, 1.0))
+        retention.drop_closed_keys(self.connection, now=datetime.datetime(2026, 9, 6, 12, tzinfo=datetime.UTC))
+        self.assertEqual(metrics_screen.person_merged(self.connection, now=NOW), before)
+
     def test_a_branch_named_by_substring_is_no_lane_merge(self):
         self.entry("a", repository="example/alpha", status="merged", branch="build/sd-1")
         self.pull("example/alpha", 10, "build/sd-10", "2026-09-01T10:00:00Z")

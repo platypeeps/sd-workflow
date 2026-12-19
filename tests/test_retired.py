@@ -86,7 +86,7 @@ DENIED = (
     ("a read of the cut `parked` item field (sd:10 31a)",
      r"""\.parked(?![\w])|\[["']parked["']\]|\.get\(["']parked["']"""
      r"""|getattr\([^,]+,\s*["']parked["']""",
-     ("bin",), 'if entry.get("parked"):'),
+     ("bin", "lib/sd_pack"), 'if entry.get("parked"):'),
     ("sd-review-ack (sd:3098)",
      r"sd-review-ack|sd_review_ack|review_findings_open|answer_review"
      r"|merged_review_count|pr-review-unacknowledged|expired_reviews|late_reviews",

@@ -1905,6 +1905,28 @@ class DesignRulings(Case):
         with self.assertRaisesRegex(build.BuildRefused, "waits on design question"):
             build.retry(self.db, bundle["build"], who="operator")
 
+    def test_a_run_ends_question_lands_on_the_lead_alone_so_retry_keeps_the_members(self):
+        """sd:13852: a ruling round's ask ended the run with its question on every member. Answering the lead's
+        copy left the members' open, so Retry left them out, parked, with their commits on the branch."""
+        lead, member = self.item(), self.item()
+        build.queue(self.db, [lead, member], who="operator")
+        bundle = self.claim()
+        self.assertEqual([m["item"] for m in build.run(self.db, bundle["id"])["members"]], [lead, member])
+        build.write(self.db, bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, bundle["id"], "blocked", "the ruling round left 1 blocker(s) to the operator: a.py:2",
+                  question=f"Build run {bundle['id']} cannot rule on: a.py:2\n"
+                           "Option: Fix it in this build (Recommended)\nOption: Reject it and deliver")
+        asked = {item: [row[0] for row in self.db.execute(
+            "SELECT id FROM note WHERE item = ? AND kind = 'question'", (item,))] for item in (lead, member)}
+        self.assertEqual((len(asked[lead]), asked[member]), (1, []))
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        self.rule(lead, asked[lead][0], "Fix it in this build")
+        build.retry(self.db, bundle["build"], who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE scope = ? AND item = ? AND status = 'queued'",
+                                    build.SCOPE, member), 1)
+        self.assertFalse(self.count("SELECT COUNT(*) FROM build WHERE scope = ? AND item = ? AND result LIKE ?",
+                                    build.SCOPE, member, f"%{build.LEFT_OUT}%"))
+
     def test_a_p1_design_rides_an_ordinary_code_bundle(self):
         """Review of sd:10096: a P1 row joined only a P1 lead of its area, and a ride never leads, so a P1
         design waited while ordinary code bundles shipped. A ride takes no slot: it joins any fresh bundle."""
@@ -2174,6 +2196,30 @@ class Writes(Case):
                          [self.items[0]])
         self.assertEqual(runner.queue_state(self.db, member)["status"], "done", "the delivery record stays")
         self.assertEqual(build.split(self.db, lead), "", "no member left the bundle at this Retry")
+
+    def test_a_delivered_member_takes_no_question_from_its_lead_s_later_run(self):
+        """Blocker 1 of ruling #140985 on sd:13852: a member delivered beside its skipped lead keeps its done row
+        in the bundle, so the lead's Retry moves its run count and the history read (`_rode`) took the lead's
+        next run as one the member rode, before it reached the run that delivered it. That run's question then
+        held the delivered member's fresh build, and its answer rode into that build's brief."""
+        from sd_db.build_asked import asked, bundle_asked  # noqa: PLC0415
+        self.skip(self.items[0], question=True)
+        build.end(self.db, self.bundle["id"], "done", "merged by fixture")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[1],))  # the member landed
+        self.answer(self.items[0])
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        build.retry(self.db, lead, who="operator")
+        again = self.claim()
+        self.assertIsNotNone(again, "the Retry's claim")
+        self.assertEqual(build.run(self.db, again["id"])["build"], lead)
+        build.end(self.db, again["id"], "blocked", "review rounds left blockers",
+                  question=f"Build run {again['id']}: which?\nOption: A (Recommended)\nOption: B")
+        self.assertIn("waits on question note", bundle_asked(self.db, self.items[0]), "the lead's own run holds it")
+        read: dict[str, object] = {"bundle_asked": bundle_asked(self.db, self.items[1]),
+                                   "asked": asked(self.db, self.items[1])}
+        self.answer(self.items[0])
+        read["carried_rulings"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
+        self.assertEqual(read, {"bundle_asked": "", "asked": "", "carried_rulings": []})
 
     def test_a_delivered_member_still_holds_its_item(self):
         """Guard: at a lane step the run holds each member it delivers; the lane owns that item until the merge."""
@@ -4157,6 +4203,105 @@ class Park(Case):
                 with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
                     build.queue_again(self.db, selected, who="operator")
                 self.assertEqual(self.statuses(self.items), ["blocked", "blocked"])
+
+    def run_asks(self, body="Build run {run} cannot rule on: a.py:2", skipped=()):
+        """The bundle ends blocked and released, the question `body` on its lead alone; the question's note."""
+        build.write(self.db, self.bundle["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, self.bundle["id"], "blocked", "the ruling round left 1 blocker(s) to the operator: a.py:2",
+                  question=body.format(run=self.bundle["id"]) + "\nOption: A (Recommended)\nOption: B", skipped=skipped)
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        return self.count("SELECT id FROM note WHERE item = ? AND kind = 'question'", self.items[0])
+
+    def member_moved(self):
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
+
+    def member_set_ready(self):
+        transition(self.db, self.items[1], "ready", who="operator", unpark=True)
+
+    def moved_and_ready(self):
+        self.member_set_ready()
+        self.member_moved()
+
+    def lead_done(self):
+        transition(self.db, self.items[0], "done", who="operator", unpark=True)
+
+    def bundle_cancelled(self):
+        lead = self.bundle["build"]
+        operations.cancel_build(self.db, lead, who="operator",
+                                expected_revision=operations.build_state(self.db, lead)["revision"])
+        self.member_set_ready()
+
+    #: Each way a member builds apart from its bundle's Retry: what moved it since the run ended, and the press.
+    APART = {"it moved repository": (member_moved, "queue_again"),
+             "it moved, set ready by hand": (moved_and_ready, "queue_again"),
+             "set ready by hand, Build from Tasks": (member_set_ready, "queue"),
+             "set ready by hand, auto-pickup": (member_set_ready, "eligible"),
+             "its lead is done": (lead_done, "queue_again"),
+             "its lead is done, Build from Tasks": (lead_done, "queue"),
+             "its bundle was cancelled": (bundle_cancelled, "queue")}
+
+    def test_no_press_builds_a_member_apart_while_the_runs_question_waits(self):
+        """sd:13852 lane review: the run's question sits on the lead alone, and every path that builds a member
+        apart from its bundle's Retry read the member's own notes only, so it detached or queued the member
+        before the operator answered. Each refuses, naming the question, and writes nothing."""
+        member_rows = "SELECT id, status, result FROM build WHERE item = ? ORDER BY id"
+        for name, (since, press) in self.APART.items():
+            with self.subTest(name):
+                self.setUp()
+                asked = self.run_asks()
+                since(self)
+                member = self.items[1]
+                before = [tuple(row) for row in self.db.execute(member_rows, (member,))]
+                if press == "eligible":
+                    self.assertNotIn(member, [row["id"] for row in build.eligible(self.db)])
+                else:
+                    with self.assertRaisesRegex(build.BuildRefused, f"item {member} waits on question note #{asked} on its "
+                                                                    f"bundle's lead sd:{self.items[0]}"):
+                        getattr(build, press)(self.db, [member], who="operator")
+                self.assertEqual([tuple(row) for row in self.db.execute(member_rows, (member,))], before)
+
+    def test_a_member_builds_apart_once_the_runs_question_is_answered_or_is_not_the_runs(self):
+        """The other side of the same paths: an answer frees the member, and a question on the lead that is not
+        the run's never held it."""
+        for name, (since, press) in self.APART.items():
+            for body in ("Build run {run} cannot rule on: a.py:2", "Which store?", "Build run {run}0 cannot rule on: x"):
+                with self.subTest(name, body=body):
+                    self.setUp()
+                    asked = self.run_asks(body)
+                    if "{run} " in body:
+                        add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+                    since(self)
+                    member = self.items[1]
+                    if press == "eligible":
+                        self.assertIn(member, [row["id"] for row in build.eligible(self.db)])
+                    else:
+                        queued = getattr(build, press)(self.db, [member], who="operator")
+                        self.assertEqual([row["item"] for row in queued], [member])
+
+    def test_a_later_runs_question_holds_no_member_that_left_before_it(self):
+        """A member a subset Retry left out was not in the run that asked, so that run's question is not its."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        build.retry(self.db, self.bundle["build"], who="operator", only=self.items[:1])
+        self.bundle = self.claim()
+        self.run_asks()
+        self.member_set_ready()
+        self.assertEqual([row["item"] for row in build.queue(self.db, self.items[1:], who="operator")], self.items[1:])
+
+    def test_a_skipped_member_waits_on_the_runs_question_and_one_retry_moves_the_bundle(self):
+        """sd:13852 lane review: the run ended with a question on the lead and a member no commit cites. `_settle`
+        read the member's own notes, found none and set it ready, so auto-pickup built it before the answer."""
+        asked = self.run_asks(skipped=self.items[1:])
+        self.assertEqual(self.count("SELECT status FROM build WHERE item = ?", self.items[1]), "blocked")
+        self.assertNotIn(self.items[1], [row["id"] for row in build.eligible(self.db)])
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+        queued = build.retry(self.db, self.bundle["build"], who="operator")["queued"]
+        self.assertEqual([row["item"] for row in queued], self.items)
+
+    def test_a_skipped_member_leaves_past_a_lead_question_that_is_not_the_runs(self):
+        self.run_asks("Which store?", skipped=self.items[1:])
+        self.assertEqual(self.count("SELECT status FROM build WHERE item = ?", self.items[1]), "cancelled")
+        self.assertIn(self.items[1], [row["id"] for row in build.eligible(self.db)])
 
     def test_build_of_a_moved_member_keeps_a_block_by_hand(self):
         """Ruling round of build/sd-3336: the same leave lifted a block the operator wrote after the run, which a

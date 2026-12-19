@@ -91,7 +91,7 @@
     const itemHref = window.shell.itemHref;
     return html`<section aria-labelledby="body-h"><h2 id="body-h">${doc.brief ? 'Brief' : doc.artifact ? 'Artifact' : 'Description'}</h2>${doc.artifact ? artifact(doc.artifact)
         : text == null ? html`<p class="why">The description does not parse, so it is not shown.</p>`
-        : !text ? html`<p class="why">No description.</p>` : doc.brief ? html`<div class="brief-body">${markdown(text)}</div>` : html`<p class="prose">${text}</p>`}</section>
+        : !text ? html`<p class="why">No description.</p>` : doc.brief ? html`<div class="brief-body">${markdown(text)}</div>` : html`<p class="prose">${text}</p>`}${doc.report_truncated === true ? html`<p class="why">Output was truncated. The complete source remains in the log.</p>` : ''}</section>
       ${doc.blocked_by?.length ? html`<section aria-labelledby="wait-h"><h2 id="wait-h">Waits on</h2><ol>${doc.blocked_by.map(b => html`<li><a href="${itemHref(b.id)}">#${b.id} ${b.title ?? 'not in this database'}</a><span class="meta">${b.status || 'status not read'}</span></li>`)}</ol></section>` : ''}
       ${/^https:\/\//.test(doc.pull?.url || "") ? html`<section aria-labelledby="pull-h"><h2 id="pull-h">Pull request</h2><p><a href="${doc.pull.url}" rel="noopener noreferrer">${doc.pull.url}</a></p></section>` : ''}
       ${notes ? html`<section aria-labelledby="notes-h"><h2 id="notes-h">Notes <span class="n">${plural((doc.notes || []).length, 'note')}</span></h2>
