@@ -448,6 +448,8 @@
       try { inv = await S.getJSON(`/api/palette?screen=item&item=${t.id}`); } catch (err) { toast(`Registered commands not read: ${err.message}`); return; }
       if (!inv.configured) { toast(inv.message); return; }
       if (!inv.entries.length) { toast('No command is registered for an item.'); return; }
+      // The one confirm dialog (sd:11887) opened during the read holds another form's unsaved text: asking would drop it.
+      if (document.querySelector('dialog[open]')) { toast('Registered commands read; close the open dialog and run it again.'); return; }
       const pick = await S.ask({ title: `Run a registered command on ${label(t)}?`, ok: 'Next', keep: 'Cancel', danger: false,
         fields: [{ name: 'command', label: 'Command', options: inv.entries.map(e => ({ value: e.name, label: `${e.label} · ${e.argv.join(' ')}` })) }] });
       const e = pick.yes && inv.entries.find(x => x.name === pick.values.command);

@@ -3868,6 +3868,18 @@ cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.s
                 self.assertIn("outcome unknown", last)
                 self.assertIn("Inspect it in Activity", last)
 
+    def test_a_late_inventory_leaves_an_open_dialog_its_draft(self):
+        """sd:13654 round-cap ruling #142759: the shell has one confirm dialog (sd:11887). An inventory that answers
+        while Add note is open asked over it, which replaced the form and dropped the unsaved text."""
+        port = self.ids["port"]
+        inventory = {**self.INVENTORY, "item": port, "revision": self.row("port")["revision"]}
+        out = self.run_page(f"""R.asks = 0; window.shell.ask = async a => {{ R.asks++; return {{ yes: false, values: {{}} }}; }};
+open({port}); await flush();
+const q = document.querySelector; document.querySelector = sel => sel === 'dialog[open]' ? El('note') : q(sel);
+cmd('item.registered').run(C.get('{port}')); await flush();""", f"() => [200, {json.dumps(inventory)}]")
+        self.assertEqual(out["R"]["asks"], 0, "the command picker opened over the open note form")
+        self.assertIn("close the open dialog", out["toasts"][-1][0])
+
     def test_a_refused_prepare_says_not_run(self):
         out = self.registered("[200, {}]", prepare="[409, { error: 'The item changed. Reload it.', reload: true }]")
         self.assertIn("Inspect not run: The item changed. Reload it.", out["toasts"][-1][0])
