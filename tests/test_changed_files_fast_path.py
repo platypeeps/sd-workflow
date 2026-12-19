@@ -958,6 +958,16 @@ class TheSuiteRunner(TreeCase):
         self.assertEqual(ran, self.everything)
         self.assertNotIn("test selection", first)
 
+    def test_a_selected_module_does_not_see_the_selector(self) -> None:
+        """A selected module that starts its own runner must not hand it the outer TEST_SUITE."""
+
+        seen = self.root / "seen"
+        (self.root / "tests/test_alpha.py").write_text(
+            FIXTURE_TEST + f"        pathlib.Path({str(seen)!r}).write_text(os.environ.get('TEST_SUITE', '<unset>'))\n")
+        ran, _, _ = self.run_harness(TEST_SUITE="tests.test_alpha")
+        self.assertEqual(ran, {"test_alpha"})
+        self.assertEqual(seen.read_text(), "<unset>")
+
 
 class MakefileTree(TreeCase):
     """The repository's own `Makefile`, over a throwaway tree and a venv that only reports."""
