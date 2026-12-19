@@ -17,13 +17,13 @@
 -- it, and the nightly full VACUUM shrinks the file (ruling #134760).
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`:
+-- stopped, after `bin/sd db backup`:
 --
 --   BEGIN;
 --   DROP INDEX IF EXISTS note_by_kind_resolved;
 --   DROP INDEX IF EXISTS shadow_by_tracker_state;
 --   DROP INDEX IF EXISTS request_outcome_by_committed;
---   PRAGMA user_version = 61;
+--   PRAGMA user_version = 62;
 --   COMMIT;
 
 CREATE INDEX IF NOT EXISTS note_by_kind_resolved ON note (kind, resolved_at);

@@ -91,6 +91,21 @@ def bulk_preview(result: dict[str, Any], connection: Any) -> str:
     return "\n".join(lines)
 
 
+def acknowledged_line(result: dict[str, Any]) -> str:
+    """One line for a person (sd:14040): the move the acknowledge made, not the report's JSON.
+
+    A bulk apply names its count and batch record; a single report names its
+    newest status note, which says from where it moved, by whom and what it
+    resolved. Newlines in a note collapse, so the result stays one line.
+    """
+    item = result["item"]["id"]
+    if "acknowledged" in result:
+        return f"acknowledged {len(result['acknowledged'])} reports, recorded on sd:{item}"
+    moves = [note["body"] for note in result.get("notes", []) if note["kind"] == "status_change"]
+    move = " ".join(moves[-1].split()) if moves else f"now {result['item']['status']}"
+    return f"sd:{item} {move}"
+
+
 def acknowledge_reports(args: argparse.Namespace, connection: Any, reporting: Any, workflow: Any) -> dict[str, Any]:
     if args.all_clean:
         if args.apply:
@@ -201,8 +216,9 @@ def run(args: argparse.Namespace) -> int:
             return list_reports(args, connection, reporting)
         elif args.control_action == "acknowledge":
             result = acknowledge_reports(args, connection, reporting, workflow)
-            if before is not None and not args.apply and not args.json:
-                print(bulk_preview(result, connection))
+            if not args.json:
+                print(bulk_preview(result, connection) if before is not None and not args.apply
+                      else acknowledged_line(result))
                 return 0
         elif args.control_action == "reopen":
             # The dashboard's Undo (sd:3504): `done` back to the status it was acknowledged from.
