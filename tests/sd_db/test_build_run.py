@@ -1785,6 +1785,19 @@ class Supervise(Case):
         return [json.loads(body)["proposal"] for (body,) in self.db.execute(
             "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%' ORDER BY id")]
 
+    def test_a_builders_file_ruling_whose_cite_the_reason_cut_ends_on_files_no_wrong_item(self):
+        """Review of build 4456 (sd:14822), the builder's own rulings file: its reason is cut at REASON_MAX as
+        it reads, so a cite cut at that boundary named another open item and the follow-up was dropped."""
+        cited, prefix, reason = boundary_cite(self.db, self.repo)
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": reason}])
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(follow_ups(self.db), [])
+        self.assertEqual(ruled_on(self.db, prefix), [])
+        self.assertEqual(len(ruled_on(self.db, cited)), 1)
+        [note] = [body for body in self.decisions() if " ruling 2 at " in body]
+        self.assertIn(f": FILE as sd:{cited}, ", note)
+
     def test_a_run_at_the_cap_rules_its_blockers_and_delivers(self):
         """sd:10286: a run at the cap with one fixable and one rejectable blocker delivers without a park. The
         builder rules in a file; the supervisor records each ruling as a decision note and the reject as a
@@ -7474,6 +7487,20 @@ class ItemCap(Case):
                         "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE "
                         "'ship-adjudication:build-run:%:ruling:%:2'")]
                     self.assertEqual(rebutted, [f"filed as follow-up sd:{cited}: {reason}"])
+
+    def test_a_file_ruling_whose_cite_the_reason_cut_ends_on_files_no_wrong_item(self):
+        """Review of build 4456 (sd:14822): a FILE reason cut at REASON_MAX can end inside its cite, so
+        `filed as sd:14660` read as an open sd:1466: the blocker went to the wrong item and its follow-up
+        was dropped. The cite reads from the whole reason; the cut one is what the notes record."""
+        cited, prefix, reason = boundary_cite(self.db, self.repo)
+        self.answered(f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}", [
+            {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+        self.assertEqual(follow_ups(self.db), [])
+        self.assertEqual(ruled_on(self.db, prefix), [])
+        self.assertEqual(len(ruled_on(self.db, cited)), 1)
 
     def test_a_cited_item_reads_only_a_whole_citation_of_a_stored_item(self):
         """sd:14780: extreme reasons cite nothing, never raise: empty, huge ids, markup, newlines, non-ASCII."""
@@ -13362,6 +13389,32 @@ class Heartbeat(Case):
         self.assertNotEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
         undo()
         self.assertEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
+
+
+def boundary_cite(db, repo):
+    """Open items `prefix` and `cited`, `cited` // 10 == `prefix`, and a FILE reason citing `cited` that
+    REASON_MAX cuts to a cite of `prefix` (review of build 4456)."""
+    from sd_db.writes import create_item
+
+    prefix = create_item(db, kind="task", title="an unrelated open item", repo=str(repo))
+    cited = prefix
+    while cited < prefix * 10:
+        cited = create_item(db, kind="task", title="the lead's own filing", repo=str(repo))
+    assert cited // 10 == prefix, (cited, prefix)
+    tail = f" filed as sd:{prefix}"
+    reason = "x" * (build_run.REASON_MAX - len(tail)) + f" filed as sd:{cited}"
+    assert " ".join(reason.split())[:build_run.REASON_MAX].endswith(tail)
+    return cited, prefix, reason
+
+
+def follow_ups(db):
+    return [title for (title,) in db.execute("SELECT title FROM item WHERE title LIKE 'Review follow-up from build %'")]
+
+
+def ruled_on(db, item):
+    """The ruling-round comments on `item`: the ones a FILE ruling leaves on the item it cites."""
+    return [body for (body,) in db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%ruling round ruled%'",
+                                           (item,))]
 
 
 if __name__ == "__main__":

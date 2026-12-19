@@ -284,7 +284,7 @@ class ReviewSteps:
                             if number not in lead or lead[number][0] != ruling)
         if differs:
             return {}, f"rule blocker(s) {differs} differently from the lead's answer"
-        return {number: (ruling, " ".join(lead[number][1].split())[:REASON_MAX])
+        return {number: (ruling, " ".join(lead[number][1].split()))
                 for number, (ruling, _reason) in found.items()}, ""
 
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
@@ -774,7 +774,7 @@ class ReviewSteps:
         """The rulings file as {blocker number: (ruling, reason)} and what did not read, "" for nothing.
 
         External input: a row counts only as an object with an int `blocker` in 1..count, a known `ruling` and a
-        `reason` that is text; the reason is folded to one line and cut. Two rulings for one blocker rule
+        `reason` that is text; the reason is folded to one line, and `rule` cuts it once it read its cite. Two rulings for one blocker rule
         neither: no order says which the builder meant. `capped`: the round copies a round-cap answer, which
         has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read; its reasons are the answer's
         (`cap_ruled`), so a row needs none."""
@@ -791,7 +791,7 @@ class ReviewSteps:
         for row in rows:
             number, ruling, reason = (row.get(key) for key in ("blocker", "ruling", "reason")) if isinstance(
                 row, dict) else (None, None, None)
-            reason = " ".join(reason.split())[:REASON_MAX] if isinstance(reason, str) else ""
+            reason = " ".join(reason.split()) if isinstance(reason, str) else ""
             if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS
                     or (ruling == "ask" if capped else not reason)):
                 bad += 1
@@ -869,7 +869,7 @@ class ReviewSteps:
             self.once(f"ruling:{head}:{number}", functools.partial(
                 self.rule, number, row, ruling, reason, head, repository, changed,
                 None if moved is None else moved.keys(), None if words is None else words[1], reached))
-        asked = [(blockers[number - 1], reason) for number, (ruling, reason) in sorted(found.items()) if ruling == "ask"]
+        asked = [(blockers[number - 1], reason[:REASON_MAX]) for number, (ruling, reason) in sorted(found.items()) if ruling == "ask"]
         if asked:
             # Kept beside the body until the run ends: a replay of this end reads the same rulings.
             # One line: a summary's own newline or `Option:` line must not reshape the question.
@@ -1075,6 +1075,7 @@ class ReviewSteps:
                 return
             # A reason citing the item the lead filed is that filing: a second is a duplicate (sd:14780).
             filed = cited_item(self.db, reason) if follow_up else None
+            reason = reason[:REASON_MAX]  # after the cite: a cut can end inside it, as another item (sd:14822)
             if filed:
                 add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round ruled this review "
                                                     f"blocker filed here ({reason}{lapsed}): "
