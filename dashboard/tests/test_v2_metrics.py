@@ -703,16 +703,16 @@ class TheOperatorAttention(Fixture):
     def test_an_option_ruling_relaying_the_operator_is_the_operators_answer(self):
         """Lane review of build/sd-4367: `sd task note --option` writes `<option>: <text>` after the question
         reference, so the `Operator` marker no longer opened the answer and the relay read as the agent's."""
-        one, two, three = (self.item(name, kind="task") for name in ("One", "Two", "Three"))
-        offers = "Which store?\nOption: Pack store (Recommended)\nOption: Local\nOption: Local: disk"
+        one, two, three, four = (self.item(name, kind="task") for name in ("One", "Two", "Three", "Four"))
+        offers = "Which store?\nOption: Pack store (Recommended)\nOption: Local\nOption: Local: disk\nOption: Operator later"
         # The longest label that opens the ruling is its option: `Local` alone would leave `disk: Operator`.
         for item, text in ((one, "Pack store: Operator chose Pack store"), (two, "Local: disk: cheaper"),
-                           (three, "Local: disk: Operator chose it")):
+                           (three, "Local: disk: Operator chose it"), (four, "Operator later")):
             asked = self.written(item, "2026-09-01T10:00:00+00:00", "question", offers)
             self.written(item, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: {text}")
         self.connection.commit()
         found = self.read()["by"]
-        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (2, 1))
+        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (2, 2))
 
     def test_a_batch_ruling_whose_comment_relays_the_operator_is_the_operators_answer(self):
         """Lane review of build/sd-4367: a review batch keeps the text as an `On note #N:` comment written

@@ -142,7 +142,7 @@ ANSWERS = re.compile(r"\ARuling on note #([0-9]+): ")
 #: A harness session id, alone or with its agent (`<session>:<agent>`): a lead or builder wrote the note. Any other
 #: session is a person's: their user name, or `dashboard` for Decide.
 AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::.+)?\Z")
-#: A decision a session relays for the operator opens with the word, after the option `--option` names (sd:14378).
+#: A decision a session relays for the operator opens with the word, after any option: `<option>[: text| -> sd:N]`.
 OPERATOR = re.compile(r"\AOperator\b")
 #: A question's `Option:` label, less `(Recommended)`; a batch ruling's text, kept as an `On note #N:` comment.
 OPTION = re.compile(r"^[ \t]*Option:[ \t]*(.*?)(?:[ \t]*\((?i:recommended)\))?[ \t]*$", re.MULTILINE)
@@ -1342,7 +1342,7 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
             continue
         if (asked := ANSWERS.match(body)) and (key := (row["item"], int(asked[1]))) not in answered:
             text = body[asked.end():]
-            text = next((text[len(held) + 2:] for held in offered.get(key, []) if text.startswith(f"{held}: ")), text)
+            text = next((text[len(held) + 2:] for held in offered.get(key, []) if text.startswith(held) and text[len(held):][:2] in ("", ": ", " -")), text)
             agent = (any(AGENT.match(row[name] or "") for name in ("session", "harness_session"))
                      and not OPERATOR.match(text) and key not in relayed)
             answered[key] = (at, "dashboard" if row["session"] == "dashboard" else "agent" if agent else "session")
