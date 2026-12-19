@@ -1823,6 +1823,14 @@ class Supervise(Case):
         record, why = lane.lead_review(self.db, work, "fixture/repo", self.bundle["branch"], head, "main",
                                        {"fixture": "binding"})
         self.assertIsNotNone(record, why)
+        # A newer lead review of that head with a blocker no ruling answers: prepare refuses it.
+        extra = {**record["findings"][0], "line": 9, "summary": "an unruled blocker"}
+        key = f"review:v1:fixture/repo:{self.bundle['branch']}"
+        self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, "
+                        "'2026-01-02T00:00:00Z', ?)", (key, json.dumps({
+                            **{name: value for name, value in record.items() if name not in ("status", "head_only")},
+                            "status": "blocking", "findings": [*record["findings"], extra]})))
+        self.assertIn(extra, lane.unruled_lead_blockers(operation, head), "an unruled blocker passes prepare")
 
     def test_a_rejected_blocker_at_the_ruled_head_blocks_again_after_a_new_caller(self):
         """Lane review of build 4413 (build_run_review.py:934): the no-commit shortcut wrote a lead receipt of
