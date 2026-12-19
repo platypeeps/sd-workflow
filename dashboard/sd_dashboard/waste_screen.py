@@ -31,10 +31,14 @@ def _cancelled_build_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(build, run id)` of each build run of a build that ended `cancelled` at or after `since`: a cancel, and
     the build a requeue or a bundle drop replaced. The table holds a draft's, a teammate's and a runner's rows
     too, so the scope is named: only a `build.SCOPE` row is a build. A build's runs hang on its own row, so a
-    bundle member's row, which has none, is no row here."""
+    bundle member's row, which has none, is no row here. A lead's `cancelled` is its own item's end, not its
+    bundle's: an enqueue cancels a skipped lead and marks the member it delivered done, so a build with a
+    `done` member delivered and wasted none of its runs (lane review of build/sd-4306)."""
     return _in_window(connection.execute(
         "SELECT build.id, runner_run.id, build.ended FROM build JOIN runner_run ON runner_run.build = build.id "
-        "WHERE build.scope = ? AND build.status = 'cancelled'", (build.SCOPE,)), since)
+        "WHERE build.scope = ? AND build.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM build AS member "
+        "WHERE member.parent = build.id AND member.scope = ? AND member.status = 'done')",
+        (build.SCOPE, build.SCOPE)), since)
 
 
 def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
@@ -42,8 +46,9 @@ def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     says `cancelled`, and when): the runs of each bundle it was a build of, as `reads.review_costs` counts a run
     for each of its items. Its row and the row its runs hang on are both `build.SCOPE` rows: a draft's or a
     teammate's run is no build run. A member cancelled on its own (`runner.ALONE`) was in the released runs up
-    to its `run_count` and no later one. Fields that are no JSON, and a receipt of another shape, are no cancel
-    here."""
+    to its `run_count` and no later one. A lead its run skipped (`build.SKIPPED_ALONE`, the run's id after it)
+    was in the runs up to that one: the bundle's later runs hang on its row too, and move its `run_count`.
+    Fields that are no JSON, and a receipt of another shape, are no cancel here."""
     return _in_window(connection.execute(
         "SELECT item.id, runner_run.id, "
         "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at') "
@@ -52,8 +57,11 @@ def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
         "JOIN runner_run ON runner_run.build = holder.id WHERE item.status = 'done' "
         "AND json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.outcome') = 'cancelled' "
         "AND (build.parent IS NULL OR substr(COALESCE(build.result, ''), 1, ?) != ? "
-        "OR (runner_run.released_at IS NOT NULL AND runner_run.run <= COALESCE(build.run_count, 0)))",
-        (build.SCOPE, build.SCOPE, len(ALONE), ALONE)), since)
+        "OR (runner_run.released_at IS NOT NULL AND runner_run.run <= COALESCE(build.run_count, 0))) "
+        "AND NOT (build.parent IS NULL AND EXISTS (SELECT 1 FROM runner_run AS skip WHERE skip.build = build.id "
+        "AND skip.run < runner_run.run AND substr(COALESCE(build.result, ''), 1, length(? || skip.id || ':')) "
+        "= ? || skip.id || ':'))",
+        (build.SCOPE, build.SCOPE, len(ALONE), ALONE, build.SKIPPED_ALONE, build.SKIPPED_ALONE)), since)
 
 
 def _run_spend(costs: dict, runs) -> dict:
@@ -96,9 +104,9 @@ def _lane_retries(connection, since: float) -> dict:
 def waste(connection, *, now: str) -> dict:
     """What the last `WASTE_DAYS` spent on work that delivered nothing, read from rows already held.
 
-    `builds`: the build runs of each build that ended `cancelled` in the window (`_cancelled_build_runs`),
-    `count` the builds that ran. `items`: the build runs of each item cancelled in the window
-    (`_cancelled_item_runs`), `count` the items that ran; an item never built spent nothing and is no row. Each
+    `builds`: the build runs of each build that ended `cancelled` in the window, no member of it delivered
+    (`_cancelled_build_runs`), `count` the builds that ran. `items`: the build runs of each item cancelled in
+    the window (`_cancelled_item_runs`), `count` the items that ran; an item never built spent nothing. Each
     holds `runs`, `unknown` and `usd` as `_run_spend` reads them, API-equivalent dollars. A cancelled item's
     build is often cancelled too, so `total` reads the distinct runs of both once.
     `rounds`: the blocking review rounds that repeated a blocker of an earlier round, by path and summary, `of`

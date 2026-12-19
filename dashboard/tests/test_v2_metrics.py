@@ -2161,6 +2161,43 @@ class TheWaste(Fixture):
         self.assertEqual((found["builds"]["usd"], found["items"]["usd"]), (4.0, 4.0))
         self.assertEqual(found["total"], {"runs": 1, "unknown": 0, "usd": 4.0})
 
+    def test_a_skipped_lead_whose_bundle_delivered_a_member_is_no_cancelled_build(self):
+        """Lane review of build/sd-4306: the enqueue cancels a skipped lead (`SKIPPED_ALONE`) and marks the
+        delivered member done. The bundle's runs hang on the lead, so the lead's `cancelled` read as the run's
+        end charged a delivering run as waste, by member order alone. A build that delivered a member wasted
+        none of its runs; one whose members all ended cancelled did."""
+        from sd_db.build import SKIPPED_ALONE
+
+        _, lead = self.ran("Lead the run skipped", "cancelled", [(4.0,)], result=f"{SKIPPED_ALONE}run-x: ")
+        self.ran("Member the run delivered", "done", [], parent=lead)
+        self.assertEqual(self.waste()["builds"], self.NONE)
+        # A whole cancel after a member was delivered leaves that member done: the build delivered it.
+        _, whole = self.ran("Lead cancelled with its bundle", "cancelled", [(2.0,)])
+        self.ran("Member delivered before the cancel", "done", [], parent=whole)
+        self.assertEqual(self.waste()["builds"], self.NONE)
+        # The same bundles with every member cancelled delivered nothing: both count, so the member was the difference.
+        self.connection.execute("UPDATE build SET status = 'cancelled' WHERE parent IS NOT NULL")
+        self.connection.commit()
+        self.assertEqual(self.waste()["builds"], {"count": 2, "runs": 2, "unknown": 0, "usd": 6.0})
+
+    def test_a_skipped_lead_cancelled_later_counts_no_run_after_its_skip(self):
+        """Lane review of build/sd-4306: a skipped lead left its bundle in the run that skipped it, yet the
+        bundle's later runs (a retry, a fix) still hang on its row, and `_open_run` moves a lead's `run_count`
+        with them. Its item, cancelled later, was in the runs up to the one that skipped it and no later one."""
+        from sd_db.build import SKIPPED_ALONE
+
+        item, lead = self.ran("Lead skipped in run 1", "cancelled", [(1.0,), (2.0,)])
+        self.connection.execute("UPDATE build SET result = ? WHERE id = ?",
+                                (f"{SKIPPED_ALONE}run-{lead}-1: no commit carries its trailer", lead))
+        self.ran("Member the bundle went on with", "done", [], parent=lead)
+        self.cancel(item)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        # Skipped in run 2, it was in both.
+        self.connection.execute("UPDATE build SET result = ? WHERE id = ?",
+                                (f"{SKIPPED_ALONE}run-{lead}-2: no commit carries its trailer", lead))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
+
     def test_a_blocking_round_that_repeats_an_earlier_blocker_is_a_repeat_with_no_spend(self):
         """Ruling on the builder's question: count the rounds that repeated a blocker, by path and summary, and
         show their spend as unknown. The count is the one Review quality shares (`reads.repeat_blockers`,
