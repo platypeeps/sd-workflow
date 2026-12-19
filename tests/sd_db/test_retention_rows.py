@@ -12,15 +12,14 @@ from datetime import timedelta
 from unittest import mock
 
 from sd_db import retention
-from sd_db.testing.wire import hub_only, is_hub_only
+from sd_db.testing.wire import hub_only
 from sd_db.writes import create_build, create_item, record_state
 
 from .test_retention import NOW, PruneCase, ago
 
 
-# Aging a run reads its retained clone and journal on the hub's disk (`removal._run_refusals`), which a
-# remote connection refuses: under `sd db test --remote` every aging test runs local (sd:13584 blocker 1).
-@hub_only
+# Only a test that ages a run is `hub_only`: `removal._run_refusals` reads the hub's disk, which a remote
+# connection refuses; `TheMarks` fails a mark on a test that meets no such refusal (sd:13584 lane gate).
 class RowsCase(PruneCase):
     def age(self):
         return retention.age_rows(self.db, now=NOW)
@@ -58,7 +57,9 @@ class TheRequestOutcomes(RowsCase):
         self.db.executemany("INSERT INTO request_outcome (id, committed_at) VALUES (?, ?)",
                             [("old", ago(days=91)), ("young", ago(days=89))])
         self.assertEqual(self.age()["request_outcome"], 1)
-        self.assertEqual([row[0] for row in self.db.execute("SELECT id FROM request_outcome")], ["young"])
+        # Over the wire the server records its own requests' outcomes here too: read the seeded two only.
+        self.assertEqual([row[0] for row in self.db.execute(
+            "SELECT id FROM request_outcome WHERE id IN ('old', 'young')")], ["young"])
 
 
 class TheShadowRows(RowsCase):
@@ -115,10 +116,7 @@ class TheRunnerRows(RowsCase):
         with mock.patch.object(retention.removal, "_run_refusals", side_effect=AssertionError("called")):
             self.assertEqual(self.age()["runner_run"], 0)
 
-    def test_the_aging_tests_run_on_the_hub_only(self):
-        """Aging a run reads its retained clone on the hub's disk: `sd db test --remote` keeps them local."""
-        self.assertTrue(is_hub_only(self))
-
+    @hub_only
     def test_a_run_released_past_ninety_days_goes_with_its_lease(self):
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
         old = self.seed_run(self.build(), released_days=91)
@@ -537,6 +535,7 @@ class TheReadersOfOldRuns(RowsCase):
         self.age()
         self.assertIsNone(draft.design(self.db, self.item))
 
+    @hub_only
     def test_an_unstarted_draft_holds_back_no_other_run_or_lease(self):
         """A draft build with no run yet made the design keep list hold a NULL, and `NOT IN` a NULL kept
         every run and lease (review of build/sd-3754)."""
@@ -571,6 +570,7 @@ class TheReadersOfOldRuns(RowsCase):
         plan = plan_item(self.db, self.item, home=self.home)
         return [entry["row"]["id"] for entry in plan["rows"] if entry["table"] == "runner_run"]
 
+    @hub_only
     def test_a_run_whose_retained_clone_is_on_disk_stays_for_removal_i6(self):
         """`removal` I6 and P4 refuse while a released run's retained clone is on disk; pruning the run hid the
         clone from them, so the item's records went with uncommitted work still in it (sd:13584 blocker 1)."""
@@ -579,11 +579,13 @@ class TheReadersOfOldRuns(RowsCase):
         self.assertEqual(self.age()["runner_run"], 0)
         self.assertEqual(self.removal_runs(), [run])
 
+    @hub_only
     def test_a_run_whose_retained_volume_is_absent_stays_as_unchecked(self):
         run = self.retained_run(clone=False, root=False)
         self.assertEqual(self.age()["runner_run"], 0)
         self.assertEqual(self.count("runner_run", "id = ?", (run,)), 1)
 
+    @hub_only
     def test_a_run_with_a_stray_journal_entry_stays_for_the_runner(self):
         """I6's other on-disk check: a `.partial` beside the run's journal pair is the runner's to reconcile."""
         run = self.retained_run(clone=False)
@@ -592,11 +594,13 @@ class TheReadersOfOldRuns(RowsCase):
         (journal / f"{run}.partial").write_text("{}")
         self.assertEqual(self.age()["runner_run"], 0)
 
+    @hub_only
     def test_a_run_whose_retained_clone_is_gone_still_goes(self):
         run = self.retained_run(clone=False)
         self.assertEqual(self.age()["runner_run"], 1)
         self.assertEqual(self.count("runner_run", "id = ?", (run,)), 0)
 
+    @hub_only
     def test_a_done_bundle_whose_items_are_all_done_still_goes(self):
         """A `build`-scope run stays for `reads.review_costs` (TheNamedReaders); another scope goes."""
         lead, run = self.bundle()
@@ -673,6 +677,7 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.age()["runner_run"], 0)
         self.assertEqual(reads.review_costs(self.db)[self.item], before)
 
+    @hub_only
     def test_a_run_a_cost_row_cites_stays(self):
         """`build.run_spent` and the delivery costs sum cost rows by their run (`cost.pass`)."""
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
@@ -683,6 +688,7 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.runs(), [cited])
         self.assertNotIn(bare, self.runs())
 
+    @hub_only
     def test_a_run_whose_log_an_open_note_cites_stays(self):
         """`expire_build_logs` keeps a log an open item cites; `build_run._released` reads its run."""
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
@@ -792,6 +798,7 @@ class TheNamedReaders(KeysCase):
 
 
 class ThePrune(RowsCase):
+    @hub_only
     def test_the_prune_ages_rows_and_closed_keys_and_its_report_counts_them(self):
         self.db.execute("INSERT INTO request_outcome (id, committed_at) VALUES ('old', ?)", (ago(days=91),))
         record_state(self.db, "checkpoint", key="lane:example/repo:merged", body={"status": "merged"},
