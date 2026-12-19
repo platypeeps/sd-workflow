@@ -817,9 +817,24 @@ class TheDocument(Collectors, ScreenCase):
         clean = {"repos": 3, "merged": [], "no_default": [], "unread": []}
         (row,) = self.doc(branches=scan_of(clean))["areas"][3]["rows"]
         self.assertEqual((row["id"], row["state"], row["detail"]),
-                         ("br:ok", "ok", "checked the local branches of 3 repos against origin/HEAD"))
+                         ("br:ok", "ok", "checked the local branches of 3 repos against origin/HEAD; "
+                                         "run the line in each registered repo"))
         (row,) = self.doc(branches=scan_of({**clean, "repos": 0}))["areas"][3]["rows"]
         self.assertEqual((row["id"], row["state"]), ("br:none", "unknown"))
+
+    def test_an_ok_row_copies_its_command_alone_and_says_where_to_run_it_in_detail(self):
+        """sd:14557: three ok rows' lines ended in a `# ...` note, which an interactive zsh passes on as words."""
+        clean = {"repos": 3, "merged": [], "no_default": [], "unread": []}
+        (worktrees,) = self.doc(trees=[TREES[3]])["areas"][2]["rows"]
+        (branches,) = self.doc(branches=scan_of(clean))["areas"][3]["rows"]
+        full = {**DISK, "build": {"checked": 2, "merged": [], "unread": []}}
+        build = {row["id"]: row for row in self.doc(disk=scan_of(full))["areas"][0]["rows"]}["build:merged"]
+        self.assertEqual([row["cli"] for row in (worktrees, branches, build)],
+                         ["git worktree list --porcelain", "git -C <repo> branch --merged origin/HEAD",
+                          "git worktree list --porcelain"])
+        self.assertIn("run the line in each repo", worktrees["detail"])
+        self.assertIn("run the line in each registered repo", branches["detail"])
+        self.assertIn("run the line in each repo, then ls -d <path>/{target,node_modules,.venv}", build["detail"])
 
     def test_disk_is_a_row_per_full_volume_the_biggest_storage_folders_and_merged_build_output(self):
         disk = self.doc()["areas"][0]
