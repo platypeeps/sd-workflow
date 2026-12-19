@@ -100,13 +100,6 @@ class Hooks(BrowserSession):
         super().setUp()
         self.addCleanup(plugins.install, [])  # first in, last out: the core's own pages are back when it runs
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        for name in GONE:
-            if hasattr(sd_dashboard, name):
-                held = getattr(sd_dashboard, name)
-                self.addCleanup(setattr, sd_dashboard, name, held)
-                delattr(sd_dashboard, name)
-        self.enterContext(mock.patch.dict(sys.modules, {f"sd_dashboard.{name}": None for name in GONE}))
-        self.enterContext(mock.patch.object(v2, "CORE", tuple(p for p in v2.CORE if p.routes[0] not in ("/hoa", "/home"))))
         self.enterContext(mock.patch.object(source_intake, "_state", lambda: self.tmp / "intake"))
         self.enterContext(mock.patch.object(command_journal, "POLL_SECONDS", 0.05))
         self.install()
