@@ -219,8 +219,17 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
 
 
 def lane_checkout(path: pathlib.Path) -> pathlib.Path:
-    """The main checkout of `path`'s lane, resolved: a linked worktree shares its lane (`lane_dir`, sd:14109)."""
-    return sd_lib.main_worktree_root(pathlib.Path(path).expanduser().resolve()).resolve()
+    """The main checkout of `path`'s lane, resolved: a linked worktree shares its lane (`lane_dir`, sd:14109).
+
+    A folder inside a checkout names its lane, as `-C` does: the run's root is
+    the top level (`repo_root`). A git that gives no answer leaves the path.
+    """
+    path = pathlib.Path(path).expanduser().resolve()
+    try:
+        top = sd_lib.repo_root(path) if path.is_dir() else None
+    except sd_lib.GitUnavailable:
+        top = None
+    return sd_lib.main_worktree_root(top or path).resolve()
 
 
 def skipped_lanes(root: pathlib.Path, skip: Iterable[pathlib.Path]) -> frozenset[pathlib.Path]:

@@ -13626,6 +13626,42 @@ class HostedOrder(Lane):
         self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
         self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
 
+    def subfolder(self, checkout: pathlib.Path) -> pathlib.Path:
+        """A folder inside `checkout`: `--skip .` run from there names it, not the checkout's root."""
+        path = checkout / "src"
+        path.mkdir(exist_ok=True)
+        return path
+
+    def test_a_runner_whose_skip_names_its_lane_by_a_subfolder_refuses(self) -> None:
+        """sd:14109 lane review: `sd-ship -C /repo/src lane run --skip .` runs the lane at `/repo`, its
+        root, while `--skip` named `/repo/src`. A path inside a checkout names its lane. It refuses."""
+        self.three_entries()
+        for named in (self.subfolder(self.repo), self.subfolder(self.feature)):
+            with self.subTest(skip=named), self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_lane_skipped_by_a_subfolder_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109 lane review: `--skip` naming a folder inside a hosted lane leaves it to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[self.subfolder(later)])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_leaves_a_lane_its_skip_names_by_a_subfolder(self) -> None:
+        """sd:14109 lane review: the tick leaves a lane named by a folder inside it to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.subfolder(later)])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+        self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
+
     def test_a_hosted_run_names_the_lanes_it_skips_to_each_runner(self) -> None:
         """sd:14109: a runner is its own process, so the tick's `--skip` reaches it on its command line."""
         later = self.second_lane("2026-12-13T20:05:00Z")
