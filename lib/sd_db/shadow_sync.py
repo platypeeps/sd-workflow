@@ -465,8 +465,9 @@ def search(query: str, runner=None, *, budget=None, observed=None) -> tuple[list
 def _search_window(qualifier, start, end, runner, budget):
     """Split capped inclusive ranges, sharing endpoints to avoid precision gaps.
 
-    A row dated outside its range is skipped and named (sd:14729): the index
-    lags the row, and its newer update falls in a later window."""
+    A row dated outside the whole window is skipped and named (sd:14729): the
+    index lags the row, and its newer update falls in a later window. One
+    dated in another range of this window is kept: the cursor passes it."""
     pending = [(start, end)]
     found: dict[str, dict] = {}
     coverage = []
@@ -485,7 +486,7 @@ def _search_window(qualifier, start, end, runner, budget):
                 error = "search result timestamp is invalid"
                 cut = False
                 continue
-            if not lower <= updated <= upper:
+            if not start <= updated <= end:
                 skipped.append(f"{node['url']} at {iso(updated)}")
                 continue
             previous = found.get(node["url"])

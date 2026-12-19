@@ -270,8 +270,9 @@ class WindowedGh:
             return 0, "", ""
         query = next(value[2:] for value in argv if value.startswith("q="))
         lower, upper = map(parse_iso, query.split("updated:", 1)[1].split(".."))
+        # `indexedAt`: when the index last saw the row, which may lag its `updatedAt` (sd:14729).
         selected = [value for value in self.nodes
-                    if lower <= parse_iso(value["updatedAt"]) <= upper]
+                    if lower <= parse_iso(value.get("indexedAt", value["updatedAt"])) <= upper]
         if not query.startswith("author:@me "):
             selected = []
         offset = next((int(value[6:]) for value in argv if value.startswith("after=")), 0)
@@ -371,6 +372,18 @@ class CompleteCoverage(SyncCase):
         (line,) = [line for line in result.report() if "skipped" in line]
         self.assertTrue(line.startswith("shadow sync: skipped 5 search rows dated outside their window: "), line)
         self.assertTrue(line.endswith("; +2"), line)
+
+    def test_a_row_dated_in_another_split_range_of_the_window_is_kept(self):
+        """Review: a split range's row dated in its sibling range lies inside the run's window; skipping it
+        would move the cursor past it."""
+        start = self.now - timedelta(seconds=1100)
+        nodes = [{**node(number), "updatedAt": iso(start + timedelta(seconds=number))} for number in range(1101)]
+        lagged = {**node(5000), "indexedAt": iso(start + timedelta(seconds=10)),
+                  "updatedAt": iso(start + timedelta(seconds=1000))}
+        result = sync(self.connection, now=self.now, since=start, runner=WindowedGh([*nodes, lagged]))
+        self.assertTrue(result.ok, result.reason)
+        self.assertIn(lagged["url"], self.shadow())
+        self.assertEqual([line for line in result.report() if "skipped" in line], [])
 
     def test_a_result_with_no_readable_timestamp_still_refuses_coverage(self):
         result = sync(self.connection, now=self.now, since=self.now,
