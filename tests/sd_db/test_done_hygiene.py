@@ -459,6 +459,23 @@ class Migration062(Case):
         self.assertEqual(flat(script).count(flat(WAITS_READ)), 2)
         self.assertIn(flat(WAITS_READ), flat(count))
 
+    def test_the_documented_reverse_of_62_gives_a_61_library_its_waits_back(self):
+        # Review of sd:13586 (round cap, ruling #142758): the reverse was `PRAGMA user_version = 61` alone,
+        # so `cleared_waits` held each wait and a 61 scheduler, which reads only `blocked_by`, built the item.
+        self.stranded()
+        before = {name: self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items[name],)).fetchone()[0]
+                  for name in ("waiting", "both", "odd")}
+        self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
+        text = (Path(schema_module.__file__).parent / "schema" / "062_done_hygiene.sql").read_text()
+        reverse = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
+        self.db.executescript(reverse)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], VERSION - 1)
+        after = {name: self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items[name],)).fetchone()[0]
+                 for name in before}
+        for name, fields in before.items():
+            self.assertEqual(sorted(json.loads(after[name]).items(), key=str),
+                             sorted(json.loads(fields).items(), key=str), name)
+
     def test_a_reopen_after_62_restores_the_wait_it_cleared(self):
         self.stranded()
         self.db.close()

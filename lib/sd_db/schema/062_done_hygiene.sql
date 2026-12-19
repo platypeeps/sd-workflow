@@ -4,10 +4,28 @@
 -- a copy of the hub store, before and after this file runs: the dry run.
 --
 -- No row is added or removed; each UPDATE matches only the old shape, so
--- a replay changes nothing. The reverse is `PRAGMA user_version = 61`: a
--- resolved note and a cleared wait read the same to a 61 library.
+-- a replay changes nothing. In the reverse a resolved note reads the same
+-- to a 61 library, but a cleared wait does not: a 61 scheduler reads only
+-- `blocked_by`, so the reverse moves each `cleared_waits` id back into it
+-- (review of sd:13586). Only lists of integers move, as only those read.
 --
+--   BEGIN;
+--   UPDATE item SET fields = json_remove(json_set(fields, '$.blocked_by',
+--       json((SELECT json_group_array(id) FROM (
+--           SELECT value AS id FROM json_each(item.fields, '$.blocked_by')
+--           UNION
+--           SELECT value FROM json_each(item.fields, '$.cleared_waits')
+--           ORDER BY 1)))), '$.cleared_waits')
+--    WHERE CASE WHEN typeof(fields) != 'text' OR NOT json_valid(fields) THEN 0
+--        WHEN json_type(fields) != 'object' THEN 0
+--        WHEN json_type(fields, '$.cleared_waits') IS NOT 'array' THEN 0
+--        WHEN coalesce(json_type(fields, '$.blocked_by'), 'array') != 'array' THEN 0
+--        ELSE NOT EXISTS (SELECT 1 FROM json_each(fields, '$.blocked_by') AS w
+--                         WHERE w.type != 'integer')
+--        AND NOT EXISTS (SELECT 1 FROM json_each(fields, '$.cleared_waits') AS w
+--                        WHERE w.type != 'integer') END;
 --   PRAGMA user_version = 61;
+--   COMMIT;
 --
 -- 1. An open action note on a done item that no close kept
 --  (`fields.kept_followups`, sd:9869). The lane's `Post-merge: `
