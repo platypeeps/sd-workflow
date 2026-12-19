@@ -1871,7 +1871,7 @@ class DropMemberReads(LaneFailedRepo):
                                      [answer], f"sd:{entry['item']} under build {bundle}")
                 again = self.claim()
                 self.assertEqual(again["build"], queued[0]["id"])
-                supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"]),
+                supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"], git=["git"]),
                                                   log_root=self.root / "logs", cited=mock.Mock(), environ={})
                 findings = supervisor.brief()["findings"]
                 self.assertEqual(findings.count(f"- sd:{items[0]}, carried ruling #{answer}: Ruling on note "
