@@ -14,6 +14,8 @@ Use STE-Concise; report delivery state, decisive checks, blockers, and retained 
 
 On `/sd-ship open-prs`, or "check open PRs" routed from sd-next, read `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout and follow it: every open pull request, what holds it, and its owner's next step. It decides, asks, records and reports as `skills/_shared/references/decide-ask-record.md` in the sd-workflow checkout says.
 
+Before you pick, build, review, enqueue or merge lane work, read `skills/sd-ship/references/lane-rules.md` in the sd-workflow checkout: the standing rules for bundles, second PRs, blocking findings, review rounds, the merge lane and its watches.
+
 ## Standing permission
 
 Read `repo.runner_merge` on the repository row (`bin/sd db repo list`, last field) before relying on standing permission.
