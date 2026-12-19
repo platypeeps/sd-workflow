@@ -1470,7 +1470,7 @@ window.TODAY_PINNED = [];
       needsSaid('');
       try {
         const out = await window.shell.post('/api/queue/move', { repo: o.repoPath, item: o.item, action, revision: o.laneRevision,
-          ...(action === 'release' ? {} : { head: o.head }) });
+          ...(['retry', 'approve'].includes(action) ? { head: o.head } : {}) });
         await reading.reread();
         return out;
       } catch (err) {
