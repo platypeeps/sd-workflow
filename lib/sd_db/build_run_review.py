@@ -888,9 +888,17 @@ class ReviewSteps:
         commit since, sd:14779), and each blocker of the lead's blocking review of `head` is one of them; else
         None, and the review runs. A FIX, an `ask`, a lapsed ruling or a gate line writes no `RULED` record.
         `sd-review` records only a whole review that covers the branch, so a patch-only or short one, which
-        proves no rest of the tree clean, leaves no record here and reviews again (review of build 4397)."""
+        proves no rest of the tree clean, leaves no record here and reviews again (review of build 4397).
+        Bound to the round's own report (`review_files`): whole, covering the branch, its blockers the round's,
+        and the record's blockers exactly those. An older review of `head`, recorded with fewer, is no record
+        of the round (lane review of build 4413). A report that does not read reviews again (fail closed)."""
         blockers = self.round_blockers()
         if not blockers or head != self.round_head():
+            return None
+        places = sorted(self.place(row) for row in blockers)
+        report = self.review_answer(self.review_files()[0], head)
+        if not report or report["status"] != "blocking" or not (report["complete"] and report["covers"]) \
+                or sorted(self.place(row) for row in report["blockers"]) != places:
             return None
         key = f"{RULED}{self.ident}:{head}:"
         ruled: dict[str, Any] = {}
@@ -914,9 +922,11 @@ class ReviewSteps:
                 or not record.get("base"):
             return None
         numbers = {self.place(row): number for number, row in ruled.items() if isinstance(row, dict)}
+        recorded = [row for row in record["findings"] if isinstance(row, dict) and row.get("disposition") == "blocking"]
+        if sorted(self.place(row) for row in recorded) != places:
+            return None
         rows = []
-        for index, row in enumerate((row for row in record["findings"]
-                                     if isinstance(row, dict) and row.get("disposition") == "blocking"), 1):
+        for index, row in enumerate(recorded, 1):
             number = numbers.get(self.place(row))
             if number is None:
                 return None

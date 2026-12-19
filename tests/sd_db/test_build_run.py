@@ -356,12 +356,15 @@ FAKE = textwrap.dedent('''
         # repeat2_short, repeat2_uncovered: repeat2 in a report one reviewer missed, or that covers no delta;
         # blocking2_uncovered: blocking2 read from patches only, so the next round reviews the branch whole
         short = mode == "repeat2_short"
-        uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered")
+        # blocking2_older: blocking2 beside an older whole review of the head recorded with blocker 1 alone;
+        # blocking2_older_uncovered: the same, blocking2 read from patches only
+        older = mode in ("blocking2_older", "blocking2_older_uncovered")
+        uncovered = mode in ("repeat2_uncovered", "blocking2_uncovered", "blocking2_older_uncovered")
         # repeat2_forked: repeat2 from the branch's real fork, with the binding `sd-review` reports (sd:10919)
         forked = mode == "repeat2_forked"
         # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
-        recorded = mode == "blocking2_recorded"
-        mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") else "repeat2" if short or uncovered or forked else mode
+        recorded = mode == "blocking2_recorded" or older
+        mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
         if mode in ("blocking2", "repeat2", "moved2", "twin2"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
@@ -398,7 +401,7 @@ FAKE = textwrap.dedent('''
                     "base": git("-C", work, "merge-base", "HEAD", "refs/remotes/origin/main"), "status": "blocking",
                     "binding": {"fixture": "binding"}, "reviewed_by": ["fixture-reader"], "challenge": False,
                     "copilot_automatic": False, "rebuttals": 0,
-                    "findings": [row for row in findings if row.get("disposition") == "blocking"]})))
+                    "findings": [row for row in findings if row.get("disposition") == "blocking"][:1 if older else None]})))
             db.commit()
     if role == "sd-ship":
         lane = plans / "lane.json"
@@ -1830,6 +1833,20 @@ class Supervise(Case):
                                   rule="rule_none", last="blocking2_uncovered", after=("moved2",))
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
+
+    def test_a_ruling_round_with_no_commit_past_an_older_review_reviews_again(self):
+        """Lane review of build 4413 (build_run_review.py:906): two reviews at one head, an older whole one
+        recorded with blocker 1 alone and the blocking round's own, read from patches, with both. The older
+        record is not the round's report: its blockers all ruled is no pass, so the review runs again. So
+        too when the round's own report is whole: the record holds one of its two blockers."""
+        for last in ("blocking2_older_uncovered", "blocking2_older"):
+            with self.subTest(last=last):
+                self.setUp()
+                ended = self.ruling_round([{"blocker": 1, "ruling": "reject", "reason": "no failing input"},
+                                           {"blocker": 2, "ruling": "file", "reason": "outside the change"}],
+                                          rule="rule_none", last=last, after=("moved2",))
+                self.assertEqual(ended["outcome"], "blocked", ended)
+                self.assertEqual(len(self.calls("sd-review")), build_run.REVIEW_ROUNDS + 2, "a second review")
 
     def test_a_ruling_round_with_no_commit_and_a_fix_ruling_reviews_again(self):
         """sd:14779: a FIX ruling the round carried out in no commit is no ruled head: the review runs."""
