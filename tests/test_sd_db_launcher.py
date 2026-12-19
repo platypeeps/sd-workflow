@@ -6,8 +6,7 @@ a decoy `sd_db` on `PYTHONPATH` proves `lib/` answers first. One real run
 drives the copied library end to end against a database under a temporary
 `HOME`.
 
-`bin/sd-db` is a shim that runs `sd db` until every caller moves (sd:11278):
-`ThroughTheShim` proves each verb group answers the same both ways.
+The shim for the old name is gone (sd:13764); `tests/test_retired.py` holds it so.
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ from tests.clean_env import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SD = REPO_ROOT / "bin" / "sd"
-SHIM = REPO_ROOT / "bin" / "sd-db"
 CLI_VERBS = ("init", "migrate", "status", "restore", "repo", "item", "import",
              "verify", "usage", "judgments", "review", "credentials",
              "records", "telemetry")
@@ -90,10 +88,6 @@ class LauncherTree(unittest.TestCase):
     def run_sd_db(self, *argv: str, **extra: str) -> subprocess.CompletedProcess[str]:
         """`sd db ARGV`, the verbs' one home."""
         return self.run_bin(["sd", "db", *argv], **extra)
-
-    def run_shim(self, *argv: str, **extra: str) -> subprocess.CompletedProcess[str]:
-        """`sd-db ARGV`, the shim the callers not yet moved run."""
-        return self.run_bin(["sd-db", *argv], **extra)
 
     def run_bin(self, argv: list[str], **extra: str) -> subprocess.CompletedProcess[str]:
         steer = {"PYTHONPATH": str(self.root / "decoy"), "SD_NOTIFY": str(self.notify), **extra}
@@ -181,49 +175,8 @@ class TheLauncher(LauncherTree):
         self.assertIn("sd-db backup: the failure mail did not leave", run.stderr)
 
 
-class ThroughTheShim(LauncherTree):
-    """sd:11278: `bin/sd-db` runs `sd db`; each verb group answers the same both ways."""
-
-    def assert_same(self, *argv: str, **extra: str) -> subprocess.CompletedProcess[str]:
-        new, old = self.run_sd_db(*argv, **extra), self.run_shim(*argv, **extra)
-        self.assertEqual((old.returncode, old.stdout, old.stderr), (new.returncode, new.stdout, new.stderr))
-        return new
-
-    def test_every_cli_verb_answers_the_same_both_ways(self) -> None:
-        for verb in CLI_VERBS:
-            with self.subTest(verb=verb):
-                run = self.assert_same(verb, "x")
-                self.assertEqual((run.returncode, run.stdout), (7, f"lib cli [{verb!r}, 'x']\n"), run.stderr)
-
-    def test_every_verb_help_answers_the_same_both_ways(self) -> None:
-        for verb in (*CLI_VERBS, "fence"):
-            with self.subTest(verb=verb):
-                run = self.assert_same(verb, "--help")
-                self.assertEqual(run.returncode, 0)
-                self.assertIn("Usage: sd db <verb>", run.stderr)
-
-    def test_help_and_unknown_verbs_answer_the_same_both_ways(self) -> None:
-        for argv, code in (((), 1), (("help",), 0), (("--help",), 0), (("nope",), 1)):
-            with self.subTest(argv=argv):
-                self.assertEqual(self.assert_same(*argv).returncode, code)
-
-    def test_backup_answers_the_same_both_ways(self) -> None:
-        for code, want in (("0", 0), ("5", 1), ("3", 3)):
-            with self.subTest(exit=code):
-                self.assertEqual(self.assert_same("backup", FAKE_BACKUP_EXIT=code).returncode, want)
-
-    def test_serve_answers_the_same_both_ways(self) -> None:
-        run = self.assert_same("serve", "--port", "0")
-        self.assertEqual((run.returncode, run.stdout), (0, "lib serve ['--port', '0']\n"), run.stderr)
-
-    def test_the_shim_runs_sd_db_from_its_real_path_through_a_link(self) -> None:
-        """machine-setup links `bin/` entrypoints onto PATH; the shim finds `sd` beside its target."""
-        links = self.root / "links"
-        links.mkdir()
-        (links / "sd-db").symlink_to(self.root / "bin" / "sd-db")
-        run = subprocess.run([sys.executable, str(links / "sd-db"), "repo", "list"], capture_output=True, text=True,
-                             env=clean_environment(PYTHONPATH=str(self.root / "decoy")), timeout=60)
-        self.assertEqual((run.returncode, run.stdout), (7, "lib cli ['repo', 'list']\n"), run.stderr)
+class LeadingDirectory(LauncherTree):
+    """`sd -C DIR db VERB` runs the verb there."""
 
     def test_sd_db_after_a_leading_directory_runs_there(self) -> None:
         (self.root / "here").mkdir()
@@ -276,17 +229,14 @@ class TheRealLibrary(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="sd-db-home-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
 
-        def sd_db(*argv: str, entry: tuple[Path, ...] = (SD, Path("db"))) -> subprocess.CompletedProcess[str]:
-            return subprocess.run([sys.executable, *map(str, entry), *argv], capture_output=True, text=True,
+        def sd_db(*argv: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, str(SD), "db", *argv], capture_output=True, text=True,
                                   env=clean_environment(HOME=home, XDG_CONFIG_HOME=home), timeout=120)
 
         self.assertEqual(sd_db("init").returncode, 0)
         listed = sd_db("repo", "list")
         self.assertEqual((listed.returncode, listed.stdout),
                          (1, "sd-db: the `repo` table is empty; run `bin/sd db repo seed`\n"))
-        shimmed = sd_db("repo", "list", entry=(SHIM,))
-        self.assertEqual((shimmed.returncode, shimmed.stdout, shimmed.stderr),
-                         (listed.returncode, listed.stdout, listed.stderr))
         status = sd_db("status")
         self.assertEqual(status.returncode, 0, status.stderr)
         schema = (REPO_ROOT / "lib" / "sd_db" / "schema.py").read_text(encoding="utf-8")

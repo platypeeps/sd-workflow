@@ -217,9 +217,10 @@ class FixtureRemote:
         title = pull.title or f"{pull.head} (#{number})"
         if method == "rebase":
             # GitHub replays each commit with its own message and a new
-            # committer, so every landed SHA differs from the branch's.
+            # committer, so every landed SHA differs from the branch's. A commit
+            # the base already carries replays empty and is dropped (sd:14075).
             for commit in _git(work, "rev-list", "--reverse", "--no-merges", f"{pull.base}..FETCH_HEAD").split():
-                _git(work, "-c", "user.name=GitHub", "cherry-pick", "--allow-empty", commit)
+                _git(work, "-c", "user.name=GitHub", "cherry-pick", "--empty=drop", commit)
         elif method == "merge":
             _git(work, "merge", "-q", "--no-ff", "-m", title, "FETCH_HEAD")
         else:

@@ -800,6 +800,14 @@ class AppServing(BrowserSession):
         documents.CONFIG.write_bytes(documents.CONFIG.read_bytes() + b"label|civic|\xff\xfe\n")
         self.assertEqual(self.today_pins(), [])
 
+    def test_a_config_that_cannot_be_read_as_data_is_a_404_not_a_raise(self):
+        """sd:14649: `located` raised ValueError or RuntimeError out of the route; each is a 404 now."""
+        for tail in (b"label|civic|\xff\xfe\n", b"root|bad|Bad|~nosuchuser-example/x\n"):
+            documents.CONFIG.write_bytes(documents.CONFIG.read_bytes() + tail)
+            status, _, _ = self.request("/documents/civic/map.app.html")
+            self.assertEqual(status, 404, tail)
+            documents.CONFIG.write_bytes(documents.CONFIG.read_bytes().removesuffix(tail))
+
     def test_an_unreadable_config_pins_nothing(self):
         self.pin()
         os.chmod(documents.CONFIG, 0)
