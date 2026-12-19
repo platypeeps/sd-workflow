@@ -128,7 +128,7 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
         elif (entry is not None and (status in LANE_ENDED or held)
               and build.verdict(row, probe=probe)[0] == build.GONE):  # a rebuild must not share a live worktree
             reason = f"lane entry {entry.get('id')} {held}" if held else build.lane_said(entry)
-            if build.lane_failed(connection, row, reason, entry=entry.get("id")):
+            if build.lane_failed(connection, row, reason, entry=entry.get("id"), held=bool(held)):
                 moved.append({"run": row["id"], "outcome": "lane_failed"})
     return moved
 
