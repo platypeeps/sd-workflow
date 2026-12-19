@@ -410,6 +410,8 @@ from sd_lane_land import renew as renew
 from sd_lane_land import resolve_ended as resolve_ended
 from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
+from sd_lane_owners import default_ownership as default_ownership
+from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
