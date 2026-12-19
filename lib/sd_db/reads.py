@@ -1419,9 +1419,10 @@ class Usage:
     held: float
     unbilled: float | None = None
     areas: tuple[dict, ...] = ()
-    #: sd:12595: `spent` split in two. `subscription` is the spend on a bill whose basis is in
+    #: sd:12595: `spent` split in three. `subscription` is the spend on a bill whose basis is in
     #: `FIXED_BASES`: its list-price equivalent, a fixed cost paid whatever the use. `marginal` is the
-    #: rest, the dollars a call adds, a row on no bill included.
+    #: spend on every other bill, the dollars a call adds. `unbilled` is the third part: a row on no
+    #: bill has no known basis, so it is neither.
     subscription: float = 0.0
     marginal: float = 0.0
 
@@ -1591,7 +1592,7 @@ def _usage_reads(
         spent=round(sum(bill.spent for bill in bills) + (unbilled or 0.0), 6),
         held=round(sum(bill.held for bill in bills), 6), unbilled=unbilled,
         subscription=round(fixed, 6),
-        marginal=round(sum(bill.spent for bill in bills if bill.cost_basis not in FIXED_BASES) + (unbilled or 0.0), 6),
+        marginal=round(sum(bill.spent for bill in bills if bill.cost_basis not in FIXED_BASES), 6),
     )
 
 

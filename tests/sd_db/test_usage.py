@@ -238,10 +238,22 @@ class TheRead(UsageCase):
         self.db.execute("UPDATE cost SET timestamp = '2026-09-13T10:00:00+00:00' WHERE id = ?", (row,))
         self.db.commit()
         found = usage.read(self.db, month="2026-09")
-        self.assertEqual((found.spent, found.subscription, found.marginal), (6.5, 0.5, 6.0))
-        self.assertEqual((found.document()["subscription"], found.document()["marginal"]), (0.5, 6.0))
-        self.assertIn("usage 2026-09: $6.50 spent ($6.00 marginal, $0.50 subscription list price), $3.00 held",
-                      usage.text(found))
+        self.assertEqual((found.spent, found.subscription, found.marginal, found.unbilled), (6.5, 0.5, 2.0, 4.0))
+        self.assertEqual((found.document()["subscription"], found.document()["marginal"]), (0.5, 2.0))
+        self.assertIn("usage 2026-09: $6.50 spent ($2.00 marginal, $0.50 subscription list price, "
+                      "$4.00 on no bill), $3.00 held", usage.text(found))
+
+    def test_a_run_on_no_provider_and_no_bill_is_not_marginal(self):
+        """sd:12595 review: a Claude run written with no provider and no bill (an unreadable registry,
+        `build_run.Supervisor.cost`) after migration 063 is of unknown basis: it stays on no bill,
+        in `spent`, and is not claimed as marginal spend."""
+        self.month()
+        row = writes.record_cost(self.db, source="run", role="author", usd=0.42)
+        self.db.execute("UPDATE cost SET timestamp = '2026-09-13T10:00:00+00:00' WHERE id = ?", (row,))
+        self.db.commit()
+        found = usage.read(self.db, month="2026-09")
+        self.assertEqual((found.spent, found.subscription, found.marginal, found.unbilled), (2.92, 0.5, 2.0, 0.42))
+        self.assertEqual(round(found.marginal + found.subscription + (found.unbilled or 0.0), 6), found.spent)
 
     def test_the_projection_is_one_snapshot(self):
         """A `run` row committed by another connection between two of the

@@ -119,7 +119,9 @@ def text(usage: reads.Usage) -> str:
     """The month as a person reads it: the four numbers per bill, the roles,
     their areas, the `bound` rows, and the total against the invoice line."""
     lines = [f"usage {usage.month}: {_money(usage.spent)} spent ({_money(usage.marginal)} marginal, "
-             f"{_money(usage.subscription)} subscription list price), {_money(usage.held)} held"]
+             f"{_money(usage.subscription)} subscription list price"
+             + ("" if usage.unbilled is None else f", {_money(usage.unbilled)} on no bill")
+             + f"), {_money(usage.held)} held"]
     if not usage.bills:
         lines.append("  no bills")
     for bill in usage.bills:
