@@ -932,6 +932,14 @@ class TheSuiteRunner(TreeCase):
                 self.assertEqual(ran, set())
                 self.assertIn("no test module named", stderr)
 
+    def test_a_suite_the_outer_run_names_does_not_reach_a_child_run(self) -> None:
+        """`make test SUITE=<this module>` exports TEST_SUITE; the harness under test must not read it."""
+
+        with unittest.mock.patch.dict(os.environ, {"TEST_SUITE": "tests.test_changed_files_fast_path"}):
+            ran, first, _ = self.run_harness()
+        self.assertEqual(ran, self.everything)
+        self.assertNotIn("test selection", first)
+
 
 class MakefileTree(TreeCase):
     """The repository's own `Makefile`, over a throwaway tree and a venv that only reports."""
