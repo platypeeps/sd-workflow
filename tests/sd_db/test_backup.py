@@ -914,7 +914,7 @@ def one_migration_back(database):
     raw = sqlite3.connect(database, isolation_level=None)
     try:
         # The reverse of 063_cost_backfill_anthropic.sql, which its header carries as `--   ` lines:
-        # a data rewrite, so the tagged rows lose their bill and the version goes back to 62. The
+        # the version goes back to 62 and the tagged rows keep their bill, as 063 records none. The
         # helper is rewritten with every migration: a migration that adds a table or a column would
         # be refused if left in place.
         text = (SCHEMA_DIR / "063_cost_backfill_anthropic.sql").read_text()

@@ -9,10 +9,12 @@
 -- No row is added or removed, and no amount moves. Only a `run` row with
 -- both columns NULL matches, so a replay changes nothing. A store with no
 -- anthropic bill row keeps its rows, as the bill's foreign key needs it.
--- The reverse sets `bill` back for the rows this file tagged; nothing
--- else wrote anthropic on a row with no provider:
+-- The reverse moves no bill (review of sd:12595): the runner also writes
+-- anthropic with no provider when the provider row is gone, and this file
+-- records no row it tagged, so an untag would take real bills away. A 62
+-- library reads a tagged row as one its runner wrote, and each is list
+-- price either way (ruling #132825):
 --
---   UPDATE cost SET bill = NULL WHERE bill = 'anthropic' AND provider IS NULL AND source = 'run';
 --   PRAGMA user_version = 62;
 UPDATE cost
 SET bill = 'anthropic'

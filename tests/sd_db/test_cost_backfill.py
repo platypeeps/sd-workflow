@@ -67,6 +67,28 @@ class Backfill(unittest.TestCase):
         self.db.executescript((schema_module.SCHEMA_DIR / "063_cost_backfill_anthropic.sql").read_text())
         self.assertEqual(list(self.db.iterdump()), once)
 
+    def test_the_documented_reverse_takes_no_bill_away(self):
+        # Review of sd:12595 (round cap, ruling #142758): `build_run.attribution` names the bill and no
+        # provider when the provider row is gone, and the reverse took that row's bill away too. 063
+        # records no row it tagged, so the reverse untags none: each is list price (ruling #132825).
+        named = self.db.execute("INSERT INTO cost (timestamp, provider, bill, role, usd, source) "
+                                "VALUES (?, NULL, 'anthropic', 'author', 4.0, 'run')", (STAMP,)).lastrowid
+        self.db.commit()
+        self.db.close()
+        with mock.patch("sd_db.migrate.migrations",
+                        return_value=[m for m in schema_module.migrations() if m[0] <= VERSION]):
+            migrate(self.path)
+        self.db = sqlite3.connect(self.path)
+        later = self.db.execute("INSERT INTO cost (timestamp, provider, bill, role, usd, source) "
+                                "VALUES (?, NULL, 'anthropic', 'author', 5.0, 'run')", (STAMP,)).lastrowid
+        self.db.commit()
+        migrated = [tuple(row) for row in self.db.execute("SELECT * FROM cost ORDER BY id")]
+        text = (schema_module.SCHEMA_DIR / "063_cost_backfill_anthropic.sql").read_text()
+        self.db.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], VERSION - 1)
+        self.assertEqual([tuple(row) for row in self.db.execute("SELECT * FROM cost ORDER BY id")], migrated)
+        self.assertEqual([self.db.execute("SELECT bill FROM cost WHERE id = ?", (row,)).fetchone()[0]
+                          for row in (named, later)], ["anthropic", "anthropic"])
 
 if __name__ == "__main__":
     unittest.main()
