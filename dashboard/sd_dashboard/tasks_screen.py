@@ -698,6 +698,17 @@ def _artifact(item) -> dict | None:
     return {**out, "text": done.stdout} if done.returncode == 0 else out
 
 
+def _report_truncated(item, fields: dict | None) -> bool | None:
+    """Whether a report's kept output is cut, for the item page's notice (sd:14819); None for any other item."""
+    from .reports_screen import _cut
+
+    if item["kind"] != "report":
+        return None
+    fields = fields or {}
+    report, repeats = fields.get("report"), fields.get("repeats")
+    return _cut(report if isinstance(report, dict) else {}, repeats)
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, contributions, operations
 
@@ -742,6 +753,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "published": _published(connection, state, fields or {}),
         # False when the fields do not read: Details says so and names the terminal's command, as v1's page did.
         "fields_read": fields is not None,
+        "report_truncated": _report_truncated(state["item"], fields),
         "blocked_by": _blocked_by(connection, state),
         "base": _base(state),
         "brief": _brief(state["item"]),
