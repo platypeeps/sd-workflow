@@ -9,7 +9,7 @@ row of kind `report` and source `brief` each, read through the pack's
 A row is one brief: its stem is the subject and the row's `id`, its series
 the source, cut at the first ` · ` (an adversarial review's stem carries its
 target and time after one, sd:5064), and `item` the item id, whose page
-(`/item/<id>`) renders the whole Markdown. A time is given only when the brief was first filed on its
+(`/items/<id>`) renders the whole Markdown. A time is given only when the brief was first filed on its
 own day; else `at` is null.
 
 **No vault copy.** The row is the only copy; the vault copies and their heartbeat were removed (sd:11255).

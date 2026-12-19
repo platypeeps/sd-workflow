@@ -143,7 +143,7 @@
     const opens = t => t.scheduled && t.opensOn ? `opens ${fmt(t.opensOn)}` : '';
     // A completion that opens nothing: a rule sd cannot walk, or one whose next date workflow.next_occurrence_due says is none.
     const ends = t => !walkable(t) || t.nextDue === null;
-    const cliMove = (t, to) => `sd task status ${t.id} ${to}`;
+    const cliMove = (t, to, why) => `sd task status ${t.id} ${to}${why ? ` --reason ${window.shell.shq(why)}` : ''}`;
     function cliQuad(t, ch) {
       const a = [];
       if ('kind' in ch) a.push(`--kind ${ch.kind}`);
@@ -192,7 +192,9 @@
     // The item edit route takes workflow field names: priority, due, recurrence, recurrence_anchor.
     const edit = (key, ch, opts) => write(key, t => `/api/items/${t.id}`, Object.fromEntries(Object.entries(ch).map(([k, v]) => [k === 'p' ? 'priority' : k, v])), { seconds: WRITE_SECONDS, ...opts });
     // `restore` is the park a move out of one left (the move's `left_park`): its Undo sends it back, so Unpark returns the status the first park left (sd:11275).
-    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to, ...(opts?.restore ? { restore: opts.restore } : {}) }, { seconds: WRITE_SECONDS, ...opts });
+    // `reason` is what Move to's dialog took (sd:13654): the transition records it, and the library asks for one on a Done
+    // whose branch has no recorded merge. An Undo sends none.
+    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to, ...(opts?.reason ? { reason: opts.reason } : {}), ...(opts?.restore ? { restore: opts.restore } : {}) }, { seconds: WRITE_SECONDS, ...opts });
     function failed(name, err) { toast(`${name ? name + ' ' : ''}not changed: ${err.message}`); }
     // A refused stale write loads the rows again (load(), not reread(): only a reread says a change landed), once however
     // many writes in a group were refused: a refusal joins the load it started. A landed write's reread never joins a read
@@ -300,15 +302,21 @@
       const filed = r.state === 'filed' ? html`<p class="why">Filed at <a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a>.</p>` : '';
       return html`<section aria-live="polite">${head}${filed}${preview}${r.reason ? html`<p class="why">${r.reason}</p>` : ''}${unread}${C.bar(`issue:${r.id}`)}</section>`;
     }
+    // The kinds of note a person writes and resolves, sd_db.workflow.NOTE_KINDS, comment the default; test_v2_tasks holds
+    // this list to the library's.
+    const NOTE_KINDS = ['comment', 'action', 'question', 'decision', 'proposal'];
     // sd:13740: a contribution followup's command line is the ack that answers it; `sd note resolve` would close it and
     // leave its request on you. Every hint on the note names it.
     const noteCli = o => o.answerable ? `sd task contribution ack --note ${o.note}` : `sd note resolve ${o.note}`;
     // note.resolve: one declaration, copied on every page that lists followups (Tasks, Today; commands.md § Shared declarations).
+    // sd:13654 (round-cap ruling #138724): Resolve closes each kind a person writes, as the item page's form did; a
+    // question it closes gets no ruling (Decisions' Answer records one). Any other kind is a record (a run, a review).
+    // An open action stays the row's button; the ⋯ menu and v resolve the rest.
     const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'action' && !o.resolved,
-      does: 'Closes this action; nothing reopens it.',
-      when: o => o.kind !== 'action' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
+      does: 'Closes this note; nothing reopens it.',
+      when: o => !NOTE_KINDS.includes(o.kind) ? `a note of kind ${o.kind} is a record; it has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
       cli: noteCli,
-      consequence: () => 'Closes the action. Nothing reopens it.',
+      consequence: o => `Closes the ${o.kind}${o.kind === 'question' ? ' with no ruling recorded' : ''}. Nothing reopens it.`,
       run: o => done(o) });
     // A closed contribution followup whose event is still on you: Acknowledge answers it, as Resolve would have (sd:13740).
     const NOTE_ANSWER = done => ({ id: 'note.answer', on: 'note', label: 'Acknowledge', risk: 'confirm', icon: 'check',
@@ -337,10 +345,10 @@
       does: `Moves the task to ${name}.`,
       when: o => { const t = T(o); return t ? moveOn(s, t) : 'the task is no longer listed'; },
       cli: o => rowOr(o, t => cliMove(t, s)),
-      run: o => { const t = must(o); let from = t.status;
-        return landing(moveTo(t.key, s, { sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
+      run: (o, v) => { const t = must(o), why = v?.reason; let from = t.status;
+        return landing(moveTo(t.key, s, { reason: why, sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
           // sd:12261: a Ready that lands while a waits-on item is open names it (`waits`, workflow.change_status).
-          v => `${label(t)} ${slabel(from)} → ${name} · ${v?.waits ? `ready; ${v.waits}: no build starts until it is done · ` : ''}${cliMove(t, s)}`,
+          v => `${label(t)} ${slabel(from)} → ${name} · ${v?.waits ? `ready; ${v.waits}: no build starts until it is done · ` : ''}${cliMove(t, s, why)}`,
           // sd:13589 review: a reopen's Undo sends back the mark it wrote on a delivered receipt.
           v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park || v.left_receipt })); },
       undo: undoOf,
@@ -365,11 +373,11 @@
         if (t.nextDue === null) return `Completes ${label(t)} and ends the series: its rule (${rule}) gives no next date, so no next occurrence opens. There is no Undo.`;
         return `Completes ${label(t)} and opens the next occurrence${t.nextDue ? `, due ${fmt(t.nextDue)} (${rule}).` : ` (${rule}); sd sets its date.`} A move back would leave two open tasks, so there is no Undo.`; },
       danger: o => ends(T(o)),
-      run: o => { const t = must(o); let from = t.status;
+      run: (o, said) => { const t = must(o), why = said?.reason; let from = t.status;
         const next = v => v?.next_occurrence ? `next occurrence #${v.next_occurrence}${byKey(String(v.next_occurrence))?.due ? ` due ${fmt(byKey(String(v.next_occurrence)).due)}` : ''}`
           : `the series ended: ${v?.next_occurrence_reason || 'no next occurrence was made'}`;
-        return landing(moveTo(t.key, 'done', { sent: r => { from = r.status; }, check: completeOn, wait: true }),
-          v => `${label(t)} ${slabel(from)} → Done · ${next(v)} · ${cliMove(t, 'done')}`); } };
+        return landing(moveTo(t.key, 'done', { reason: why, sent: r => { from = r.status; }, check: completeOn, wait: true }),
+          v => `${label(t)} ${slabel(from)} → Done · ${next(v)} · ${cliMove(t, 'done', why)}`); } };
     // sd:10429: a Done the library refuses on a person's open followups (workflow.change_status, sd:10407) names each as
     // `resolve action N`. REFUSED keeps that text by item, so Details show it with each followup's Resolve and Done,
     // resolve all, the dashboard's `sd task status N done --resolve-actions`. A landed close or a later Done clears it.
@@ -420,6 +428,93 @@
     // sd:5295: the Details' Status, Priority and Due fields do what Status →, Done → next occurrence, Edit → P1-4, Edit and Move
     // to do, so those stay off its Act bar (`bar: false`); 1-5, e, m, the ⋯ menu, the palette and the bulk bar still run them.
     // sd:6687: Status → and Edit → P leave the row ⋯ menu too (`menu: false`); keys 1-5, the palette and bulk keep them.
+    // A write whose answer is not this row's state (sd:13654 review round 2): the apply route answers the new application
+    // task, the palette an execution. write() would fold such an answer into the row, so these post themselves; the item's
+    // revision moved all the same (a note was written), so the rows and the Details are read again whether the post landed,
+    // was refused or failed after an earlier step landed. A failed reread leaves the row as it was read.
+    function elsewhere(t, post) {
+      const again = () => Promise.resolve(host.reread()).catch(() => {}).then(() => { redrawDet(t.id); });
+      return Promise.resolve().then(post).then(out => again().then(() => out), err => again().then(() => { throw err; }));
+    }
+    // Apply proposals' list, from the Details read; `picked` is the listed notes the checked boxes name, in list order.
+    const PROPOSALS = t => (t && detOf(t)?.proposals) || [];
+    const picked = (t, v = {}) => { const on = new Set((v.notes || []).map(String)); return PROPOSALS(t).map(p => p.note).filter(n => on.has(String(n))); };
+    // The palette's flow (sd:13654 review): read the inventory for the item, pick a command, fill its other placeholders, then
+    // prepare under the read's revisions and run it. A mutating worktree command queues a build; the rest run now, and
+    // Activity holds the output. A failed run says to inspect it there first: an unfinished execution is reconciled, not retried.
+    async function runRegistered(t) {
+      const S = window.shell;
+      let inv;
+      try { inv = await S.getJSON(`/api/palette?screen=item&item=${t.id}`); } catch (err) { toast(`Registered commands not read: ${err.message}`); return; }
+      if (!inv.configured) { toast(inv.message); return; }
+      if (!inv.entries.length) { toast('No command is registered for an item.'); return; }
+      // The one confirm dialog (sd:11887) opened during the read holds another form's unsaved text: asking would drop it.
+      if (document.querySelector('dialog[open]')) { toast('Registered commands read; close the open dialog and run it again.'); return; }
+      const pick = await S.ask({ title: `Run a registered command on ${label(t)}?`, ok: 'Next', keep: 'Cancel', danger: false,
+        fields: [{ name: 'command', label: 'Command', options: inv.entries.map(e => ({ value: e.name, label: `${e.label} · ${e.argv.join(' ')}` })) }] });
+      const e = pick.yes && inv.entries.find(x => x.name === pick.values.command);
+      if (!e) return;
+      const holes = Object.entries(e.placeholders || {}).filter(([, kind]) => kind !== 'item');
+      const fields = holes.map(([name, kind]) => kind === 'destination' ? { name, label: 'New absolute path', required: true, placeholder: '/absolute/new-directory' }
+        : kind === 'build' ? { name, label: 'Attempt', options: inv.builds.map(b => ({ value: String(b.id), label: `#${b.id} · ${b.status}${b.run ? ` · attempt ${b.run.run}` : ' · queued'}` })) }
+        : { name, label: 'Provider', options: inv.providers.map(p => ({ value: p, label: p })) });
+      const body = e.scope !== 'worktree' ? 'Controls the chosen attempt.' : e.mutates ? 'Queues an isolated checkout; the runner keeps its output.'
+        : "Runs now in the item's checkout; Activity keeps its output.";
+      const go = await S.ask({ title: `Run ${e.label} on ${label(t)}?`, body, ok: 'Run', keep: 'Cancel', danger: !!e.mutates, fields });
+      if (!go.yes) return;
+      const values = {}; let target = null;
+      for (const [name, kind] of Object.entries(e.placeholders || {})) {
+        values[name] = kind === 'item' ? inv.item : kind === 'build' ? Number(go.values[name]) : go.values[name];
+        if (kind === 'build' && e.scope !== 'worktree') {
+          const b = inv.builds.find(x => x.id === values[name]);
+          if (!b) { toast('Choose a current attempt.'); return; }
+          target = { build: b.id, revision: b.revision, run: b.run ? b.run.id : null };
+        }
+      }
+      // Only a prepare the server answered with a refusal ran nothing (sd:13654 ruling #138198). Past it the execution
+      // note exists and execute may have dispatched before it failed (a timeout, runner_exec) or its answer was lost,
+      // so the outcome is unknown, as v1 said.
+      let refused = false;
+      try {
+        toast(await elsewhere(t, async () => {
+          const p = await S.post('/api/palette/prepare', { item: inv.item, command: e.name, values, revision: inv.revision, catalog: inv.sha256, screen: 'item', target })
+            .catch(err => { refused = !!err.status; throw err; });
+          const n = p.execution.note;
+          if (p.builds.length) return `${e.label}: queued build #${p.builds[0].id}`;
+          const out = await S.post(`/api/palette/${n}/execute`, {});
+          if (typeof out.exit_code !== 'number') throw new Error('the answer named no exit code');
+          return `${e.label} ended with exit ${out.exit_code} · output in Activity`; }));
+      } catch (err) {
+        toast(refused ? `${e.label} not run: ${err.message}. Inspect it in Activity before running it again.`
+          : `${e.label} outcome unknown: ${err.message}. Inspect it in Activity before running it again.`);
+      }
+    }
+    // Add note (sd:13654, round-cap ruling #138724): the item page's note form, text of any length with one of the five
+    // kinds. A question's Option lines need the lines Capture's one-line box cannot hold, so Capture's note stays a
+    // comment. It posts the route that form posted, at the row's revision. A refusal the server answered (a question
+    // with no options, a stale row) opens the form again with the text and kind, unless another dialog is open, whose
+    // text the one confirm dialog would drop (sd:11887). With no answer the note may have landed, so the form stays shut:
+    // a second OK could write it twice. NOTE_DRAFT keeps a note that did not land, with why, for the form's next open, by
+    // item: the form says why under the text, where a toast behind the open dialog is hard to read.
+    // No Undo: nothing deletes a note.
+    const NOTE_DRAFT = {}, cap = s => s[0].toUpperCase() + s.slice(1);
+    const ADD_NOTE = { id: 'item.note', on: 'item', label: 'Add note', key: 'n', risk: 'safe', icon: 'notebook-pen',
+      does: 'Adds a comment, action, question, decision or proposal to this task.',
+      when: o => !!T(o) || 'the task is no longer listed',
+      fields: o => { const d = NOTE_DRAFT[T(o)?.id] || {};
+        return [{ name: 'body', label: 'Note', required: true, multiline: true, value: d.body || '', help: d.why || '' },
+          { name: 'kind', label: 'Kind', value: d.kind || 'comment', options: NOTE_KINDS.map(k => ({ value: k, label: cap(k) })),
+            help: 'An open action holds Done until it is resolved. A question needs two or more "Option:" lines, one per line, one of them marked (Recommended).' }]; },
+      cli: (o, v = {}) => rowOr(o, t => { const k = v.kind || 'comment';
+        return `sd task note ${t.id} ${v.body ? window.shell.shq(v.body) : "'<text>'"} --kind ${NOTE_KINDS.includes(k) ? k : window.shell.shq(k)}`; }),
+      sends: o => `POST /api/items/${T(o).id}/notes {body, kind, revision}`,
+      run: (o, v = {}) => { const t = must(o), note = { body: v.body, kind: v.kind || 'comment' };
+        return landing(write(t.key, x => `/api/items/${x.id}/notes`, note, { seconds: WRITE_SECONDS }).then(
+          out => { delete NOTE_DRAFT[t.id]; redrawDet(t.id); return out; },
+          err => { NOTE_DRAFT[t.id] = { ...note, why: err.status ? `Not added: ${err.message}` : `Not known if it was added: ${err.message}. Look in the notes before you add it again.` };
+            if (err.status && live(t.key) && !document.querySelector('dialog[open]')) C.run(ADD_NOTE, C.get(t.key));
+            throw err; }),
+          () => `${note.kind === 'comment' ? 'Note' : cap(note.kind)} added to ${label(t)}`); } };
     C.register(
       ...Object.values(STATUS_CMD), COMPLETE, DONE_RESOLVE,
       // Edit sets priority and due date in one dialog. Its save carries the Undo, so the shell's own feedback stays safe.
@@ -478,11 +573,28 @@
         sends: o => `POST /api/items/${T(o).id} {parked: false}`,
         run: o => { const t = must(o);
           return landing(write(t.key, x => `/api/items/${x.id}`, { parked: false }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
-      { id: 'item.note', on: 'item', label: 'Note', key: 'n', risk: 'safe', icon: 'notebook-pen',
-        does: 'Opens a form to add a note to this task.',
-        when: o => !!T(o) || 'the task is no longer listed',
-        cli: o => rowOr(o, t => `sd task note ${t.id} "…" --kind comment`),
-        run: o => { window.shell.capture(o); const r = document.querySelector('dialog.capture input[value="note"]'); if (r && !r.disabled) { r.checked = true; r.form.dispatchEvent(new Event('input')); } return 'Write the note'; } },
+      ADD_NOTE,
+      // Apply proposals (sd:13654 review): the skill review's open proposals, read as Details' `proposals`, posted to the
+      // route the item page's form posted. One build applies the checked subset, as v1's checkboxes did (ruling #138198).
+      // No Undo: the build is queued.
+      { id: 'item.apply', on: 'item', label: 'Apply proposals', risk: 'confirm', executes: true, icon: 'check-check',
+        does: 'Queues one build that applies the review proposals you pick.',
+        when: o => { const t = T(o); return !t ? 'the task is no longer listed' : PROPOSALS(t).length ? true : 'it has no open review proposals'; },
+        fields: o => [{ name: 'notes', label: 'Apply', multiple: true, required: true,
+          options: PROPOSALS(T(o)).map(p => ({ value: String(p.note), label: `${p.path}:${p.lines} · ${p.body}` })) }],
+        cli: (o, v = {}) => rowOr(o, t => `sd skill apply ${t.id} ${picked(t, v).join(' ') || 'NOTE_IDS'}`),
+        sends: o => `POST /api/skill-reviews/${T(o).id}/apply {revision, notes}`,
+        consequence: (o, v = {}) => `Queues one build that applies ${picked(T(o), v).length} proposal(s); their notes are resolved when it lands.`,
+        run: (o, v) => { const t = must(o), notes = picked(t, v);
+          if (!notes.length) return Promise.reject(new Error('no listed proposal is checked'));
+          return landing(elsewhere(t, () => window.shell.post(`/api/skill-reviews/${t.id}/apply`, { notes, revision: t.revision })),
+            () => `${label(t)}: ${notes.length} proposal(s) queued to apply · sd skill apply ${t.id} ${notes.join(' ')}`); } },
+      // Run registered command (sd:13654 review): the item page's palette, the commands commands.yaml registers for an item.
+      { id: 'item.registered', on: 'item', label: 'Run registered command', risk: 'safe', icon: 'terminal',
+        does: 'Lists the commands commands.yaml registers for an item, and runs the one you pick.',
+        when: o => { const t = T(o); return !t ? 'the task is no longer listed' : t.repo_path ? true : 'it has no repository to run in'; },
+        cli: () => 'no sd verb: the dashboard runs a command registered in commands.yaml',
+        run: o => { runRegistered(must(o)); return null; } },
       // Fix (sd:3456): the shared declaration (commands.js). The post carries the row's revision, so a click from a page read
       // before an earlier Fix's note is stale; the Details read again after it. pack sd:7756: a failed launch (5xx) notes its
       // cause on the item, so the page reads again too: Details keep the cause after the toast fades. pack sd:7783: so
@@ -641,7 +753,7 @@
           <dt><label for="det-status">Status</label>${hint('Status', 'Where the work stands; a status this item cannot move to is off, with its reason.')}</dt><dd><select id="det-status" class="fld"${gone ? html` disabled aria-describedby="det-off"` : ''}>${STATUSES.map(([s, name]) => { const L = legal(t, s);
             return html`<option value="${s}"${s === st ? html` selected` : L.ok ? '' : html` disabled title="${L.reason}"`}>${name}</option>`; })}${SLABEL[st] ? '' : html`<option value="${st}" selected disabled>${slabel(st)}</option>`}</select></dd>
           ${kindField(t, gone)}
-          <dt><label for="det-p">Priority</label>${hint('Priority', 'P1 is the most important and P4 the least; P1 and P2 count as important.')}</dt><dd><select id="det-p" class="fld"${dis}>${t.p ? '' : html`<option value="" selected>not recorded</option>`}${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select></dd>
+          <dt><label for="det-p">Priority</label>${hint('Priority', 'P1 is the most important and P4 the least; P1 and P2 count as important.')}</dt><dd><select id="det-p" class="fld"${dis}><option value=""${t.p ? '' : html` selected`}>not recorded</option>${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select></dd>
           <dt><label for="det-due">Due</label>${hint('Due', 'The date the work is due; a date within 7 days makes the item urgent.')}</dt><dd><input id="det-due" class="fld" type="date" value="${String(t.due || '')}"${dis}>${t.due || t.overdue ? html` <span class="why">${t.due ? dt : 'overdue · date not recorded'}</span>` : ''}</dd>
           ${repeatFields(t, off)}
           <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to.')}</dt><dd><select id="det-repo" class="fld"${t.repo_locked && !off ? html` disabled title="This item belongs to the checkout its folder is in."` : dis}>${repoOptions(t, null)}</select></dd>
@@ -792,7 +904,9 @@
       const cost = a => `${a.estimated ? '~' : ''}$${Number(a.usd).toFixed(2)}`;
       const open = d.notes.filter(n => n.kind === 'action' && !n.resolved).length;
       const docs = d.documents || [];
-      return html`${desc}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
+      // sd:13654 blocker 1: fields that do not read leave the sections they feed empty; say so, as v1's page did (sd:775).
+      const unread = d.fields_read !== false ? '' : html`<p class="why">The saved fields are missing or not valid JSON, so the sections they feed are empty. Read the item from the terminal: <code>sd task show ${t.id} --json</code>.${it.kind === 'report' ? html` A report finishes there too: <code>sd reports acknowledge ${t.id}</code>.` : ''}</p>`;
+      return html`${desc}${unread}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
         <h3>Documents ${src('Documents', `The files linked to this task: its path, its work folder, design files that name sd:${t.id}, and paths its notes name.`)}</h3>
         ${docs.length ? html`<ol class="rec">${docs.map(x => html`<li><span>${x.url ? html`<a class="ext" href="${x.url}" target="_blank" rel="noopener noreferrer">${x.path}</a>` : html`<code>${x.path}</code>`} <small>${x.why}</small></span></li>`)}</ol>` : html`<p class="why">No design or document names this item.</p>`}
         ${published(t, d.published || [])}
@@ -800,7 +914,7 @@
         <h3>Status history ${src('Status history', 'Every status change, from the task\'s history.', `sd task show ${t.id} --json`)}</h3>
         ${d.history.length ? html`<ol class="rec">${d.history.map(n => html`<li><time class="rel" datetime="${n.at}"></time><span>${n.body}</span></li>`)}</ol>` : html`<p class="why">This item has never changed status.</p>`}
         <h3>Notes <span class="n">${plural(d.notes.length, 'note')} · ${open} open ${plural.word(open, 'action')}</span> ${src('Notes', 'Every note on this task but its status changes.', `sd task show ${t.id} --json`)}</h3>
-        ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.kind === 'action' ? (n.resolved ? ' · resolved' : ' · open') : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
+        ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.resolved ? ' · resolved' : n.kind === 'action' ? ' · open' : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
         <h3>Builds${d.builds.length ? html` <span class="n">${cost(spent(d))} spent</span>` : ''} ${src('Builds', 'Agent runs on this task, with what each cost; ~ marks an estimate.', 'sd builds list --json')}</h3>
         ${d.builds.length ? html`<ol class="rec">${d.builds.map(a => html`<li><span class="mono">#${String(a.id)}</span><span>${a.role} · ${a.provider || 'no provider'} · <b>${a.status}</b>${a.usd ? ` · ${cost(a)}` : ''}${a.ended ? html` · ended <time class="rel" datetime="${a.ended.replace('+00:00', 'Z')}"></time>` : ''}${a.cancel.allowed ? '' : html`<br><small>sd builds cancel: ${a.cancel.reason}</small>`}</span>${C.rowActions('asg:' + a.id)}</li>`)}</ol>` : html`<p class="why">No build has run on this item.</p>`}
         <h3>Artifact ${src('Artifact', 'The file, repo and branch this task points to.', `sd task show ${t.id} --json`)}</h3>
@@ -867,7 +981,7 @@
         ${p.needs_you ? html`<p class="why" data-needs-you=""><b>Needs you:</b> ${p.reasons.join('; ') || 'it waits on you'}</p>` : ''}
         ${p.error ? html`<p class="why">${p.error}</p>` : ''}`;
     }
-    // build: v1's External context (screens.external_context), the shadow row and its collector's freshness, when the item
+    // build: the External context (tasks_screen._external), the shadow row and its collector's freshness, when the item
     // has a tracker reference. Local status is the item's own; the tracker's state is dated context beside it.
     function external(d) {
       const x = d.external; if (!x) return '';
@@ -877,10 +991,13 @@
           <dt>Sync health</dt><dd>${x.freshness.state}</dd><dt>Last sync</dt><dd>${x.freshness.last_success_at ? html`<time class="rel" datetime="${x.freshness.last_success_at}"></time>` : 'never'}</dd></dl>
         ${x.freshness.reason ? html`<p class="why">${x.freshness.reason}</p>` : ''}`;
     }
-    function move(key, to) {
+    // `why` is the reason Move to's dialog took. The command runs as it does from a key or a button, with its toast and
+    // Undo; only its write and its CLI line carry the reason, so the shell passes nothing new.
+    function move(key, to, why) {
       const t = byKey(key), L = legal(t, to);
       if (!L.ok) { toast(`${label(t)} not moved: ${L.reason}`); return false; }
-      C.run(to === 'done' && repeats(t) ? COMPLETE : STATUS_CMD[to], C.get(key));
+      const c = to === 'done' && repeats(t) ? COMPLETE : STATUS_CMD[to];
+      C.run(why ? { ...c, cli: o => rowOr(o, r => cliMove(r, to, why)), run: o => c.run(o, { reason: why }) } : c, C.get(key));
       return true;
     }
     // build: a quadrant drop is an edit; it lands through the same write, toasts after, and Undo edits the fields back.
@@ -911,7 +1028,7 @@
       put(dateDlg, html`<form method="dialog" class="date-form">
         <h2 id="date-h">Edit ${label(t)}</h2>${window.shell.closeX}
         <label class="label" for="pri-in">Priority</label>
-        <select id="pri-in">${t.p ? '' : html`<option value="" selected>not recorded</option>`}${[1, 2, 3, 4].map(v => html`<option value="${v}"${t.p === v ? html` selected` : ''}>P${v}</option>`)}</select>
+        <select id="pri-in"><option value=""${t.p ? '' : html` selected`}>not recorded</option>${[1, 2, 3, 4].map(v => html`<option value="${v}"${t.p === v ? html` selected` : ''}>P${v}</option>`)}</select>
         <label class="label" for="due-in">Due date</label>
         <input id="due-in" type="date" value="${String(t.due || '')}">
         ${t.due && repeats(t) ? html`<p class="why">${NO_CLEAR}</p>` : ''}
@@ -922,7 +1039,9 @@
           <button class="btn quiet" value="cancel" type="submit" formnovalidate data-cancel>Cancel</button>
         </div></form>`);
       const f = dateDlg.querySelector('form');
-      const change = clear => { const ch = {}, p = f.querySelector('#pri-in').value, d = f.querySelector('#due-in').value; if (p && +p !== t.p) ch.p = +p; if (clear) ch.due = null; else if (d && d !== t.due) ch.due = d; return ch; };
+      // A stored priority the select cannot show (0) draws as "not recorded"; only a pick away from what was drawn changes it.
+      const p0 = [1, 2, 3, 4].includes(t.p) ? String(t.p) : '';
+      const change = clear => { const ch = {}, v = f.querySelector('#pri-in').value, d = f.querySelector('#due-in').value; if (v !== p0) ch.p = +v || null; if (clear) ch.due = null; else if (d && d !== t.due) ch.due = d; return ch; };
       const upd = () => { const ch = change(false); f.querySelector('#edit-cli').textContent = Object.keys(ch).length ? cliQuad(t, ch) : 'no change yet'; };
       f.addEventListener('input', upd); upd();
       dateDlg.onclose = () => {
@@ -964,19 +1083,29 @@
       dateDlg.showModal(); dateDlg.querySelector('#due-in').focus();
     }
     // Move to: one button per status in board order, keys 1–5 as on the board. The move runs the status command, so it keeps Undo.
+    // The reason is the item page's Status form's (sd:13654): optional, sent with the status, on each CLI line as it is
+    // typed. In its box a key is text: a digit picks no status, and Enter submits nothing (a form's Enter presses its
+    // first submit button, here the first status, so Enter would move the task there). A refused move drops the text;
+    // the toast says why.
     function askMove(t) {
       put(dateDlg, html`<form method="dialog" class="date-form">
         <h2 id="date-h">Move ${label(t)} to</h2>${window.shell.closeX}
         <p class="why">Now in ${slabel(t.status)}. A column this task cannot take is off and says why.</p>
+        <label class="label" for="mv-why">Reason (optional)</label>
+        <input id="mv-why" type="text" autocomplete="off" aria-describedby="mv-why-help">
+        <p class="why" id="mv-why-help">Recorded on the move. Done needs one when the task's branch has no recorded merge.</p>
         <div class="moves">${STATUSES.map(([s, name], i) => { const L = legal(t, s); return html`<div class="mv">
           <button class="btn${L.ok ? '' : ' quiet'}" type="submit" value="${s}" data-move="${s}"${L.ok ? '' : html` disabled aria-describedby="mv-${s}"`}><span>${name}</span><kbd>${i + 1}</kbd></button>
-          ${L.ok ? html`<code>${cliMove(t, s)}</code>` : html`<p class="why" id="mv-${s}">${L.reason}</p>`}</div>`; })}</div>
+          ${L.ok ? html`<code data-cli="${s}">${cliMove(t, s)}</code>` : html`<p class="why" id="mv-${s}">${L.reason}</p>`}</div>`; })}</div>
         <div class="actions"><button class="btn quiet" value="cancel" type="submit" formnovalidate data-cancel>Cancel</button></div></form>`);
-      const f = dateDlg.querySelector('form');
-      f.addEventListener('keydown', e => { const S = STATUSES[parseInt(e.key, 10) - 1], b = S && f.querySelector(`[data-move="${S[0]}"]`); if (b && !b.disabled) { e.preventDefault(); b.click(); } });
+      const f = dateDlg.querySelector('form'), why = f.querySelector('#mv-why');
+      f.addEventListener('keydown', e => {
+        if (e.target === why) { if (e.key === 'Enter') e.preventDefault(); return; }
+        const S = STATUSES[parseInt(e.key, 10) - 1], b = S && f.querySelector(`[data-move="${S[0]}"]`); if (b && !b.disabled) { e.preventDefault(); b.click(); } });
+      why.addEventListener('input', () => f.querySelectorAll('[data-cli]').forEach(c => { c.textContent = cliMove(t, c.dataset.cli, why.value.trim()); }));
       dateDlg.onclose = () => {
         const v = dateDlg.returnValue; if (!SLABEL[v]) return;
-        if (move(t.key, v)) document.querySelector(`.card[data-key="${t.key}"]`)?.focus();
+        if (move(t.key, v, why.value.trim())) document.querySelector(`.card[data-key="${t.key}"]`)?.focus();
       };
       dateDlg.returnValue = '';
       dateDlg.showModal(); (f.querySelector('[data-move]:not(:disabled)') || f.querySelector('[value="cancel"]')).focus();

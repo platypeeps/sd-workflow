@@ -8,15 +8,17 @@ writes a status, `/api/items/<id>/status`; the route table of `server.py`
 calls `source:lib/sd_db/workflow.py::change_status` in the pack there and
 nowhere else:
 
-* the **item screen** posts that route from its `Change status` form;
-* the **palette's status entry** is that same form, re-listed by
-  `localActions` in `dashboard.js` from `main [data-workflow-form][data-cli]`,
-  so it posts the same route -- the registered-command palette
-  (`commands.yaml`) carries no status command of its own;
+* the **item screen** is the v2 item page since sd:13654: its Details offer
+  the statuses its read, `/api/tasks/<id>`, lists as `allowed`, and post
+  that route;
+* the **palette's status entry** is the same Details command, so it posts
+  the same route -- the registered-command palette (`commands.yaml`) carries
+  no status command of its own;
 * the **board** was a view on the classic Backlog, deleted with it in
-  sd:2622; `dashboard.js` still carries no drag handler;
-* a **bulk action** is a `BulkAction` in `listing.py`, and no section
-  constructs one, so no bulk status write exists.
+  sd:2622;
+* a **bulk action** was a `BulkAction` in `listing.py`, which went with the
+  server-drawn item page (sd:13654); no section constructs one, so no bulk
+  status write exists.
 
 The fifth surface, the pack's `sd task status <item> <status>`, is the
 pack's to test. The library half, `change_status` itself and the two
@@ -26,6 +28,7 @@ cancels, is the pack's `tests/sd_db/test_criterion_7.py`; the grep for a second
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import time
@@ -40,7 +43,6 @@ from .test_workflow_actions import BrowserSession
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parent
-STATIC = HERE / "sd_dashboard" / "static"
 
 #: See the library half: the cancel is two transactions, not a wait.
 CANCEL_BOUND_SECONDS = 2.0
@@ -68,10 +70,15 @@ class Criterion7(BrowserSession):
     def history(self) -> list[str]:
         return [note["body"] for note in reads.status_changes(self.connection, self.work)]
 
-    def page(self) -> str:
-        status, _, body = self.request(f"/item/{self.work}")
-        self.assertEqual(status, 200)
-        return body
+    def details(self) -> dict:
+        """The v2 item page's read: `allowed` statuses and each build's `cancel` and `revision`."""
+        status, _, body = self.request(f"/api/tasks/{self.work}", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def cancels(self) -> dict:
+        """Build id -> whether its cancel is offered."""
+        return {one["id"]: one["cancel"]["allowed"] for one in self.details()["builds"]}
 
     def ask(self, target: str):
         """POST the status route with the current revision; (status, body)."""
@@ -88,42 +95,26 @@ class Criterion7(BrowserSession):
         self.assertEqual(self.history(), notes, "and no status_change note was written")
         return result["error"]
 
-    def status_forms(self, page: str) -> list[str]:
-        return re.findall(r'<form[^>]*action="/api/items/\d+/status"[^>]*>', page)
-
     # -- 7.17 ---------------------------------------------------------------
 
     def test_7_17_the_item_screen_refuses_done_naming_the_delivery(self):
         """The row is a `task` since the `work` kind left (sd:11977): the form
         offers `done`, and the route refuses it while the branch has no merge."""
-        page = self.page()
-        forms = self.status_forms(page)
-        self.assertEqual(len(forms), 1, "one status form on the item screen")
-        self.assertIn(f'data-cli="sd task status {self.work} STATUS"', forms[0])
-        select = re.search(r'<select name="status"[^>]*>(.*?)</select>', page, re.DOTALL).group(1)
-        self.assertIn('value="ready"', select)
+        allowed = self.details()["allowed"]
+        self.assertIn("ready", allowed)
+        self.assertIn("done", allowed)
         message = self.refused("done")
         self.assertRegex(message, r"delivery|merge")
         self.assertEqual(self.row()["status"], "in_progress")
 
-    def test_7_17_the_palette_status_entry_is_the_item_form_and_posts_the_same_route(self):
-        script = (STATIC / "dashboard.js").read_text(encoding="utf-8")
-        self.assertIn('main [data-workflow-form][data-cli]:not([data-palette-form])', script,
-                      "the palette lists the page's command-bearing forms as its local entries")
-        page = self.page()
-        self.assertIn('id="command-palette"', page)
-        entries = re.findall(r'<form[^>]*data-workflow-form[^>]*data-cli="(sd task status [^"]*)"[^>]*>', page)
-        self.assertEqual(entries, [f"sd task status {self.work} STATUS"])
+    def test_7_17_one_route_writes_a_status(self):
         source = (HERE / "sd_dashboard" / "server.py").read_text(encoding="utf-8")
         calls = re.findall(r"workflow\.change_status\(", source)
         self.assertEqual(len(calls), 1, "one route writes a status, and the palette's entry reaches it")
         self.assertRegex(self.refused("done"), r"delivery|merge")
 
     def test_7_17_no_drag_and_no_bulk_action_writes_a_status(self):
-        # v1's board went with the classic Backlog (sd:2622); the script it loaded still has no drag.
-        script = (STATIC / "dashboard.js").read_text(encoding="utf-8")
-        self.assertNotRegex(script, r"dragstart|dragend|ondrop|\.drop\b|draggable")
-        # A bulk action exists only where a section constructs one, and none does.
+        # v1's board went with the classic Backlog (sd:2622). A bulk action exists only where a section constructs one, and none does.
         found = subprocess.run(
             ["git", "-C", str(ROOT), "grep", "-n", "-I", "-e", r"BulkAction(",
              "--", "dashboard/sd_dashboard/*.py"],
@@ -141,9 +132,7 @@ class Criterion7(BrowserSession):
 
     def test_7_19_a_running_row_takes_no_status_write_from_the_item_screen_or_the_palette(self):
         running = create_build(self.connection, item=self.work, role="author", status="running")
-        page = self.page()
-        self.assertEqual(self.status_forms(page), [], "no status form is offered")
-        self.assertEqual(re.findall(r'data-cli="sd task status[^"]*"', page), [], "so the palette lists none")
+        self.assertEqual(self.details()["allowed"], [], "no status is offered, so the palette lists none")
         # Every target in `STATUSES`, the current `in_progress` included: the
         # refusal comes before the library's same-status no-op.
         for target in STATUSES:
@@ -160,7 +149,7 @@ class Criterion7(BrowserSession):
         self.assertRegex(message, rf"build {queued}\b")
         self.assertIn(f"cancel queued build {queued} first", message)
         self.assertNotIn("sd runner", message)
-        self.assertIn(f'action="/api/builds/{queued}/cancel"', self.page(), "and the item screen offers it")
+        self.assertTrue(self.cancels()[queued], "and the item screen offers it")
         self.end(queued)
 
         owned = runner.enqueue(self.connection, [self.work], who="operator")[0]["id"]
@@ -170,13 +159,13 @@ class Criterion7(BrowserSession):
         self.assertRegex(message, rf"build {owned}\b")
         self.assertIn("no verb cancels a running build now that the runner is gone", message)
         # sd:3041: the runner's stop went with the runner; `operations.cancel_build` refuses a running row.
-        self.assertNotIn(f'/{owned}/cancel"', self.page())
+        self.assertFalse(self.cancels()[owned])
         self.end(owned)
 
         # A running row with no `runner_run`: the item screen renders no
         # control, and the refusal says no verb cancels it (sd:3041).
         by_hand = create_build(self.connection, item=self.work, role="author", status="running")
-        self.assertNotIn(f'/{by_hand}/cancel"', self.page())
+        self.assertFalse(self.cancels()[by_hand])
         message = self.refused("ready")
         self.assertRegex(message, rf"build {by_hand}\b")
         self.assertIn("no verb cancels a running build now that the runner is gone", message)
@@ -189,12 +178,11 @@ class Criterion7(BrowserSession):
             queued = runner.enqueue(self.connection, [self.work], who="operator")[0]
         self.assertEqual(queued["status"], "queued")
         self.assertIsNone(queued["run"])
-        page = self.page()
-        self.assertEqual(self.status_forms(page), [])
-        control = re.search(rf'<form[^>]*action="/api/builds/{queued["id"]}/cancel"[^>]*>.*?</form>', page)
-        self.assertIsNotNone(control, "the item screen offers the cancel")
-        self.assertIn(f'data-cli="sd builds cancel {queued["id"]}"', control.group(0))
-        revision = re.search(r'name="revision" value="([0-9a-f]+)"', control.group(0))[1]
+        details = self.details()
+        self.assertEqual(details["allowed"], [])
+        control = next(one for one in details["builds"] if one["id"] == queued["id"])
+        self.assertTrue(control["cancel"]["allowed"], "the item screen offers the cancel")
+        revision = control["revision"]
         self.assertRegex(self.refused("ready"), rf"build {queued['id']}\b")
 
         started = time.perf_counter()
@@ -215,7 +203,7 @@ class Criterion7(BrowserSession):
         self.assertEqual(status, 200, result)
         self.assertEqual(self.row()["status"], "ready")
         self.assertIn("in_progress -> ready by dashboard", self.history()[-1])
-        self.assertEqual(len(self.status_forms(self.page())), 1, "the status control is back")
+        self.assertIn("ready", self.details()["allowed"], "the status control is back")
 
     def test_7_20_the_operations_cancel_route_frees_the_item_too(self):
         queued = runner.enqueue(self.connection, [self.work], who="operator")[0]["id"]

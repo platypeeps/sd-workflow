@@ -9,7 +9,7 @@ filed, given only when that falls on the brief's own day. A failed read is an
 error with its cause, never an empty page.
 
 Read is every row's first action: it opens the brief's item page,
-`/item/<id>`, which renders its Markdown. A brief has no vault copy
+`/items/<id>`, which renders its Markdown. A brief has no vault copy
 (sd:11255): the dashboard is the one place to read it.
 
 The design reads brief mail; no mail or watchdog reader exists, so the page

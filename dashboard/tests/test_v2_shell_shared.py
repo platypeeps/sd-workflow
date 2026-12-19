@@ -202,6 +202,14 @@ class TheDefaultCapture(unittest.TestCase):
         self.assertEqual(out["gets"], ["/api/items/12/capture-context"])
         self.assertEqual(out["posts"], [["/api/items/12/notes", {"body": "Seen it", "kind": "comment", "revision": "r" * 64}, 64]])
 
+    def test_the_box_says_a_captured_note_is_a_comment_and_where_the_other_kinds_are(self):
+        # sd:13654: the box holds one line, and a question needs its Option lines, so a captured note stays a comment;
+        # Details' Add note (test_v2_tasks) writes the five kinds, and the box points there.
+        box = SHELL_JS[SHELL_JS.index("function openCapture("):SHELL_JS.index("modal(cap, inp);")]
+        self.assertIn("`A comment on #${about.item}; Add note on its page writes the other kinds`", box)
+        block = SHELL_JS[SHELL_JS.index("  // capture:start\n"):SHELL_JS.index("  // capture:end\n")]
+        self.assertEqual(block.count("kind: 'comment'"), 1)
+
     def test_a_refusal_says_not_filed_and_no_answer_says_not_known(self):
         out = run_capture(self, """ANSWER = path => [400, { error: 'A title is required.' }];
   R.refused = await fileCapture({ kind: 'task', title: 'x' }).catch(e => e.message);
