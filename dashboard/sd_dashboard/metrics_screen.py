@@ -142,8 +142,8 @@ ANSWERS = re.compile(r"\ARuling on note #([0-9]+): ")
 #: A harness session id, alone or with its agent (`<session>:<agent>`): a lead or builder wrote the note. Any other
 #: session is a person's: their user name, or `dashboard` for Decide.
 AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::.+)?\Z")
-#: A decision a session relays for the operator opens with the word, after any option: `<option>[: text| -> sd:N]`.
-OPERATOR = re.compile(r"\AOperator\b")
+#: A relayed decision opens with the word, after any `<option>[: text| -> sd:N]` and round-cap `N: fix|file|reject - `.
+OPERATOR = re.compile(r"\A(?:[ \t]*[0-9]{1,6}[ \t]*:[ \t]*(?i:fix|file|reject)[ \t]*[-\u2013\u2014][ \t]*)?Operator\b")
 #: A question's `Option:` label, less `(Recommended)`; a batch ruling's text, kept as an `On note #N:` comment.
 OPTION = re.compile(r"^[ \t]*Option:[ \t]*(.*?)(?:[ \t]*\((?i:recommended)\))?[ \t]*$", re.MULTILINE)
 SAID = re.compile(r"\AOn note #([0-9]+): ")

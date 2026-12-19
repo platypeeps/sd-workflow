@@ -36,7 +36,15 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import metrics_screen, server, v2
-from sd_db import provider_controls, reads, transition, upsert_repo, usage, workflow
+from sd_db import (
+    needs_sweep,
+    provider_controls,
+    reads,
+    transition,
+    upsert_repo,
+    usage,
+    workflow,
+)
 from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase, before_5648, record_cost
 from test_v2_queue import RealLane
@@ -713,6 +721,21 @@ class TheOperatorAttention(Fixture):
         self.connection.commit()
         found = self.read()["by"]
         self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (2, 2))
+
+    def test_a_round_cap_button_relaying_the_operator_is_the_operators_answer(self):
+        """Review of build/sd-4367: a round-cap button writes `N: fix - <text>` per blocker (`cap_button`), so
+        `Operator` followed the numbered verb and the relay read as the agent's."""
+        option = "Fix each blocker in the next build"
+        cap = f"Build run {'a' * 32}: past the cap of 3 rounds.\n1. One\n2. Two\nOption: {option} (Recommended)"
+        for name, text in (("One", "Operator chose fix"), ("Two", "the tests name each")):
+            item = self.item(name, kind="task")
+            asked = self.written(item, "2026-09-01T10:00:00+00:00", "question", cap)
+            ruling = needs_sweep.cap_button(cap, option, text)
+            self.assertTrue(ruling.startswith("1: fix - "), ruling)
+            self.written(item, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: {ruling}")
+        self.connection.commit()
+        found = self.read()["by"]
+        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (1, 1))
 
     def test_a_batch_ruling_whose_comment_relays_the_operator_is_the_operators_answer(self):
         """Lane review of build/sd-4367: a review batch keeps the text as an `On note #N:` comment written
