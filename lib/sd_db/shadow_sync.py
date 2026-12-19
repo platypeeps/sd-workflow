@@ -463,11 +463,16 @@ def search(query: str, runner=None, *, budget=None, observed=None) -> tuple[list
 
 
 def _search_window(qualifier, start, end, runner, budget):
-    """Split capped inclusive ranges, sharing endpoints to avoid precision gaps."""
+    """Split capped inclusive ranges, sharing endpoints to avoid precision gaps.
+
+    A row dated outside the whole window is skipped and named (sd:14729): the
+    index lags the row, and its newer update falls in a later window. One
+    dated in another range of this window is kept: the cursor passes it."""
     pending = [(start, end)]
     found: dict[str, dict] = {}
     coverage = []
     errors = []
+    skipped = []
     splits = []
     leaves = []
     while pending:
@@ -477,9 +482,12 @@ def _search_window(qualifier, start, end, runner, budget):
         nodes, cut, error = search(query, runner, budget=budget, observed=observed)
         for node in nodes:
             updated = parse_iso(node.get("updatedAt"))
-            if updated is None or not lower <= updated <= upper:
-                error = "search result timestamp is invalid or outside the requested interval"
+            if updated is None:
+                error = "search result timestamp is invalid"
                 cut = False
+                continue
+            if not start <= updated <= end:
+                skipped.append(f"{node['url']} at {iso(updated)}")
                 continue
             previous = found.get(node["url"])
             if previous is None or updated >= parse_iso(previous["updatedAt"]):
@@ -506,7 +514,7 @@ def _search_window(qualifier, start, end, runner, budget):
                 for window in coverage:
                     if lower <= parse_iso(window["start"]) and parse_iso(window["end"]) <= upper:
                         window["complete"] = False
-    return list(found.values()), coverage, "; ".join(dict.fromkeys(errors))
+    return list(found.values()), coverage, "; ".join(dict.fromkeys(errors)), skipped
 
 
 def _utc_second(value, name):
@@ -597,6 +605,8 @@ class Collected:
     reached: list[tuple[str, ...]] = field(default_factory=list)
     assigned: set[str] = field(default_factory=set)
     mentioned: set[str] = field(default_factory=set)
+    #: Search rows dated outside their window, `url at time`, once each (sd:14729): named, never a failure.
+    skipped: list[str] = field(default_factory=list)
 
 
 def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
@@ -643,11 +653,13 @@ def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
     merged: dict[str, dict] = {}
     truncated: list[str] = []
     errors: list[str] = []
+    skipped: list[str] = []
     coverage = []
     groups = [" ".join(f"repo:{slug}" for slug in intake[at:at + INTAKE_GROUP])
               for at in range(0, len(intake), INTAKE_GROUP)]
     for why, qualifier in BUCKETS:
-        nodes, windows, error = _search_window(qualifier, start, end, runner, budget)
+        nodes, windows, error, outside = _search_window(qualifier, start, end, runner, budget)
+        skipped.extend(outside)
         coverage.extend({"bucket": why, **window} for window in windows)
         if error:
             errors.append(f"{why}: {error}")
@@ -733,6 +745,7 @@ def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
         reached=reached,
         assigned={row["url"] for row in rows if "assigned" in row["why"]},
         mentioned={row["url"] for row in rows if {"mentioned", "review-requested"} & set(row["why"])},
+        skipped=list(dict.fromkeys(skipped)),
     )
 
 
@@ -1040,6 +1053,8 @@ class Synced:
     attention: list[str] = field(default_factory=list)
     #: What the pull-request lane pass could not link or note (sd:7859); a side observation, never a failure.
     lanes: list[str] = field(default_factory=list)
+    #: `Collected.skipped`: said on one line, never a failure (sd:14729).
+    skipped: list[str] = field(default_factory=list)
 
     def report(self) -> list[str]:
         lines = [
@@ -1059,6 +1074,11 @@ class Synced:
             lines.append(f"shadow sync: contribution detail backlog: {self.queued} queued")
         if self.intake_incomplete:
             lines.append(f"shadow sync: intake sweep incomplete: {'; '.join(self.intake_incomplete)}")
+        if self.skipped:
+            shown = "; ".join(self.skipped[:3]) + (f"; +{len(self.skipped) - 3}" if len(self.skipped) > 3 else "")
+            one = len(self.skipped) == 1
+            lines.append(f"shadow sync: skipped {len(self.skipped)} search {'row' if one else 'rows'} "
+                         f"dated outside {'its' if one else 'their'} window: {shown}")
         lines += [f"shadow sync: {line}" for line in self.attention]
         if self.lanes:
             lines.append(f"shadow sync: pull-request lanes: {'; '.join(self.lanes)}")
@@ -1288,6 +1308,7 @@ def _sync(
         intake_incomplete=result.incomplete,
         attention=attention,
         lanes=lanes,
+        skipped=result.skipped,
     )
 
 

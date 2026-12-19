@@ -6274,6 +6274,27 @@ roles:
         self.assertTrue(self.delivered_reason().endswith(
             f"on origin/main; waived: 1 criteria (decision #{note})"), self.delivered_reason())
 
+    def test_a_second_delivery_with_a_waiver_names_it(self):
+        """sd:14522: a done item's second delivery wrote its receipt before the waived suffix, so the
+        receipt dropped the waivers it carried; a replay still writes it once and reads as a delivery."""
+        from sd_db.reads import deliveries
+        from sd_db.workflow import change_status
+        self.task_item("task")
+        note = self.decision("Waive: runs offline")
+        self.prepare("--deliver", "--acceptance-file", str(self.waiver_file(self.waived_row("runs offline", note))))
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {'f' * 40} on origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertFalse(result["delivery_pending"], result)
+        self.merge()
+        commit = result["merge_commit"]
+        rows = self.connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY id",
+                                       (self.item,)).fetchall()
+        receipts = [row[1] for row in rows if row[1].startswith(f"Delivered again at {commit}")]
+        self.assertEqual(receipts, [f"Delivered again at {commit} on origin/main: sd:{self.item} was already done"
+                                    f"; waived: 1 criteria (decision #{note})"])
+        self.assertEqual(deliveries({"kind": r[0], "body": r[1], "session": r[2]} for r in rows), [commit, "f" * 40])
+
     def test_a_waiver_without_an_exact_decision_note_on_this_item_refuses(self):
         """A mention is not a waiver, a shorter or longer criterion is not
         this one, and a note on another item or of another kind waives
@@ -9057,7 +9078,7 @@ roles:
 
     def test_a_lens_stands_for_research_prose_alone(self):
         """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
-        lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
+        lib, declared = sys.modules["sd_ship_review"].sd_review_lenses, {"lens": "research-brief"}
         self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
         for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
                       ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],

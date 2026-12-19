@@ -10,13 +10,17 @@
 
 ## Pages
 
-- [Today](/today): what is going on, then what needs you.
+- [Today](/today): what is going on, then what needs you. Two or more open pr-attention reports are one closed row there; open it for each pull request.
   A `pin|<key>|<file>|<label>` line in `documents.conf` adds a view after Timeline that frames that served `*.app.html`; it loads on its first show, reloads on Read again and names when the file was written.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read; the newest Slack digest links at its top.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
+  Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
+  Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity.
+  Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
+  Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
@@ -256,9 +260,8 @@ What an agent can still read:
 
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
-- From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
-- Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer. Decisions takes the answer in its box, one line per blocker (`1: fix - <reason>`); the next run's builder must copy it exactly.
-- From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch` and `sd builds watch` end on it. Run `sd-ship lane release N` to run that one entry, or split the item; a split that reuses its branch cancels it first (`sd-ship lane cancel N`).
+- A fix covers the blocker reported, not its whole class. A build counts an item's blocking rounds over all its runs and lane passes. Round 3 is the ruling round: the builder fixes a data-loss, secret-leak or normal-path blocker once and files the rest. Past round 3 the build ships: a blocker whose review trigger names no data-loss, secret-leak or trust-boundary path is filed as a follow-up item; any other, or one with no trigger, runs no fix round, asks the lead to rule it FIX, REJECT or FILE, and Retry waits for the answer. Decisions takes the answer in its box, one line per blocker (`1: fix - <reason>`); the next run's builder must copy it exactly.
+- From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch` and `sd builds watch` end on it. Run `sd-ship lane release N` to run that one entry, or split the item; a release puts the build run back on the entry, so its merge gets the auto-pickup health check; a split that reuses its branch cancels it first (`sd-ship lane cancel N`).
 - `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request.
 - The answer is one line per blocker, `N: fix|file|reject - reason`, and nothing else. Any other form or a partial answer is refused, with an example, and the question stays open. An answer saved in another form before this rule rules nothing: the next Retry blocks before it builds, and the question is open here again and says why.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.

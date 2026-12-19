@@ -10,11 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -30,19 +28,20 @@ from .errors import SchemaTooNew
 TIMEOUT_SECONDS = build.BUDGET_MINUTES * 60
 GRACE_SECONDS = 20
 BEAT_SECONDS = 30
-#: Reviews with blockers before the class pass: 2, then one ruling round (`RULING`, sd:10286), so a park
+#: Reviews with blockers a plain fix follows: 2, then one ruling round (`RULING`, sd:10286), so a park
 #: comes after 4 reviews (operator 2026-11-23, sd:10128; sd:10111 had set 4).
 REVIEW_ROUNDS = 2
-#: An item's blocking review rounds, over all its build runs and lane passes (`reads.review_costs`), past which
-#: a run starts no fix round: the lead rules each blocker in a decision note first. `REVIEW_ROUNDS` reset with
-#: each run, so sd:13543 reached 17 rounds over 4 runs (pack sd:13825).
+#: An item's blocking review rounds, over all its build runs and lane passes (`reads.review_costs`): its round
+#: `ITEM_ROUNDS` is the ruling round, and past it the item ships (operator ruling, fleet sd:14514): a blocker on
+#: no data-loss or secret-leak path is filed, and one on such a path asks the lead to rule it. `REVIEW_ROUNDS`
+#: reset with each run, so sd:13543 reached 17 rounds over 4 runs (pack sd:13825).
 ITEM_ROUNDS = 3
 #: The words after `Build run <id>: ` that open the round cap's question on the lead (pack sd:13825): the next
 #: run finds the question, and the lead's answer to it, by them (`cap_answer`).
 CAP_ASKED = "past the cap of "
 #: Fix rounds past this many blocked reviews run on the strongest model (operator
-#: 2026-11-23, sd:10192), the brief asking for the blockers' class (pack sd:9264); the park stays.
-ESCALATE_AFTER = 1  # with REVIEW_ROUNDS 2, the class-pass fix escalates (sd:10128)
+#: 2026-11-23, sd:10192); the park stays.
+ESCALATE_AFTER = 1  # with REVIEW_ROUNDS 2, the second fix escalates (sd:10128)
 STRONGEST = "fable"
 #: Every builder call, build or fix, whatever its model (operator 2026-12-17, sd:14540): without the flag a
 #: build inherits the machine's own effort setting.
@@ -113,9 +112,6 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
 #: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
 HUB_UNAVAILABLE = "hub_unavailable"
-#: The `sd-ship lane enqueue` refusal code of a body with no failure table (`sd_lane.UNTABLED`, sd:12832).
-UNTABLED = "no_failure_table"
-
 #: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
 #: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
 MERGE_CONFLICT = "merge_conflict"
@@ -123,7 +119,7 @@ MERGE_CONFLICT = "merge_conflict"
 #: `build.CONFLICT_REBUILDS`, as the lane's conflict rebuild had; it spends no review round.
 CONFLICT_FIX = "Enqueue conflict fix: "
 #: How the lead's note for one fix round of an enqueue check starts, the run's id next: no review ran, so it
-#: spends no review round, which the failure-table rule counts (sd:12987); its notes bound it per run.
+#: spends no review round (sd:12987); its notes bound it per run.
 PRECHECK_FIX = "Enqueue check fix: run "
 #: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
 #: ended two MWS runs blocked at enqueuing with their work done.
@@ -173,6 +169,11 @@ Rules:
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
   `sd-ship lane enqueue` refuses a longer one.
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
+- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
+  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
+  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
+  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
+  that prevents data loss, a security check or a test (sd:14564).
 - Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
   The body is public, so it names no local path (the worktree, a home directory): use repo-relative paths.
   The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
@@ -181,7 +182,7 @@ Rules:
 - Fence each failure table and any other line over 72 characters in the body in a code block.
 - Use synthetic names in tests and commits (`operator`, `example.test`), never a real person, host or path:
   the pre-push leak guard refuses them.
-- Before your report, check the commits since origin/main and the body for both: the supervisor runs
+- Before your report, check the commits since {base} and the body for both: the supervisor runs
   the enqueue's line check and the leak guard after you, and sends each failure back to fix.
 - Name a pinned or cited source by its role (the memory service pin <sha>), not as `<org>/<repo>`: the
   body lint's privacy patterns refuse a private repository's name (sd:11664). Run the supervisor's body
@@ -206,43 +207,24 @@ and its `test` to the argv of a test for it that runs and passes at that head, o
 `python3 -c` script: a failing one reproduces the finding, so fix it instead (sd:10893). Then record it with the same command plus `--dispositions-file /dev/stdin`, the filled JSON on stdin.
 """
 
-# sd:10903: round 1 is a class pass too: single-finding fixes drew the same class again the next round.
-FIX = """The review of branch {branch} found these blockers. Do a class pass, not a single-finding fix: name
-the class of each blocker, enumerate every instance of it in this change, from the code, not from the
-findings, and fix each one fail-first as a new commit in {worktree}, its item's `Closes: sd:N` trailer on it.
-Fix the class within this change's own scope: a new reader, audit or entry kind becomes its own item, not a
-commit here (sd:9584). Then update the body at {body}, each instance in its failure table if it has one.
-Never push. Your final message is your report: the class, each instance and its test.
+# Operator ruling, fleet sd:14514: a fix covers the reported instance; the class pass is gone.
+FIX = """The review of branch {branch} found these blockers. Fix each one, the instance reported, fail-first
+as a new commit in {worktree}, its item's `Closes: sd:N` trailer on it. Then update the body at {body}.
+Never push. Your final message is your report: each blocker, its fix and its test.
 
 {blockers}
 """
 
-# sd:9264: added to each fix brief past ESCALATE_AFTER rounds.
-ESCALATED = """
-These blockers repeat after {rounds} review rounds. Before you fix them, name the class they share and
-enumerate every instance of it in this change, from the code, not from the findings; fix each instance.
-"""
-
-# sd:9263: the round after the last, once. The Review rounds rule's class pass, sent instead of another single-finding fix.
-CLASS_PASS = """The review of branch {branch} still found blockers after {rounds} rounds. This is the last round
-before the build parks, so do one class pass, not another single-finding fix: name the class these blockers
-share, enumerate every instance of it from the code, not from the findings, and fix each one fail-first as a
-new commit in {worktree}, its item's `Closes: sd:N` trailer on it. Fix the class
-within this change's own scope: a new reader, audit or entry kind becomes its own item, not a commit here
-(sd:9584). Add each instance to the failure table in the body at
-{body}. Never push. Your final message is your report: the class, each instance and its test.
-
-{blockers}
-"""
-
-# sd:10286: the round after the class pass, once, on the strongest model: the merge lane's rule, applied by the
-# run, in place of the park the lead ruled by hand. A FIX that survives, or a question, still parks.
-RULING = """The review of branch {branch} still found blockers after {rounds} rounds and the class pass. Do
-not fix everything: rule each numbered blocker below by the merge-lane rule, then act on your rulings.
-- fix: it names a concrete failing input, command or interruption that this change causes, in code it
-  touched or an unchanged caller it breaks. Fix it fail-first as a new commit in {worktree}.
+# sd:10286: the item's round `ITEM_ROUNDS`, once, on the strongest model: the item ships after it (operator
+# ruling, fleet sd:14514). A question still parks.
+RULING = """The review of branch {branch} still found blockers after {rounds} rounds. This round ships the
+build. Do not fix everything: rule each numbered blocker below, then act on your rulings.
+- fix: a data-loss, secret-leak or normal-path failure this change causes: a concrete failing input,
+  command or interruption on a path real callers take, in code it touched or an unchanged caller it
+  breaks. Fix the instance reported, once, fail-first, as a new commit in {worktree}.
 - reject: it names no such input, or its claim does not hold. Give a reason a reader can check.
-- file: a real defect this change does not cause. The supervisor files it as an item.
+- file: any other real defect: a rare path, timing, an odd input or setup, or one this change does not
+  cause. The supervisor files it as an item, and the build ships without it.
 - ask: the ruling touches money, security or privacy risk, or a standing operator ruling. It is the
   operator's: the supervisor asks, and the build waits. Leave that blocker as it is.
 Record nothing yourself: run no `sd` command for a ruling. Write them as a JSON list to `{rulings}`, the
@@ -507,31 +489,6 @@ class Tools:
     #: pre-push hook the repository has, since an unmanaged one normally has none (review of pack sd:7868).
     guard: list[str] = field(default_factory=lambda: ["sh", str(system_checkout() / "local-leak-guard" / "leak-guard.sh"),
                                                       "scan"])
-
-
-#: sd:12832. From this many blocking review rounds of an item, build and lane together, its body needs a failure
-#: table: 34 of 82 blocking rounds repeated a prior blocker, and the table is the class pass's record.
-TABLE_ROUNDS = 2
-
-
-def untabled_rounds(connection: sqlite3.Connection, items: Iterable[int], body: str) -> str | None:
-    """The refusal for a body with no failure table once any of `items` has had `TABLE_ROUNDS` blocking review
-    rounds (its build rounds that left blockers and its lane passes that blocked, `reads.review_costs`), or None.
-    One rule for `sd-ship lane enqueue` and `retry` and the build's precheck, so neither refuses what the other
-    passed (review of sd:12832)."""
-    if failure_table(body):
-        return None
-    from . import reads  # noqa: PLC0415
-    wanted = list(dict.fromkeys(items))
-    costs = reads.review_costs(connection, wanted)
-    for item in wanted:
-        row = costs.get(item, {})
-        blocking = row.get("blocking", 0) + row.get("lane_blocking", 0)
-        if blocking >= TABLE_ROUNDS:
-            return (f"sd:{item} has had {blocking} blocking review rounds, and the body carries no failure table "
-                    "(step | state moved | failure | recovery | test, a header and a row per instance of the "
-                    "blocker class), fenced; add it to the body (sd:12832)")
-    return None
 
 
 def failure_table(text: str) -> bool:

@@ -127,30 +127,47 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
                 moved.append({"run": row["id"], "step": build.run(connection, row["id"])["step"]})
         elif (entry is not None and (status in LANE_ENDED or held)
               and build.verdict(row, probe=probe)[0] == build.GONE):  # a rebuild must not share a live worktree
-            reason = (f"lane entry {entry.get('id')} {held}" if held else
-                      f"lane entry {entry.get('id')} {status}: {entry.get('reason') or entry.get('code') or 'no reason'}")
-            if build.lane_failed(connection, row, reason, entry=entry.get("id")):
+            reason = f"lane entry {entry.get('id')} {held}" if held else build.lane_said(entry)
+            if build.lane_failed(connection, row, reason, entry=entry.get("id"), held=bool(held)):
                 moved.append({"run": row["id"], "outcome": "lane_failed"})
     return moved
 
 
 def settle_pressed(connection, items: Collection[int], *, lane: Callable[[dict, list[int]], dict | None],
-                   probe=Probe) -> list[dict]:
+                   press: Callable[[], Any], probe=Probe) -> tuple[list[dict], Any]:
     """A press's own settle of the unreleased runs that hold `items` (sd:13404), each as the next tick would:
 
     an `enqueued` run whose lane entry merged or ended moves (`watch`), and a held run whose groups read gone is
     released (`build._release`). A run whose supervisor or builder still lives, an unread lane and another host's
-    run stay as they are, and the press's own check then refuses as before. What moved, as `watch` names it.
+    run stay as they are, and the press's own check then refuses as before. What moved, as `watch` names it, and
+    what `press` answered.
+
+    The settle and `press` are one transaction, so a press that refuses undoes the settle with it (sd:14567).
+    Each lane is read first, outside it: `sd-ship lane list` is another process, and no write lock waits on one.
+    A run whose members moved since that read is unread, as `watch` takes it.
     """
     holding = {row["id"] for item in items for row in connection.execute(build._holding("?"), (item,))}
     if not holding:
-        return []
+        return [], press()
     hosts = build.lane_hosts(connection)
-    moved = watch(connection, lane=lane, probe=probe, hosts=hosts, only=holding)
+    read: dict[tuple[str, tuple[int, ...]], dict | None] = {}
     for row in build.open_runs(connection, hosts):
-        if row["id"] in holding and row["outcome"] in build.HELD and build._release(connection, row, probe=probe):
-            moved.append({"run": row["id"], "released": True})
-    return moved
+        if row["id"] in holding and row["step"] == "enqueued" and row["outcome"] is None:
+            delivered = [member["item"] for member in build.run(connection, row["id"])["members"]
+                         if member["status"] == "done"]
+            with contextlib.suppress(Unread):
+                read[(row["id"], tuple(delivered))] = lane(row, delivered)
+
+    def known(row: dict, delivered: list[int]) -> dict | None:
+        if (row["id"], tuple(delivered)) not in read:
+            raise Unread("the lane was not read for these members")
+        return read[(row["id"], tuple(delivered))]
+    with transaction(connection):
+        moved = watch(connection, lane=known, probe=probe, hosts=hosts, only=holding)
+        for row in build.open_runs(connection, hosts):
+            if row["id"] in holding and row["outcome"] in build.HELD and build._release(connection, row, probe=probe):
+                moved.append({"run": row["id"], "released": True})
+        return moved, press()
 
 
 def pull_state(connection, url: str) -> str | None:

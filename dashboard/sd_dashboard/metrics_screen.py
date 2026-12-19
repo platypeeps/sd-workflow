@@ -8,8 +8,8 @@ Progress areas made:
   page and the CLI cannot disagree about a dollar (requirement 6). Dollars are
   the month to date, not a week: a week of spend would be a second computation
   of the same ledger. `?month=` names another month (pack sd:7524).
-- `trend`: the last 7-day-window meter reading of each day for the last week
-  (`reads.meter_days`).
+- `trend`: each provider's spent dollars per day for the last week
+  (`reads.spend_days`, sd:14281); its `window` is the vendor window the week lamps read.
 - `numbers`: the week's four numbers (`reads.weekly_numbers`).
 - `scorecard`: the providers this month (`reads.scorecard`).
 - `age`: open items by days in their current status (`reads.age_histogram`).
@@ -94,10 +94,10 @@ __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "
 #: Usage area (pack sd:7524).
 BILL_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}"
 
-#: The vendor window the trend draws: seven days, in minutes.
+#: The vendor window the week lamps read: seven days, in minutes.
 WINDOW = 10080
 
-#: Days of window readings the trend carries, ending today.
+#: Days of spend the trend carries, ending today.
 TREND_DAYS = 7
 
 #: The design's panels no reader covers, and why; the page draws each as unknown with its reason.
@@ -194,9 +194,9 @@ def _trend(connection, today):
     since = today - timedelta(days=TREND_DAYS - 1)
     days = [(since + timedelta(days=n)).isoformat() for n in range(TREND_DAYS)]
     series = {}
-    for row in reads.meter_days(connection, window_minutes=WINDOW, since=since.isoformat()):
-        series.setdefault(row["provider"], {"provider": row["provider"], "bill": row["bill"], "points": []})["points"].append(
-            [row["day"], row["used_percent"], row["timestamp"]])
+    for row in reads.spend_days(connection, since=since.isoformat()):
+        series.setdefault(row["provider"], {"provider": row["provider"], "points": []})["points"].append(
+            [row["day"], row["usd"]])
     return {"error": "", "window": WINDOW, "days": days, "series": list(series.values())}
 
 

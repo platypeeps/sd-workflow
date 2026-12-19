@@ -165,7 +165,7 @@ class OversizeTests(ReviewFixture):
                 self.assertEqual(outcome.status, sd_review.CLEAN)
                 sent = client.sent[0]["prompt"] if remote else captured[0]
                 overhead = (f"\nSchema: {json.dumps(sd_review.CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{sd_review.URL_OUTPUT_CONTRACT}"
-                            if remote else sd_review.sd_lib.READER_PROMPTS["claude-json"] + "\n\nReview input:\n")  # sd:7519
+                            if remote else sd_review.sd_review_lenses.READER_PROMPTS["claude-json"] + "\n\nReview input:\n")  # sd:7519
                 manifest = sd_review.sd_review_material.input_manifest(inventory, prompt, {"fixture": overhead}, sd_review.MAX_OUTPUT_BYTES)
                 self.assertEqual(manifest["transport_bytes"]["fixture"], len(sent.encode()))
                 limit = len(sent.encode()) - 1
