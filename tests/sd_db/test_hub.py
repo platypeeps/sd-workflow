@@ -267,7 +267,7 @@ class ARefusedBuild(Satellite):
             connect(home=self.home)
         self.assertEqual(seen, [caught.exception])
         self.assertEqual(seen[0].hub_build, remote.tree_digest(self.root / "other" / "sd_db"))
-        self.assertIn("run `repo-sync.sh", str(caught.exception))
+        self.assertIn("run `repo-sync ", str(caught.exception))
 
     def test_an_unreachable_hub_and_a_matching_hub_never_call_the_hook(self):
         hub.on_mismatch = lambda mismatch: self.fail(f"called with {mismatch}")

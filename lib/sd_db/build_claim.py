@@ -268,7 +268,7 @@ def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
 
     A resume removes its entry, so the entry no longer says who held it; the row that removed it names who
     lifted it and why. Each: `repo`, `at`, `who`, `reason`, and the lifted entry's `paused_since` and `paused_by`.
-    Only the last `rows` writes are read; a row that does not read breaks the comparison, never invents a lift.
+    Only the last `rows` writes are read; an unread row, or one whose value is not None or text, lifts nothing.
     """
     found: list[dict] = []
     newer = None  # (row, held) of the row after this one
@@ -276,7 +276,7 @@ def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
                                   "ORDER BY id DESC LIMIT ?", (PAUSED, rows)):
         try:
             body = json.loads(row["body"] or "")
-            held = json.loads(body["value"]) if body.get("value") else {}
+            held = json.loads(body["value"]) if body["value"] is not None else {}
             if not isinstance(held, dict) or not all(isinstance(entry, dict) for entry in held.values()):
                 raise ValueError(PAUSED)
         except (ValueError, TypeError, KeyError, AttributeError):

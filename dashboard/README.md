@@ -44,7 +44,9 @@ that consumers install the package instead of adding this folder to
 above. Everything the dashboard did not write is escaped text and Markdown is
 an allow-listed subset (`markup.py`); behind both, every response carries a
 `Content-Security-Policy` with no inline script and `frame-ancestors 'none'`,
-so no page anywhere may frame the dashboard.
+so no page anywhere may frame the dashboard. One exception: a served
+`*.app.html` that a `pin|` line in `documents.conf` pins to Today carries
+`frame-ancestors 'self'`, so the dashboard alone may frame it, sandboxed.
 
 ## More
 

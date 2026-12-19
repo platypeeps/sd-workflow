@@ -277,7 +277,8 @@ class BuildSteps:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
             f"SELECT id, title FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
-        return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
+        return {"worktree": self.work, "branch": self.row["branch"], "base": self.base(), "title": self.title,
+                "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
                 "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules()}

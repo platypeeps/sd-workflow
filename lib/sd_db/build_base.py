@@ -140,9 +140,6 @@ FINDING_MAX = 4000
 #: group 1 is the blockers.
 REVIEW_PARKED = re.compile(r"\d+ review rounds left blockers: (.+?)(?:; check the group, then requeue or cancel;|$)",
                            re.S)
-#: The Review rounds rule's class pass, the second line of a review-parked run's finding (pack sd:9262).
-REVIEW_CLASS_PASS = ("Class pass: name the class these blockers share, enumerate every instance from the code, not "
-                     "the findings, and fix each fail-first.")
 #: The result a member left out of a subset Retry ends with, after `ALONE` (pack sd:9581).
 LEFT_OUT = "left out of a Retry of build run "
 #: The words of a run's blocked end when its branch held work from before a subset Retry: that bundle is held for

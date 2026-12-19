@@ -79,7 +79,9 @@ VARIANTS = {
                               "fetch from GitHub outlasts 15 s (sd:3560)",
     "lib/sd_pack/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
                              "unstripped paths, and a fetch or cherry-pick outlasts 15 s (pack sd:9709)",
-    "lib/sd_pack/sd_ship_hotfix.py": "reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
+    "lib/sd_pack/sd_review_lenses.py": "reads a changed document's blob as bytes and raises on a failed read; "
+                               "moved from sd_lib.py (sd:13871)",
+    "lib/sd_pack/sd_ship_hotfix.py":"reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
                              "(not an ancestor, differs), and a push outlasts 15 s (pack sd:12912)",
 }
 
