@@ -542,7 +542,7 @@ def lane_rows(lanes: list[dict]) -> list[dict]:
                                                                        else f"blocked at {where}"),
                         "detail": row.get("tripped") if tripped else
                         f"{row.get('who') or 'lane'}: {row.get('reason') or row.get('status')}",
-                        "tripped": row.get("tripped") if tripped else None,
+                        "tripped": row.get("tripped"),
                         "source": "lane", "at": row.get("finished"), "item": row["item"], "title": row.get("title") or "",
                         "repo": lane["repo"], "repo_path": lane["path"], "repo_key": lane.get("key"),
                         "lane_revision": lane["revision"],
