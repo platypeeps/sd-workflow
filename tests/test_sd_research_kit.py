@@ -191,9 +191,9 @@ class SecondReaderCommandTests(unittest.TestCase):
         self.assertEqual(named, [])
 
     def test_the_lens_the_checklist_names_is_one_sd_review_takes(self) -> None:
-        import sd_lib
+        import sd_review_lenses
 
-        self.assertIn("research-brief", sd_lib.REVIEW_LENSES)
+        self.assertIn("research-brief", sd_review_lenses.REVIEW_LENSES)
 
     def test_the_registry_independent_fallback_is_stated_as_such(self) -> None:
         text = " ".join(self.checklist.split())

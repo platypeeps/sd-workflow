@@ -428,11 +428,11 @@ Gates and reviews:
   each step, the state it moved, the failure, the recovery and the test.
   A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds.
   A build refuses to start review on a branch whose `docs/work` design.md lacks one, in it or the body.
-- **The first blocking round starts a class pass**: the fix of round 1 already covers every instance.
-  Name the class, list every instance from the code rather than the findings, add each to the failure table,
-  and fix each row that lacks a recovery or a test, fail-first. Record the trigger in `sd task note`. Split the pull request if the table shows it does too much.
-  A class pass fixes the class within the change's own scope; a new reader, audit or entry kind becomes its own item:
-  a round that added an entry kind with three readers blocked on one of them the next round.
+- **A fix covers the blocker reported, and an item ships at round 3** (operator ruling, fleet sd:14514).
+  Round 3, builder and lane rounds together, is the ruling round: a data-loss, secret-leak or normal-path
+  blocker gets one fix, fail-first; every other blocker is filed as a follow-up item.
+  Past round 3 a build files each blocker whose review trigger names no data-loss, secret-leak or
+  trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
 - **A cleared review's gate that failed only in unittest tests reruns those tests once, alone**.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.

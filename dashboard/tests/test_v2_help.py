@@ -8,9 +8,11 @@ under `problems`; help.md uses only tokens a source reads and links only dashboa
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import subprocess
+import sys
 import unittest
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -185,9 +187,12 @@ class TheSetup(unittest.TestCase):
         # Review advisory of sd:12628: a pause or resume takes --reason, so the page's commands carry it.
         self.assertIn("`sd builds pickup off --belongs-to PATH --reason TEXT`", text)
         self.assertIn("`sd builds pickup on --belongs-to PATH --reason TEXT`", text)
+        self.assertIn("`sd builds pickup off --reason TEXT`", text)
         self.assertNotRegex(text, r"`sd builds pickup (on|off)( --belongs-to PATH)?`")
+        # Both sides of a merge rewrote this bullet: the reason forms and the hover line stay together.
+        self.assertIn("Resume builds says on hover who paused the repository, since when and why.", text)
         load = section("Load and capacity")
-        self.assertIn("`sd builds pickup on|off`", load)
+        self.assertIn("`sd builds pickup on|off --reason TEXT`", load)
         self.assertIn("bare `sd builds pickup`", load.lower())
 
     def test_the_global_switch_is_not_called_a_pause_of_queued_builds(self):
@@ -211,7 +216,7 @@ class TheSetup(unittest.TestCase):
 
     def test_hub_and_satellites_names_the_prompt_and_the_failover(self):
         text = section("Hub and satellites")
-        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd-db fence`",
+        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd db fence`",
                      "promote --undo`"):
             self.assertIn(word, text, word)
 
@@ -293,6 +298,59 @@ class TheSetup(unittest.TestCase):
         # sd:13683: hand-queued builds do not count toward the two blocked in a row.
         self.assertIn("hand-queued builds do not count", section("Load and capacity"))
 
+    def test_auto_pickup_stop_says_what_ends_and_what_skips_the_count(self):
+        # sd:14105: `stop_on_blocks` reads the last two picked runs ended since On was written; a cancel and a
+        # build refused before it started are no build failure, and a run that reached the lane ends the count.
+        text = section("Load and capacity")
+        for word in ("the last two of its own build runs", "since it was turned on", "reached the lane",
+                     "a cancelled build", "refused before it started", "notes why"):
+            self.assertIn(word, text, word)
+
+    def test_every_pickup_write_help_names_carries_its_reason(self):
+        # sd:14105: on or off without --reason is refused (sd:12628), so a command Help gives must carry it.
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b", span)]
+        self.assertGreaterEqual(len(writes), 5, writes)
+        self.assertEqual([span for span in writes if "--reason TEXT" not in span], [])
+
+    def test_the_cap_counts_builders_and_a_lane_step_run_lists_as_landing(self):
+        # sd:14105: a run at a lane step holds no builder slot and `sd builds list` shows it as landing (sd:13980).
+        from sd_db import build
+        text = section("Load and capacity")
+        self.assertIn("`landing`, not `running`", text)
+        for step in build.LANE_STEPS:
+            self.assertIn(step, text, step)
+
+    def test_the_pass_cap_names_restart_review(self):
+        # sd:14105: passes a --restart-review set aside still count toward the cap (`ReviewHistory.spent`).
+        text = section("What blocks a review, what is advisory")
+        self.assertIn("`--restart-review REASON`", text)
+        self.assertIn("still count toward the cap", text)
+
+    def test_plugins_says_the_sdw_plugin_serves_writing_watches_and_studio(self):
+        # sd:14105: the core holds no copy of those pages (sd:11262); the plugin serves them under /sdw.
+        text = section("Plugins")
+        for word in ("Writing, Watches and Studio", "sdw plugin", "`/sdw`"):
+            self.assertIn(word, text, word)
+        self.assertEqual([name for name in ("writing", "watches", "studio") if (V2 / f"{name}.html").exists()], [])
+
+    def test_every_command_help_names_takes_its_verbs_and_flags(self):
+        # sd:14105: Help named commands the CLI had moved past. Each `sd`, `sd-ship`, `sd-review` line
+        # help.md gives parses to its verbs, and each flag it names is one that command's --help lists.
+        body, bin_ = help_screen.HELP.read_text(encoding="utf-8"), help_screen.HELP.parents[3] / "bin"
+        spans = sorted({span for span in re.findall(r"`([^`]+)`", body)
+                        if re.match(r"(sd|sd-ship|sd-review)( |$)", span)})
+        self.assertGreater(len(spans), 30, spans)
+        for span in spans:
+            words = span.split()
+            verbs = list(itertools.takewhile(lambda word: re.fullmatch(r"[a-z][a-z-]*", word), words[1:]))
+            with self.subTest(command=span):
+                shown = subprocess.run([sys.executable, str(bin_ / words[0]), *verbs, "--help"], capture_output=True,
+                                       text=True, timeout=60, check=False)
+                self.assertEqual(shown.returncode, 0, shown.stderr[-300:])
+                self.assertEqual([flag for flag in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", span)
+                                  if flag not in shown.stdout], [])
+
 
 class TheSecurity(unittest.TestCase):
     """Help's Security section: the one store, the read order, the target selectors and a worked example."""
@@ -326,7 +384,7 @@ HELP_GROUPS = {
     "Installation": ["Machines", "The repositories", "Plugins"],
     "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security"],
     "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
-    "Tips and tricks": ["Status of the fixes", "Pauses and exemptions"],
+    "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions"],
     "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],
     "References": ["Where answers live"],
 }
@@ -401,7 +459,7 @@ FIGURE = re.compile(r"^!\[([^\]]*)\]\(([^)\s]*)\)$", re.M)
 
 
 class TheFigures(unittest.TestCase):
-    """sd:11226: Help shows three diagrams, each an SVG the dashboard serves, each with a caption."""
+    """sd:11226: Help shows its diagrams, each an SVG the dashboard serves, each with a caption."""
 
     def test_a_figure_line_is_an_img_block(self):
         found = help_screen.sections("## A\n\nWords.\n\n![The lane, step by step](/ui/help/lane-gates.svg)\n",
@@ -417,7 +475,7 @@ class TheFigures(unittest.TestCase):
 
     def test_each_figure_help_md_shows_is_a_served_svg_that_parses(self):
         figures = FIGURE.findall(help_screen.HELP.read_text(encoding="utf-8"))
-        self.assertEqual(len(figures), 3, figures)
+        self.assertEqual(len(figures), 4, figures)
         for alt, src in figures:
             with self.subTest(src=src):
                 self.assertTrue(alt.strip())
@@ -428,6 +486,41 @@ class TheFigures(unittest.TestCase):
                 self.assertEqual(ElementTree.fromstring(body).tag, "{http://www.w3.org/2000/svg}svg")
                 self.assertNotIn("<script", body)
                 self.assertIsNone(re.search(r"\son[a-z]+=", body))
+
+
+class TheQueueStates(unittest.TestCase):
+    """sd:14105: Help explains each Queue box and each move between them, beside a figure that draws them."""
+
+    #: The Queue boxes, from the page that draws them: a new box fails here until Help explains it.
+    BOXES = [name.capitalize() for name in re.findall(r"'([a-z]+)'", (V2 / "static" / "today.js").read_text(
+        encoding="utf-8").split("const BOXES = [", 1)[1].split("]", 1)[0])]
+
+    def test_each_box_has_a_state_line_and_the_figure_draws_it(self):
+        text = section("Queue states")
+        self.assertEqual(len(self.BOXES), 9, self.BOXES)
+        self.assertEqual([box for box in self.BOXES if f"\n  - {box}: " not in text], [])
+        self.assertIn("](/ui/help/queue-states.svg)", text)
+        drawn = (V2 / "static" / "help" / "queue-states.svg").read_text(encoding="utf-8")
+        self.assertEqual([box for box in self.BOXES if f'data-node-label="{box}"' not in drawn], [])
+
+    def test_each_move_the_figure_draws_has_a_line(self):
+        # The figure's spec names each transition by its two states; Help names the same move in words.
+        text = section("Queue states")
+        spec = json.loads((V2 / "help-diagrams" / "queue-states.lifecycle.json").read_text(encoding="utf-8"))
+        named = {state["id"]: state["label"] for state in spec["states"]}
+        moves = text.split("- Each move:\n", 1)[1]
+        for move in spec["transitions"]:
+            start, end = named[move["from"]], named[move["to"]]
+            with self.subTest(move=move["id"]):
+                lines = [line for line in moves.splitlines() if start in line.split(":")[0]
+                         and (end in line.split(":")[0] or end.lower() in line.split(":")[0])]
+                self.assertTrue(lines, f"no move line names {start} and {end}")
+
+    def test_the_box_list_stays_with_the_states(self):
+        # The nine label lines (test_v2_queue's FLOW) sit in this section, above the figure.
+        text = section("Queue states")
+        self.assertLess(text.index("  - `mrg` Merging:"), text.index("![The Queue"))
+        self.assertNotIn("`mrg` Merging:", section("Status of the fixes"))
 
 
 class TheCoverage(ScreenCase):
