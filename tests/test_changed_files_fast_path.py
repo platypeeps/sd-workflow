@@ -927,6 +927,16 @@ class TheSuiteRunner(TreeCase):
                 self.assertEqual(ran, {"test_alpha"})
                 self.assertEqual(first, "test selection: suite tests.test_alpha")
 
+    def test_a_suite_runs_under_macos_system_bash(self) -> None:
+        """sd:14832: bash 3.2 calls an empty `selected[*]` unbound under `set -u`."""
+
+        if not pathlib.Path("/bin/bash").is_file():
+            self.fail("/bin/bash does not exist")
+        result = self.run_in_tree(["/bin/bash", str(self.root / ".github/scripts/run-tests.sh")],
+                                  PYTHON_BIN=sys.executable, TEST_SUITE="tests.test_alpha")
+        self.assertNotIn("unbound variable", result.stderr)
+        self.assertEqual(ran_modules(self.ran_dir), {"test_alpha"})
+
     def test_a_suite_wins_over_changed_files(self) -> None:
         ran, _, _ = self.run_harness(TEST_SUITE="tests.test_beta", TEST_CHANGED_FILES="bin/sd-alpha")
         self.assertEqual(ran, {"test_beta"})
@@ -1043,6 +1053,14 @@ class TheSuiteMakefile(MakefileTree):
         self.assertEqual(ran, {"test_alpha"})
         self.assert_coverage_steps(stdout, ran=False)
         self.assertIn("One suite ran", stdout)
+
+    def test_check_refuses_a_suite(self) -> None:
+        """sd:14821: one suite cannot stand in for `make check`'s full test and coverage gates."""
+
+        result = self.run_in_tree(["make", "--no-print-directory", "check", "VENV=venv",
+                                   "SUITE=tests.test_alpha"], expect=2)
+        self.assertIn("make check runs every suite", result.stderr)
+        self.assertEqual(ran_modules(self.ran_dir), set())
 
     def test_suite_from_the_environment_is_ignored(self) -> None:
         for variable in ("SUITE", "TEST_SUITE"):
