@@ -5870,6 +5870,11 @@ class Supervise(Case):
             self.assertNotIn("Refs: sd:N", brief)
         self.assertIn("its item's `Closes: sd:N` trailer on it", " ".join(build_run.FIX.split()))
 
+    def test_the_brief_says_prepare_refuses_a_commit_naming_no_item(self):
+        """sd:14753: `sd-ship prepare` refuses a commit below the tip that names no item, as a rebase lands it
+        as it is; the brief says why each commit carries its trailer, so a lead need not squash after review."""
+        self.assertIn("refuses a commit below the tip that names no item", " ".join(build_run.BRIEF.split()))
+
     def test_the_brief_runs_make_precheck_before_the_report(self):
         """sd:12840: the lane failed on precheck tests and the mypy ratchet a builder never ran; the brief
         has each builder run `make precheck`, which runs `make lint`, before its report."""

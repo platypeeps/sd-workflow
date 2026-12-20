@@ -50,7 +50,8 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    No skipped tests.
 4. Commit one item per commit. Add no attribution lines: no Co-Authored-By, session or generated-with lines.
    End a commit that delivers a whole item with a `Closes: sd:N` trailer; the lane closes only those.
-   A subject or body that names an item closes nothing, so partial work just leaves the trailer out.
+   A subject or body that names an item closes nothing. A commit of partial work names its item with `Refs: sd:N`
+   instead: `sd-ship prepare` refuses a commit below the tip that names no item, as a rebase lands it as it is.
    Title each commit and the PR as a Conventional Commit (`fix:`, `feat(scope):`, `chore:`); enqueue refuses another title.
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
