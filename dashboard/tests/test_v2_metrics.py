@@ -752,6 +752,33 @@ class TheOperatorAttention(Fixture):
         self.assertEqual((found["by"]["session"]["answered"], found["by"]["agent"]["answered"]), (1, 0))
         self.assertEqual(found["rulings"], 0)
 
+    def test_an_earlier_operator_comment_leaves_a_later_agent_ruling_the_agents(self):
+        """Lane review of build/sd-4367: Decide saves an `On note #N:` comment on its own; only the comment
+        `_rule_batch` writes just before its ruling, by the same writer, relays it."""
+        one = self.item("One", kind="task")
+        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Approve?\nOption: Approve")
+        self.written(one, "2026-09-01T11:00:00+00:00", "comment", f"On note #{asked}: Operator needs context",
+                     session="dashboard")
+        self.connection.execute(
+            "INSERT INTO note (item, timestamp, kind, body, session, harness_session) VALUES (?, ?, ?, ?, ?, ?)",
+            (one, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: Approve", "operator",
+             self.LEAD))
+        self.connection.commit()
+        found = self.read()["by"]
+        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (0, 1))
+
+    def test_a_crlf_option_ruling_relaying_the_operator_is_the_operators_answer(self):
+        """Lane review of build/sd-4367: a CRLF question kept `\\r` on each `Option:` label, so the option
+        never matched and the `Operator` after it went unseen."""
+        one = self.item("One", kind="task")
+        offers = "Which store?\r\nOption: Pack store (Recommended)\r\nOption: Local\r\n"
+        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", offers)
+        self.written(one, "2026-09-01T12:00:00+00:00", "decision",
+                     f"Ruling on note #{asked}: Pack store: Operator chose Pack store")
+        self.connection.commit()
+        found = self.read()["by"]
+        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (1, 0))
+
     def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
         one = self.item("One", kind="task")
         self.written(one, "2026-09-05T10:00:00+00:00", "question", "Which?")

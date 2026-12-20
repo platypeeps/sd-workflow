@@ -145,7 +145,7 @@ AGENT = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 #: A relayed decision opens with the word, after any `<option>[: text| -> sd:N]` and round-cap `N: fix|file|reject - `.
 OPERATOR = re.compile(r"\A(?:[ \t]*[0-9]{1,6}[ \t]*:[ \t]*(?i:fix|file|reject)[ \t]*[-\u2013\u2014][ \t]*)?Operator\b")
 #: A question's `Option:` label, less `(Recommended)`; a batch ruling's text, kept as an `On note #N:` comment.
-OPTION = re.compile(r"^[ \t]*Option:[ \t]*(.*?)(?:[ \t]*\((?i:recommended)\))?[ \t]*$", re.MULTILINE)
+OPTION = re.compile(r"^[ \t]*Option:[ \t]*(.*?)(?:[ \t]*\((?i:recommended)\))?[ \t\r]*$", re.MULTILINE)
 SAID = re.compile(r"\AOn note #([0-9]+): ")
 #: A decision that reverses a ruling names its note: Decide's `Reversed ruling #N`, or `reverses ... ruling #N`.
 REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
@@ -1328,23 +1328,23 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
     session wrote that day (`AGENT`), not relaying the operator (`OPERATOR`) and not answering a question; `reversed`:
     those a later operator decision (a person's, or one opening with `Operator`) on the same item reverses by its note
     id (`REVERSES`). `by` (sd:14378): `answered` and `hours` per answerer: `dashboard`; `agent`, its id as `session` or
-    a batch's `harness_session`, no `Operator` after the option nor in an `On note #N:` comment before; else `session`."""
+    a batch's `harness_session`, no `Operator` after the option nor in its writer's `On note #N:` just before; else `session`."""
     start = (end := _stamp(now)) - timedelta(days=ATTENTION_DAYS)
     rows = reads.asks_and_rulings(connection, start.isoformat(timespec="seconds"))
     answered: dict[tuple[int, int], tuple[float, str]] = {}
-    reversed_, relayed, offered = set[tuple[int, int]](), set[tuple[int, int]](), dict[tuple[int, int], list[str]]()
-    for row in rows:
+    reversed_, offered = set[tuple[int, int]](), dict[tuple[int, int], list[str]]()
+    for row, before in zip(rows, [None, *rows], strict=False):  # each row with the one before it
         at, body = _seconds(row["timestamp"]), row["body"] or ""
         offered[(row["item"], row["id"])] = sorted(OPTION.findall(body), key=len, reverse=True)  # longest first
-        if row["kind"] == "comment" and (said := SAID.match(body)) and OPERATOR.match(body[said.end():]):
-            relayed.add((row["item"], int(said[1])))
         if row["kind"] != "decision" or at is None:
             continue
         if (asked := ANSWERS.match(body)) and (key := (row["item"], int(asked[1]))) not in answered:
             text = body[asked.end():]
             text = next((text[len(held) + 2:] for held in offered.get(key, []) if text.startswith(held) and text[len(held):][:2] in ("", ": ", " -")), text)
-            agent = (any(AGENT.match(row[name] or "") for name in ("session", "harness_session"))
-                     and not OPERATOR.match(text) and key not in relayed)
+            said = before and before["kind"] == "comment" and SAID.match(before["body"] or "")
+            agent = (any(AGENT.match(row[name] or "") for name in ("session", "harness_session")) and not OPERATOR.match(text)
+                     and not (said and int(said[1]) == key[1] and OPERATOR.match(before["body"][said.end():])
+                              and all(before[name] == row[name] for name in ("item", "session", "harness_session"))))
             answered[key] = (at, "dashboard" if row["session"] == "dashboard" else "agent" if agent else "session")
         if not AGENT.match(row["session"] or "") or OPERATOR.match(body):
             reversed_.update((row["item"], int(found)) for found in REVERSES.findall(body) if int(found) < row["id"])
