@@ -1408,7 +1408,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/build_claim.py": 1_563,
     "lib/sd_db/contributions.py": 1_829,
     "lib/sd_db/protection.py": 2_212,
-    "lib/sd_db/reads.py": 2_652,
+    "lib/sd_db/reads.py": 2_649,
     "lib/sd_db/repos.py": 1_673,
     "lib/sd_db/workflow.py": 1_907,
     "lib/sd_db/writes.py": 1_890,

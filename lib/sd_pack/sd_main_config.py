@@ -167,7 +167,14 @@ def config_set(args: argparse.Namespace) -> int:
 def config_unset(args: argparse.Namespace) -> int:
     prefix, key = split_setting(args.key)
     declared_config(prefix)
-    if is_fleet(prefix, key):
+    if args.shared:
+        return unset_row(args.key, prefix, key)
+    config_path = sd_lib.machine_config_path()
+    config = sd_lib.machine_config(config_path)
+    mine = dict(settings(config, prefix))
+    # This machine's line goes first, the shared row only once none is left: a remove names this command for
+    # the line it kept, and one run cleared another machine's row and kept the line (lane review of sd:13217).
+    if not args.local and is_fleet(prefix, key) and key not in mine:
         # A cleared row, so a file value the row hid cannot come back (sd:3989).
         if sourced_value(prefix, key)[0] in (None, ""):
             raise Refusal(f"{args.key} is not set")
@@ -175,11 +182,10 @@ def config_unset(args: argparse.Namespace) -> int:
         if written:
             print(f"unset {args.key} (workflow database)")
             return 0
-    config_path = sd_lib.machine_config_path()
-    config = sd_lib.machine_config(config_path)
-    mine = dict(settings(config, prefix))
     if key not in mine:
-        raise Refusal(f"{args.key} is not set")
+        raise Refusal(f"{args.key} is not set" + (" in this machine's config" if args.local else ""))
+    # Read the row before the line goes: a failed read after it left a retry that cleared the row (sd:13217).
+    shared = is_fleet(prefix, key) and sourced_value(prefix, key)[0] not in (None, "")
     mine.pop(key)
     set_owners(config, prefix, {k: v for k, v in setting_owners(config, prefix).items() if k != key})
     held = config.get(SETTINGS_KEY)
@@ -197,6 +203,24 @@ def config_unset(args: argparse.Namespace) -> int:
         config.pop(SETTINGS_KEY, None)
     write_config(config, config_path)
     print(f"unset {args.key}")
+    if shared:
+        print(f"the workflow database still holds {args.key}, which every machine reads; "
+              f"`sd config unset --shared {args.key}` unsets it")
+    return 0
+
+
+def unset_row(dotted: str, prefix: str, key: str) -> int:
+    """`unset --shared`: the workflow database row alone, and this machine's line stays. A remove names one
+    command per store, as a plain unset deletes the line first (lane review of sd:13217)."""
+    if not is_fleet(prefix, key):
+        raise Refusal(f"{dotted} is this machine's alone, in no shared row; unset it without --shared")
+    value, source = sourced_value(prefix, key)
+    if source != "database":
+        raise Refusal(f"this machine has no workflow database, so no shared row holds {dotted}")
+    if value in (None, ""):
+        raise Refusal(f"{dotted} is not set in the workflow database")
+    write_row(prefix, key, None)
+    print(f"unset {dotted} (workflow database)")
     return 0
 
 

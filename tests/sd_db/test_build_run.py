@@ -7674,6 +7674,52 @@ class ItemCap(Case):
         self.assertNotIn("a.py:2 pin check", prompt)
         self.assertNotIn("Class pass", prompt)
 
+    def held_split_brief(self, *, between=None, members=3):
+        """The capped bundle's lead answers its question, `between` writes after the answer, then a subset
+        Retry holds its split, and the fresh Build's brief."""
+        self.capped_run(members=members)
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: reject - covered")
+        if between:
+            between()
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "cancelled", self.latest()["detail"])
+        self.release()
+        self.claim_again()
+        return build_run.BRIEF.format(**self.supervisor().brief())
+
+    def test_a_held_split_after_an_applied_cap_answer_sends_no_older_review_blockers(self):
+        """Pack sd:14790: once a ruling round applied the answer, `older_cap_answers` dropped it, the bound
+        fell to 0, and the held split's window revived the parked blockers the answer ruled."""
+        prompt = self.held_split_brief(between=lambda: add_note(
+            self.db, self.items[0], "comment",
+            f"Build run {'a' * 32} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: work.txt:1 a blocker"))
+        self.assertNotIn("a.py:2 pin check", prompt)
+
+    def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
+        """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
+        review blockers, so an item the capped bundle never held lost blockers parked before the answer."""
+        def elsewhere():
+            # A newer cap question on items[0], asked by another bundle that never held items[1], answered.
+            [question] = self.questions()
+            other = create_item(self.db, kind="task", title="Build me elsewhere", repo=str(self.repo), status="ready")
+            lead = self.db.execute("INSERT INTO build (item, role, scope, status, run_count) SELECT ?, role, "
+                                   "scope, 'cancelled', 1 FROM build WHERE id = ?",
+                                   (other, self.bundle["build"])).lastrowid
+            run = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+            run.update(id="c" * 32, build=lead, run=1, branch="build/elsewhere")
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(run)}) VALUES ({', '.join('?' for _ in run)})",
+                            tuple(run.values()))
+            asked = add_note(self.db, self.items[0], "question",
+                             question["body"].replace(self.bundle["id"], "c" * 32))
+            add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: 1: reject - moved")
+        prompt = self.held_split_brief(between=elsewhere)
+        self.assertEqual([line for line in prompt.splitlines() if "a.py:2 pin check" in line],
+                         [f"- sd:{self.items[1]}: The last review round left these blockers: a.py:2 pin check"])
+
     def test_a_cap_ruling_round_takes_no_ask(self):
         """Round 2 review: a cap answer is whole, so its ruling round offers no `ask`, and an `ask` row in its
         file does not read: the run ends blocked with no per-member question (sd:13852)."""
