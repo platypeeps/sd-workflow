@@ -65,6 +65,12 @@ def lay(repo: Path) -> None:
         (repo / ".claude" / "rules" / rule.name).write_text(rule.read_text(encoding="utf-8"))
 
 
+def hooked(repo: Path) -> None:
+    """The render hook `review` asks for (sd:14940), as `init-hook` installs it."""
+    done = run("init-hook", cwd=repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def load_kit():
     """Load the entrypoint, which has no `.py` suffix to infer a loader from.
 
@@ -124,6 +130,64 @@ class VerbSurfaceTests(unittest.TestCase):
         self.assertEqual(run().returncode, 1)
 
 
+class RenderHookTests(unittest.TestCase):
+    """sd:14940: 11 of 17 research checkouts lacked the render hook, so their
+    renders and mirrors went stale unseen, and `review` passed them."""
+
+    def make_repo(self, tmp: Path) -> Path:
+        (tmp / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+        lay(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=tmp, check=True, env=clean_environment())
+        return tmp
+
+    def test_a_checkout_without_the_hook_fails_and_names_the_remedy(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            repo = self.make_repo(Path(raw))
+            result = run("review", cwd=repo)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("FAIL render hook", result.stdout)
+            self.assertIn("sd-research-kit init-hook", result.stdout)
+            self.assertEqual(run("init-hook", cwd=repo).returncode, 0)
+            result = run("review", cwd=repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("render hook", result.stdout)
+
+    def test_an_older_body_or_one_trigger_alone_fails(self) -> None:
+        """An older body renders on fewer triggers; one trigger misses a pull."""
+        hook = load_kit().load("sd_research_publish_hook")
+        with tempfile.TemporaryDirectory() as raw:
+            repo = self.make_repo(Path(raw))
+            self.assertEqual(run("init-hook", cwd=repo).returncode, 0)
+            (repo / ".git" / "hooks" / "post-merge").unlink()
+            self.assertIn("post-merge", run("review", cwd=repo).stdout)
+            self.assertEqual(run("init-hook", cwd=repo).returncode, 0)
+            (repo / ".git" / "hooks" / "post-commit").write_text(hook.SUPERSEDED_HOOKS[0])
+            result = run("review", cwd=repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL render hook", result.stdout)
+        self.assertIn("post-commit", result.stdout)
+
+    def test_a_hooks_path_elsewhere_fails(self) -> None:
+        """git runs core.hooksPath's hooks, so one installed in .git/hooks never runs."""
+        with tempfile.TemporaryDirectory() as raw:
+            repo = self.make_repo(Path(raw))
+            self.assertEqual(run("init-hook", cwd=repo).returncode, 0)
+            subprocess.run(["git", "config", "core.hooksPath", "elsewhere"], cwd=repo, check=True,
+                           env=clean_environment())
+            result = run("review", cwd=repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL render hook", result.stdout)
+
+    def test_outside_git_it_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            lay(repo)
+            result = run("review", cwd=repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("WARN not a git repository", result.stdout)
+
+
 class ReviewDocstringTests(unittest.TestCase):
     """sd:1000 (eb35682afbb4): the module docstring left out two of `review`'s checks.
 
@@ -140,6 +204,7 @@ class ReviewDocstringTests(unittest.TestCase):
         "work_items": "work items under `docs/work/`",
         "map_ledgers": "stable row IDs and a gaps section",
         "architecture_overview": "architecture overview under `05-architecture/`",
+        "render_hook": "the render hook",
     }
 
     def test_the_docstring_names_every_check_review_runs(self) -> None:
@@ -382,6 +447,7 @@ class WorkItemCoverageTests(unittest.TestCase):
         # so they start from a repo that is in sync on the other axis.
         lay(tmp)
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+        hooked(tmp)
         if work:
             item = tmp / "docs" / "work" / "2026-01-01-probe"
             item.mkdir(parents=True)
@@ -737,6 +803,7 @@ class MainDocumentTests(unittest.TestCase):
         (tmp / "research.conf.py").write_text(f'PROJECT = "probe"\nDOCS = {docs}\n')
         lay(tmp)
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+        hooked(tmp)
         return tmp
 
     def entry(self, src: str, title: str) -> str:
@@ -1538,6 +1605,7 @@ class BuildFreshness(unittest.TestCase):
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(self.DOC)
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+        hooked(tmp)
         return tmp
 
     def build(self, repo: Path, *, older_than_source: bool) -> Path:

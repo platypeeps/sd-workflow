@@ -248,18 +248,20 @@ def branch_scan(connection: sqlite3.Connection, *, within: float = BRANCH_SECOND
     return scan
 
 
-def merged_heads(connection: sqlite3.Connection) -> dict[tuple[str, str], dict]:
+def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = ()) -> dict[tuple[str, str], dict]:
     """(resolved worktree, merged head) to the lane entry's item and branch, for each entry the lane merged.
 
     A body that is not a lane entry, or that names no full head, names no merge and is passed over. `held` says
     which live session on this machine holds the tree (pack sd:6683): the removal refuses such a tree, so the read
-    keeps it too, on the caller's thread since the walk has no connection.
+    keeps it too, on the caller's thread since the walk has no connection. A session in `exclude` holds nothing:
+    `sd builds prune` names its own (sd:14659).
     """
     from sd_db import sessions
     from sd_db.ship import this_host
 
     host = this_host()
-    live = [session for session in sessions.live(connection) if session.get("machine") == host]
+    live = [session for session in sessions.live(connection)
+            if session.get("machine") == host and session["session"] not in exclude]
     found = {}
     for _, _, body in reads.lane_entries(connection):
         try:
