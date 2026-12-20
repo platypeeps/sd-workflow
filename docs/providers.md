@@ -1,6 +1,6 @@
 # Provider registry detail
 
-The detail behind `url` registry entries in [WORKFLOW.md § Providers](workflow-reference.md#providers).
+The detail behind `url` registry entries in [WORKFLOW.md § Providers](../dashboard/sd_dashboard/v2/help.md#providers).
 It describes the meter, token ceiling and reasoning controls a `url` entry can use.
 The shipped file carries no `url` entry: the hosted ones below were removed
 unused, and a local OpenAI-compatible endpoint is added as an entry. They

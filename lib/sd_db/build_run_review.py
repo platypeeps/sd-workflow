@@ -310,6 +310,9 @@ class ReviewSteps:
         else:
             prior = self.prior_review(head)
         verify = ["--verify-report", str(self.out("prior")), "--base", prior["subject"]["head"]] if prior else []
+        if not prior and self.stacked():  # a stacked branch's own change, from its fork off the PR base (sd:14233)
+            verify = ["--base", _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head],
+                                      env=self.env).strip()]
         # The gate runs `make precheck` alone; the lane prepare runs the suites (sd:11147).
         return [*self.tools.review, "-C", str(self.work), "--scope", "branch", "--json", "--precheck-only",
                 *verify], prior

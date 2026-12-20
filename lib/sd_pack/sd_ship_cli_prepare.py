@@ -43,11 +43,33 @@ class PrepareSteps(ShipState):
         another failure says nothing, and the lane does not retry it.
         """
         before = self.history.spent(self.state)
+        self.unpushed_rewrite: tuple[str, str] | None = None
         try:
             return self.prepare_head()
         except Refusal as error:
             error.details["passes_spent"] = self.history.spent(self.state) - before
             raise
+        finally:
+            self.put_back_rewrite()
+
+    def put_back_rewrite(self) -> None:
+        """Put the branch back at the head prepare was given when its rewrite was never pushed (sd:14929).
+
+        A rebase prepare amends the tip with its trailers; one that stopped before the push left the
+        checkout there, and the next prepare's lease refused the pushed head as one it never held. Only
+        the head prepare wrote moves: a commit made on top of it stays, and so does a head a review pass
+        read, whose findings are ruled and fixed there (`lease` knows the head it replaced). A reset that
+        fails is named, and the stop that got here is the one raised.
+        """
+        rewrite, self.unpushed_rewrite = self.unpushed_rewrite, None
+        if rewrite is None or any(entry.get("head") == rewrite[1] for entry in self.state.get("passes") or []):
+            return
+        try:
+            if git(self.root, "rev-parse", "HEAD") == rewrite[1]:
+                git(self.root, "reset", "-q", "--keep", rewrite[0])
+        except Refusal as error:
+            print(f"sd-ship: the branch stays at {rewrite[1][:12]}, not put back at {rewrite[0][:12]}: {error}",
+                  file=sys.stderr)
 
     def train_landed(self) -> bool:
         """Whether this member joined a train whose pull request GitHub merged (sd:9923).
@@ -84,7 +106,28 @@ class PrepareSteps(ShipState):
                           code="train_landed", boundary="runtime", state="retryable_failure",
                           next_action="Run the command again; it reconciles once GitHub shows the merge.")
 
+    def merge_not_landed(self) -> None:
+        """sd:14616. A lone merge sent from `merge_dispatch` that GitHub refused with a 4xx (`merge_refused`),
+        and the pull request still reads open and unmerged. The receipt goes back to `ci_passed`, the phase
+        before the send, so this prepare runs in full and the next merge sends again; else no command left
+        the phase. A lost or 5xx answer may hide a landed merge a stale read still shows open, so it
+        reconciles instead. A train member's merge is
+        the train's (`train_landed`), and a read that fails raises, as reconcile's would. Only from the
+        record's own branch: a no-item record validates from the default branch once its branch is gone
+        (`reconciles_from_default`), and a full prepare there would publish that branch's head."""
+        reference = self.state.get("pull_request")
+        if self.state.get("phase") != "merge_dispatch" or self.state.get("train_commit") or not isinstance(reference, dict) \
+                or not self.state.get("merge_refused") or self.checkout_branch != self.branch:
+            return
+        pull = self.api.pull(reference["number"])
+        if pull.get("merged") is not False or pull.get("state") != "open":
+            return
+        self.save(phase="ci_passed", merge_refused=None)
+        print(f"sd-ship: the merge sent for #{reference['number']} did not land: GitHub reads it open and "
+              "unmerged, so the receipt leaves merge_dispatch and prepares again (sd:14616)", file=sys.stderr)
+
     def prepare_head(self) -> dict:
+        self.merge_not_landed()
         if self.state.get("phase") in ("merged", "merge_dispatch"):
             if self.args.deliver and not self.state.get("deliver"):
                 # A merge prepared associate-only carries `Item:` and no
@@ -201,6 +244,7 @@ class PrepareSteps(ShipState):
         pushed_from = head
         if rebase:
             head = self.rebase_branch(base, head)
+            self.unpushed_rewrite = (pushed_from, head)
             self.assert_current_base(base, head)
             if closing is not None and self.publishing:
                 self.save(pending={**self.state["pending"], "closing": {**closing, "head": head}})
@@ -242,22 +286,32 @@ class PrepareSteps(ShipState):
             self.contribution_hold(body, head)
         if current_head(self.root) != head:
             raise Refusal("HEAD moved before push")
-        lease = self.lease(head, pushed_from) if rebase else []
-        self.save(phase="push_dispatch", head=head, **self.opened_at(head))
         fork = self.head_repo()[1]
-        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
-        if current_head(self.root) != head:
-            raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
+
         # Only an open pull request binds. A merged or closed one that once
         # used this branch name keeps its frozen head, so binding it refused
         # every later push as a changed head (sd:2656).
-        def matching(state: str) -> list[dict]:
+        def matching(state: str, onto: str | None = base) -> list[dict]:
             pulls = self.api.pages(f"{self.api.prefix}/pulls?state={state}"
-                                   f"&head={quote_branch(fork, self.branch)}&base={base}")
+                                   f"&head={quote_branch(fork, self.branch)}" + (f"&base={onto}" if onto else ""))
             return [pull for pull in pulls if pull.get("head", {}).get("ref") == self.branch
                     and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork
-                    and pull.get("base", {}).get("ref") == base]
+                    and (onto is None or pull.get("base", {}).get("ref") == onto)]
 
+        # GitHub opens a second pull request from this branch onto another base: one open there,
+        # a draft too, is refused before the push, never doubled (sd:14917).
+        elsewhere = [pull for pull in matching("open", None) if pull.get("base", {}).get("ref") != base]
+        if elsewhere:
+            others = ", ".join(f"#{pull.get('number')} targets {pull.get('base', {}).get('ref')}" for pull in elsewhere)
+            raise Refusal(f"an open pull request from {self.branch} {others}, not {base}; nothing was pushed",
+                          code="pull_base_differs", boundary="input", state="operator_decision",
+                          next_action=f"Retarget it to {base} on GitHub, or close it, then run prepare again.")
+        lease = self.lease(head, pushed_from) if rebase else []
+        self.save(phase="push_dispatch", head=head, **self.opened_at(head))
+        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
+        self.unpushed_rewrite = None
+        if current_head(self.root) != head:
+            raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
         candidates = matching("open")
         if len(candidates) > 1:
             raise Refusal("multiple PRs match this branch; resolve explicitly before continuing")

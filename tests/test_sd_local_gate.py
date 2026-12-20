@@ -2180,6 +2180,54 @@ class PostSlotTimeout(Repository):
         self.assertIn("--slot-timeout", done.stdout)
         self.assertIn(str(sd_gate_slots.RUN_NO_SLOT), done.stdout)
 
+    def test_the_help_names_the_default_wait(self) -> None:
+        """sd:14014. The help said the default wait is as long as it takes; it is `GATE_SLOT_SECONDS`."""
+        done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", "--help"],
+                              capture_output=True, text=True, timeout=600, env=clean_environment())
+        told = " ".join(done.stdout.split())
+        self.assertNotIn("as long as it takes", told)
+        self.assertIn(f"default: {sd_lib.GATE_SLOT_SECONDS}", told)
+        reference = " ".join((REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("the wait is as long as it takes", reference)
+
+    def test_a_wait_that_ran_out_after_the_precheck_says_the_precheck_ran(self) -> None:
+        """sd:14014. `sd-check` runs a precheck before it waits for a slot, so exit 75 can follow one;
+        the message said the gate did not run."""
+        before = self.root.parent / "prechecked"
+        head = self.commit(f"precheck:\n\t@touch {before}\ncheck:\n\t@touch {self.marker}\n")
+        self.hold_the_only_slot()
+        done = self.sd("--head", head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual((done.returncode, done.stdout), (sd_gate_slots.RUN_NO_SLOT, ""), done.stderr)
+        self.assertEqual((before.exists(), self.marker.exists(), self.log.exists()), (True, False, False))
+        self.assertIn("the precheck passed, the checks after it did not run", done.stderr)
+        self.assertNotIn("the gate did not run", done.stderr)
+
+    def test_only_a_precheck_row_that_says_pass_is_said_to_have_passed(self) -> None:
+        """Class pass on sd:14014: the message read a precheck row's presence as a pass. It reads the row's
+        status: a row of another status or shape did not read as passed, and no row is no check."""
+        missing = object()
+
+        def said(precheck: object) -> str:
+            report: dict[str, object] = {"gate_slot": {"timed_out": True}}
+            if precheck is not missing:
+                report["precheck"] = precheck
+            with mock.patch.object(sd_local_gate, "merge_gate_run", return_value={"status": "failure", "report": report}):
+                with self.assertRaises(sd_local_gate.SlotRanOut) as raised:
+                    sd_local_gate.local_gate(Recorder(), self.root, self.head, slot_timeout=1)
+            return str(raised.exception)
+
+        self.assertIn("; the precheck passed, the checks after it did not run;", said({"name": "precheck", "status": "pass"}))
+        other: tuple[object, ...] = ({"status": "fail"}, {"status": "skipped"}, {"status": "absent"}, {"status": None},
+                                     {"status": "PASS"}, {"status": "pass "}, {"status": ["pass"]}, {"name": "precheck"},
+                                     "pass", ["pass"], 1, True)
+        for row in other:
+            with self.subTest(row=row):
+                self.assertNotIn("the precheck passed", said(row))
+                self.assertIn("; a precheck ran and did not read as passed, the checks after it did not run;", said(row))
+        for row in (missing, None, {}, "", [], 0, False):
+            with self.subTest(row=row):
+                self.assertIn("; no check ran;", said(row))
+
     def test_every_slot_held_exits_75_in_seconds_and_runs_no_check(self) -> None:
         self.hold_the_only_slot()
         started = time.monotonic()
@@ -2187,7 +2235,7 @@ class PostSlotTimeout(Repository):
         self.assertEqual(done.returncode, sd_gate_slots.RUN_NO_SLOT, done.stderr)
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(done.stdout, "")
-        self.assertIn("no gate slot came free within --slot-timeout 1s", done.stderr)
+        self.assertIn("no gate slot came free within --slot-timeout 1s; no check ran", done.stderr)
         self.assertFalse(self.marker.exists(), "no check may run without a slot")
         self.assertFalse(self.log.exists(), "no status is posted for a gate that did not run")
 

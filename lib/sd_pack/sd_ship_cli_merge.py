@@ -53,6 +53,26 @@ from sd_ship_remote import (
 from sd_ship_review import dropped_catch_up, is_ancestor
 from sd_ship_workflow import transient_github
 
+#: How many earlier rewrites a receipt's `rebase_tip` keeps: one per prepare that stopped before its push.
+REWRITES_KEPT = 20
+
+
+def rewrites_of(stored: Any) -> list[list[str]]:
+    """Each `[head, rewrite]` a receipt's `rebase_tip` names, oldest first: the heads prepares rewrote (sd:14929).
+
+    Its `replaced` pairs, then its own `from` and `commit`. A pair of any other shape, or of one head
+    twice, is left out; the newest `REWRITES_KEPT` are kept.
+    """
+    if not isinstance(stored, dict):
+        return []
+    earlier = stored.get("replaced")
+    pairs: list[list[str]] = []
+    for pair in [*(earlier if isinstance(earlier, list) else []), [stored.get("from"), stored.get("commit")]]:
+        if (isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) and name for name in pair)
+                and pair[0] != pair[1] and pair not in pairs):
+            pairs.append(pair)
+    return pairs[-REWRITES_KEPT:]
+
 
 class MergeSteps(ShipState):
     """`Ship`'s merge steps: merge and its dispatch, catch-up, the train, rebase and the landing tip, the lease and the holds."""
@@ -264,7 +284,7 @@ class MergeSteps(ShipState):
         # that never happened (sd:1347).
         self.save(phase="merge_dispatch", merge_message=body, row_authorized_merge=self.row_authority, **closes,
                   warnings=self.dispatch_warnings(), merge_invoker=self.invoker(), merge_method=method,
-                  train_commit=None, train_onto=None)  # a lone merge after a train that did not land
+                  train_commit=None, train_onto=None, merge_refused=None)  # after a train that did not land
         # Again after the receipt, whose write can wait on the database lock; a
         # refusal here leaves `merge_dispatch` as a refused merge call does.
         self.still_hosted()
@@ -287,9 +307,13 @@ class MergeSteps(ShipState):
             self.api.api(f"{self.api.prefix}/pulls/{number}/merge", method="PUT",
                          body={"sha": head, "merge_method": method, **message})
         except Refusal as lost:
+            # The lane log keeps why GitHub merged nothing; reconcile's refusal names no cause (sd:14616).
+            print(f"sd-ship: GitHub answered the merge of #{number} at {head[:12]}: {lost}", file=sys.stderr)
             answer = {"ok": False, "error": str(lost), "workflow": lost.workflow}
             if transient_github(answer) and self.api.pull(number).get("merged") is not True:
                 raise lost from None
+            if re.search(r"\(HTTP 4\d\d\)", str(lost)):  # GitHub's word it merged nothing: prepare may reset
+                self.save(merge_refused=head)
 
     def merge_ready(self, observed: dict, head: str, base: str, protection: dict, train: str | None) -> dict:
         """The pull request once ready to land: alone, after its own gate; in a train, open at `head`.
@@ -429,7 +453,8 @@ class MergeSteps(ShipState):
                             "--file=-"], input=message)
         head = current_head(self.root)
         # `from` is the head this prepare rewrote: the lane follows the rewrite by it, not by guessing (sd:10223).
-        self.save(rebase_tip={"commit": head, "message": original, "from": queued}, landed_commits=len(commits))
+        self.save(rebase_tip={"commit": head, "message": original, "from": queued,
+                              "replaced": rewrites_of(stored)}, landed_commits=len(commits))
         return head
 
     def refuse_empty_commit(self, onto: str, head: str) -> None:
@@ -586,6 +611,11 @@ class MergeSteps(ShipState):
         reviews = [self.state] + list(self.state.get("superseded_reviews") or [])
         known = {head, before, str(self.state.get("head") or "")} | {
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
+        # A head a prepare rewrote is in its rewrite, tree for tree: it is this branch's while that rewrite
+        # is in the history pushed from. Never the reflog, which names heads the branch only passed
+        # through, another writer's pulled commit too (sd:14929 review).
+        known |= {was for was, rewrite in rewrites_of(self.state.get("rebase_tip"))
+                  if was == remote and sd_ship_squash.reaches(self.root, rewrite, before)}
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
             where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"

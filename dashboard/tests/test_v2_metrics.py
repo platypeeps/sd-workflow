@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import metrics_screen, server, v2
+from sd_dashboard import metrics_screen, server, v2, waste_screen
 from sd_db import (
     needs_sweep,
     provider_controls,
@@ -2198,6 +2198,279 @@ class ThePhases(Fixture):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 
+class TheWaste(Fixture):
+    """sd:12594: the waste view, each reading from fixture rows with a known answer. NOW is 2026-09-06T12:00Z, so
+    the 30 days start 2026-08-07T12:00Z."""
+
+    IN, OUT = "2026-09-05T10:00:00+00:00", "2026-08-01T10:00:00+00:00"
+
+    def ran(self, title, status, runs, *, ended=IN, parent=None, result=None, run_count=None, scope="build",
+            item=None, open_runs=()):
+        """An item, or `item`, and a `scope` row for it with `status`, ended at `ended`. `runs` holds one tuple
+        per run: the dollars of each of its cost rows, None for a row with no figure; an empty tuple is a run
+        with no row. A run is released unless `open_runs` names its number."""
+        c = self.connection
+        item = self.item(title, kind="task") if item is None else item
+        build = self.build(item, status=status, parent=parent)
+        c.execute("UPDATE build SET scope = ?, ended = ?, result = ?, run_count = ? WHERE id = ?",
+                  (scope, ended, result, run_count if run_count is not None else len(runs), build))
+        for n, rows in enumerate(runs, 1):
+            c.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, created_at, "
+                      "updated_at, released_at) VALUES (?, ?, ?, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?, ?)",
+                      (f"run-{build}-{n}", build, n, self.IN, self.IN, None if n in open_runs else self.IN))
+            for usd in rows:
+                self.cost("run", self.IN, role="author", build=build, pass_=f"run-{build}-{n}", usd=usd)
+        c.commit()
+        return item, build
+
+    def cancel(self, item, at=IN):
+        from sd_db.progress import cancel_work, task_guard
+
+        cancel_work(self.connection, item, reason="nobody will do it", who="operator", guard=task_guard)
+        fields = json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0])
+        fields["completion"]["at"] = at
+        self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(fields), item))
+        self.connection.commit()
+
+    def entry(self, key, at, status="failed", *, repository="example/alpha", branch="build/sd-1", **more):
+        body = {"id": key, "item": 1, "repository": repository, "branch": branch, "status": status,
+                "enqueued_at": at, **more}
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:{repository}:{key}", NOW, json.dumps(body)))
+        self.connection.commit()
+
+    def waste(self):
+        return waste_screen.waste(self.connection, now=NOW)
+
+    def test_cancelled_builds_sum_their_runs_and_a_run_with_no_cost_is_unknown(self):
+        self.ran("Cancelled after two runs", "cancelled", [(2.0, 1.5), ()])
+        self.ran("Cancelled, its row holds no figure", "cancelled", [(None,)])
+        self.ran("Cancelled before the window", "cancelled", [(9.0,)], ended=self.OUT)
+        self.ran("Cancelled before it ran", "cancelled", [])
+        self.ran("Delivered", "done", [(7.0,)])
+        found = self.waste()
+        self.assertEqual((found["error"], found["days"]), ("", 30))
+        self.assertEqual(found["builds"], {"count": 2, "runs": 3, "unknown": 2, "usd": 3.5})
+        self.assertEqual(self.doc()["waste"]["builds"], found["builds"])
+
+    def test_a_cancelled_build_whose_end_is_no_time_is_in_no_window(self):
+        """A stamp is parsed, never compared as text: text that is no time sorts after every date, and would
+        read as cancelled in the window."""
+        for ended in (None, "", "garbage", "zz", '["2026-09-05"]', "2026-09-05T10:00:00+00:00 or so"):
+            self.ran("Cancelled, its end does not read", "cancelled", [(4.0,)], ended=ended)
+        self.assertEqual(self.waste()["builds"], {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0})
+        # An end in another zone is the same moment: 2026-08-07T14:30+02:00 is half an hour into the window.
+        self.ran("Cancelled, its end in another zone", "cancelled", [(2.0,)], ended="2026-08-07T14:30:00+02:00")
+        self.ran("Cancelled before the window, in another zone", "cancelled", [(9.0,)], ended="2026-08-07T12:30:00+02:00")
+        self.assertEqual(self.waste()["builds"], {"count": 1, "runs": 1, "unknown": 0, "usd": 2.0})
+
+    def test_runs_that_all_lack_a_cost_read_unknown_and_no_run_reads_zero(self):
+        """The check's last clause: a run with no recorded cost counts as unknown, never as 0."""
+        self.assertEqual(self.waste()["builds"], {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0})
+        self.ran("Cancelled, no cost row", "cancelled", [()])
+        self.ran("Cancelled, no figure", "cancelled", [(None, None)])
+        self.assertEqual(self.waste()["builds"], {"count": 2, "runs": 2, "unknown": 2, "usd": None})
+        self.assertEqual(self.waste()["total"], {"runs": 2, "unknown": 2, "usd": None})
+
+    def test_an_item_cancelled_after_spend_counts_its_runs_and_one_never_built_counts_nothing(self):
+        spent, _ = self.ran("Built, then cancelled", "blocked", [(4.0,), ()])
+        self.cancel(spent)
+        self.cancel(self.item("Cancelled, never built", kind="task"))
+        self.cancel(self.ran("Cancelled before the window", "blocked", [(9.0,)])[0], at=self.OUT)
+        self.ran("Built and still open", "blocked", [(7.0,)])
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 1, "usd": 4.0})
+
+    def test_an_item_whose_fields_or_receipt_do_not_read_is_no_cancelled_item(self):
+        """An item's fields are stored text: fields that are no JSON, or a completion of another shape, are no
+        receipt of a cancel, so the item is no row and the read does not fail."""
+        at = '"at": "2026-09-05T10:00:00+00:00"'
+        for fields in (None, "", "not json", "[]", "null", "3", '{"completion": "cancelled"}', '{"completion": []}',
+                       '{"completion": {"outcome": "cancelled"}}', '{"completion": {"outcome": "cancelled", "at": null}}',
+                       '{"completion": {"outcome": "cancelled", "at": 20260905}}',
+                       '{"completion": {"outcome": "cancelled", "at": ["2026-09-05"]}}',
+                       '{"completion": {"outcome": ["cancelled"], %s}}' % at, '{"completion": {"outcome": "Cancelled ", %s}}' % at,
+                       '{"completion": {"outcome": "done", %s}}' % at, '{"completion": {"outcome": null, %s}}' % at):
+            item, _ = self.ran("Built, fields of another shape", "blocked", [(4.0,)])
+            self.connection.execute("UPDATE item SET status = 'done', fields = ? WHERE id = ?", (fields, item))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0})
+        # The same rows with a receipt that reads: every one is a row, so the shapes above were the difference.
+        self.connection.execute("UPDATE item SET fields = ? WHERE status = 'done'",
+                                ('{"completion": {"outcome": "cancelled", %s}}' % at,))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 16, "runs": 16, "unknown": 0, "usd": 64.0})
+
+    def test_a_cancelled_bundle_member_counts_the_runs_it_was_in(self):
+        """A bundle's runs hang on its lead. A member counts them as Review rounds per item does: all of them,
+        or, cancelled on its own, those up to the last run it was in."""
+        from sd_db.runner import ALONE
+
+        _, lead = self.ran("Lead", "blocked", [(1.0,), (2.0,)])
+        member, _ = self.ran("Member to the end", "blocked", [], parent=lead)
+        early, _ = self.ran("Member that left after run 1", "cancelled", [], parent=lead,
+                            result=f"{ALONE}operator", run_count=1)
+        self.cancel(early)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        self.cancel(member)
+        # Run 1 was both members' run: its dollars count once.
+        self.assertEqual(self.waste()["items"], {"count": 2, "runs": 2, "unknown": 0, "usd": 3.0})
+        self.assertEqual(self.waste()["total"], {"runs": 2, "unknown": 0, "usd": 3.0})
+
+    NONE = {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0}
+
+    def test_a_cancelled_row_of_another_scope_is_no_cancelled_build(self):
+        """The build table holds a design draft's, a teammate's and a runner's rows too, each by its `scope`. A
+        cancelled row of another scope is no cancelled build, and its runs are no build run of a cancelled item."""
+        scopes = ("draft", "teammate", "item", "", "BUILD", "build ", "rebuild")
+        for scope in scopes:
+            item, _ = self.ran("Cancelled, of another scope", "cancelled", [(4.0,)], scope=scope)
+            self.cancel(item)
+        found = self.waste()
+        self.assertEqual((found["builds"], found["items"]), (self.NONE, self.NONE))
+        self.assertEqual(found["total"], {"runs": 0, "unknown": 0, "usd": 0.0})
+        # The same rows as builds: each one counts, so the scope was the difference.
+        self.connection.execute("UPDATE build SET scope = 'build'")
+        self.connection.commit()
+        every = {"count": len(scopes), "runs": len(scopes), "unknown": 0, "usd": 4.0 * len(scopes)}
+        found = self.waste()
+        self.assertEqual((found["builds"], found["items"]), (every, every))
+
+    def test_a_cancelled_item_counts_the_runs_of_its_builds_and_of_no_other_row(self):
+        item, _ = self.ran("Designed, built, then cancelled", "blocked", [(4.0,)])
+        self.ran(None, "done", [(9.0,)], scope="draft", item=item)
+        self.ran(None, "cancelled", [(7.0,)], scope="teammate", item=item)
+        self.cancel(item)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 4.0})
+        # A build row under a row of another scope: the runs hang on that row, and they are no build runs.
+        _, draft = self.ran("A draft with a run", "done", [(9.0,)], scope="draft")
+        under, _ = self.ran("A build row under the draft", "blocked", [], parent=draft)
+        self.cancel(under)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 4.0})
+
+    def test_a_member_cancelled_on_its_own_counts_no_run_that_is_still_open(self):
+        """As Review rounds per item reads a bundle (`reads.review_costs`): a member cancelled on its own is in
+        the released runs up to its `run_count`. The run still open counts once it is released."""
+        from sd_db.runner import ALONE
+
+        _, lead = self.ran("Lead, its second run open", "running", [(1.0,), (2.0,)], open_runs=(2,))
+        left, _ = self.ran("Member that left in run 2", "cancelled", [], parent=lead, result=f"{ALONE}operator",
+                           run_count=2)
+        self.cancel(left)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        self.connection.execute("UPDATE runner_run SET released_at = ? WHERE released_at IS NULL", (self.IN,))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
+
+    def test_the_total_counts_a_run_once_when_its_build_and_its_item_were_both_cancelled(self):
+        item, _ = self.ran("Cancelled build of a cancelled item", "cancelled", [(4.0,)])
+        self.cancel(item)
+        found = self.waste()
+        self.assertEqual((found["builds"]["usd"], found["items"]["usd"]), (4.0, 4.0))
+        self.assertEqual(found["total"], {"runs": 1, "unknown": 0, "usd": 4.0})
+
+    def test_a_skipped_lead_whose_bundle_delivered_a_member_is_no_cancelled_build(self):
+        """Lane review of build/sd-4306: the enqueue cancels a skipped lead (`SKIPPED_ALONE`) and marks the
+        delivered member done. The bundle's runs hang on the lead, so the lead's `cancelled` read as the run's
+        end charged a delivering run as waste, by member order alone. A build that delivered a member wasted
+        none of its runs; one whose members all ended cancelled did."""
+        from sd_db.build import SKIPPED_ALONE
+
+        _, lead = self.ran("Lead the run skipped", "cancelled", [(4.0,)], result=f"{SKIPPED_ALONE}run-x: ")
+        self.ran("Member the run delivered", "done", [], parent=lead)
+        self.assertEqual(self.waste()["builds"], self.NONE)
+        # A whole cancel after a member was delivered leaves that member done: the build delivered it.
+        _, whole = self.ran("Lead cancelled with its bundle", "cancelled", [(2.0,)])
+        self.ran("Member delivered before the cancel", "done", [], parent=whole)
+        self.assertEqual(self.waste()["builds"], self.NONE)
+        # The same bundles with every member cancelled delivered nothing: both count, so the member was the difference.
+        self.connection.execute("UPDATE build SET status = 'cancelled' WHERE parent IS NOT NULL")
+        self.connection.commit()
+        self.assertEqual(self.waste()["builds"], {"count": 2, "runs": 2, "unknown": 0, "usd": 6.0})
+
+    def test_a_skipped_lead_cancelled_later_counts_no_run_after_its_skip(self):
+        """Lane review of build/sd-4306: a skipped lead left its bundle in the run that skipped it, yet the
+        bundle's later runs (a retry, a fix) still hang on its row, and `_open_run` moves a lead's `run_count`
+        with them. Its item, cancelled later, was in the runs up to the one that skipped it and no later one."""
+        from sd_db.build import SKIPPED_ALONE
+
+        item, lead = self.ran("Lead skipped in run 1", "cancelled", [(1.0,), (2.0,)])
+        self.connection.execute("UPDATE build SET result = ? WHERE id = ?",
+                                (f"{SKIPPED_ALONE}run-{lead}-1: no commit carries its trailer", lead))
+        self.ran("Member the bundle went on with", "done", [], parent=lead)
+        self.cancel(item)
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        # Skipped in run 2, it was in both.
+        self.connection.execute("UPDATE build SET result = ? WHERE id = ?",
+                                (f"{SKIPPED_ALONE}run-{lead}-2: no commit carries its trailer", lead))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
+
+    def test_a_cancelled_item_counts_no_run_started_after_its_cancel(self):
+        """Lane review of build/sd-4306: cancelling a blocked member writes a result with no `ALONE` prefix,
+        and the bundle's later fix hangs on the lead it no longer holds. The item's charge stops at its exit:
+        a run started after its cancel receipt is not its run. Stamps are parsed, so a zone or a `Z` does not
+        reorder them; a run whose start does not read stays counted."""
+        _, lead = self.ran("Lead the bundle went on with", "blocked", [(1.0,), (2.0,)])
+        member, _ = self.ran("Member cancelled after the lane failed", "blocked", [], parent=lead,
+                             result="item 2 moved to done by operator")
+        self.cancel(member)                                                     # at 2026-09-05T10:00Z
+        start = "UPDATE runner_run SET created_at = ? WHERE id = ?"
+        self.connection.execute(start, ("2026-09-05T11:00:00+02:00", f"run-{lead}-1"))  # 09:00Z, before
+        self.connection.execute(start, ("2026-09-05T11:00:00Z", f"run-{lead}-2"))       # the later fix
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        self.assertEqual(self.waste()["total"], {"runs": 1, "unknown": 0, "usd": 1.0})
+        self.connection.execute(start, ("not a time", f"run-{lead}-2"))
+        self.connection.commit()
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
+
+    def test_a_blocking_round_that_repeats_an_earlier_blocker_is_a_repeat_with_no_spend(self):
+        """Ruling on the builder's question: count the rounds that repeated a blocker, by path and summary, and
+        show their spend as unknown. The count is the one Review quality shares (`reads.repeat_blockers`,
+        sd:12591), so the page's two lines agree."""
+        from sd_db.writes import record_state
+
+        def blocking(*summaries):
+            return {"status": "blocking", "findings": [
+                {"path": "src.py", "line": 3, "severity": "high", "summary": summary, "backend": "codex",
+                 "disposition": "blocking"} for summary in summaries]}
+
+        self.assertEqual(self.waste()["rounds"], {"count": 0, "of": 0, "usd": None})
+        record_state(self.connection, "checkpoint", key="ship:one", timestamp=self.IN, body={
+            "item": 7, "repository": "example/alpha", "branch": "build/sd-7", "passes": [
+                {"started_at": "2026-07-01T09:00:00+00:00", "report": blocking("Old crash")},  # before the window
+                {"started_at": "2026-09-05T09:00:00+00:00", "report": blocking("Old crash", "Stale head")},
+                {"started_at": "2026-09-05T09:10:00+00:00", "report": blocking("Timeout")}]})
+        self.assertEqual(self.waste()["rounds"], {"count": 1, "of": 2, "usd": None})
+        found = self.doc()
+        self.assertEqual((found["waste"]["rounds"]["count"], found["waste"]["rounds"]["of"]),
+                         (found["repeats"]["repeated"], found["repeats"]["rounds"]))
+
+    def test_a_second_entry_for_one_repository_and_branch_is_a_lane_retry(self):
+        self.entry("a1", "2026-09-01T10:00:00Z")
+        self.entry("a2", "2026-09-02T10:00:00Z", "pending")                       # a retry
+        self.entry("a3", "2026-09-03T10:00:00Z", "merged")                        # a second retry, which merged
+        self.entry("a4", "2026-09-04T10:00:00Z", "pending")                       # a new use of the merged branch
+        self.entry("b1", "2026-09-01T10:00:00Z", repository="example/beta")       # another repository's branch
+        self.entry("c1", "2026-09-01T10:00:00Z", branch="build/sd-2")             # another branch
+        self.entry("d1", self.OUT.replace("+00:00", "Z"), branch="build/sd-3")
+        self.entry("d2", "2026-08-02T10:00:00Z", branch="build/sd-3")             # a retry before the window
+        self.entry("d3", "2026-09-05T10:00:00Z", branch="build/sd-3")             # a retry of an old entry, in it
+        self.assertEqual(self.waste()["retries"], {"count": 3, "unread": 0})
+
+    def test_a_lane_body_that_does_not_read_is_counted_unread_never_a_retry(self):
+        self.entry("a1", "2026-09-01T10:00:00Z")
+        for n, body in enumerate(("not json", "null", "[]", json.dumps({"repository": "example/alpha"}),
+                                  json.dumps({"repository": "example/alpha", "branch": "build/sd-1"}),
+                                  json.dumps({"repository": 3, "branch": ["build/sd-1"], "enqueued_at": NOW}),
+                                  json.dumps({"repository": "example/alpha", "branch": "build/sd-1",
+                                              "enqueued_at": "yesterday"}))):
+            self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (f"lane:v1:example/alpha:x{n}", NOW, body))
+        self.connection.commit()
+        self.assertEqual(self.waste()["retries"], {"count": 0, "unread": 7})
+
+
 class TheDeliveryCost(Fixture):
     """sd:11192: per repo, what each delivered pull request cost, median and p90, split by phase."""
 
@@ -3219,6 +3492,43 @@ await flush();"""
         self.assertIn('<p class="headline" id="ask-line">', card)
         self.assertNotRegex(card, r"<details[^>]*\bopen\b")
 
+    def test_cost_and_attention_shows_the_waste_line_with_unknown_spend_named(self):
+        """sd:12594: the waste line leads with the dollars and names the runs of unknown cost; the table gives
+        each kind, and a repeat round's spend reads unknown, never $0."""
+        doc = self.doc()
+        doc["waste"] = {"error": "", "days": 30,
+                        "builds": {"count": 2, "runs": 3, "unknown": 1, "usd": 3.5},
+                        "items": {"count": 1, "runs": 2, "unknown": 2, "usd": None},
+                        "total": {"runs": 4, "unknown": 2, "usd": 3.5},
+                        "rounds": {"count": 1, "of": 4, "usd": None}, "retries": {"count": 3, "unread": 2}}
+        out = self.run_page("R.line = ELS['waste-line'].textContent; R.body = ELS['waste-body'].html;"
+                            " R.note = ELS['waste-note'].textContent;", doc)
+        self.assertEqual(out["R"]["note"], "2 lane entries named no repository, branch or enqueue time, so they are in no count.")
+        self.assertEqual(out["R"]["line"], "$3.50 + 2 unknown spent on 4 runs of cancelled builds and items in 30 days; "
+                                           "1 of 4 blocking rounds repeated an earlier blocker; 3 lane retries.")
+        rows = re.findall(r'<tr><td class="what">(.*?)</td>(.*?)</tr>', out["R"]["body"])
+        self.assertEqual([(kind, re.findall(r'<td class="num[^"]*">(.*?)</td>', cells)) for kind, cells in rows], [
+            ("Cancelled builds", ["2", "3", "$3.50 + 1 unknown"]),
+            ("Items cancelled after spend", ["1", "2", "2 unknown"]),
+            ("Blocking rounds that repeated a blocker", ["1 of 4", "—", "unknown"]),
+            ("Lane retries", ["3", "—", "—"])])
+        card = self.card("cost")
+        # sd:11196 keeps a group to three headlines, so the waste line sits beside them, as the shares line does.
+        self.assertRegex(card, r'<p class="foot-note" id="waste-line"></p>\s*<details class="more"><summary>')
+        self.assertEqual(len(re.findall(r'<p class="headline"', card)), 3)
+        self.assertNotRegex(card, r"<details[^>]*\bopen\b")
+        doc["waste"] = {**doc["waste"], "total": {"runs": 0, "unknown": 0, "usd": 0.0}, "rounds": {"count": 0, "of": 0, "usd": None},
+                        "retries": {"count": 1, "unread": 2}}
+        again = self.run_page("R.line = ELS['waste-line'].textContent;", doc)
+        self.assertEqual(again["R"]["line"], "No cancelled build or item ran in 30 days; no blocking round; "
+                                             "1 lane retry.")
+
+    def test_a_waste_read_that_failed_says_so_and_shows_no_row(self):
+        doc = self.doc()
+        doc["waste"] = {"error": "database is locked"}
+        out = self.run_page("R.line = ELS['waste-line'].textContent; R.body = ELS['waste-body'].html;", doc)
+        self.assertEqual((out["R"]["line"], out["R"]["body"]), ("Waste not read: database is locked", ""))
+
     def test_cost_and_attention_shows_the_cost_line_first_with_its_tables_closed(self):
         """sd:11192: the median and p90 per pull request lead the card; review reads as not recorded."""
         doc = self.doc()
@@ -3240,7 +3550,8 @@ await flush();"""
         card = self.card("cost")
         # sd:11194 merged in: the area line closes the card.
         self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card), ["cost-line", "ask-line", "area-line"])
-        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 3)
+        # sd:12594 adds the waste table, closed like the three before it.
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 4)
 
     def test_the_cost_card_shows_the_area_line_with_its_weeks_closed_under_it(self):
         """sd:11194 (ruling: one headline line, its table in a <details> closed by default)."""

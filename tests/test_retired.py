@@ -120,6 +120,9 @@ DENIED = (
     # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
     ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
      "- **`repo.merge_policy`** is the runner's switch"),
+    # sd:13612: no code read them; `sd.fleet_owners` names the baseline owners.
+    ("a retired SD_* variable (sd:13612)", r"(?<![A-Za-z0-9_])SD_(BASELINE_OWNERS|HOME|STATE)(?![A-Za-z0-9_])",
+     ALL, 'export SD_HOME="$HOME"'),
     ("a gate run before review (sd:5800, sd:8843)",
      "|".join(phrase(text) for text in (
          "--gate-check main", "gate check --base",

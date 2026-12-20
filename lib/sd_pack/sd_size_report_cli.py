@@ -1,7 +1,7 @@
 """Report the size of `bin/` as a trend. A report, never a gate.
 
 `BIN_CAP` capped total lines under `bin/`. It was raised eighteen times in
-eleven days and lowered never, and R11-D48 retired it: every capability adds
+eleven days and lowered never, and the 2026-09-11 ruling retired it: every capability adds
 lines, so a total that must move to let work proceed is a record of growth
 wearing the costume of a limit.
 

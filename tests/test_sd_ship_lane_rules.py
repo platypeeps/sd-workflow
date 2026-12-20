@@ -1,7 +1,7 @@
 """The lane rules the operator prompt carried live once in the sd-ship skill.
 
-The prompt's 'Commits and merges' and 'Merge lane' sections held the shipping
-rules; they moved into `skills/sd-ship` so the prompt can cut them. Each
+The prompt's 'Commits and merges', 'Merge lane' and 'Review rounds' sections,
+and the lane lines of 'Parallel work', held the shipping rules; they moved into `skills/sd-ship` so the prompt can cut them. Each
 phrase below is a moved rule's own words: one that is missing was dropped,
 one that appears twice drifts in two places.
 """
@@ -39,6 +39,15 @@ MOVED = {
     "builder models": "Run mechanical builder work on Sonnet",
     "suite runs": "Run a suite as the gate does, `make test SUITE=<name>`",
     "pending approval": "Pause a scheduled job, or hold its merge, while an approval it depends on is pending",
+    # The prompt's 'Review rounds' and three lane-only 'Parallel work' lines (sd:15077).
+    "failure table": "gets a failure table (step, state moved, failure, recovery, test)",
+    "property test": "New validation code carries a property test over extreme values",
+    "only add commits": "After a review pass, only add commits; never amend, rebase or squash",
+    "class finding": "A fix covers the reported instance; a class finding becomes one follow-up item",
+    "split a PR": "Split a PR the table shows does too much; cite a deferred advisory in later rounds",
+    "one bundle branch": "One open bundle branch per repo takes every ready item, filed item and builder",
+    "claim when picked": "Set an item in_progress when you pick it for a bundle or builder",
+    "no auto-retry": "Never auto-retry a ship on a locked repo or use `sd-ship --wait` outside the lane",
 }
 
 
