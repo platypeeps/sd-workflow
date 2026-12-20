@@ -1,4 +1,4 @@
-"""Build run fix steps: the fix rounds, the class pass and ruling round, and the enqueue fix rounds.
+"""Build run fix steps: the fix rounds, the ruling round, and the enqueue fix rounds.
 
 Part of `build_run`, split by verb (pack sd:11310). `Supervisor` inherits `FixSteps`;
 its methods read the supervisor's state and its other steps through `self`. It imports
@@ -17,11 +17,9 @@ from . import build, pack
 from .backup import BULK_PATTERN
 from .build_run_base import (
     CAP_ASKED,
-    CLASS_PASS,
     CONFLICT_FIX,
+    EFFORT,
     ESCALATE_AFTER,
-    ESCALATED,
-    ESCALATED_EFFORT,
     FIX,
     ITEM_ROUNDS,
     PRECHECK_FIX,
@@ -44,7 +42,7 @@ CAP_LINE = 300
 
 
 class FixSteps:
-    """`Supervisor`'s fix steps: the fix rounds, the class pass and the ruling round, and the fix rounds an enqueue refusal starts."""
+    """`Supervisor`'s fix steps: the fix rounds, the ruling round, and the fix rounds an enqueue refusal starts."""
 
     #: The bulk root's copy of the round file once `archived_round` read it; None before.
     _archived_round: str | None = None
@@ -70,26 +68,29 @@ class FixSteps:
         self.once(f"blockers:{child}", lambda: add_note(
             self.db, self.lead, "comment",
             (build.ROUND_BLOCKERS + self.summary(blockers, limit=None))[:build.FINDING_MAX]))
-        # Past the item's cap over all its runs, no fix round of any kind: the lead rules (pack sd:13825).
-        capped = self.capped()
+        # Past the item's cap over all its runs, no fix round of any kind: the lead rules what the review did not
+        # file (`file_past_cap`, pack sd:13825).
+        counted = self.item_rounds()
+        capped = {item: count for item, count in counted.items() if count > ITEM_ROUNDS}
         if capped:
             return self.capped_end(capped)
         rounds = self.fresh()["review_round"] or 0
-        if rounds < REVIEW_ROUNDS:
+        ruling = self.ruling_due(rounds, max(counted.values(), default=0))
+        if rounds < REVIEW_ROUNDS and not ruling:
             return self.fix()
-        # One class-pass round past the bound (sd:9263), then one ruling round (sd:10286). None when every member
-        # waits on a question no fix answers; a question on one member leaves the others to fix, as enqueue
-        # delivers them without it.
+        # The ruling round (sd:10286), or the last plain fix before it. None when every member waits on a
+        # question no fix answers; a question on one member leaves the others to fix, as enqueue delivers them
+        # without it.
         unasked = [item for item in [self.lead, *self.others]
                    if not build.waits_on_operator(self.db, item, self.row["asked_since"])]
-        if rounds <= REVIEW_ROUNDS + 1 and unasked:
-            return self.fix(self.late_brief(rounds), rounds=rounds)
+        if unasked and (ruling or rounds == REVIEW_ROUNDS):
+            return self.fix(RULING, rounds=rounds) if ruling else self.fix()
         return self.finish("blocked", f"{rounds} review rounds left blockers: {self.summary(self.blockers)}")
 
-    def capped(self) -> dict[int, int]:
-        """Each member past `ITEM_ROUNDS`, with its blocking review rounds: its build runs' and its lane passes'
-        together, as the review-round rule counts them and `untabled_rounds` does (`reads.review_costs`, pack
-        sd:13825); sd:13543's last rounds were the lane's. This run's round counts: `count_round` wrote it first."""
+    def item_rounds(self) -> dict[int, int]:
+        """Each member's blocking review rounds: its build runs' and its lane passes' together, as the
+        review-round rule counts them (`reads.review_costs`, pack sd:13825); sd:13543's last rounds were the
+        lane's. This run's round counts once `count_round` wrote it."""
         from . import reads  # noqa: PLC0415 - `reads` imports the build family
         # Only the members this run delivers (round 2 review): a member the builder skipped leaves the bundle at
         # this block (`finish`), so its rounds, the lane's on an earlier branch too, must not park the rest. The
@@ -97,8 +98,7 @@ class FixSteps:
         skipped = set(self.skipped()) - {self.lead}
         members = [item for item in [self.lead, *self.others] if item not in skipped]
         costs = reads.review_costs(self.db, members)
-        counted = {item: costs[item]["blocking"] + costs[item]["lane_blocking"] for item in members if item in costs}
-        return {item: count for item, count in counted.items() if count > ITEM_ROUNDS}
+        return {item: costs[item]["blocking"] + costs[item]["lane_blocking"] for item in members if item in costs}
 
     def capped_end(self, capped: dict[int, int]) -> dict:
         """The blocked end past the item cap: one question on each member names every open blocker and asks the
@@ -106,7 +106,7 @@ class FixSteps:
         whole bundle while it waits, and a copy on each member stayed open once the lead's was answered, so
         Retry left those members out (round 1 review). The answer feeds the next run's ruling round
         (`cap_answer`, `ruled`), which fixes, rebuts and files as the run's own ruling round does. The detail
-        does not read as `REVIEW_PARKED`: a Retry must not send the reviewer's class pass against the ruling."""
+        does not read as `REVIEW_PARKED`: a Retry must not send the reviewer's blockers against the ruling."""
         counted = ", ".join(f"sd:{item} {count}" for item, count in sorted(capped.items()))
         head = (f"Build run {self.ident}: {CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item "
                 f"({counted}), so no fix round runs. Rule every blocker below, one line each, "
@@ -205,11 +205,6 @@ class FixSteps:
             return []
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
-    @staticmethod
-    def late_brief(rounds: int) -> str:
-        """The fix brief for a round at or past the bound: the class pass, then the ruling round (sd:10286)."""
-        return CLASS_PASS if rounds == REVIEW_ROUNDS else RULING
-
     def known_failure(self) -> bool:
         """Whether the last blocking round, after which a fix ran, failed a check: a blocker with no line
         that is no enqueue check, from this run's checks or the review's gate (sd:10914)."""
@@ -258,9 +253,9 @@ class FixSteps:
         return self._archived_round
 
     def resume_fix(self) -> str | dict:
-        """The interrupted fix again, with its own brief: the class pass or the ruling round (`blocked_round`)."""
+        """The interrupted fix again, with its own brief: a fix or the ruling round (`blocked_round`)."""
         rounds = self.fresh()["review_round"] or 0
-        return self.fix(self.late_brief(rounds), rounds=rounds) if rounds >= REVIEW_ROUNDS else self.fix()
+        return self.fix(RULING, rounds=rounds) if rounds and self.ruling_round() else self.fix()
 
     def count_round(self) -> None:
         if not build.write(self.db, self.ident, review_round=(self.fresh()["review_round"] or 0) + 1):
@@ -284,13 +279,13 @@ class FixSteps:
                 self.rulings.unlink(missing_ok=True)
         prompt = brief.format(blockers=blockers, **self.brief(), **extra, rulings=self.rulings)
         rounds = self.fresh()["review_round"] or 0
-        if rounds <= ESCALATE_AFTER:
+        # The ruling round runs on the strongest model whatever this run's count: an item's round 3 can be a
+        # retried run's first (sd:14520).
+        if rounds <= ESCALATE_AFTER and brief is not RULING:
             return self.claude(prompt, session=session, then="reviewing", role=self.fix_role())
         self.once("escalated", lambda: self.escalate(rounds))
-        # The ruling round rules, then fixes only its FIX rulings: no class enumeration (sd:10286).
-        suffix = "" if brief is RULING else ESCALATED.format(rounds=rounds)
-        return self.claude(prompt + suffix, session=session, then="reviewing",
-                           role=self.fix_role(), model=STRONGEST, effort=ESCALATED_EFFORT)
+        return self.claude(prompt, session=session, then="reviewing",
+                           role=self.fix_role(), model=STRONGEST, fallback=build.OPUS)
 
     def escalate(self, rounds: int) -> None:
         """Record on the lead item that this run's fix rounds now escalate (pack sd:9264).
@@ -298,4 +293,4 @@ class FixSteps:
         A note, not the run's `model`: a retry copies that column, and its first build should not escalate.
         """
         add_note(self.db, self.lead, "comment", f"Build run {self.ident}: fix rounds escalated to {STRONGEST} at "
-                                                f"{ESCALATED_EFFORT} effort after {rounds} review rounds with blockers")
+                                                f"{EFFORT} effort after {rounds} review rounds with blockers")

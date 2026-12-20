@@ -126,13 +126,14 @@ def done_delivered_at(body: str) -> str:
     return found.group(1) if found else ""
 
 
-def again_receipt(commit: str, ref: str, item: int) -> str:
-    """The comment `sd-ship` writes, from `RECEIPT_SESSION`, when a done item is delivered again."""
-    return f"Delivered again at {commit} on {ref}: sd:{item} was already done"
+def again_receipt(commit: str, ref: str, item: int, waived: str = "") -> str:
+    """`sd-ship`'s comment, from `RECEIPT_SESSION`, on a done item's next delivery; `waived`: its waivers (sd:14522)."""
+    return f"Delivered again at {commit} on {ref}: sd:{item} was already done{waived}"
 
 
-#: `again_receipt`'s line, its commit and item read back.
-_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:[1-9][0-9]* was already done")
+#: `again_receipt`'s line, its commit and item read back, with or without `waived_suffix`'s text.
+_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:([1-9][0-9]*) was already done"
+                    r"(?:; waived: [1-9][0-9]* criteria \(decision #[1-9][0-9]*(?:, decision #[1-9][0-9]*)*\))?")
 
 
 def _field(note: Any, name: str) -> Any:
@@ -167,9 +168,8 @@ def is_again_receipt(kind: str, body: str, session: str | None, commit: str, ite
     `RECEIPT_SESSION`. A copy from another session, or text that only starts like it, is not."""
     if kind != "comment" or session != RECEIPT_SESSION:
         return False
-    head, sep, tail = (body or "").partition(" on ")
-    return bool(sep) and head == f"Delivered again at {commit}" and bool(re.fullmatch(
-        rf"\S+: sd:{item} was already done", tail))
+    found = _AGAIN.fullmatch(body or "")
+    return found is not None and found.groups() == (commit, str(item))
 
 
 def _now(now: str | None) -> str:
@@ -213,13 +213,10 @@ def _days_between(earlier: str | None, later: str) -> int | None:
 #: never moved, the row's own creation. Requirement 5 wants "days-since-ready"
 #: and requirement 5's age histogram wants "days in their current status";
 #: both are this column against the clock.
-_STATUS_SINCE = """
-    COALESCE(
-        (SELECT MAX(note.timestamp) FROM note
-          WHERE note.item = item.id AND note.kind = 'status_change'),
-        item.created_at
-    )
-"""
+#: SQL true for a status note that is a move: a new reason on a blocked item is none (sd:13971).
+MOVED = "note.body NOT GLOB 'blocked -> blocked by *'"
+_STATUS_SINCE = f"""COALESCE((SELECT MAX(note.timestamp) FROM note WHERE note.item = item.id
+    AND note.kind = 'status_change' AND {MOVED}), item.created_at)"""
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
@@ -1661,18 +1658,17 @@ def exec_note_count(connection: sqlite3.Connection) -> int:
 __all__ += ["delivery_notes", "exec_note_count", "recent_builds"]
 
 
-def meter_days(connection: sqlite3.Connection, *, window_minutes: int, since: str) -> list[sqlite3.Row]:
-    """The last `meter` reading of each day for one window length, per provider, from the day of `since` on.
+def spend_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
+    """Spent dollars per provider and day, from the day of `since` on: `provider`, `day`, `usd`.
 
-    Newest by `timestamp` then `id` within a day, the rule `meter.latest` applies; the day is the stamp's first ten
-    characters, as `delivery_notes` bounds it. Behind the dashboard's Metrics window trend (sd:2119).
+    Spent is `run` and `bound` with a `usd`, as `usage` counts it; the day is the stamp's first ten characters, as
+    `spent_since` bounds it. `total()` sums in floating point, so no group can raise `integer overflow` (sd:10307).
+    Behind the dashboard's Metrics trend (sd:14281): a usage heartbeat keeps one row per key, so no reading has days.
     """
     return connection.execute(
-        "SELECT provider, bill, day, used_percent, timestamp FROM ("
-        " SELECT provider, bill, substr(timestamp, 1, 10) AS day, used_percent, timestamp,"
-        "  row_number() OVER (PARTITION BY provider, substr(timestamp, 1, 10) ORDER BY timestamp DESC, id DESC) AS newest"
-        " FROM cost WHERE source = 'meter' AND window_minutes = ? AND substr(timestamp, 1, 10) >= ?)"
-        " WHERE newest = 1 ORDER BY provider, day", (window_minutes, since[:10])).fetchall()
+        "SELECT provider, substr(timestamp, 1, 10) AS day, total(usd) AS usd FROM cost"
+        " WHERE source IN ('run', 'bound') AND usd IS NOT NULL AND substr(timestamp, 1, 10) >= ?"
+        " GROUP BY provider, day ORDER BY provider, day", (since[:10],)).fetchall()
 
 
 def skill_use_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
@@ -1693,7 +1689,7 @@ def spent_since(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.R
         " AND substr(timestamp, 1, 10) >= ? ORDER BY timestamp, id", (since[:10],)).fetchall()
 
 
-__all__ += ["meter_days", "skill_use_days", "spent_since"]
+__all__ += ["skill_use_days", "spend_days", "spent_since"]
 
 
 def status_change_notes(connection: sqlite3.Connection, *, since: str, until: str) -> list[sqlite3.Row]:

@@ -34,6 +34,7 @@ if _PACK not in sys.path:
 import sd_check_receipts  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_registry  # noqa: E402
+import sd_review_lenses  # noqa: E402
 import sd_review_material  # noqa: E402
 import sd_review_readiness  # noqa: E402
 import sd_route  # noqa: E402
@@ -305,7 +306,7 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
         f"{source}: large_change_lines must be a non-negative integer",
     )
 
-    _require(policy.get("lens") in (None, *sd_lib.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_lib.REVIEW_LENSES)}")
+    _require(policy.get("lens") in (None, *sd_review_lenses.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_review_lenses.REVIEW_LENSES)}")
     floor = policy["severity_floor"]
     _require(isinstance(floor, str) and floor in BLOCKING_ORDER, f"{source}: severity_floor must be one of {', '.join(SEVERITIES)}")
 
@@ -499,9 +500,9 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
                        merge_base if base is None else _main_base(root), delta)
 
-    items = [i for i in sd_lib.work_items(root) if i.status in ("planning", "in_progress")]
-    if not items:
-        raise UsageError(f"no planning or in_progress work item under {sd_lib.WORK_DIR}")
+    items, inactive = sd_review_material.planning_items(root, sd_lib.work_items(root), item)
+    if inactive or not items:
+        raise UsageError(inactive or f"no planning or in_progress work item under {sd_lib.WORK_DIR}")
     if item is not None:
         named = [i for i in items if pathlib.Path(i.path).name == item]
         if not named:
@@ -1216,7 +1217,7 @@ URL_OUTPUT_CONTRACT = (
     'Example: {"findings": [{"path": "a.rs", "line": 12, "severity": "high", '
     '"summary": "On X, Y fails, so Z breaks.", "family": "correctness", "evidence": "f(\\"\\") from b.rs:4 panics", "instances": ["a.rs:12"], "base": "lacks"}], "verdicts": []}'
 )
-READER_OVERHEADS = {"codex-json": None, "claude-json": sd_lib.READER_PROMPTS["claude-json"] + "\n\nReview input:\n", "agy-json": "\n\nReview input:\n",
+READER_OVERHEADS = {"codex-json": None, "claude-json": sd_review_lenses.READER_PROMPTS["claude-json"] + "\n\nReview input:\n", "agy-json": "\n\nReview input:\n",
                     "url": f"\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{URL_OUTPUT_CONTRACT}"}
 
 
@@ -1837,7 +1838,7 @@ def _url_attempt(provider: sd_registry.Provider, subject: Subject, request_promp
     diagnostic["model_matches_requested"] = (model.get("sha256") == hashlib.sha256((provider.model or "").encode()).hexdigest()
                                               if model.get("type") == "string" else None)
     diagnostic["response_received"] = result.launched
-    diagnostic.update(sd_lib.raw_response(result))  # opt-in (SD_REVIEW_RAW_DIR); sd-ship moves it to a file
+    diagnostic.update(sd_review_lenses.raw_response(result))  # opt-in (SD_REVIEW_RAW_DIR); sd-ship moves it to a file
     diagnostic["ledger"] = receipt
     parsed = oversized_findings() if diagnostic["category"] == "response_limit" else parse_findings(text, diagnostic, allow_json_fence=True)
     if parsed is not None and diagnostic["category"] in ("truncated", "incomplete_finish"):
@@ -1910,7 +1911,7 @@ def run_provider(
             material = review_material(root, subject, prompt)
         except Refusal as error:
             return _outcome(provider.name, REFUSED, str(error))
-    prompt = sd_lib.reader_prompt(prompt, provider.reader)  # Claude's ranked addition (sd:7519)
+    prompt = sd_review_lenses.reader_prompt(prompt, provider.reader)  # Claude's ranked addition (sd:7519)
     request_prompt = (f"{prompt}\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{material}{URL_OUTPUT_CONTRACT}" if provider.url else
                       f"{prompt}\n\nReview input:\n{material}" if provider.reader in MATERIAL_READERS else prompt)
     if len(request_prompt.encode()) > MAX_OUTPUT_BYTES:
@@ -2524,11 +2525,11 @@ def branch_paths(subject: Subject, args: argparse.Namespace, root: pathlib.Path 
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any, policy: Any = None,
                 root: pathlib.Path | None = None) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding.
-    A lens pass stands for a prose branch where the review declaration names its lens (`sd_lib.lens_covers`, sd:13401),
+    A lens pass stands for a prose branch where the review declaration names its lens (`sd_review_lenses.lens_covers`, sd:13401),
     judged on the whole branch, not a verify pass's delta; and a chain links only passes of one kind, plain or one
     lens: a pass of another kind read the branch otherwise (round 5 of build/sd-3728)."""
     lens, whole = getattr(args, "lens", None), branch_paths(subject, args, root) if getattr(args, "lens", None) else subject.paths
-    lensed = sd_lib.lens_covers(policy, lens, whole) and sd_route._first_match(whole, (policy or {}).get("never_skip")) is None
+    lensed = sd_review_lenses.lens_covers(policy, lens, whole) and sd_route._first_match(whole, (policy or {}).get("never_skip")) is None
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:] if not (lensed and name == "lens")):  # an unread binding is none
         if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
             return subject.base  # a full pass, of the branch or of base..head (sd:13935), stands for its own base
@@ -2547,8 +2548,8 @@ def whole_files(subject: Subject, args: argparse.Namespace) -> str:
 def prepared_prompt(root: pathlib.Path, subject: Subject, args: argparse.Namespace,
                     previous: dict[str, Any] | None, env: Mapping[str, str], checklist: str) -> tuple[str, bool, list[dict[str, Any]]]:
     conventions = local_conventions(root)
-    documents, context = sd_lib.lens_documents(root, subject, getattr(args, "lens", None))  # #1199: whole, for every reader
-    prompt = build_prompt(subject, args.challenge, conventions) + checklist + sd_lib.review_lens(getattr(args, "lens", None)) + documents
+    documents, context = sd_review_lenses.lens_documents(root, subject, getattr(args, "lens", None))  # #1199: whole, for every reader
+    prompt = build_prompt(subject, args.challenge, conventions) + checklist + sd_review_lenses.review_lens(getattr(args, "lens", None)) + documents
     prompt += whole_files(subject, args)
     if previous:
         blockers = followed(root, previous, subject.head)
@@ -2854,7 +2855,7 @@ def review(
         # binding, sd-ship replays `--explain` and keeps the receipt only while this is unchanged.
         "request_sha256": hashlib.sha256(json.dumps(
             {"scope": args.scope, "prompt": prompt, "material": _material, "route": plan._asdict(),
-             "providers": providers, "requested_reviews": depth, "input_manifest": input_manifest, "readers": sd_lib.READER_PROMPTS}, sort_keys=True).encode()).hexdigest(),
+             "providers": providers, "requested_reviews": depth, "input_manifest": input_manifest, "readers": sd_review_lenses.READER_PROMPTS}, sort_keys=True).encode()).hexdigest(),
         "local_block_prepended": prepended,
         "scrubbed_env_names": list(scrubbed_names(env)),
         "check": None,
@@ -3338,8 +3339,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--challenge", action="store_true", help="add the design-challenge stance")
     parser.add_argument("--remote-ci", action="store_true",
                         help="sd-ship prepare: skip the gate when the repo's ci is github or jenkins (sd:13214)")
-    parser.add_argument("--lens", choices=sorted(sd_lib.REVIEW_LENSES), metavar="LENS",
-                        help=f"{', '.join(sorted(sd_lib.REVIEW_LENSES))}: a non-code subject")
+    parser.add_argument("--lens", choices=sorted(sd_review_lenses.REVIEW_LENSES), metavar="LENS", help=f"{', '.join(sorted(sd_review_lenses.REVIEW_LENSES))}: a non-code subject")
     parser.add_argument("--provider", default=None, metavar="NAME", help="review with this one registry entry")
     parser.add_argument("--item", default=None, metavar="NAME", help="planning scope: the work item directory")
     parser.add_argument("--preflight", action="store_true", help="one schema probe with --provider")

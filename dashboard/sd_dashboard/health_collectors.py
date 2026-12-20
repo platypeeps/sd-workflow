@@ -97,6 +97,8 @@ _DU_OVERRAN: dict[str, float] = {}
 BUILD_DIRS = ("target", "node_modules", ".venv")
 #: Ignored folders and files a merged worktree may hold and still be removed: build output and tool caches.
 DISPOSABLE = (*BUILD_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
+#: Disposable only as a folder: a repository's check virtualenv (sd:14555). A file of that name is data.
+DISPOSABLE_FOLDERS = (".venv-check",)
 #: A full object name, SHA-1 or SHA-256.
 OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -245,18 +247,20 @@ def branch_scan(connection: sqlite3.Connection, *, within: float = BRANCH_SECOND
     return scan
 
 
-def merged_heads(connection: sqlite3.Connection) -> dict[tuple[str, str], dict]:
+def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = ()) -> dict[tuple[str, str], dict]:
     """(resolved worktree, merged head) to the lane entry's item and branch, for each entry the lane merged.
 
     A body that is not a lane entry, or that names no full head, names no merge and is passed over. `held` says
     which live session on this machine holds the tree (pack sd:6683): the removal refuses such a tree, so the read
-    keeps it too, on the caller's thread since the walk has no connection.
+    keeps it too, on the caller's thread since the walk has no connection. A session in `exclude` holds nothing:
+    `sd builds prune` names its own (sd:14659).
     """
     from sd_db import sessions
     from sd_db.ship import this_host
 
     host = this_host()
-    live = [session for session in sessions.live(connection) if session.get("machine") == host]
+    live = [session for session in sessions.live(connection)
+            if session.get("machine") == host and session["session"] not in exclude]
     found = {}
     for _, _, body in reads.lane_entries(connection):
         try:
@@ -315,7 +319,11 @@ def _recent_cwds(walk: Walk) -> list[str] | None:
 
 
 def _disposable(name: str) -> bool:
-    return any(part in DISPOSABLE or part.endswith(".egg-info") for part in name.rstrip("/").split("/"))
+    """Whether the ignored path `name`, as `git status` prints it (a folder ends in `/`), is build output or a cache."""
+    parts = name.rstrip("/").split("/")
+    folders = parts if name.endswith("/") else parts[:-1]
+    return (any(part in DISPOSABLE or part.endswith(".egg-info") for part in parts)
+            or any(part in DISPOSABLE_FOLDERS for part in folders))
 
 
 def busy(path: str, cwds: list[str] | None) -> str:

@@ -134,6 +134,9 @@ class Start(Case):
                 self.start(items)
         with self.assertRaisesRegex(teammate.TeammateRefused, "positive number"):
             self.start([record], budget=0)
+        # sd:13890: 21600 read as seconds set a 15-day run; past a day is refused, naming the unit.
+        with self.assertRaisesRegex(teammate.TeammateRefused, "21600 minutes is 15.0 days; at most 1440"):
+            self.start([record], budget=21600)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
 
     def test_a_start_refuses_an_item_a_build_holds(self):

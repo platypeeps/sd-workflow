@@ -206,7 +206,7 @@ class TheGuards(FollowCase):
         self.assertEqual(self.logged(), [], "a pipe-fed command must not follow")
         self.assertEqual(self.reruns, [])
         self.assertIn("stdin is a pipe, which a re-run cannot read again; the refusal stands, "
-                      "run the command again after `repo-sync.sh follow`", text)
+                      "run the command again after `repo-sync follow`", text)
 
     def test_a_file_on_stdin_already_read_keeps_the_refusal(self):
         root = self.script("exit 0")

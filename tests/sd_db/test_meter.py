@@ -68,21 +68,7 @@ class MeterCase(unittest.TestCase):
 
 
 class TheDailyReadings(MeterCase):
-    """`reads.meter_days` and `reads.skill_use_days`, behind the dashboard's Metrics (sd:2119)."""
-
-    def test_each_day_keeps_its_newest_reading_per_provider_for_one_window(self):
-        from sd_db.reads import meter_days
-
-        for at, provider, window, pct in (("2026-09-15T08:00:00+00:00", "claude", 10080, 40),
-                                          ("2026-09-15T22:00:00+00:00", "claude", 10080, 55),
-                                          ("2026-09-15T23:00:00+00:00", "claude", 300, 99),
-                                          ("2026-09-16T09:00:00+00:00", "claude", 10080, 61),
-                                          ("2026-09-16T09:00:00+00:00", "mini", 10080, 12),
-                                          ("2026-09-13T09:00:00+00:00", "claude", 10080, 90)):
-            sample(self.db, provider=provider, window_minutes=window, used_percent=pct, now=at)
-        rows = meter_days(self.db, window_minutes=10080, since="2026-09-14T12:00:00Z")
-        self.assertEqual([(row["provider"], row["day"], row["used_percent"]) for row in rows],
-                         [("claude", "2026-09-15", 55), ("claude", "2026-09-16", 61), ("mini", "2026-09-16", 12)])
+    """`reads.skill_use_days`, behind the dashboard's Metrics (sd:2119)."""
 
     def test_skill_uses_count_per_day_and_skill_from_the_day_on(self):
         from sd_db.reads import skill_use_days

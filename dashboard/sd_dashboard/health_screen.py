@@ -179,9 +179,9 @@ def _worktree_rows(document) -> list[dict]:
             "id": "wt:ok", "state": "ok", "type": "check",
             "what": "No registration without a directory",
             "detail": f"checked {len(trees)} {_plural(len(trees), 'registration', 'registrations')} "
-                      f"in {repos} {_plural(repos, 'checkout', 'checkouts')} under {root}",
+                      f"in {repos} {_plural(repos, 'checkout', 'checkouts')} under {root}; run the line in each repo",
             "kind": "Worktrees", "facts": {"Registrations": str(len(trees)), "Root": root},
-            "cli": "git worktree list --porcelain  # per repo",
+            "cli": "git worktree list --porcelain",
         })
     return rows
 
@@ -390,9 +390,9 @@ def _branch_rows(scan: dict) -> list[dict]:
     if not rows and scan["repos"]:
         repos = scan["repos"]
         rows.append({"id": "br:ok", "state": "ok", "type": "check", "what": "No merged branch left undeleted",
-                     "detail": f"checked the local branches of {repos} {_plural(repos, 'repo', 'repos')} against origin/HEAD",
+                     "detail": f"checked the local branches of {repos} {_plural(repos, 'repo', 'repos')} against origin/HEAD; run the line in each registered repo",
                      "kind": "Branches", "facts": {"Repos": str(repos)},
-                     "cli": "git -C <repo> branch --merged origin/HEAD  # per registered repo"})
+                     "cli": "git -C <repo> branch --merged origin/HEAD"})
     rows.extend(_merged_worktree_rows(scan.get("worktrees")))
     if scan["no_default"]:
         rows.append(_unread_repos(scan["no_default"], "br", "no origin/HEAD, so nothing says which branch is the default",
@@ -544,11 +544,11 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
         rows.append({
             "id": "build:merged", "state": "ok", "type": "check", "what": "No merged worktree keeps build output",
             "detail": f"checked {', '.join(name + '/' for name in health_collectors.BUILD_DIRS)} in {build['checked']} registered "
-                      f"{_plural(build['checked'], 'worktree', 'worktrees')}",
+                      f"{_plural(build['checked'], 'worktree', 'worktrees')}; run the line in each repo, then ls -d <path>/{{target,node_modules,.venv}}",
             "kind": "Disk · worktree build output",
             "facts": {"Rule": "delete build output once the PR merges (2026-09-25)", "Checked": f"{build['checked']} worktrees",
                       "Found": "0 merged with build output"},
-            "cli": "git worktree list --porcelain  # per repo, then ls -d <path>/{target,node_modules,.venv}",
+            "cli": "git worktree list --porcelain",
         })
     if build["unread"]:
         rows.append({"id": "build:unread", "state": "unknown", "type": "check",

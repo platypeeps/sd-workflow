@@ -1520,8 +1520,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_sd_install.IdempotencyTests"
              ".test_the_hook_table_is_exactly_these_registrations",
     ),
-    "bin/sd-status::_age_rows": Mutation(
-        path="bin/sd-status",
+    "lib/sd_pack/sd_status_cli.py::_age_rows": Mutation(
+        path="lib/sd_pack/sd_status_cli.py",
         old="    if age <= IDLE_DAYS:",
         new="    if False:  # leg d: the idle threshold, defeated",
         test="tests.test_sd_status.WorkItemInventoryTests"
@@ -1562,8 +1562,8 @@ MUTATIONS: dict[str, Mutation] = {
     "tests/test_no_shipped_shell.py::"
     "test_shell_lives_only_in_this_repository_s_own_tooling": Mutation(
         path="bin/sd-rules",
-        old='#!/usr/bin/env python3\n"""Print the live registry rows',
-        new='#!/usr/bin/env bash\n"""Print the live registry rows',
+        old='#!/usr/bin/env python3\n"""`sd rules` under its old name',
+        new='#!/usr/bin/env bash\n"""`sd rules` under its old name',
         test="tests.test_no_shipped_shell.NoShippedShellTests"
              ".test_shell_lives_only_in_this_repository_s_own_tooling",
     ),

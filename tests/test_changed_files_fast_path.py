@@ -244,6 +244,14 @@ class TheSelection(TreeCase):
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
 
+    def test_a_path_given_twice_is_traversed_once(self) -> None:
+        """sd:14221: `bin/sd_beta.py` and `./bin/sd_beta.py` are one change."""
+        real = self.selector.modules_for
+        with unittest.mock.patch.object(self.selector, "modules_for", side_effect=real) as spy:
+            chosen, _ = self.selector.select(self.root, ["bin/sd_beta.py", "./bin/sd_beta.py", "bin/sd_beta.py"])
+        self.assertEqual(chosen, sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+        self.assertEqual(spy.call_count, 1)
+
     def test_a_helper_in_lib_sd_pack_selects_like_one_in_bin(self) -> None:
         """sd:11310: the helper modules moved to `lib/sd_pack/`, a flat folder
         `bin/` scripts import by bare name; the rest of `lib/` stays full."""
@@ -899,6 +907,68 @@ class TheRunner(TreeCase):
         self.assertNotIn("test selection", first)
 
 
+class TheSuiteRunner(TreeCase):
+    """sd:14781: `TEST_SUITE` runs the modules it names, matched whole, and nothing else."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.install_scripts()
+
+    def run_harness(self, *, expect: int = 0, **extra: str) -> tuple[set[str], str, str]:
+        result = self.run_in_tree(["bash", str(self.root / ".github/scripts/run-tests.sh")],
+                                  expect=expect, PYTHON_BIN=sys.executable, **extra)
+        log = self.root / "unittest-output.log"
+        return ran_modules(self.ran_dir), ((log.read_text() if log.exists() else "").splitlines() or [""])[0], result.stderr
+
+    def test_a_suite_runs_only_that_module(self) -> None:
+        for name in ("tests.test_alpha", "tests/test_alpha.py", "tests.test_alpha tests/test_alpha.py"):
+            with self.subTest(name=name):
+                ran, first, _ = self.run_harness(TEST_SUITE=name)
+                self.assertEqual(ran, {"test_alpha"})
+                self.assertEqual(first, "test selection: suite tests.test_alpha")
+
+    def test_a_suite_runs_under_macos_system_bash(self) -> None:
+        """sd:14832: bash 3.2 calls an empty `selected[*]` unbound under `set -u`."""
+
+        if not pathlib.Path("/bin/bash").is_file():
+            self.fail("/bin/bash does not exist")
+        result = self.run_in_tree(["/bin/bash", str(self.root / ".github/scripts/run-tests.sh")],
+                                  PYTHON_BIN=sys.executable, TEST_SUITE="tests.test_alpha")
+        self.assertNotIn("unbound variable", result.stderr)
+        self.assertEqual(ran_modules(self.ran_dir), {"test_alpha"})
+
+    def test_a_suite_wins_over_changed_files(self) -> None:
+        ran, _, _ = self.run_harness(TEST_SUITE="tests.test_beta", TEST_CHANGED_FILES="bin/sd-alpha")
+        self.assertEqual(ran, {"test_beta"})
+
+    def test_a_name_no_module_matches_whole_runs_nothing_and_fails(self) -> None:
+        """A prefix, a glob or a stray name selects nothing: no silent full run."""
+
+        for name in ("tests.test_alph", "tests.test_*", "test_alpha", "tests.test_alpha tests.test_nowhere"):
+            with self.subTest(name=name):
+                ran, _, stderr = self.run_harness(TEST_SUITE=name, expect=1)
+                self.assertEqual(ran, set())
+                self.assertIn("no test module named", stderr)
+
+    def test_a_suite_the_outer_run_names_does_not_reach_a_child_run(self) -> None:
+        """`make test SUITE=<this module>` exports TEST_SUITE; the harness under test must not read it."""
+
+        with unittest.mock.patch.dict(os.environ, {"TEST_SUITE": "tests.test_changed_files_fast_path"}):
+            ran, first, _ = self.run_harness()
+        self.assertEqual(ran, self.everything)
+        self.assertNotIn("test selection", first)
+
+    def test_a_selected_module_does_not_see_the_selector(self) -> None:
+        """A selected module that starts its own runner must not hand it the outer TEST_SUITE."""
+
+        seen = self.root / "seen"
+        (self.root / "tests/test_alpha.py").write_text(
+            FIXTURE_TEST + f"        pathlib.Path({str(seen)!r}).write_text(os.environ.get('TEST_SUITE', '<unset>'))\n")
+        ran, _, _ = self.run_harness(TEST_SUITE="tests.test_alpha")
+        self.assertEqual(ran, {"test_alpha"})
+        self.assertEqual(seen.read_text(), "<unset>")
+
+
 class MakefileTree(TreeCase):
     """The repository's own `Makefile`, over a throwaway tree and a venv that only reports."""
 
@@ -983,6 +1053,31 @@ class TheMakefile(MakefileTree):
         ran, stdout = self.make("CHANGED=   ")
         self.assertEqual(ran, self.everything)
         self.assert_coverage_steps(stdout, ran=True)
+
+
+class TheSuiteMakefile(MakefileTree):
+    """sd:14781: `make test SUITE=<name>` runs one module and skips the whole-suite coverage steps."""
+
+    def test_suite_on_the_command_line_runs_one_module(self) -> None:
+        ran, stdout = self.make("SUITE=tests.test_alpha")
+        self.assertEqual(ran, {"test_alpha"})
+        self.assert_coverage_steps(stdout, ran=False)
+        self.assertIn("One suite ran", stdout)
+
+    def test_check_refuses_a_suite(self) -> None:
+        """sd:14821: one suite cannot stand in for `make check`'s full test and coverage gates."""
+
+        result = self.run_in_tree(["make", "--no-print-directory", "check", "VENV=venv",
+                                   "SUITE=tests.test_alpha"], expect=2)
+        self.assertIn("make check runs every suite", result.stderr)
+        self.assertEqual(ran_modules(self.ran_dir), set())
+
+    def test_suite_from_the_environment_is_ignored(self) -> None:
+        for variable in ("SUITE", "TEST_SUITE"):
+            with self.subTest(variable=variable):
+                ran, stdout = self.make(**{variable: "tests.test_alpha"})
+                self.assertEqual(ran, self.everything)
+                self.assert_coverage_steps(stdout, ran=True)
 
 
 class TheLaneGate(MakefileTree):

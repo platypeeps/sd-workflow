@@ -14,11 +14,12 @@ Use STE-Concise; report delivery state, decisive checks, blockers, and retained 
 
 On `/sd-ship open-prs`, or "check open PRs" routed from sd-next, read `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout and follow it: every open pull request, what holds it, and its owner's next step. It decides, asks, records and reports as `skills/_shared/references/decide-ask-record.md` in the sd-workflow checkout says.
 
+Before you pick, build, review, enqueue or merge lane work, read `skills/sd-ship/references/lane-rules.md` in the sd-workflow checkout: the rules for bundles, second PRs, blocking findings, review rounds, the merge lane and its watches.
+
 ## Standing permission
 
 Read `repo.runner_merge` on the repository row (`bin/sd db repo list`, last field) before relying on standing permission.
 `auto` means merge active, in-scope PR work without asking, unless the operator explicitly says wait.
-Merge only through `sd-ship prepare` then `sd-ship merge`; the review lane and required CI are part of those gates.
 `auto` never permits a merge that skips the review lane, such as a raw `gh pr merge` or a web squash.
 When the value is `auto` and the gates pass, merge; do not ask the operator first.
 `manual`, no row, or an unreadable database means ask the operator first.
@@ -165,7 +166,6 @@ They cannot waive missing depth, incomplete transport, failed checks, or changed
 Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
-From an item's 2nd blocking review round, build and lane together, `lane enqueue` refuses `no_failure_table` for a body with no failure table (step, state moved, failure, recovery, test).
 Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated.
 `prepare` refuses `unruled_blockers`, before any catch-up or review, at a head the lead's `sd-review --scope branch` blocked, until `sd-ship adjudicate` rules each blocker or a fix moves the head.
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.

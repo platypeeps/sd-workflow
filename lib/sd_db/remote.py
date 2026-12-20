@@ -236,9 +236,10 @@ class BuildMismatch(RemoteError):
     package version is compared too, and the protocol version before both.
     `upgrade` names the side whose build is older, `hub` or `satellite`,
     or `both` when the two differ without an order. `hub_build` is the
-    hub's build digest. The remedy names `repo-sync.sh refresh` for the hub
-    and `repo-sync.sh follow` for a satellite: each moves the pack checkout,
-    and the pack's `lib/` is the one `sd_db` (sd:3280).
+    hub's build digest. The remedy names `repo-sync refresh` for the hub
+    and `repo-sync follow` for a satellite: each moves the pack checkout,
+    and the pack's `lib/` is the one `sd_db` (sd:3280). `repo-sync` is the
+    name PATH holds for the system checkout's `repo-sync.sh` (sd:14022).
     """
 
     #: The hub's build digest, whatever field differs (sd:2802). `None` from
@@ -253,11 +254,11 @@ class BuildMismatch(RemoteError):
         self.hub_build = hub_build
         self.upgrade = older(satellite, hub)
         if self.upgrade == "hub":
-            remedy = f"run `repo-sync.sh refresh` on the hub for sd_db {satellite}"
+            remedy = f"run `repo-sync refresh` on the hub for sd_db {satellite}"
         elif self.upgrade == "satellite":
-            remedy = f"run `repo-sync.sh follow` on this satellite for sd_db {hub}"
+            remedy = f"run `repo-sync follow` on this satellite for sd_db {hub}"
         else:
-            remedy = "run `repo-sync.sh refresh` on the hub, then `repo-sync.sh follow` on this satellite"
+            remedy = "run `repo-sync refresh` on the hub, then `repo-sync follow` on this satellite"
         super().__init__(
             f"sd_db build mismatch: {DESCRIBED[field]} {satellite} on this satellite, "
             f"{hub} on the hub; {remedy}. The hub ran no statement"
@@ -357,9 +358,9 @@ class HubRestartNeeded(RemoteError):
         )
 
 
-#: Sessions this process opened on a hub. `follow.attempt` reads it: a
-#: process past its first session is part way through a verb, and a re-run
-#: would do that part twice (sd:4748).
+#: Write sessions this process opened on a hub. `follow.attempt` reads it:
+#: a process past its first one is part way through a verb, and a re-run
+#: would do that part twice (sd:4748). A read-only session is not counted.
 _opened = 0
 
 
@@ -383,6 +384,17 @@ def check_handshake(frame: dict) -> None:
 
     The package and the schema come before the digest because their order
     names the side to upgrade; the digest has no order.
+
+    A read-only session (`write` exactly False) needs only the protocol and
+    the schema: it runs no write, so a build or package between releases
+    cannot write rows the hub's code would not (sd:13608). Any other `write`
+    value is a write session and is held to the build.
+
+    A read-only session that asks (`check_build` True) is held to the build
+    too: the lane's early build checks open one to learn of a mismatch
+    before a gate runs (sd:12064). A frame without `check_build`, from a
+    satellite older than the argument, is held as it always was: such a
+    satellite's lane reads ask by opening at all.
     """
     if frame.get("v") != PROTOCOL_VERSION:
         raise BuildMismatch("protocol", frame.get("v"), PROTOCOL_VERSION, hub_build=build_digest())
@@ -392,7 +404,9 @@ def check_handshake(frame: dict) -> None:
     if installed != build_digest():
         raise HubRestartNeeded(build_digest(), installed)
     ours = handshake()
-    for field in ("package", "schema", "build"):
+    relaxed = frame.get("write", True) is False and frame.get("check_build", True) is False
+    fields = ("schema",) if relaxed else ("package", "schema", "build")
+    for field in fields:
         if frame.get(field) != ours[field]:
             raise BuildMismatch(field, frame.get(field), ours[field], hub_build=ours["build"])
 
@@ -850,7 +864,7 @@ class Connection:
     def __init__(self, host: str, port: int, *, path: Path | str | None, write: bool,
                  create: bool, busy_timeout: int, token,
                  timeout: float | None = None, answer_timeout: float | None = None,
-                 address: str | None = None) -> None:
+                 address: str | None = None, check_build: bool = False) -> None:
         self.host = host
         self.port = port
         self.address = address
@@ -868,6 +882,7 @@ class Connection:
         self._timeout = timeout
         # What a reopened session needs to open as this one did (sd:3336).
         self._write = write
+        self._check_build = bool(check_build)
         self._create = create
         self._answer_timeout = answer_timeout
         #: The request id of the write transaction open on this session.
@@ -915,10 +930,15 @@ class Connection:
             raise HubUnreachable(self.host, self.port, (
                 f"the session would carry this hub's owner-only token {proxy}; "
                 f"name {self.host} in NO_PROXY to dial it directly"))
-        self._call("open", path=self._path, write=self._write,
+        self._call("open", path=self._path, write=self._write, check_build=self._check_build,
                    create=self._create, busy_timeout=self._busy_timeout, token=token, **handshake())
-        global _opened
-        _opened += 1
+        # A write session only, as `check_handshake` holds only it to the
+        # build: a read-only one may open on a hub of another build, and a
+        # re-run repeats no write it made, so it must not stop the follow
+        # the next write session's refusal needs (review of build/sd-3780).
+        if self._write is not False:
+            global _opened
+            _opened += 1
 
     def _reopen(self, lost: HubUnreachable | None) -> None:
         """A new session in place of one that dropped while it held nothing (sd:3336).
@@ -1225,7 +1245,7 @@ class Connection:
 def connect(host: str, port: int, target: Path | str | None, *, token, write: bool = True,
             create: bool = False, busy_timeout: int = 5000,
             timeout: float | None = None, answer_timeout: float | None = None,
-            address: str | None = None) -> Connection:
+            address: str | None = None, check_build: bool = False) -> Connection:
     """Open a session on the hub at `host:port`.
 
     `token` is the content of the server's `<database>.serve.token`, which
@@ -1233,7 +1253,9 @@ def connect(host: str, port: int, target: Path | str | None, *, token, write: bo
     socket is up. A `target` of `None` opens the hub's own database.
     `timeout` bounds the connect, `answer_timeout` each wait for an answer.
     `address`, when given, is the IP dialled in place of `host` (sd:10979).
+    `check_build` holds a read-only session to the hub's build, as a write
+    session always is (`check_handshake`).
     """
     return Connection(host, port, path=target, write=write, create=create,
                       busy_timeout=busy_timeout, token=token, timeout=timeout,
-                      answer_timeout=answer_timeout, address=address)
+                      answer_timeout=answer_timeout, address=address, check_build=check_build)

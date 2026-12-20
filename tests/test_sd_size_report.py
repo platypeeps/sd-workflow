@@ -50,6 +50,8 @@ from types import ModuleType
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPORT_PATH = REPO_ROOT / "bin" / "sd-size-report"
+#: The code behind `sd size-report`, since sd:13597; `REPORT_PATH` is the shim that runs it.
+MODULE = REPO_ROOT / "lib" / "sd_pack" / "sd_size_report_cli.py"
 
 #: v1.0.0, and the commit `bin/`'s line cap was retired at. Full SHAs: an
 #: abbreviation is not a name, and the history these read is long enough now
@@ -70,7 +72,7 @@ def load_report() -> ModuleType:
 
     spec = importlib.util.spec_from_loader(
         "sd_size_report",
-        importlib.machinery.SourceFileLoader("sd_size_report", str(REPORT_PATH)),
+        importlib.machinery.SourceFileLoader("sd_size_report", str(MODULE)),
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -249,6 +251,21 @@ class History(unittest.TestCase):
             second = report.size_at(root, "HEAD")
             self.assertEqual((first.lines, first.definitions, first.commands), (2, 1, 1))
             self.assertEqual((second.lines, second.definitions, second.commands), (8, 3, 1))
+
+    def test_a_helper_moved_to_lib_sd_pack_is_not_deleted_code(self) -> None:
+        """sd:13835: sd:11310 moved the helpers to `lib/sd_pack/`; measuring
+        `bin/` alone counted the move as deleted code."""
+        with tempfile.TemporaryDirectory() as home:
+            root = pathlib.Path(home)
+            a_repository_with_two_commits(root)
+            (root / "lib" / "sd_pack").mkdir(parents=True)
+            git(root, "mv", "bin/lib.py", "lib/sd_pack/lib.py")
+            (root / "lib" / "other.py").write_text("def outside():\n    pass\n")
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "move")
+            before, after = report.size_at(root, "HEAD~1"), report.size_at(root, "HEAD")
+            self.assertEqual(after, before)
+            self.assertEqual(report.size_of_worktree(root), before)
 
     def test_the_trend_reaches_todays_revision(self) -> None:
         """The newest sample is the change in hand, not a week-old commit.

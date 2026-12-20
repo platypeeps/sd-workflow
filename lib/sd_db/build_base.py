@@ -140,9 +140,6 @@ FINDING_MAX = 4000
 #: group 1 is the blockers.
 REVIEW_PARKED = re.compile(r"\d+ review rounds left blockers: (.+?)(?:; check the group, then requeue or cancel;|$)",
                            re.S)
-#: The Review rounds rule's class pass, the second line of a review-parked run's finding (pack sd:9262).
-REVIEW_CLASS_PASS = ("Class pass: name the class these blockers share, enumerate every instance from the code, not "
-                     "the findings, and fix each fail-first.")
 #: The result a member left out of a subset Retry ends with, after `ALONE` (pack sd:9581).
 LEFT_OUT = "left out of a Retry of build run "
 #: The words of a run's blocked end when its branch held work from before a subset Retry: that bundle is held for
@@ -594,16 +591,6 @@ def paused(connection, item: int, *, riding: Collection[int] = ()) -> str:
     it, so a pause set after the press holds the build too (round 3 of sd:11231)."""
     row = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     return waiting_on(connection, row, riding=riding) or held(connection, row)
-
-
-def asked(connection, item: int) -> str:
-    """`waits on question note #N`, the oldest question on `item` still pending on the operator, whenever asked
-    (`open_question`), or "": a fresh build reads it before any worktree, so no builder starts only to skip the
-    item (sd:13626). A design's questions are `design_waits`'s; a Retry reads only its run's (sd:10819)."""
-    if work_kind(connection, item) == DESIGN_KIND:
-        return ""
-    found = open_question(connection, [item], "", pending=True)
-    return (f"waits on question note #{found['id']}; answer or resolve it, then Build it" if found else "")
 
 
 def held(connection, row) -> str:

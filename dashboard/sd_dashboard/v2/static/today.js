@@ -22,6 +22,26 @@ window.PAGE_FILTER = { '': 'Needs you' };
 // pack sd:7218: what runs now comes second, after Needs you; pack sd:7234: the Queue view holds it, In motion folded in.
 window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue', label: 'Queue', key: 'q' },
   { id: 'digest', label: 'Since yesterday', key: 'y' }, { id: 'timeline', label: 'Timeline', key: 't' }];
+// sd:14637: each documents.conf pin| line served now (TODAY_PINS, /ui/sections.js) is one more view, after the four: a
+// panel with its label and a link, made here before shell.js reads the panels. Its frame goes in on its first show.
+window.TODAY_PINNED = [];
+{
+  const { html, put } = window.markup;
+  const main = document.querySelector('main'), used = new Set(window.PAGE_VIEWS.map(v => v.key));
+  const pins = Array.isArray(window.TODAY_PINS) ? window.TODAY_PINS : [];
+  pins.forEach(p => {
+    if (!main || !p || !/^pin-[a-z0-9-]+$/.test(p.id) || typeof p.label !== 'string' || !p.label
+      || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
+    const key = [...p.label.toLowerCase()].find(c => /[a-z]/.test(c) && !used.has(c));
+    used.add(key);
+    window.PAGE_VIEWS.push({ id: p.id, label: p.label, key });
+    window.TODAY_PINNED.push({ id: p.id, label: p.label, href: p.href });
+    put(main, html`<section class="pinned" id="view-${p.id}" aria-labelledby="${p.id}-h" hidden>
+      <h2 id="${p.id}-h">${p.label}</h2>
+      <p class="why"><span id="${p.id}-at"></span> <a href="${p.href}" target="_blank" rel="noopener noreferrer">Open in its own tab</a></p>
+      <div class="frame" id="${p.id}-frame"></div></section>`, 'append');
+  });
+}
 (() => {
   // The rail's map (built sections, and the old screen each unported one opens) is /ui/sections.js, loaded before this.
   // Capture (n) and the field's task mode file through the shell's default capture (sd:3520): POST /api/items.
@@ -247,7 +267,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         : s === 'lane' ? (n('lane') || !flaky(rows)
           ? html`<b>${n('lane')}</b> stuck<small>${L.merging ?? 0} merging · ${L.next ?? 0} next${flaky(rows) ? ` · ${flaky(rows)} flaky` : ''}${L.unread ? ` · ${L.unread} not read` : ''}</small>`
           : html`<b>${flaky(rows)}</b> flaky<small>0 stuck · ${L.merging ?? 0} merging · ${L.next ?? 0} next${L.unread ? ` · ${L.unread} not read` : ''}</small>`)
-        : s === 'reports' ? html`<b>${rows.length}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more on Reports</small>` : ''}`
+        // sd:14703: the pr-attention group counts its reports, as the Lane lamp counts the flaky group's heads.
+        : s === 'reports' ? html`<b>${rows.reduce((c, r) => c + (r.group ? r.members.length : 1), 0)}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more on Reports</small>` : ''}`
         : s === 'pulls' ? html`<b>${rows.length}</b> for you`
         : s === 'mail' ? html`<b>${rows.length}</b> waiting${DOC.mail_more || unread.length ? html`<small>${DOC.mail_more ? `${DOC.mail_more} more in Gmail` : ''}${DOC.mail_more && unread.length ? ' · ' : ''}${unread.length ? `${plural(unread.length, 'repo')} not read` : ''}</small>` : ''}`
         : html`<b>${rows.length}</b> to tidy<small>${n('ahead')} ahead · ${n('dirty')} dirty${n('pinned') ? ` · ${n('pinned')} pinned` : ''}</small>`);
@@ -277,7 +298,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
              failed: r.kind === 'job' && !!r.retry, retry: r.retry, job: job && job[1], service: r.service,
              exit: r.exit, revision: r.revision, capability: r.capability, repo: pr ? pr[1] : r.repo, number: pr && +pr[2], seen: r.seen,
              item: r.item, itemKind: r.item_kind, state: r.state, url: r.url, fieldsRead: r.fields_read, until: r.until, login: r.login, claim: r.claim,
-             repoPath: r.repo_path, repoKey: r.repo_key, laneRevision: r.lane_revision, head: r.expected_head, runnerMerge: r.runner_merge, unchanged: r.unchanged, failure: r.failure, held: r.held,
+             repoPath: r.repo_path, repoKey: r.repo_key, laneRevision: r.lane_revision, head: r.expected_head, runnerMerge: r.runner_merge, unchanged: r.unchanged, failure: r.failure, held: r.held, tripped: r.tripped,
              members: r.members && r.members.map(m => ({ id: m.id, seen: m.seen, until: m.until, item: m.item })), group: r.id,
              band: r.band, detail: r.detail, source: r.source };
   }
@@ -408,6 +429,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const folder = k => k.replace(/\/+$/, '').split('/').pop();
   const HM = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const at = s => s ? HM.format(new Date(s)) : 'not recorded';
+  // sd:14490: a time from an earlier day names its date (the same local zone `at` reads), so 09:00 is not read as today's.
+  const DAY = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  const atOn = s => !s || !Number.isFinite(+new Date(s)) || DAY.format(new Date(s)) === DAY.format(new Date()) ? at(s) : `${DAY.format(new Date(s))} ${at(s)}`;
   const dur = s => s == null ? 'not recorded' : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
   const WORD = { ok: 'running', caution: 'look', warning: 'needs you', queued: 'waiting', unknown: 'not known' };
   const marker = (s, type) => html`<td class="mk"><span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span><span class="sr">${WORD[s]} · </span>${type}</td>`;
@@ -455,6 +479,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Each lane state's glyph, type and fact line. A cancelled or landed entry is an ended row.
   const ENTRY = {
     merging: r => [r.lease_passed ? 'caution' : 'ok', 'merging', html`<b>${r.step || 'step not recorded'}</b> on <b>${r.host || 'host not recorded'}</b> · claimed ${r.claim_age == null ? 'at a time not recorded' : `${dur(r.claim_age)} ago`} · ${r.lease_until ? `lease ${r.lease_passed ? 'passed' : 'to'} ${at(r.lease_until)}` : 'lease not recorded'} · head ${r.head || 'not recorded'}`],
+    // sd:14254: a tripped entry is no next one: it counts as stopped, with the next row's line and Release.
+    tripped: r => ['caution', 'blocked', ENTRY.next(r)[2]],
     next: r => [r.held ? 'caution' : 'queued', 'next', html`${r.tripped ? 'tripped, no place' : `${r.held ? 'held' : 'position'} ${r.position}`} · gate <b>${r.gate}</b>${r.gate_summary ? ` (${r.gate_summary})` : ''} · head ${r.head || 'not recorded'}${r.tripped ? ` · ${r.tripped}` : r.held ? ' · skipped until released' : ''}`],
     building: r => [{ running: 'ok', pass: 'ok', fail: 'warning' }[r.gate] || 'unknown', 'working', html`gate <b>${r.gate}</b>${r.summary ? ` · ${r.summary}` : ''}${r.head ? ` · head ${r.head}` : ''} · log changed ${at(new Date(r.changed * 1000).toISOString())}`],
     blocked: r => ['warning', 'blocked', html`<b>${r.who} acts</b> · ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason} · head ${r.head || 'not recorded'}${moved(r)}${answered(r.failure)}`],
@@ -503,7 +529,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (((QV.lanes || {}).prs || {}).error || !QV.built || QV.built.error) return new Set();
     const runs = (QV.built.runs || []).filter(r => (r.items || []).some(m => is(m.item)));
     const named = (QV.lanes ? QV.lanes.lanes || [] : []).flatMap(l => l.rows || []).filter(r => is(r.item) || (r.closes || []).some(is));
-    const live = named.filter(r => ['merging', 'next'].includes(r.state)), stopped = named.filter(r => r.state === 'blocked');
+    const live = named.filter(r => ['merging', 'next'].includes(r.state)), stopped = named.filter(r => ['blocked', 'tripped'].includes(r.state));
     const source = runs.length ? runs : live.length ? live : stopped;
     const pulls = nums(source.map(r => r.pull));
     return source.length && source.every(r => pullNo(r.pull) != null) && pulls.size === 1 ? pulls : new Set(); };
@@ -533,7 +559,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
     // with or without a PR wait read: it counts in review, never blocked.
     const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
-    const ctl = html`${r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
+    const ctl = html`${['next', 'tripped'].includes(r.state) ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : itemLink(r.item, r.title, !['cancelled', 'landed'].includes(r.state))}</td>
@@ -923,7 +949,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
     // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
     const lift = pk && (pk.lifted || [])[0];
-    const pkBy = html`${pk && pk.since ? html` Set ${at(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${at(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
+    const pkBy = html`${pk && pk.since ? html` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
     put($('queue-pickup'), !pk ? html`` : pk.error ? html`Auto-pickup not read: ${pk.error}`
       : pk.on ? html`Auto-pickup is on: each tick queues ready items into free builder room.${pkBy} <button class="btn quiet sm" type="button" data-pickup="off"${QV.busy ? html` disabled` : ''}>Turn off</button>`
       : html`Auto-pickup is off.${pkBy} <button class="btn quiet sm" type="button" data-pickup="on" aria-label="Turn auto-pickup on"${QV.busy ? html` disabled` : ''}>Turn on</button>`);
@@ -931,7 +957,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
     const pauseBtn = (g, name) => { if (!pk || pk.error || !g.key) return ''; const on = pausedKey(g);
-      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${at(pk.paused[on].since)} by ${pk.paused[on].by}: ${pk.paused[on].reason || 'no reason recorded'}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
+      return html`<button class="btn quiet sm" type="button" data-pause="${on ? 'resume' : 'pause'}" data-repo-path="${on || g.key}" aria-label="${on ? `Resume ${name}'s builds` : `Pause ${name}'s builds`}"${on ? html` title="${`Paused since ${atOn(pk.paused[on].since)} by ${pk.paused[on].by}: ${pk.paused[on].reason || 'no reason recorded'}`}"` : ''}${QV.busy ? html` disabled` : ''}>${on ? 'Resume builds' : 'Pause builds'}</button>`; };
     const shared = name => groups.filter(x => x.key && folder(x.key) === name).length > 1;
     const parent = g => { const on = qOpen === g.key, name = !g.key ? 'Unassociated' : shared(folder(g.key)) ? g.key : folder(g.key);
       return html`<tr class="repo" data-repo="${g.key}" aria-expanded="${String(on)}">${marker(g.s, 'repo')}
@@ -1366,7 +1392,24 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     attend();
   }
   function load() {
+    PINNED.forEach(p => { if (FRAMED.has(p.id)) frame(p); });
     return reading.load();
+  }
+  // sd:14637: a pinned view's frame, put in on its first show and again on each read of Today, so a reload brings the
+  // file as it is now. Its time is the document's Last-Modified, read by HEAD: a frame's own page cannot be read here.
+  // AT counts each pin's HEADs: only the newest may write its time, so a slow older answer never replaces a newer one.
+  const PINNED = window.TODAY_PINNED, FRAMED = new Set(), AT = new Map();
+  const WRITTEN = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  function frame(p) {
+    FRAMED.add(p.id);
+    put($(`${p.id}-frame`), html`<iframe src="${p.href}" sandbox="allow-scripts allow-downloads" title="${p.label}" referrerpolicy="no-referrer" loading="lazy"></iframe>`);
+    const at = $(`${p.id}-at`), n = (AT.get(p.id) || 0) + 1, say = text => { if (AT.get(p.id) === n) at.textContent = text; };
+    AT.set(p.id, n);
+    at.textContent = 'Reading when it was written…';
+    return fetch(p.href, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' }).then(r => {
+      const t = r.ok && r.headers && r.headers.get('Last-Modified'), d = t ? new Date(t) : null;
+      say(d && !isNaN(d) ? `Written ${WRITTEN.format(d)}.` : r.ok ? 'When it was written is not known.' : `The document did not answer: ${r.status}.`);
+    }, err => say(`When it was written was not read: ${err.message}.`));
   }
 
   function clearSource() { srcFilter = null; intent = null; document.querySelectorAll('.cell[data-src]').forEach(x => x.setAttribute('aria-pressed', 'false')); if (DOC) { intents(); applyFilter(); } }
@@ -1422,10 +1465,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // A lane row's Retry and Approve (pack sd:7315): a press clears the line above Needs you; a write that did not land
     // reads Today again first, then says why on that line, as Queue's does, until the next press. Nothing retries itself.
     const needsSaid = text => { const s = $('needs-said'); s.hidden = !text; s.textContent = text || ''; s.setAttribute('role', text ? 'alert' : 'status'); };
+    // queue_screen.move admits head only for retry and approve: Release posting it got a 400 (sd:14779).
     const lane = action => async o => {
       needsSaid('');
       try {
-        const out = await window.shell.post('/api/queue/move', { repo: o.repoPath, item: o.item, action, revision: o.laneRevision, head: o.head });
+        const out = await window.shell.post('/api/queue/move', { repo: o.repoPath, item: o.item, action, revision: o.laneRevision,
+          ...(['retry', 'approve'].includes(action) ? { head: o.head } : {}) });
         await reading.reread();
         return out;
       } catch (err) {
@@ -1524,21 +1569,25 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       { id: 'today.lane.retry', on: 'lane entry', label: 'Retry', does: 'Queues the entry again at the head it ended at.', key: 'r', icon: 'rotate-ccw', risk: 'safe', primary: () => true,
         askFirst: o => o.unchanged === true || repeated(o), consequence: o => repeated(o) ? warning(o) : o.unchanged === true ? repeats(o) : '',
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head}`, sends: () => 'POST /api/queue/move {action: retry}',
-        when: o => !o.head ? 'the entry recorded no head; retry it from Queue' : true, run: o => lane('retry')(o).then(() => `Queued again · sd:${o.item}`) },
+        when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : !o.head ? 'the entry recorded no head; retry it from Queue' : true, run: o => lane('retry')(o).then(() => `Queued again · sd:${o.item}`) },
       // Approve grants the merge, which nothing takes back, so it asks first as Queue's does; Retry runs at once there too.
       { id: 'today.lane.approve', on: 'lane entry', label: 'Approve', does: 'Asks first, then queues the entry again and lets the runner merge it.', key: 'p', risk: 'safe', askFirst: true,
         consequence: o => `The entry is queued again at head ${String(o.head).slice(0, 12)}, and the runner may merge it to the default branch. A merge is not taken back.`,
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head} --manual`, sends: () => 'POST /api/queue/move {action: approve}',
-        when: o => o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
+        when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
+      // sd:14254: a tripped entry (pack sd:13602) waits on a split of its item or Queue's Release, which runs it once.
+      { id: 'today.lane.release', on: 'lane entry', label: 'Release', does: 'Runs the entry the lane circuit breaker holds once more.', key: 'e', icon: 'lock-open', risk: 'safe', primary: () => true,
+        cli: o => `sd-ship -C ${o.repoPath} lane release ${o.item}`, sends: () => 'POST /api/queue/move {action: release}',
+        when: o => o.tripped ? true : 'only a tripped entry takes Release', run: o => lane('release')(o).then(() => `Released · sd:${o.item}`) },
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
         cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); qReveal(qOpen); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
       // A group row (sd:5921): one act for every member.
       { id: 'today.group.triage', on: 'item group', label: 'Triage', does: 'Opens Tasks on the past-due items, every realm.', key: 't', icon: 'list-checks', risk: 'safe', executes: false,
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
-      { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks or, for posts ready to send, on Writing.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
+      { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
         primary: o => o.group !== 'group:late', cli: () => 'sd today',
-        run: o => { location.href = o.group === 'group:ready' ? '/sdw/writing' : '/tasks?view=list&realm=all'; return 'Opens'; } },
+        run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/reports?job=pr-attention' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
       { id: 'today.group.snooze', on: 'item group', label: 'Snooze all 1w', does: 'Hides every member for a week, one snooze each.', key: 'z', risk: 'safe',
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per member; each member comes back on its own after a week or by Unsnooze.`,
         cli: () => 'no sd verb: the dashboard writes one snooze per member (POST /api/snooze)',
@@ -1663,6 +1712,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     document.addEventListener('shell:view', e => { if (e.detail.id === 'queue' && !QV.seen) loadQueue(); });
     // pack sd:7681: the Timeline reads its Activity lanes when it first shows; the tiles pick its window, kept in ?range=.
     document.addEventListener('shell:view', e => { if (e.detail.id === 'timeline' && !AV.seen) loadActivity(); });
+    document.addEventListener('shell:view', e => { const p = PINNED.find(x => x.id === e.detail.id); if (p && !FRAMED.has(p.id)) frame(p); });
     $('track-range').addEventListener('click', e => {
       const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
       span = b.dataset.range;

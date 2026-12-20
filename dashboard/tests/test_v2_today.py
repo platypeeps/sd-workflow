@@ -259,9 +259,9 @@ class TheShellPort(BrowserSession):
         self.assertEqual(set(re.findall(r"(\w+):", types)), {a or b for a, b in kinds})
 
     def test_the_v1_files_are_unchanged_and_no_page_names_a_v2_address(self):
-        # The icons joined the v1 folder in pack sd:6322; its one script is still v1's.
-        self.assertEqual([name for name in server.STATIC_FILES if name.endswith(".js")], ["dashboard.js"])
-        for path in ("/", "/today", "/static/dashboard.js"):
+        # The icons joined the v1 folder in pack sd:6322; its one script went in sd:13654.
+        self.assertEqual([name for name in server.STATIC_FILES if name.endswith(".js")], [])
+        for path in ("/", "/today", "/static/icon.svg"):
             status, headers, body = self.request(path)
             self.assertEqual(status, 200, path)
             self.assertNotRegex(body, r"""["'(]/v2/""", path)
@@ -352,7 +352,7 @@ JSON.stringify({ exports: Object.keys(window.markup), frozen: Object.isFrozen(wi
   kept: (() => { try { m.text = '<img>'; } catch (e) { /* strict mode throws; sloppy mode ignores the write */ } return m.text; })(),
   frozenForgery: refused(() => html(Object.freeze(Object.assign(['<img src=x onerror=alert(1)>'], { raw: Object.freeze(['<img src=x onerror=alert(1)>']) })))),
   jsonForgery: refused(() => html(Object.freeze(JSON.parse('["<img>"]')))) })""")
-        self.assertEqual(got["exports"], ["html", "put", "plural", "cells", "tile"])
+        self.assertEqual(got["exports"], ["html", "put", "plural", "cells", "tile", "markdown"])
         self.assertTrue(got["frozen"])
         self.assertEqual(got["sunk"], [["replaceChildren", "<ul><li>a</li><li>&lt;b&gt;</li></ul>"], ["append", "<b>&lt;i&gt;</b>"],
                                        ["prepend", "0"], ["before", "<hr>"]])

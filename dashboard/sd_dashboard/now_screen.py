@@ -523,7 +523,8 @@ def _owed_by(row) -> str | None:
 
 
 def lane_rows(lanes: list[dict]) -> list[dict]:
-    """Each lane's blocked entries as Needs you rows (sd:5921): broken, and keyed on the head the entry ended at.
+    """Each lane's blocked and tripped entries as Needs you rows (sd:5921, sd:14254): broken, and keyed on the head the
+    entry ended at. A tripped one waits on the lead's split or Release in Queue, and carries its hold as `tripped`.
 
     The row carries what Queue's Retry and Approve post (`/api/queue/move`): the repo path, the item, the lane's
     revision and the full head, so Today's Retry acts on the entry the read showed and nothing newer; and, from a failed
@@ -532,12 +533,16 @@ def lane_rows(lanes: list[dict]) -> list[dict]:
     out = []
     for lane in lanes:
         for row in lane.get("rows") or []:
-            if row.get("state") != "blocked":
+            if row.get("state") not in ("blocked", "tripped"):
                 continue
             where = row.get("step") or row.get("status") or "the lane"
+            tripped = row["state"] == "tripped"
             out.append({"rank": FAILED, "kind": "lane", "id": f"lane:{lane['repo']}:{row['item']}:{row.get('head') or ''}",
-                        "what": f"{lane['repo']} sd:{row['item']} blocked at {where}",
-                        "detail": f"{row.get('who') or 'lane'}: {row.get('reason') or row.get('status')}",
+                        "what": f"{lane['repo']} sd:{row['item']} " + ("tripped the lane circuit breaker" if tripped
+                                                                       else f"blocked at {where}"),
+                        "detail": row.get("tripped") if tripped else
+                        f"{row.get('who') or 'lane'}: {row.get('reason') or row.get('status')}",
+                        "tripped": row.get("tripped"),
                         "source": "lane", "at": row.get("finished"), "item": row["item"], "title": row.get("title") or "",
                         "repo": lane["repo"], "repo_path": lane["path"], "repo_key": lane.get("key"),
                         "lane_revision": lane["revision"],
@@ -691,6 +696,30 @@ def flaky_needs(rows: list[dict]) -> list[dict]:
                    ATTENTION, rows, source="lane")]
 
 
+def report_needs(rows: list[dict]) -> list[dict]:
+    """The report rows (sd:14703): two or more open pr-attention reports fold into one look group row that opens to
+    them, as the flaky heads do; a lone one, and every other report, is its own row. The headline and the repo totals
+    count pulls, not reports: reports on one pull, its address in any case, are one pull; a report whose basis names
+    no pull is one pull of no known repo."""
+    from collections import Counter
+
+    from sd_db.pr_attention import JOB
+
+    from .places import PULL
+
+    reports = [row for row in rows if row.get("job") == JOB]
+    if len(reports) < 2:
+        return rows
+    # GitHub reads an owner and a repo name in any case, so one pull is one lower-cased address.
+    pulls = {(row.get("pr_url") or "").lower() or row["id"] for row in reports}
+    found = (PULL.fullmatch(pull) for pull in pulls)
+    repos = Counter(f"{match[1]}/{match[2]}" for match in found if match)
+    detail = " · ".join(f"{repo} {n}" for repo, n in sorted(repos.items(), key=lambda pair: (-pair[1], pair[0])))
+    what = f"{len(pulls)} {plural(len(pulls), 'pull request needs', 'pull requests need')} attention"
+    return [*(row for row in rows if row.get("job") != JOB),
+            _group("group:pr-attention", what, detail, ATTENTION, reports, source="reports")]
+
+
 def grill_rows(connection: sqlite3.Connection) -> list[dict]:
     """Each weekly grill the KISS audit filed with questions open, as one queued Needs you row (pack sd:6022).
 
@@ -775,6 +804,26 @@ def decide_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
              "links": [{"label": "Ideas", "n": waiting, "href": "/decide#view=ideas"}]}]
 
 
+def writing_rows(connection: sqlite3.Connection) -> list[dict]:
+    """Today's Writing line (sd:11230): "Writing: N in review, N ready to publish", the open pieces waiting on the
+    operator, each stage a link to the sdw plugin's Board at it (pack sd:11262); no line when none waits, and a read
+    that failed is a dark row, never zero."""
+    from sd_db import writing
+
+    try:
+        stages = [piece["stage"] for piece in writing.list_pieces(connection)]
+    except (SdDbError, sqlite3.Error) as failure:
+        return [{**dark_row("queues", str(failure) or "the pieces could not be read"), "id": "dark:writing",
+                 "what": "pieces not read for the Writing line"}]
+    review, ready = stages.count("review"), stages.count("ready")
+    if not review and not ready:
+        return []
+    return [{"id": "writing", "kind": "triage", "rank": QUIET, "source": "queues",
+             "what": f"Writing: {review} in review, {ready} ready to publish", "detail": "pieces wait on you",
+             "links": [{"label": label, "n": n, "href": f"/sdw/writing?stage={stage}"}
+                       for label, stage, n in (("Review", "review", review), ("Ready", "ready", ready)) if n]}]
+
+
 def needs(rows: list[dict], *, work: list[dict], live: set[int], today: str, lanes: list[dict],
           briefs: list[dict]) -> list[dict]:
     """Needs you (sd:5921): every fact that asks the operator to act, ranked in the bands, as one list.
@@ -810,6 +859,7 @@ def lane_summary(queue: dict) -> dict:
             if row["state"] == "landed":
                 landed_in.add(lane["repo"])
     return {"merging": states.get("merging", 0), "next": states.get("next", 0), "blocked": states.get("blocked", 0),
+            "tripped": states.get("tripped", 0),
             "landed": states.get("landed", 0), "landed_lanes": len(landed_in), "gates": queue.get("gates") or {},
             "load": queue.get("load") or {}, "unread": len(problems),
             # Today's Retry claims a fresh read only for a checkout this list leaves out (pack sd:7315).
@@ -1221,7 +1271,8 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     stuck = stranded_rows(connection, now)
     # A stranded item is its own look row, not one of the quiet "in progress, no session" (pack sd:10167).
     held_items = {member["item"] for row in stuck for member in row.get("members") or [row] if member.get("item")}
-    listed = needs([*shown, *dark, *reports, *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *stuck],
+    listed = needs([*shown, *dark, *report_needs(reports), *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *writing_rows(connection),
+                    *stuck],
                    work=[row for row in work if row.get("item") not in held_items], live=live, today=now[:10], lanes=queue.get("lanes") or [], briefs=reported["briefs"])
     summary = lane_summary(queue)
     motion(connection, active, queue.get("lanes") or [])

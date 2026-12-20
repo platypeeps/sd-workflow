@@ -1,5 +1,6 @@
 """The fixture remote: a real repository, and the answers about it."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +30,23 @@ class TheBareRepository(RemoteCase):
         self.assertEqual(self.remote.behind_by("main", "feature"), 0)
         self.remote.commit_on("main", "moved on")
         self.assertEqual(self.remote.behind_by("main", "feature"), 1)
+
+
+class TheRebaseMerge(RemoteCase):
+    """GitHub's rebase-and-merge drops a commit the base already carries (sd:14075)."""
+
+    def test_a_commit_the_base_already_has_is_dropped(self):
+        self.remote.commit_on("feature", "same change", files={"shared.txt": "one"})
+        self.remote.commit_on("feature", "new change", files={"fresh.txt": "two"})
+        self.remote.commit_on("main", "landed elsewhere", files={"shared.txt": "one"})
+        before = self.remote.rev_parse("main")
+        pull = self.remote.open_pull_request("feature", title="Work")
+
+        merged = self.remote.merge(pull.number, method="rebase")
+
+        log = subprocess.run(["git", "-C", str(self.remote.path), "log", "--format=%s", f"{before}..{merged}"],
+                             capture_output=True, text=True, check=True).stdout.split("\n")
+        self.assertEqual([line for line in log if line], ["new change"])
 
 
 class TheMergeRefusal(RemoteCase):

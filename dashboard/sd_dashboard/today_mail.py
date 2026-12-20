@@ -93,7 +93,7 @@ def document(connection: sqlite3.Connection, *, now: str, environ=None) -> dict:
 
     Repos without aliases read nothing, so a machine with no mail-intake state says nothing for them.
     """
-    from .screens import _repo_labels
+    from .tasks_screen import repo_labels
 
     out = {"mail": [], "mail_more": 0, "mail_unread": [], "mail_error": ""}
     read = getattr(repos, "mail_aliases", None)
@@ -109,7 +109,7 @@ def document(connection: sqlite3.Connection, *, now: str, environ=None) -> dict:
                 unread[row["path"]] = str(failure) or "its channels could not be read"
     except (SdDbError, sqlite3.Error) as failure:
         return {**out, "mail_error": str(failure) or "the repos could not be read"}
-    label = _repo_labels([*labels, *unread])
+    label = repo_labels([*labels, *unread])
     if labels:
         clock = datetime.fromisoformat(now)
         arrivals, config, conf_path, reason = _state(os.environ if environ is None else environ, clock)

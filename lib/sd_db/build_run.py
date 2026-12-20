@@ -21,7 +21,7 @@ child runs: the child waits on a pipe and execs only once that write landed,
 so a supervisor lost between the spawn and the write leaves nothing running.
 A write that changes no row stops the supervisor before its next child.
 
-The builder is judged by its last stream line, never its exit code (probe
+The builder is judged by its result line, never its exit code (probe
 #28947). Nothing before `enqueuing` pushes: `sd-ship lane enqueue` publishes
 the head, behind the enqueuing compare-and-set that a requested cancel fails.
 An unmanaged repository's run (pack sd:7868) runs the repository's own checks
@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil as shutil
 import signal
 import sqlite3
@@ -66,6 +67,7 @@ from .build_run_base import (
     CHILD_MARKS,
     DESIGN,
     DRAFT,
+    EFFORT,
     GATE,
     GRACE_SECONDS,
     HUB_FAULTS,
@@ -82,7 +84,6 @@ from .build_run_base import (
     exec_in_place,
 )
 from .build_run_base import BRIEF as BRIEF
-from .build_run_base import CLASS_PASS as CLASS_PASS
 from .build_run_base import CONFLICT_FIX as CONFLICT_FIX
 from .build_run_base import ENQUEUE_TRIES as ENQUEUE_TRIES
 from .build_run_base import ESCALATE_AFTER as ESCALATE_AFTER
@@ -98,12 +99,9 @@ from .build_run_base import REVIEW_ROUNDS as REVIEW_ROUNDS
 from .build_run_base import ROUND_HEAD as ROUND_HEAD
 from .build_run_base import RULED as RULED
 from .build_run_base import STRONGEST as STRONGEST
-from .build_run_base import TABLE_ROUNDS as TABLE_ROUNDS
-from .build_run_base import UNTABLED as UNTABLED
 from .build_run_base import _busy_refusal as _busy_refusal
 from .build_run_base import failure_table as failure_table
 from .build_run_base import start_again as start_again
-from .build_run_base import untabled_rounds as untabled_rounds
 from .build_run_build import BuildSteps
 from .build_run_dispatch import HEARTBEAT as HEARTBEAT
 from .build_run_dispatch import (
@@ -151,6 +149,29 @@ from .database import transaction as transaction
 from .errors import SchemaTooNew as SchemaTooNew
 from .registry import read as read_registry
 from .writes import add_note, now, policy_base, record_cost
+
+#: A model name a cost row keeps: the vendor's id, `[1m]` suffix included; anything else is not recorded (sd:12593).
+MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
+#: The most models one row names; a run that reports more records none.
+MODELS_MAX = 8
+#: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
+MIXED = " + "
+
+
+def reported_model(final: dict) -> str | None:
+    """The model a `claude -p` result reports in `modelUsage`; several, sorted and joined by `MIXED` (sd:12593).
+
+    A row holds the run's one cost, so a run that used several models names them all and is never charged to one
+    (review of sd:12593). None for a result with no `modelUsage`, an empty one, more than `MODELS_MAX` models, or
+    any name that is not a model id: a row never guesses from the model the run was asked for, nor drops a name.
+    """
+    usage = final.get("modelUsage")
+    if not isinstance(usage, dict) or not 1 <= len(usage) <= MODELS_MAX:
+        return None
+    names = list(usage)
+    if not all(isinstance(name, str) and MODEL_NAME.fullmatch(name) for name in names):
+        return None
+    return MIXED.join(sorted(names))
 
 
 class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
@@ -552,11 +573,14 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 f"so move out any file you keep first")
         self.once("target-size", lambda: add_note(self.db, self.lead, "comment", body))
 
-    def claude(self, prompt: str, *, session: str | None, then: str, role: str, model: str | None = None,
-               effort: str | None = None) -> str | dict:
+    def claude(self, prompt: str, *, session: str | None, then: str, role: str,
+               model: str | None = None, fallback: str | None = None) -> str | dict:
+        """One builder call and where the walk goes next. A usage limit on a call that ran on another model than
+        `fallback` runs that call once more on `fallback` (operator 2026-12-17, sd:14590): Fable's allowance
+        can run out on every account while Opus still answers."""
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
-                "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
+                "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
         if session:
             argv += ["--resume", session]
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
@@ -607,6 +631,20 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if verdict["state"] == "max_turns":
             return self.finish("error_max_turns", verdict["why"])
         if verdict["state"] == "rate_limited":
+            # The call the answering child got, not this one's arguments: a replay answers from the held
+            # record, and `walk` reaches it through a `fix` that rebuilds a plain brief (a replayed child reads
+            # none). So the record names the model, which may be the fallback's own, not run a third time,
+            # and the brief the fallback is given: the refused call's.
+            ran = (self.last or {}).get("argv") or argv
+            ran_on, asked = ran[ran.index("--model") + 1], ran[ran.index("-p") + 1]
+            if fallback is not None and ran_on != fallback:
+                self.note(self.lead, f"Build run {self.ident}: fix round ran on {fallback}: {ran_on}'s allowance "
+                                     f"is used up ({role})")
+                # A brief that names the rulings file asked for it, and what the refused call wrote there is
+                # not the fallback's: `fix` deletes an earlier child's before a ruling round's child, as here.
+                if f"`{self.rulings}`" in asked:
+                    self.rulings.unlink(missing_ok=True)
+                return self.claude(asked, session=session, then=then, role=role, model=fallback)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {self.log}")
         return self.finish("blocked", f"{verdict['why']}; log {self.log}")
 
@@ -625,7 +663,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                    pass_=self.ident, owner_pid=os.getpid(),
                    tokens_in=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
                    tokens_out=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
-                   usd=float(usd) if isinstance(usd, (int, float)) else None)
+                   usd=float(usd) if isinstance(usd, (int, float)) else None, model=reported_model(final))
         provider, bill = self.attribution()
         if provider is None and bill is None:
             record_cost(self.db, **row)
