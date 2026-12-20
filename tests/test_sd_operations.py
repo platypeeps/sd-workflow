@@ -1233,6 +1233,30 @@ class OperationsCLI(unittest.TestCase):
             self.assertIn("run it from a registered checkout", error.getvalue())
             read.assert_not_called()
 
+    def test_builds_prune_counts_no_hold_of_the_session_that_runs_it(self):
+        """sd:14659: a lead read a merged tree by path, then ran `sd builds prune`; its own hold kept the tree.
+        Prune passes its own session to the read and the removal, and nothing outside a session."""
+        alpha, = self.registered_checkouts(self.pickup_database(), "alpha")
+        collectors, cleanup = self.prune_modules()
+        found = {"trees": [{"path": "/w/one", "kept": ""}], "unread": [], "revision": "r1"}
+        heads = Mock(return_value={})
+        remove = Mock(return_value={"ok": True, "row": "wt:merged", "done": ["/w/one"], "refused": []})
+        with patch.object(collectors, "merged_heads", heads), \
+                patch.object(collectors, "merged_worktrees", return_value=found), \
+                patch.object(cleanup, "remove_merged_worktrees", remove):
+            for session, exclude in (("session-own", ("session-own",)), (None, ())):
+                with self.subTest(session=session), patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("SD_AGENT_SESSION", None)
+                    if session:
+                        os.environ["CLAUDE_CODE_SESSION_ID"] = session
+                    else:
+                        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                    code, _ = self.call("builds", "prune")
+                    self.assertEqual(code, 0)
+                    self.assertEqual(heads.call_args.kwargs, {"exclude": exclude})
+                    self.assertEqual(remove.call_args.kwargs, {"exclude": exclude})
+                    self.assertEqual(remove.call_args.args[1:], ("r1", [alpha]))
+
     def test_builds_prune_removes_what_health_offers_and_names_each_kept_tree(self):
         """sd:11318: `sd builds prune` runs Health's Remove merged at the revision it read, and prints each tree
         kept with why; with every tree kept it removes nothing and still exits 0."""

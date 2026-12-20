@@ -438,8 +438,13 @@ details:not(.fpick, .usage-drop)[open] > summary::before { content: '▾'; }
 .msg { display: grid; gap: var(--space-2xs); font-size: var(--text-sm); }
 .msg .who { display: flex; align-items: center; gap: var(--space-2xs); }
 .msg p { margin: 0; color: var(--color-ink); }
-/* sd:5294: claude's answer is plain text; its line breaks are kept. A failure carries a warning rule, not red text. */
-.msg p.answer, .msg p.failed { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* sd:14379: claude's answer is Markdown, drawn as a brief is. A failure keeps its line breaks and carries a warning
+   rule, not red text. */
+.msg .answer { display: grid; gap: var(--space-xs); overflow-wrap: anywhere; color: var(--color-ink); }
+.msg .answer ul, .msg .answer ol, .msg .answer pre, .msg .answer blockquote { margin: 0; }
+.msg .answer ul, .msg .answer ol { padding-left: var(--space-md); }
+.msg .answer pre { overflow-x: auto; font-family: var(--font-data); font-size: var(--text-xs); }
+.msg p.failed { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg p.failed { padding-left: var(--space-xs); border-left: var(--rule-lamp) solid var(--color-warning); color: var(--color-ink-2); }
 .suggest { display: grid; gap: var(--space-2xs); }
 .suggest button {

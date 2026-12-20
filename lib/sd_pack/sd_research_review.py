@@ -8,7 +8,9 @@ exactly one configured document carries the `START HERE — ` title; that the
 repository's `CLAUDE.md` has not drifted from the pack's template; that each
 map under `20-map/` carries stable row IDs and a gaps section; and that the
 project has an architecture overview under `05-architecture/` that the config
-renders. The last two warn rather than fail. It cannot
+renders. The last two warn rather than fail. It also checks that the render hook
+is installed and current under every trigger, so renders and mirrors cannot go
+stale unseen. It cannot
 judge whether a claim is true — that is the other half, and it is printed as a
 checklist rather than pretending the green ticks cover it.
 
@@ -45,6 +47,7 @@ from sd_lib import git_output, imports_agents
 
 # Imported, not spelled again: the two spellings split once already.
 from sd_research_publish import DASHBOARD_DIR, execute_conf
+from sd_research_publish_hook import HOOK, HOOK_TRIGGERS
 
 
 def load_docs(repo):
@@ -110,6 +113,35 @@ def status_section(text):
     if found:
         return False, f"`{found}` does not say what is *not* settled"
     return False, "no Status section"
+
+
+def render_hook(repo):
+    """sd:14940: the re-render hook, current, under every trigger git runs it on.
+
+    Without it a commit, pull or checkout leaves `docs/dashboard/` and the
+    mirrors stale, and nothing says so: 11 of 17 checkouts lacked it unseen.
+    `--git-path hooks` is the directory git runs hooks from, so a
+    `core.hooksPath` elsewhere fails as a missing hook does. Outside git no
+    hook can run, so that only warns.
+    """
+    hooks = git_output(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], Path(repo))
+    if not hooks:
+        print("  WARN not a git repository: no render hook keeps docs/dashboard/ current")
+        return 0
+    stale = []
+    for name in HOOK_TRIGGERS:
+        hook = Path(hooks) / name
+        try:
+            current = hook.read_text(encoding="utf-8", errors="replace") == HOOK and os.access(hook, os.X_OK)
+        except OSError:
+            current = False
+        if not current:
+            stale.append(name)
+    if not stale:
+        return 0
+    print(f"  FAIL render hook missing, older or not this kit's on {', '.join(stale)} in {hooks}: "
+          "renders and mirrors go stale unseen; run `sd-research-kit init-hook`")
+    return 1
 
 
 def work_items(repo):
@@ -832,7 +864,8 @@ def check(repo):
     if not bad:
         print(f"  ok   {len(docs)} document(s): provenance, Status, build freshness")
     return (bad + main_document(repo, docs) + template_drift(repo)
-            + map_ledgers(repo) + architecture_overview(repo, docs) + work_items(repo))
+            + map_ledgers(repo) + architecture_overview(repo, docs) + work_items(repo)
+            + render_hook(repo))
 
 
 CHECKLIST = """

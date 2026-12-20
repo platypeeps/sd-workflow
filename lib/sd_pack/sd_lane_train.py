@@ -78,7 +78,7 @@ def default_runner_merge(root: pathlib.Path) -> str:
 
     origin = lane_git(root, "config", "--get", "remote.origin.url")
     try:
-        connection = connect(default_path(), write=False)
+        connection = connect(default_path(), write=False, check_build=True)
     except Exception as error:  # noqa: BLE001 -- every fault is "cannot tell", which merges nothing
         raise LaneError(f"the database did not answer: {error}", code=HUB_UNAVAILABLE if hub_fault_of(error)
                         else RUNNER_MERGE_UNKNOWN) from None
@@ -1486,7 +1486,7 @@ def train_ci(database: pathlib.Path, root: pathlib.Path) -> str:
     from sd_db.database import connect  # noqa: PLC0415
 
     try:
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
     except Exception:  # noqa: BLE001 -- as `sd_lib.repo_ci`: `github` asks for more checks, never fewer
         return "github"
     try:

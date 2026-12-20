@@ -355,7 +355,9 @@ It resolves markdown links relative to the containing file, and backticked paths
 carrying a `NN-dir/` segment against the repo root. A backticked bare filename is
 prose, not a link — docs legitimately name files that live in another repo or do
 not exist yet. The hook `sd-research-kit init-hook` installs runs it after every
-render and reports broken links.
+render and reports broken links. `sd-research-kit review` fails while that
+hook is missing or older under any of its triggers, since without it renders
+and mirrors go stale unseen.
 
 Check what the documents pin:
 

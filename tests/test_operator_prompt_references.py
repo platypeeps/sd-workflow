@@ -436,6 +436,31 @@ class KissAuditRuns(unittest.TestCase):
         self.assertNotIn("the decision note that follows it", probe)
         self.assertIn("A question no such decision names counts as not taken", probe)
 
+    def test_a_keep_ruling_on_any_item_drops_the_skill(self):
+        """sd:14390: the audit read keep rulings only on items whose ref starts `skill-retire:`, so a keep ruled on
+        any other item was missed and the skill was proposed for retirement again. Each read the section prescribes
+        for a skill's rulings finds a decision note on an item with no such ref, and none reads the ref alone."""
+        section = reference("sd-next", "kiss-audit.md").split("## 2. Unused skills", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("starts `skill-retire:`", section)
+        added = self.shell("sd task add 'Grill: which skills stay' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        ruled = self.shell(f"sd task note {item} --kind decision --body='Keep sd-example-skill: the weekly run uses it'")
+        self.assertEqual(ruled.returncode, 0, ruled.stderr)
+        reads = [c for c in prescribed_commands(section) if c.startswith("sd store items")]
+        self.assertTrue(reads and all("<name>" in c for c in reads), reads)
+        for command in reads:
+            with self.subTest(command=command):
+                done = self.shell(command.replace("<name>", "sd-example-skill"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                # `--parked` lists only parked items, which the plain read hides; the plain read finds this one.
+                if "--parked" not in command:
+                    self.assertIn(item, [row["id"] for row in json.loads(done.stdout)])
+        shown = next(c for c in prescribed_commands(section) if c.startswith("sd task show"))
+        notes = json.loads(self.shell(shown.replace("<id>", str(item))).stdout)["notes"]
+        self.assertIn(("decision", "Keep sd-example-skill: the weekly run uses it"),
+                      [(note["kind"], note["body"]) for note in notes])
+
     def test_each_path_is_quoted(self):
         text = reference("sd-next", "kiss-audit.md")
         self.assertGreater(text.count("git -C '<path>'"), 2)
