@@ -326,6 +326,8 @@ EQUALITY_LOOKUPS = {
     "build_queue.py": (1, "a bundle drop's lane host lookup binds the ended run row's `repo` (pack sd:9709)"),
     "build_run_build.py": (1, "the brief's earlier-run probe binds the run row's own `repo`, as the claim wrote it "
                      "(sd:12643)"),
+    "checkouts.py": (1, "`items_of` binds a stored repo key: `removal._plan_repo` passes the row path "
+                     "`row_for` found, Health a `registered` row's path (sd:13614)"),
     "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
     "protection.py": (2, "`_drop_not_polled` updates or deletes by the `repo_protection.repo` it just read (sd:13640)"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "
@@ -333,7 +335,7 @@ EQUALITY_LOOKUPS = {
                  "write the row path "
                  "they read through `paths.keys` in the same transaction; `seed_clones` the path `row_for` or `add` gave; "
                  "`mine_issues` and `intake_issues` match `shadow.repo`, a slug"),
-    "removal.py": (8, "`_plan_repo` rebinds `path` to the row `row_for` found, and P7's vote lookup binds it; "
+    "removal.py": (7, "`_plan_repo` rebinds `path` to the row `row_for` found, and P7's vote lookup binds it; "
                    "`_detach` reads it off the plan"),
     "runner.py": (5, "every argument is an item or run row's `repo`"),
     "runner_exec.py": (1, "the item row's `repo`"),
