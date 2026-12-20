@@ -7747,6 +7747,29 @@ class ItemCap(Case):
             f"Build run {'a' * 32} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: work.txt:1 a blocker"))
         self.assertNotIn("a.py:2 pin check", prompt)
 
+    def test_a_held_split_member_claimed_apart_carries_the_cap_answer(self):
+        """Pack sd:14933: a held split's member claimed in a bundle of its own read cap questions on its own
+        items alone; the question sits on the lead, so the member lost the lead's answer, and its window,
+        reaching back to the Retry's, sent the parked blockers that answer rejected."""
+        self.capped_run(members=3)
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: reject - covered")
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "cancelled", self.latest()["detail"])
+        self.release()
+        with mock.patch("sd_db.build_claim.bundle_max", return_value=1):
+            self.claim_again()
+            self.assertEqual([member["item"] for member in self.bundle["members"]], self.items[:1])
+            self.release()  # one run per repository at once: the lead's ends first
+            self.claim_again()
+        self.assertEqual([member["item"] for member in self.bundle["members"]], self.items[1:2])
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("1: reject - covered", prompt)
+        self.assertNotIn("a.py:2 pin check", prompt)
+
     def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
         """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
         review blockers, so an item the capped bundle never held lost blockers parked before the answer."""

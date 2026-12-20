@@ -75,6 +75,12 @@ def bundle_asked(connection, item: int) -> str:
     return f"waits on question note #{waits['id']}{where}{cap_waits(connection, waits['id'])}"
 
 
+def cap_asked(connection, item: int) -> list[Any]:
+    """The round-cap questions the runs `item` rode in asked (`_rode`, `_asked_by`), oldest first, each on its
+    run's lead: a member built apart from its lead finds its bundle's cap answer here (pack sd:14933)."""
+    return [row for row in _asked_by(connection, _rode(connection, item)) if CAP_QUESTION.match(row["body"] or "")]
+
+
 def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
     """The standing answers to the questions of the runs `item` rode in outside bundle `bundle` (`_rode`,
     `_asked_by`), each a decision note on that run's lead: the rulings an item carries once it builds apart
