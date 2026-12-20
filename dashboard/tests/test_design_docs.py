@@ -15,6 +15,7 @@ fails CI in this repository.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import re
 import tempfile
@@ -484,6 +485,31 @@ class Hashes(unittest.TestCase):
         """Stand in for `documents.DIAGRAM_SCRIPTS`, which is what `--hashes` answers to."""
         return mock.patch.object(documents, "DIAGRAM_SCRIPTS",
                                  tuple(self.digest(b) for b in bodies))
+
+    def builds(self, *builds):
+        """Stand in for `documents.DIAGRAM_BUILDS`, each build's scripts, and the pin they make."""
+        digests = tuple(tuple(self.digest(b) for b in build) for build in builds)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(documents, "DIAGRAM_BUILDS", digests, create=True))
+        stack.enter_context(mock.patch.object(documents, "DIAGRAM_SCRIPTS",
+                                              tuple(dict.fromkeys(d for build in digests for d in build))))
+        return stack
+
+    def test_pages_of_one_pinned_build_pass_beside_another_build(self):
+        """sd:14980 review: two Archify builds are pinned while served diagrams carry both. Pages of one
+        build named the other build's runtime as "pinned and on no page" and exited 1."""
+        self.page("diagram-a.html", "let x=1;", "let y=2;")
+        self.page("diagram-b.html", "let x=1;", "let y=2;")
+        with self.builds(("let x=1;", "let y=2;"), ("let x=1;", "let z=3;")), self.captured() as printed:
+            self.assertEqual(design_docs.hashes(self.root), 0, printed.text)
+
+    def test_pages_that_match_no_whole_build_still_fail(self):
+        # One script of a build is no build: archify dropped one, and the other pin matches nothing.
+        self.page("diagram-a.html", "let x=1;")
+        self.page("diagram-b.html", "let x=1;")
+        with self.builds(("let x=1;", "let y=2;"), ("let x=1;", "let z=3;")), self.captured() as printed:
+            self.assertEqual(design_docs.hashes(self.root), 1)
+        self.assertIn(self.digest("let y=2;"), printed.text)
 
     def test_the_pinned_scripts_on_every_page_exit_zero(self):
         self.page("diagram-a.html", "let x=1;", "let y=2;")
