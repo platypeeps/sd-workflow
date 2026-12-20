@@ -307,8 +307,6 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     $('prs-note').textContent = [`${plural(P.open, 'pull request')} open now; waiting in all: ${dur(P.on_you + P.on_reviewers)}.`, unknown].filter(Boolean).join(' ');
   }
   // pack sd:7208: each of the six months by bill. A month with no ledger row says so, never $0; a window bill is not a zero.
-  // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0.
-  const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
   // Waste (sd:12594): one line beside the three headlines (sd:11196); each kind closed under it. The rounds are the shares line's count (sd:12591); a round records no cost: its spend is unknown.
   function waste() {
     const W = DOC?.waste;
