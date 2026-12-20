@@ -1790,6 +1790,17 @@ roles:
         self.assertEqual(self.remote.pull(number).state, "OPEN")
         self.assertEqual(merged.state, "MERGED")
 
+    def test_an_open_draft_on_the_branch_is_reused_not_doubled(self):
+        # sd:14917: the item's branch already had an open draft pull request.
+        draft = self.remote.open_pull_request("topic", base="main", title="change", body="")
+        draft.draft = True
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(self.operation().state["pull_request"]["number"], draft.number)
+        self.assertEqual(list(self.remote.pull_requests), [draft.number])
+        self.assertEqual([call for call in self.remote.calls
+                          if call.method == "POST" and call.path.endswith("/pulls")], [])
+
     def test_prepare_hands_the_pull_request_body_to_the_docs_lint(self):
         # Rule 5 only runs with a body. The skill says the PR link is checked
         # locally in step 2, and until this test the call passed no body, so
@@ -2274,6 +2285,20 @@ roles:
             with self.assertRaisesRegex(ship.Refusal, "fixture: review stopped"):
                 self.delivering()
         self.assertEqual(_git(self.root, "show", "-s", "--format=%s", "HEAD"), "fix: late")
+
+    def test_an_open_pull_request_onto_another_base_is_not_doubled(self):
+        """sd:14917. GitHub opens a second pull request from one branch onto another base, and prepare
+        listed only the base's: an item's open draft onto main got a twin onto the declared base."""
+        _git(self.remote.path, "branch", "nightly", "main")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        draft = self.remote.open_pull_request("topic", base="main", title="change", body="")
+        draft.draft = True
+        before = self.remote.rev_parse("topic")
+        with self.assertRaisesRegex(ship.Refusal, rf"#{draft.number} .*targets main, not nightly") as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pull_base_differs")
+        self.assertEqual(list(self.remote.pull_requests), [draft.number])
+        self.assertEqual(self.remote.rev_parse("topic"), before)
 
     def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
         """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default

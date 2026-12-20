@@ -265,23 +265,32 @@ class PrepareSteps(ShipState):
             self.contribution_hold(body, head)
         if current_head(self.root) != head:
             raise Refusal("HEAD moved before push")
+        fork = self.head_repo()[1]
+
+        # Only an open pull request binds. A merged or closed one that once
+        # used this branch name keeps its frozen head, so binding it refused
+        # every later push as a changed head (sd:2656).
+        def matching(state: str, onto: str | None = base) -> list[dict]:
+            pulls = self.api.pages(f"{self.api.prefix}/pulls?state={state}"
+                                   f"&head={quote_branch(fork, self.branch)}" + (f"&base={onto}" if onto else ""))
+            return [pull for pull in pulls if pull.get("head", {}).get("ref") == self.branch
+                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork
+                    and (onto is None or pull.get("base", {}).get("ref") == onto)]
+
+        # GitHub opens a second pull request from this branch onto another base: one open there,
+        # a draft too, is refused before the push, never doubled (sd:14917).
+        elsewhere = [pull for pull in matching("open", None) if pull.get("base", {}).get("ref") != base]
+        if elsewhere:
+            named = ", ".join(f"#{pull.get('number')} targets {pull.get('base', {}).get('ref')}" for pull in elsewhere)
+            raise Refusal(f"an open pull request from {self.branch} {named}, not {base}; nothing was pushed",
+                          code="pull_base_differs", boundary="input", state="operator_decision",
+                          next_action=f"Retarget it to {base} on GitHub, or close it, then run prepare again.")
         lease = self.lease(head, pushed_from) if rebase else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
-        fork = self.head_repo()[1]
         git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
         self.unpushed_rewrite = None
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
-        # Only an open pull request binds. A merged or closed one that once
-        # used this branch name keeps its frozen head, so binding it refused
-        # every later push as a changed head (sd:2656).
-        def matching(state: str) -> list[dict]:
-            pulls = self.api.pages(f"{self.api.prefix}/pulls?state={state}"
-                                   f"&head={quote_branch(fork, self.branch)}&base={base}")
-            return [pull for pull in pulls if pull.get("head", {}).get("ref") == self.branch
-                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork
-                    and pull.get("base", {}).get("ref") == base]
-
         candidates = matching("open")
         if len(candidates) > 1:
             raise Refusal("multiple PRs match this branch; resolve explicitly before continuing")
