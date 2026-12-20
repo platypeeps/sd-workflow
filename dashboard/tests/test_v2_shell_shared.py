@@ -354,6 +354,15 @@ class TheChat(unittest.TestCase):
                                         "<p>&lt;b&gt;raw&lt;/b&gt;</p></div>")
         self.assertEqual(out["failed"], '<p class="failed">No answer: **x** `y`</p>')
 
+    def test_an_answers_lines_stay_lines(self):
+        """Review of sd:14379: a brief's renderer joins a paragraph's lines, so two commands on two lines drew as one
+        invalid command. An answer keeps each line break; a brief still joins them, as the server's renderer does."""
+        out = self.run_chat("""
+  R.answer = chatAnswer('Run:\\nsd task show 1\\nsd task note 1 x', false).text;
+  R.brief = markdown('one\\ntwo').text;""")
+        self.assertEqual(out["answer"], '<div class="answer"><p>Run:<br>sd task show 1<br>sd task note 1 x</p></div>')
+        self.assertEqual(out["brief"], "<p>one two</p>")
+
     def test_the_mockup_line_is_gone_from_the_built_dashboard(self):
         self.assertNotIn("No chat backend is connected", SHELL_JS)
         self.assertIn(".msg p.failed { white-space: pre-wrap;", SHELL_CSS)

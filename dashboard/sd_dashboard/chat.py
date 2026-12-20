@@ -124,11 +124,13 @@ def _context(state: dict | None, *, scope: str, page: str, selected: dict | None
 
 
 def _tilde(text: str) -> str:
-    """`text` with each path under HOME as `~` (sd:14379); a name that only starts as HOME does, or holds it, stays."""
+    """`text` with each path under HOME as `~` (sd:14379), only where a shell expands `~`: at the text's start, or
+    after whitespace, a backtick or `(`. A path in quotes or after `=` or `:` stays, as does a name that only starts
+    as HOME does or holds it further in: pasted, `~` there names no folder."""
     home = str(Path.home()).rstrip("/")
     if not home:
         return text
-    return re.sub(rf"(?<![\w./~-]){re.escape(home)}(?![^/\s.,;:)\]'\"`])", "~", text)
+    return re.sub(rf"(?:(?<=\A)|(?<=[\s`(])){re.escape(home)}(?![^/\s.,;:)\]'\"`])", "~", text)
 
 
 def answer(connection, text: str, *, scope: str, page: str, selected: dict | None):

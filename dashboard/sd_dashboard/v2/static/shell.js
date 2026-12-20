@@ -602,7 +602,7 @@
       e => ({ text: e.status ? e.message : `No answer: the dashboard did not reply (${(e && e.message) || e}).`, failed: true }));
   }
   // sd:14379: an answer is Markdown, drawn by the brief's renderer; a failure is the server's words, drawn as text.
-  const chatAnswer = (text, failed) => failed ? html`<p class="failed">${text}</p>` : html`<div class="answer">${markdown(text)}</div>`;
+  const chatAnswer = (text, failed) => failed ? html`<p class="failed">${text}</p>` : html`<div class="answer">${markdown(text, { breaks: true })}</div>`;
   // chat:end
   let asking = false;
   const sendBtn = pane.querySelector('#composer [type="submit"]');

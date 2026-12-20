@@ -236,6 +236,18 @@ class TheFailures(ChatCase):
         self.assertEqual(status, 200, answer)
         self.assertEqual(answer["answer"], f"Log: ~/logs/run.log, cwd ~. Not {home}x/a or /private{home}/b.")
 
+    def test_a_home_path_a_shell_would_not_expand_stays(self):
+        """Review of sd:14379: a shell expands `~` only at a word's start, so a quoted path or one after `=` or `:`
+        turned into a path that does not exist when pasted. Those stay; a bare word or one in backticks shortens."""
+        home = str(self.home)
+        reply = (f'cd "{home}/my dir" && cat \'{home}/a\' && X={home}/b PATH=/bin:{home}/c\n'
+                 f"`{home}/d` ({home}/e)\n")
+        (self.double / "reply").write_text(reply)
+        status, _, answer = self.ask()
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["answer"], (f'cd "{home}/my dir" && cat \'{home}/a\' && X={home}/b PATH=/bin:{home}/c\n'
+                                            "`~/d` (~/e)"))
+
     def test_a_long_answer_is_cut(self):
         (self.double / "reply").write_text("x" * (chat.ANSWER_MAX + 50))
         status, _, answer = self.ask()
