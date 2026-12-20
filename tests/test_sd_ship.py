@@ -5044,6 +5044,46 @@ roles:
         self.assertFalse(sd_ship_workflow.transient_github(
             {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}))
 
+    def test_a_merge_github_did_not_land_leaves_merge_dispatch_on_the_next_prepare(self):
+        """sd:14616: a refused merge `PUT` left the receipt at `merge_dispatch`, and every prepare there ran
+        reconcile, which refuses an unmerged pull request: no retry got the item out. The refusal is now
+        logged, and a prepare that reads the pull request open and unmerged prepares again, so it merges."""
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Base branch was modified")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), \
+                self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged"):
+            self.merge()
+        self.assertIn("Base branch was modified", errors.getvalue(), "the merge PUT's refusal is not logged")
+        self.double.fail_merge = None
+        with contextlib.redirect_stderr(io.StringIO()):
+            prepared = self.prepare()
+        self.assertNotEqual(prepared["phase"], "merge_dispatch", prepared)
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 2)
+
+    def test_a_stale_read_after_a_lost_merge_response_keeps_merge_dispatch(self):
+        """sd:14616 lane review: the `PUT` lands, its answer is lost, and GitHub still reads the pull request
+        open and unmerged. Only a refusal GitHub gave decides "not landed"; an ambiguous send reconciles."""
+        self.prepare()
+        self.double.lose_merge = True
+        original, stale = self.double._route, [2]
+
+        def lagging(method, path, body):
+            status, value = original(method, path, body)
+            if method == "GET" and isinstance(value, dict) and value.get("merged") and stale[0]:
+                stale[0] -= 1
+                value = {**value, "state": "open", "merged": False, "merged_at": None}
+            return status, value
+        with patch.object(self.double, "_route", lagging), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(ship.Refusal):
+                self.merge()
+            with self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged"):
+                self.prepare()
+        self.assertEqual(self.operation().state["phase"], "merge_dispatch")
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 1)
+
     def test_lost_merge_response_reconciles_without_a_second_merge(self):
         self.prepare()
         self.double.lose_merge = True

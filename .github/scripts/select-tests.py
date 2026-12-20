@@ -571,8 +571,10 @@ class Sources:
             for path in sorted(by_line - self.python - {rel}):
                 raise Unreadable(f"{path} reads like an import of {stem} that is not Python "
                                  "the selector can parse")
+            # An import loads a module, never a data file such as Help's `help.md` (sd:13612).
+            loadable = source.suffix in ("", ".py")
             matching = [(path, stops) for prefix, path, stops in self.prefixes
-                        if wildcards and target.startswith(prefix)]
+                        if wildcards and loadable and target.startswith(prefix)]
             stop = (self.cycle_breakers.get(target, set())
                     | {path for path, stops in matching if stops})
             # A line in Python that `ast` read as a cycle breaker stays one;

@@ -131,7 +131,7 @@ So the gate checks spelling. It does not check truth.
 ## Where this fits
 
 The pack's `WORKFLOW.md` holds the overview of the whole workflow and its
-glossary, and `docs/workflow-reference.md` holds each rule once. This document
+glossary, and the dashboard's Help (`dashboard/sd_dashboard/v2/help.md`) holds each rule once. This document
 is how those steps look in practice: the `docs/work` layout, the runner, the
 check legs, the row-based tracking.
 
