@@ -13823,6 +13823,238 @@ class HostedOrder(Lane):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
 
+    def test_a_skipped_lane_does_not_make_a_hosted_runner_yield(self) -> None:
+        """sd:14109. The hosted tick never starts a `--skip` lane: its own job does, whatever room a hosted
+        runner holds. A runner that yielded to it ended after one entry, tick after tick, for nothing."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_hosted(self.environ, self.ship, skip=[later])
+        [pack] = [row for row in answer["lanes"] if row["path"] == str(self.repo)]
+        self.assertEqual((self.merged_items(), pack.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_skip_that_cannot_be_read_stops_the_run_before_any_claim(self) -> None:
+        """sd:14109: a `--skip` whose `~name` is no account raises where it is resolved. That is before the
+        runner lock and the first claim, not between two entries, so every entry stays pending."""
+        self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        with self.assertRaises(RuntimeError):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[pathlib.Path("~no-such-account-14109/zeta")])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def linked(self, checkout: pathlib.Path, name: str) -> pathlib.Path:
+        """A linked worktree of `checkout`, which shares its lane: `lane_dir` and the queue key on the main one."""
+        git(checkout, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "a")
+        path = self.tmp / name
+        git(checkout, "worktree", "add", "-q", "-b", name, str(path))
+        return path
+
+    def test_a_runner_whose_skip_names_its_lane_by_a_linked_worktree_refuses(self) -> None:
+        """sd:14109 lane review: a linked worktree is the same lane as its main checkout, so a run from
+        either, whose `--skip` names the other, runs the lane its own job runs. It refuses before the lock."""
+        self.three_entries()
+        for root, named in ((self.repo, self.feature), (self.feature, self.repo)):
+            with self.subTest(root=root, skip=named), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                sd_lane.run_lane(root, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_lane_skipped_by_a_linked_worktree_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109 lane review: `--skip` naming a worktree of a hosted lane leaves that lane to its own job,
+        so a runner yields to it no more than to one named by its main checkout."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[self.linked(later, "zeta-wt")])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_leaves_a_lane_its_skip_names_by_a_linked_worktree(self) -> None:
+        """sd:14109 lane review: the tick matched `--skip` by path, so a worktree's path started the lane, and
+        its runner, told the same skip, refused it each tick. The tick leaves the lane to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.linked(later, "zeta-wt")])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+        self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
+
+    def subfolder(self, checkout: pathlib.Path) -> pathlib.Path:
+        """A folder inside `checkout`: `--skip .` run from there names it, not the checkout's root."""
+        path = checkout / "src"
+        path.mkdir(exist_ok=True)
+        return path
+
+    def test_a_runner_whose_skip_names_its_lane_by_a_subfolder_refuses(self) -> None:
+        """sd:14109 lane review: `sd-ship -C /repo/src lane run --skip .` runs the lane at `/repo`, its
+        root, while `--skip` named `/repo/src`. A path inside a checkout names its lane. It refuses."""
+        self.three_entries()
+        for named in (self.subfolder(self.repo), self.subfolder(self.feature)):
+            with self.subTest(skip=named), self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_lane_skipped_by_a_subfolder_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109 lane review: `--skip` naming a folder inside a hosted lane leaves it to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[self.subfolder(later)])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_leaves_a_lane_its_skip_names_by_a_subfolder(self) -> None:
+        """sd:14109 lane review: the tick leaves a lane named by a folder inside it to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.subfolder(later)])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+        self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
+
+    @contextlib.contextmanager
+    def git_silent(self, path: pathlib.Path, how: str) -> Iterator[None]:
+        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None."""
+        silent = path.resolve()
+        real_root, real_dirs = sd_lib.repo_root, sd_lib.git_dirs
+
+        def repo_root(start: Any = None) -> Any:
+            if how == "repo_root" and pathlib.Path(start).resolve() == silent:
+                raise sd_lib.GitUnavailable(f"git rev-parse --show-toplevel did not finish within 3s in {start}")
+            return real_root(start)
+
+        def git_dirs(root: Any) -> Any:
+            return None if how == "git_dirs" and pathlib.Path(root).resolve() == silent else real_dirs(root)
+        with mock.patch.object(sd_lib, "repo_root", repo_root), mock.patch.object(sd_lib, "git_dirs", git_dirs):
+            yield
+
+    def silent_skips(self, checkout: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+        """Each way git's silence once left a `--skip` naming nothing: a timed-out `repo_root` kept a folder
+        inside the checkout, and a `git_dirs` with no answer kept a linked worktree, not the main checkout."""
+        return [("repo_root", self.subfolder(checkout)), ("git_dirs", self.linked(checkout, f"{checkout.name}-wt"))]
+
+    def test_a_runner_whose_skip_git_cannot_read_refuses_before_any_claim(self) -> None:
+        """sd:14109 lane review: `sd-ship -C /repo/src lane run --skip .` under load. The skip's git lookup
+        timed out, the lookup kept `/repo/src`, the run missed its own lane, claimed and merged. A skip git
+        cannot read may name this lane: the run refuses before the lock, and every entry stays pending."""
+        self.three_entries()
+        for how, named in self.silent_skips(self.repo):
+            with self.subTest(how=how), self.git_silent(named, how), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
+                sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_hosted_run_whose_skip_git_cannot_read_starts_no_lane(self) -> None:
+        """sd:14109 lane review: the tick resolves its skips once; one git cannot read named no lane, so
+        the tick started the lane its own job runs. It refuses before any lane starts; the next tick retries."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        for how, named in self.silent_skips(later):
+            with self.subTest(how=how), self.git_silent(named, how), patch_family(sd_lane, "run_lane", recorded), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
+                sd_lane.run_hosted(self.environ, self.ship, skip=[named])
+        self.assertEqual(order, [])
+
+    def test_a_hosted_lane_git_cannot_read_is_neither_started_nor_waited_for(self) -> None:
+        """sd:14109 lane review: with skips set, a hosted lane whose own checkout git cannot read may be one
+        of them. The tick leaves it out with a row, the next tick retries, and a runner does not yield to it."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        skipped = self.tmp / "skipped-14109"
+        skipped.mkdir()
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with self.git_silent(later, "repo_root"), patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[skipped])
+        self.assertEqual(order, [self.repo])
+        [row] = [row for row in answer["lanes"] if row["path"] == str(later)]
+        self.assertEqual(row["code"], "lane_unknown")
+        self.assertIn("git gave no answer", row["skipped"])
+        self.three_entries()
+        with self.git_silent(later, "repo_root"):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[skipped])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_names_the_lanes_it_skips_to_each_runner(self) -> None:
+        """sd:14109: a runner is its own process, so the tick's `--skip` reaches it on its command line."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        started: list[tuple[pathlib.Path, dict]] = []
+
+        def recorded(checkout: pathlib.Path, budget: float, **named: Any) -> sd_lane.StartedLane:
+            started.append((checkout, named))
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        args = mock.Mock(lane_command="run", hosted=True, skip=[later])
+        with mock.patch.dict(os.environ, self.environ), patch_family(sd_lane, "child_lane", recorded), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sd_lane.lane_main(args), 0)
+        self.assertEqual(started, [(self.repo, {"skip": [later]})])
+
+    def running_in(self, later: pathlib.Path, host: str, pid: int) -> None:
+        """An entry of `later`'s lane running under a holder on `host` with `pid`, beside its pending ones."""
+        sd_lane.add_entry(sd_lane.queue_for(later, self.environ),
+                          {"id": "e80", "item": 80, "status": "running", "step": "prepare",
+                           "enqueued_at": "2026-12-13T19:00:00Z", "holder": {"host": host, "pid": pid, "token": "t"}})
+
+    def test_a_lane_held_on_another_machine_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109. `claim_entry` refuses while an entry runs under a holder on another machine, which only
+        that machine settles. The lane's runner lock is free here, and its next run claims nothing."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.running_in(later, "build-2", 1)
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_lane_held_by_a_pid_that_lives_here_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109: `reclaim_dead` leaves a holder here whose pid lives, a reused pid among them, so the
+        claim refuses as it does for a holder elsewhere."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.running_in(later, sd_lane.this_host(), os.getpid())
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_lane_whose_dead_holder_its_next_run_settles_makes_a_runner_yield(self) -> None:
+        """sd:14109 control: a holder here whose pid is gone is reclaimed by the lane's next run
+        (`reclaim_dead`), which then claims, so the lane waits and the runner yields to it."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        self.running_in(later, sd_lane.this_host(), ended.pid)
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.merged_items(), [1])
+        self.assertTrue(answer["stopped"].startswith(f"yielded: {later} waits"), answer["stopped"])
+
+    def test_a_holder_of_any_shape_is_a_doubt_unless_its_pid_here_is_gone(self) -> None:
+        """sd:14109: a runner now reads other lanes' holders between its entries (`dead_here`, which
+        `reclaim_dead` settles by). A holder that is no mapping, or a pid no kernel call takes, is a doubt:
+        the entry stays running, and nothing raises."""
+        host = sd_lane.this_host()
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        pids = (None, "12", "", 0, -1, True, 2 ** 31, 2 ** 63, -2 ** 63, 10 ** 30, float("inf"), float("nan"),
+                5e-324, [ended.pid], {"pid": ended.pid}, os.getpid())
+        for holder in (None, "text", 7, [], [{"host": host}], {}, {"host": host}, {"host": "build-2", "pid": ended.pid},
+                       {"host": [host], "pid": ended.pid}, *({"host": host, "pid": pid} for pid in pids)):
+            with self.subTest(holder=holder):
+                row = {"id": "e1", "item": 1, "status": "running", "holder": holder}
+                self.assertEqual((sd_lane.reclaim_dead([row]), row["status"]), ([], "running"))
+        row = {"id": "e1", "item": 1, "status": "running", "step": "prepare", "expected_head": "a" * 40,
+               "holder": {"host": host, "pid": ended.pid, "token": "t"}}
+        self.assertEqual(([settled["item"] for settled in sd_lane.reclaim_dead([row])], row["status"]), ([1], "pending"))
+
     def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
         """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
         and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
@@ -13885,17 +14117,48 @@ class HostedOrder(Lane):
             sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
         self.assertEqual([path.resolve() for path in settled], [self.repo.resolve()])
 
-    def test_skip_without_hosted_runs_no_lane(self) -> None:
-        """pack sd:9668 review: `lane run -C X --skip Y` ran as if the flag were absent."""
+    def test_a_plain_run_reads_skip_as_the_lanes_it_yields_to_never(self) -> None:
+        """pack sd:9668 review: `lane run -C X --skip Y` ran as if the flag were absent, so it refused.
+        sd:14109: the runner now reads it, as the lanes the hosted tick that started it leaves alone."""
         import argparse  # noqa: PLC0415
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        skips: list[object] = []
+
+        def recorded(root: pathlib.Path, environ: dict, **named: Any) -> dict:
+            skips.append(named.get("skip"))
+            return {"ran": []}
         with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
-                patch_family(sd_lane, "run_lane", side_effect=AssertionError("ran a lane")), \
+                patch_family(sd_lane, "run_lane", recorded), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
+            code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(later)]))
+        self.assertEqual((code, skips), (0, [[later]]), said.getvalue())
+
+    def test_a_plain_run_that_skips_its_own_lane_claims_nothing(self) -> None:
+        """sd:14109 lane review: `lane run -C X --skip X` names X's lane as one its own job runs, yet the
+        run reached its first claim and merged it. It refuses with exit 3, and every entry stays pending."""
+        import argparse  # noqa: PLC0415
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        self.three_entries()
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
             code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(self.repo)]))
-        self.assertNotEqual(code, 0)
-        self.assertIn("--skip needs --hosted", said.getvalue())
+        self.assertEqual((code, [row["status"] for row in self.entries()]), (3, ["pending"] * 3), said.getvalue())
+        self.assertIn("--skip names this lane", said.getvalue())
+
+    def test_a_runner_whose_skip_names_its_own_checkout_refuses_before_any_claim(self) -> None:
+        """sd:14109 lane review: `run_lane` is the one place every run reaches, plain, inline or a hosted
+        child. Its own checkout among its skips, by any path that resolves to it, refuses before the lock."""
+        self.three_entries()
+        alias = self.repo.parent / "alias-14109"
+        alias.symlink_to(self.repo)
+        with contextlib.chdir(self.repo.parent):
+            for named in (self.repo, alias, pathlib.Path(self.repo.name), self.repo / "."):
+                with self.subTest(skip=named), self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                    sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
 
     def test_a_build_mismatch_skips_the_tick_and_exits_0(self) -> None:
         """sd:6425. Between a hub refresh and the satellite's follow, the repo-table read met a
@@ -14461,6 +14724,16 @@ class HostedParallel(Lane):
             broken = sd_lane.child_lane(self.zeta, 0, argv=[sys.executable, "-c", "print('half')"])
             broken.process.wait(60)
         self.assertIn("exited 0 without an answer: half", broken.answer()["error"])
+
+    def test_a_worker_child_is_told_the_skipped_lanes_by_absolute_path(self) -> None:
+        """sd:14109: the child runs `sd-ship -C <checkout>`, so a relative `--skip` would name another
+        folder there; the tick resolves it first, and a plain `lane run` takes the flag."""
+        with mock.patch.dict(os.environ, self.environ), contextlib.chdir(self.repo.parent):
+            child = sd_lane.child_lane(self.zeta, 0, skip=[pathlib.Path(self.repo.name)])
+            child.process.wait(120)
+            row = child.answer()
+        self.assertEqual(child.process.args[-2:], ["--skip", str(self.repo.resolve())])
+        self.assertEqual((row["ran"], "budget" in row["stopped"]), ([], True), row)
 
 
 class Bounds(unittest.TestCase):

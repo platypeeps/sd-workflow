@@ -118,6 +118,7 @@ from sd_main_plugin import GIT_SECONDS as GIT_SECONDS
 from sd_main_plugin import ROOT_READ_SECONDS as ROOT_READ_SECONDS
 from sd_main_plugin import (
     add,
+    plugin_api,
     plugin_list,
     plugin_lock,
     plugin_remove,
@@ -173,6 +174,11 @@ def build_parser() -> argparse.ArgumentParser:
     lister = verbs.add_parser("list", help="list registered plugins")
     lister.add_argument("--json", action="store_true", help="machine-readable")
     lister.set_defaults(handler=plugin_list)
+
+    reader = verbs.add_parser("api", help="print a plugin page's API read as JSON, as the dashboard serves it, "
+                              "without a browser session; read-only, hub only")
+    reader.add_argument("path", help="the read's path, with any query, such as /api/<prefix>/rows")
+    reader.set_defaults(handler=plugin_api)
 
     updater = verbs.add_parser("update", help="move a plugin's checkout to a new commit; every plugin in it moves")
     updater.add_argument("name", nargs="?", help="a prefix or a registered root (default: every checkout once)")
@@ -335,6 +341,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     unsetter = setting_verbs.add_parser("unset", help="remove one setting")
     unsetter.add_argument("key", help="<prefix>.<key>")
+    unset_store = unsetter.add_mutually_exclusive_group()
+    unset_store.add_argument("--shared", action="store_true",
+                             help="the workflow database row alone; this machine's line stays")
+    unset_store.add_argument("--local", action="store_true",
+                             help="this machine's line alone; the workflow database row stays")
     unsetter.set_defaults(handler=config_unset)
 
     listing = setting_verbs.add_parser("list", help="every key one plugin declares")

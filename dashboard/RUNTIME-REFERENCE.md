@@ -183,7 +183,7 @@ It reads `<config>/shared-upload/.env` and runs `aws configure export-credential
 The link is the workflow database setting row `dashboard.shared_upload_link`; the request answers its expiry, and no log line holds the link.
 
 Run sweep on HOA (sd:5095, `sd_dashboard/sweep.py`) runs the hoa checkout's `tools/sweep.py run`, detached, from that checkout.
-`POST /api/hoa/sweep` answers 202 at once; a second while a run holds `~/.local/state/system/hoa-sweep/lock` is a 409.
+The hoa plugin's `POST /api/hoa/sweep` answers 202 at once; a second while a run holds `~/.local/state/system/hoa-sweep/lock` is a 409.
 The run calls `sd`, `sd-ship`, `git` and `claude`: the start adds `~/.local/bin` to the LaunchAgent's PATH, and the script finds claude as the portal pulls do.
 Its stdout and stderr go to `start.log` beside the lock; the script keeps its own record and log under `~/.local/state/hoa-sweep/`.
 Run sweep on Tasks under Realm Personal or Work is the same start with a realm: `POST /api/tasks/sweep {"realm"}` runs `python3 -m sd_dashboard.realm_sweep run <realm>` from this folder.

@@ -68,7 +68,6 @@ import os
 import re
 import shlex
 import sqlite3
-import subprocess
 import sys
 import threading
 import time
@@ -1000,14 +999,8 @@ def _doctor_rows(found: dict) -> tuple[list[dict], dict]:
 SERVICE_STATE = {"running": "ok", "idle": "caution", "unloaded": "caution", "failed": "warning", "unknown": "unknown"}
 
 
-def read_services(connection: sqlite3.Connection, backend=None) -> dict:
-    """`sd services list`'s inventory; the seam a test fills, since a real read runs launchctl."""
-    from sd_db import services
-
-    try:
-        return services.inventory(connection, backend=backend)
-    except subprocess.SubprocessError as failure:
-        raise RuntimeError(f"launchctl gave no answer: {failure}") from failure
+#: Services' reader (pack sd:14502); named here, the seam a test replaces.
+read_services = health_collectors.read_services
 
 
 #: The user LaunchAgents Services lists only when their last run failed, by `sd_db.services` category.
@@ -1094,8 +1087,8 @@ def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[d
 #: longest, so this is that figure and a margin; a reader still running at it is its area's error.
 PAGE_SECONDS = 13.0
 #: The areas whose reader walks subprocesses, each on its own scan thread; Protection, Dependencies, Security and
-#: Credentials read only the database, on this thread.
-POOLED = ("disk", "wt", "br", "ports", "ctr", "doc")
+#: Credentials read only the database, on this thread. Services reads the database first, launchctl on its thread.
+POOLED = ("disk", "wt", "br", "ports", "svc", "ctr", "doc")
 #: How long a doctor answer stands before a page read starts another run, and how long a page waits on a run in flight
 #: when no answer is kept.
 DOCTOR_FRESH_SECONDS = 600
@@ -1252,24 +1245,23 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
     # The storage folders' row, on this thread too (sd:5109); a failed read is the answer's `problem`, never a raise.
     storage = health_collectors.storage_list(connection) if disk is None else None
 
-    def registered() -> list[str]:
-        if isinstance(known, Exception):
-            raise known
-        return known
-
-    def merged() -> dict:
-        if isinstance(heads, Exception):
-            raise heads
-        return heads
+    def held(found):
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     read_fleet = fleet or fleet_module.collect
     collect_ports = _Once(ports or ports_screen._collect)
     read_protection = protection or protection_module.rows
     read_creds = credentials or read_credentials
-    scan_disk = disk or (lambda connection: health_collectors.disk_scan(connection, listed=storage, repo_paths=registered()))
+    scan_disk = disk or (lambda connection: health_collectors.disk_scan(connection, listed=storage, repo_paths=held(known)))
     scan_branches = branches or (lambda connection: health_collectors.branch_scan(
-        connection, repo_paths=registered(), heads=merged()))
+        connection, repo_paths=held(known), heads=held(heads)))
     read_doctor = doctor or (lambda: health_collectors.doctor_scan())
+    try:  # Services' database part, on this thread too; launchctl runs on its scan thread (sd:14502).
+        observe_services = read_services(connection, services)
+    except Exception as failure:  # noqa: BLE001 - raised again in the area's reader, under that area's guard
+        observe_services = failure
     return {
         "disk": lambda: _disk_rows(scan_disk(connection)),
         "wt": lambda: _fleet_rows(read_fleet("sessions")),
@@ -1280,7 +1272,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "prot": lambda: _protection_rows(read_protection(connection)),
         "sec": lambda: _security_rows(read_protection(connection), now=now),
         "cred": lambda: _credential_rows(read_creds(connection), now=now),
-        "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
+        "svc": lambda: _service_rows(held(observe_services)(), served_commit=served_commit),
         "doc": lambda: _doctor_rows(read_doctor()),
         "aws": lambda: _aws_rows(read_creds(connection), now=now),
         "stat": lambda: _with_providers(_status_rows(usage_screen.services(connection, now=now), now=now,

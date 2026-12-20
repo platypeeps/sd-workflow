@@ -2,7 +2,7 @@
 
 What this slice promises: one rule places a row in an area (`places.area_of`): an item of the hoa checkout is HOA, an
 item with no repo is Home, and a report is in neither, since an area's Reports view holds it. The place pages' Tasks
-views (HOA's from `hoa_screen`'s items) and the Tasks rows' `area` all come from that rule, so they hold the same rows.
+views and the Tasks rows' `area` all come from that rule, so they hold the same rows.
 Briefs are the area's when their repo is the area's checkout or their series names a job of the area's report family;
 Reports are the reports of the family's jobs. The family list is `report-families.conf`; a missing family is unknown
 with the file it was looked for in, never an empty list.
@@ -21,7 +21,6 @@ from unittest import mock
 
 import test_v2_tasks
 from sd_dashboard import (
-    hoa_screen,
     places,
     reports_screen,
     snooze,
@@ -105,6 +104,24 @@ class Fixture(ScreenCase):
         writes.set_setting(self.connection, "dashboard.realms", text)
 
 
+def _phone(leak: list[dict], order: list[dict], revision: str) -> dict:
+    """The Phone line's read as the hoa plugin's `hoa_phone.document` answers it (sd:9763), LEAK's roster given."""
+    groups = [{"key": "LEAK", "label": "Water leak", "always_open": True, "in_file": True, "members": leak, "order": order},
+              {"key": "BOARD", "label": "Board", "always_open": False, "in_file": False, "members": [], "order": None},
+              {"key": "ARC", "label": "Architectural review", "always_open": False, "in_file": False, "members": [],
+               "order": None}]
+    return {"state": "read", "env": "twilio.env", "repo": "/repos/hoa", "groups": groups, "reason": "",
+            "revision": revision, "rows": groups, "week": 1, "next_turn": "1970-01-12T00:00:00+00:00",
+            "voicemail": False, "deploy": "python3 board/phone-line/deploy.py"}
+
+
+ADA, BARE = {"number": "+13035550100", "name": "Ada <Example>"}, {"number": "+13035550101", "name": ""}
+#: LEAK_ROSTER=+13035550100,+13035550101 with Ada's name, in week 1: the second number rings first.
+PHONE_TWO = _phone([ADA, BARE], [BARE, ADA], "2" * 64)
+#: LEAK_ROSTER=+13035550100 with no names.
+PHONE_ONE = _phone([{**ADA, "name": ""}], [{**ADA, "name": ""}], "1" * 64)
+
+
 class Tasks(Fixture):
     def test_hoa_tasks_are_the_open_items_of_the_hoa_checkout(self):
         doc = places.tasks(self.connection, "hoa", now=NOW)
@@ -128,9 +145,6 @@ class Tasks(Fixture):
         for area in places.AREAS:
             tasks = sorted(r["id"] for r in rows if r["area"] == area and r["status"] != "done" and not r["parked"])
             self.assertEqual(tasks, self.ids(places.tasks(self.connection, area, now=NOW)), area)
-        # The HOA page draws its Tasks view from /api/hoa's items: the same rows, in urgency order.
-        hoa = sorted(r["id"] for r in hoa_screen.document(self.connection, now=NOW)["items"]["rows"])
-        self.assertEqual(hoa, self.ids(places.tasks(self.connection, "hoa", now=NOW)))
         self.assertEqual({r["id"]: r["area"] for r in rows if r["id"] == self.other_item}, {self.other_item: None})
 
     def tag(self, item, area):
@@ -149,8 +163,6 @@ class Tasks(Fixture):
         self.assertEqual(self.ids(places.tasks(self.connection, "home", now=NOW)),
                          sorted([self.home_item, upkeep, self.hoa_item]))
         self.assertEqual(self.ids(places.tasks(self.connection, "hoa", now=NOW)), [gate])
-        hoa = sorted(r["id"] for r in hoa_screen.document(self.connection, now=NOW)["items"]["rows"])
-        self.assertEqual(hoa, [gate])
         rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual([(rows[i]["area"], rows[i]["area_set"]) for i in (upkeep, gate, self.hoa_item, stays, self.home_item)],
                          [("home", True), ("hoa", True), ("home", True), (None, False), ("home", False)])
@@ -228,11 +240,7 @@ class Tasks(Fixture):
         home = places.tasks(self.connection, "home", now=NOW)
         self.assertEqual((self.ids(home), [r["id"] for r in home["done"]]), ([self.home_item], [swept]))
         hoa = places.tasks(self.connection, "hoa", now=NOW)
-        settled = [r["id"] for r in hoa["done"]]
-        self.assertEqual(len(settled), 1)
-        items = hoa_screen.document(self.connection, now=NOW)["items"]
-        self.assertEqual(([r["id"] for r in items["rows"]], [(r["id"], r["state"]) for r in items["done"]]),
-                         ([self.hoa_item], [(settled[0], "ok")]))
+        self.assertEqual((self.ids(hoa), len(hoa["done"])), ([self.hoa_item], 1))
         listed = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(home["done"], [listed[swept]], "a done row is the Tasks page's row too")
 
@@ -694,22 +702,6 @@ class TheRoutes(BrowserSession):
         self.assertEqual(status, 200)
         self.assertIn('src="/ui/place.js', page)
 
-    def test_each_view_is_its_own_route_that_needs_a_session(self):
-        # HOA's Tasks view is /api/hoa's items, so HOA has no tasks read of its own.
-        self.assertEqual(self.request("/api/hoa/tasks", headers={"Cookie": self.cookie})[0], 404)
-        for area in places.AREAS:
-            for view in ("tasks", "briefs", "reports") if area == "home" else ("briefs", "reports", "votes"):
-                path = f"/api/{area}/{view}"
-                self.assertEqual(self.request(path)[0], 403, path)
-                status, _, body = self.request(path, headers={"Cookie": self.cookie})
-                self.assertEqual(status, 200, path)
-                doc = json.loads(body)
-                self.assertEqual(doc["area"], area, path)
-                # The fixture registers no hoa checkout and the folder holds no family file: unknown, with why.
-                if (area, view) != ("home", "tasks"):
-                    self.assertEqual((doc["state"], doc["rows"]), ("unknown", []), path)
-                    self.assertTrue(doc["reason"], path)
-
 
 class ThePlaceScript(Fixture):
     """places.js on the HOA and Home pages: the switch, and each view reading its own document only when shown."""
@@ -799,14 +791,7 @@ shellRun(cmd('vote.edit'), C.get('vote:PG-1')); await flush();""", docs)
     def test_the_phone_line_view_names_members_and_redeploys_only_after_its_plan(self):
         # sd:9763: the rosters with names in ring order; Edit posts the roster typed with the revision read; Redeploy is
         # off until Plan redeploy ran at this read, then asks first and posts that plan's revision with confirm.
-        import tempfile
-        from datetime import datetime, timezone
-
-        from sd_dashboard import hoa_phone
-        with tempfile.TemporaryDirectory() as folder:
-            env = Path(folder) / "twilio.env"
-            env.write_text("LEAK_ROSTER=+13035550100,+13035550101\n# name +13035550100 Ada <Example>\n")
-            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        doc = PHONE_TWO
         self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
         docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa/phone/roster": [200, {"revision": "r"}],
                 "/api/hoa/phone/plan": [200, {"revision": doc["revision"], "output": "update: LEAK_ROSTER"}],
@@ -834,129 +819,6 @@ shellRun(cmd('phone.redeploy'), C.get('phone')); await flush();""", docs)
         self.assertIn("update: LEAK_ROSTER", r["consequence"])
         self.assertEqual(r["leakForm"], "Ada <Example>, +13035550100\n+13035550101", "an unnamed member is its number alone")
 
-    def test_open_details_or_a_click_on_a_roster_row_puts_the_roster_in_details(self):
-        # sd:11131: a roster row's menu Open details (shell:open 'phone:<KEY>') left Details on the row shown before:
-        # hoa.js's select had no phone branch. Now Details names the group, when it rings, this week's ring order with
-        # each member's name and number, the count and the roster's Edit; a click on the row selects it the same way,
-        # and a save's read draws the selected roster again.
-        import tempfile
-        from datetime import datetime, timezone
-
-        from sd_dashboard import hoa_phone
-        from test_v2_hoa import HOA_JS, HOA_SHELL
-        from test_v2_read import READ_SHELL
-        with tempfile.TemporaryDirectory() as folder:
-            env = Path(folder) / "twilio.env"
-            env.write_text("LEAK_ROSTER=+13035550100,+13035550101\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n")
-            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
-            env.write_text("LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n")
-            saved = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
-        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
-        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa": [503, {"error": "not in this test"}]}
-        out = self.run_page(self.ACTS + """await go('#view=phone'); R.rows = ELS['phone-rows'].html;
-ELS.details.html = '<h2>The row shown before</h2>';
-C.select = id => { R.selected = id; };
-C.bar = id => mk`<div class="bar" data-bar="${id}"></div>`;
-document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
-R.leak = ELS.details.html; R.leakSel = R.selected;
-const tr = { dataset: { id: 'phone:BOARD' }, querySelector: () => null };
-(DOC_LISTENERS.click || []).forEach(h => h({ button: 0, target: { closest: sel => sel === '.place-rows tbody tr' ? tr : null } })); await flush();
-R.board = ELS.details.html; R.boardSel = R.selected;
-document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
-DOCS['/api/hoa/phone'] = [200, SAVED]; await window.places.reread('phone'); await flush();
-R.again = ELS.details.html;""", docs, before=HOA_SHELL + READ_SHELL + f"\nvar SAVED = {json.dumps(saved)};\n" + HOA_JS,
-                            setup="(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();")
-        r = out["R"]
-        self.assertNotIn("The row shown before", r["leak"], "Open details left the row shown before")
-        self.assertEqual(r["leakSel"], "phone:LEAK")
-        for part in ("Phone roster", "<h2>Water leak</h2>", "any hour", "Ada &lt;Example&gt; <code>+13035550100</code>",
-                     '<span class="note">no name</span> <code>+13035550101</code>', "<dd>2</dd>", 'data-bar="phone:LEAK"'):
-            self.assertIn(part, r["leak"], part)
-        self.assertLess(r["leak"].index("+13035550101"), r["leak"].index("+13035550100"), "week 1 rings the second first")
-        self.assertIn('data-id="phone:LEAK"', r["rows"])
-        self.assertEqual(r["boardSel"], "phone:BOARD")
-        for part in ("<h2>Board</h2>", "weekdays 9–17 Denver", "straight to voicemail", "<dd>0</dd>", 'data-bar="phone:BOARD"'):
-            self.assertIn(part, r["board"], part)
-        self.assertIn("<dd>1</dd>", r["again"], "the save's read did not draw the selected roster again")
-        self.assertNotIn("+13035550101", r["again"])
-
-    def test_a_failed_phone_reread_retires_the_rosters_and_says_so_in_details(self):
-        # sd:11135: a phone read that failed left each roster's object live, so Details kept the old ring order and Edit.
-        import tempfile
-        from datetime import datetime, timezone
-
-        from sd_dashboard import hoa_phone
-        from test_v2_hoa import HOA_JS, HOA_SHELL
-        from test_v2_read import READ_SHELL
-        with tempfile.TemporaryDirectory() as folder:
-            env = Path(folder) / "twilio.env"
-            env.write_text("LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n")
-            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
-        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
-        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa": [503, {"error": "not in this test"}]}
-        out = self.run_page(self.ACTS + """await go('#view=phone');
-C.select = id => { R.selected = id; };
-C.bar = id => mk`<div class="bar" data-bar="${id}"></div>`;
-document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
-R.before = ELS.details.html;
-DOCS['/api/hoa/phone'] = [503, { error: 'env file unreadable' }]; await window.places.reread('phone'); await flush();
-R.after = ELS.details.html; R.type = C.get('phone:LEAK').type; R.line = C.get('phone').type; R.sel = window.PAGE_LIST.current();""",
-                            docs, before=HOA_SHELL + READ_SHELL + HOA_JS,
-                            setup="(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();")
-        r = out["R"]
-        self.assertIn("+13035550100", r["before"])
-        self.assertEqual((r["type"], r["line"]), ("not listed", "not listed"), "a failed read left the rosters live")
-        self.assertNotIn("+13035550100", r["after"], "Details kept the old ring order")
-        self.assertNotIn("data-bar", r["after"], "Details kept Edit")
-        self.assertIn("env file unreadable", r["after"])
-        self.assertEqual(r["sel"], "phone:LEAK", "the roster stays selected for the next read")
-
-    def phone_page(self, body, row="null", env="LEAK_ROSTER=+13035550100\nBOARD_ROSTER=\n# name +13035550100 Ada <Example>\n"):
-        import tempfile
-        from datetime import datetime, timezone
-
-        from sd_dashboard import hoa_phone
-        from test_v2_hoa import HOA_JS, HOA_SHELL
-        from test_v2_read import READ_SHELL
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "twilio.env"
-            path.write_text(env)
-            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=path)
-        self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
-        docs = {**self.docs(), "/api/hoa/phone": [200, doc], "/api/hoa": [503, {"error": "not in this test"}]}
-        return self.run_page("""C.select = id => { R.selected = id; };
-C.bar = id => mk`<div class="bar" data-bar="${id}"></div>`;
-""" + body, docs, before=HOA_SHELL + f"window.shell.row = () => {row};\n" + READ_SHELL + HOA_JS,
-                             setup="(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();")["R"]
-
-    def test_a_reload_on_a_selected_roster_shows_its_details(self):
-        # sd:11142: a reload with ?row=phone:LEAK selected nothing: HOA's reader leaves the Phone line's selection alone
-        # (sd:11135), and the phone read asked only the page's selection, which a reload has not set.
-        r = self.phone_page("""await go('#view=phone');
-R.details = ELS.details.html; R.sel = window.PAGE_LIST.current(); R.rows = ELS['phone-rows'].html;""", row="'phone:LEAK'")
-        self.assertIn("<h2>Water leak</h2>", r["details"], "a reload lost the selected roster's Details")
-        self.assertEqual(r["sel"], "phone:LEAK")
-        self.assertIn('data-id="phone:LEAK" aria-selected="true"', r["rows"])
-
-    def test_a_reload_whose_phone_read_fails_says_the_roster_is_not_known(self):
-        # sd:11142: the first read failing on a reload still names the asked roster as not known, and keeps it.
-        r = self.phone_page("""DOCS['/api/hoa/phone'] = [503, { error: 'env file unreadable' }]; await go('#view=phone');
-R.details = ELS.details.html; R.sel = window.PAGE_LIST.current();""", row="'phone:LEAK'")
-        self.assertIn("env file unreadable", r["details"])
-        self.assertNotIn("data-bar", r["details"])
-        self.assertEqual(r["sel"], "phone:LEAK")
-
-    def test_a_second_failed_phone_read_names_its_own_reason(self):
-        # sd:11142: the first failure emptied the roster list, so a second one left the first reason in Details.
-        r = self.phone_page("""await go('#view=phone');
-document.dispatchEvent(new CustomEvent('shell:open', { detail: 'phone:LEAK' })); await flush();
-DOCS['/api/hoa/phone'] = [503, { error: 'env file unreadable' }]; await window.places.reread('phone'); await flush();
-DOCS['/api/hoa/phone'] = [502, { error: 'twilio refused' }]; await window.places.reread('phone'); await flush();
-R.details = ELS.details.html; R.label = C.get('phone:LEAK').label;""")
-        self.assertIn("twilio refused", r["details"])
-        self.assertNotIn("env file unreadable", r["details"], "a second failed read kept the first reason")
-        self.assertEqual(r["label"], "Water leak roster (not read)")
-
     def test_j_and_k_walk_each_row_once_where_the_page_and_a_view_both_list_it(self):
         # sd:11135: a place table is .ledger and .place-rows, so HOA's own rows and the view's listed each row twice,
         # and j on the last roster wrapped to the first.
@@ -970,14 +832,7 @@ R.ids = [...window.PAGE_LIST.rows()].map(el => el.dataset.id);""", self.docs(),
         # sd:9763 round 5: a 504 (deploy.py ran past its limit) or a 502 (it exited after writing some variables) may
         # have changed Twilio's line. The toast says so, never "not changed", and the plan stays in that unknown state:
         # Redeploy is off until the line is checked and planned again, so no blind second deploy.
-        import tempfile
-        from datetime import datetime, timezone
-
-        from sd_dashboard import hoa_phone
-        with tempfile.TemporaryDirectory() as folder:
-            env = Path(folder) / "twilio.env"
-            env.write_text("LEAK_ROSTER=+13035550100\n")
-            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        doc = PHONE_ONE
         self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
         for status in (504, 502):
             with self.subTest(status=status):
@@ -998,14 +853,7 @@ R.when = cmd('phone.redeploy').when(C.get('phone'));""", docs)
         # sd:9763 review: class, a plan still offered for a live Redeploy after a later step failed. Instances: a failed
         # dry run (its plan was never shown), a failed Edit (the file may have changed), and a refused Redeploy (its 4xx
         # says the plan no longer holds). Each leaves Redeploy off until Plan runs again.
-        import tempfile
-        from datetime import datetime, timezone
-
-        from sd_dashboard import hoa_phone
-        with tempfile.TemporaryDirectory() as folder:
-            env = Path(folder) / "twilio.env"
-            env.write_text("LEAK_ROSTER=+13035550100\n")
-            doc = hoa_phone.document(self.connection, now=datetime(1970, 1, 5, tzinfo=timezone.utc), path=env)
+        doc = PHONE_ONE
         self.VIEWS = {**self.VIEWS, "hoa": [*self.VIEWS["hoa"], ["phone", "Phone line", "/api/hoa/phone"]]}
         steps = {"plan": ("/api/hoa/phone/plan", "shellRun(cmd('phone.plan'), C.get('phone'));"),
                  "edit": ("/api/hoa/phone/roster", "FIELD_VALUES = { members: '+13035550100' }; shellRun(cmd('phone.edit'), C.get('phone:LEAK'));"),
@@ -1950,7 +1798,7 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
 
 class ThePages(unittest.TestCase):
     def test_page_views_are_declared_before_shell_js_and_each_page_has_the_switch_host(self):
-        for page, script in (("hoa", "places.js"), ("home", "places.js"), ("place", "place.js"), ("place", "places.js")):
+        for page, script in (("place", "place.js"), ("place", "places.js")):
             text = (STATIC.parent / f"{page}.html").read_text(encoding="utf-8")
             self.assertLess(text.index(f'src="/ui/{script}"'), text.index('src="/ui/shell.js"'), page)
             self.assertEqual(text.count('id="viewswitch"'), 1, page)
@@ -1962,17 +1810,6 @@ class ThePages(unittest.TestCase):
         self.assertEqual(text.count('id="viewswitch"'), 1)
         self.assertLess(text.index('src="/ui/tasks.js"'), text.index('src="/ui/shell.js"'))
         self.assertIn("window.PAGE_VIEWS = [", (STATIC / "tasks.js").read_text(encoding="utf-8"))
-
-    def test_the_overviews_read_state_shows_with_the_overview_only(self):
-        # The page's #state names the Overview's read (/api/home); on Briefs it would describe another read.
-        text = (STATIC.parent / "home.html").read_text(encoding="utf-8")
-        overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
-        self.assertLess(overview, state)
-        self.assertLess(state, other)
-        # HOA's /api/hoa feeds Overview, Tasks and Alarms, so its #state is outside every view, before the first
-        # (sd:11195; kept by sd:11624's review).
-        text = (STATIC.parent / "hoa.html").read_text(encoding="utf-8")
-        self.assertLess(text.index('id="state"'), text.index('data-place-view="overview"'))
 
 
 class Votes(Fixture):

@@ -1863,19 +1863,9 @@ def _register_contributions(verbs: Any) -> None:
 
 def register(groups: Any, store: Any) -> None:
     """Extend the existing parser, preserving the plugin note-store verbs."""
-    today = groups.add_parser(
-        "today", help="attention, decisions, actions, due and active work")
-    _output(today, "today")
-    scope = today.add_mutually_exclusive_group()
-    scope.add_argument("--only", action="append", metavar="NAME",
-                       help="keep only this repository's rows, by short name (system), or fleet for items in "
-                            "none; repeat for more; every section and count follows")
-    scope.add_argument("--here", action="store_true",
-                       help="keep only this checkout's registered repository and its companions "
-                            "(sd.status_companions, or a research repo's watchlist), with their open issues")
-    today.add_argument("--all", action="store_true",
-                       help="print every row of every section, not five and `… N more` (text view only)")
-    today.set_defaults(handler=run_today)
+    import sd_today  # `sd today` and its snooze verb (sd:14782); it imports this module
+
+    sd_today.register_today(groups, run_today)
 
     items = store.add_parser("items", help="workspace items from the shared database")
     items.add_argument("--open", action="store_true", help="exclude done items")
