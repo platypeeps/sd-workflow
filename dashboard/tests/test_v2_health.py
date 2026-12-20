@@ -1531,6 +1531,55 @@ class TheViews(Collectors, ScreenCase):
         self.assertEqual((third["svc"]["state"], third["svc"]["at"], third["svc"]["error"]), ("ok", later, ""))
         self.assertEqual(len(reads), 2)
 
+    def test_the_startup_warm_up_keeps_no_stale_dashboard_row_for_a_current_checkout(self):
+        # pack sd:14502 lane review: main's warm-up asked the summary with no served commit, so the Services scan it
+        # started kept "dashboard · stale" for a current checkout, and each summary served that for SUMMARY_FRESH_SECONDS.
+        from sd_dashboard import command_journal, snapshot
+
+        class Kept:
+            """A kept read the warm-up warms; the fleet one is also the Worktrees seam."""
+
+            def warm(self):
+                pass
+
+            def __call__(self, area):
+                return fleet_of(TREES)(area)
+
+        class Built:
+            RequestHandlerClass = type("Handler", (), {"served_commit": CHECKOUT})
+            server_address = ("127.0.0.1", 0)
+            warm_up = staticmethod(lambda: None)
+
+            def serve_forever(self):
+                self.warm_up()
+
+            def server_close(self):
+                pass
+        real, warmed = health_screen.summary, threading.Event()
+
+        def summary(connection, **kwargs):
+            try:
+                return real(connection, **{**self.seams(services=SERVICES), **kwargs})
+            finally:
+                warmed.set()
+        with patch.object(server, "build", lambda *args, **options: Built()), \
+                patch.object(server.runtime, "installed_library"), patch.object(command_journal, "resume"), \
+                patch.object(snapshot, "Fleet", Kept), patch.object(server, "_metrics_kept", lambda database: Kept()), \
+                patch.object(server, "_usage_kept", lambda database: Kept()), patch.object(server, "_now", lambda: NOW), \
+                patch.object(health_screen, "summary", summary):
+            self.assertEqual(server.main(["--port", "0", "--database", str(self.path)]), 0)
+            self.assertTrue(warmed.wait(10))
+            health_screen._SCANS.running["svc"][1].result(timeout=5)
+        def dashboard_row():
+            return next(row for row in (health_screen._SCANS.kept("svc") or {})["rows"] if row["id"] == f"svc:{runtime.LABEL}")
+        row = dashboard_row()
+        self.assertEqual((row["state"], row["facts"]["Served commit"]), ("ok", CHECKOUT), row.get("detail"))
+        # The next summary, as a request asks it with the commit the server serves, shows that kept answer.
+        lamps = health_screen.summary(self.connection, now=NOW, served_commit=CHECKOUT, **self.seams(services=SERVICES))
+        self.assertEqual(health_screen._SCANS.running["svc"][0], NOW, "the request started a second Services scan")
+        self.assertNotIn("stale", dashboard_row()["what"])
+        self.assertIn("svc", {lamp["id"] for lamp in lamps["lamps"]})
+
     def test_the_summary_shows_what_the_last_view_read_left_and_counts_its_rows(self):
         machine = health_screen.part(self.connection, "machine", now=NOW, **self.seams())
         health_screen.part(self.connection, "checkouts", now=NOW, **self.seams())
