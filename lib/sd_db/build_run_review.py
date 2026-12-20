@@ -69,18 +69,18 @@ from .writes import add_note, create_item, record_state, reopen_note
 #: `file_past_cap` files these, and any other trigger, or none, still blocks (sd:14520).
 FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
 
-#: How a FILE ruling's reason names the item the lead filed for it: `filed as [repo] sd:N`, `added to sd:N`.
-CITED = re.compile(r"\b(?:filed as|added to) (?:[\w.-]+ )?sd:(\d{1,18})\b", re.IGNORECASE)
+#: The one form a FILE ruling's reason names the item the lead filed for it in: it starts `filed as sd:N`.
+CITED = re.compile(r"filed as sd:(\d{1,18})\b")
 
 
 def cited_item(db: sqlite3.Connection, reason: str, delivered: Collection[int] = ()) -> int | None:
-    """The first item `reason` cites as the blocker's filing that is open in the store, else None (sd:14780):
-    a done item tracks nothing more, and one in `delivered` closes with the build, so a ruling citing either
-    still files a follow-up."""
-    for match in CITED.finditer(reason):
-        if int(match[1]) not in delivered and db.execute(
-                "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
-            return int(match[1])
+    """The item `reason` cites as the blocker's filing, else None (sd:14780). Only a reason that starts
+    `filed as sd:N`, N open and not in `delivered` (it closes with the build), cites: any other wording,
+    a negated or past mention included, files a follow-up (lead 2026-12-19, round 9)."""
+    match = CITED.match(reason)
+    if match and int(match[1]) not in delivered and db.execute(
+            "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
+        return int(match[1])
     return None
 
 
@@ -1075,7 +1075,7 @@ class ReviewSteps:
             if self.db.execute("SELECT 1 FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
                                (self.lead, len(mark), mark)).fetchone():
                 return
-            # A reason citing the item the lead filed is that filing: a second is a duplicate (sd:14780).
+            # A reason that starts `filed as sd:N` is that filing: a second is a duplicate (sd:14780).
             filed = cited_item(self.db, reason, {self.lead, *self.others}) if follow_up else None
             reason = reason[:REASON_MAX]  # after the cite: a cut can end inside it, as another item (sd:14822)
             if filed:

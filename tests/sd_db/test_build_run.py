@@ -1787,16 +1787,15 @@ class Supervise(Case):
 
     def test_a_builders_file_ruling_whose_cite_the_reason_cut_ends_on_files_no_wrong_item(self):
         """Review of build 4456 (sd:14822), the builder's own rulings file: its reason is cut at REASON_MAX as
-        it reads, so a cite cut at that boundary named another open item and the follow-up was dropped."""
+        it reads, so a cite cut at that boundary named another open item and the follow-up was dropped. A cite
+        past the reason's start is no filing (lead 2026-12-19, round 9): it files its own follow-up."""
         cited, prefix, reason = boundary_cite(self.db, self.repo)
         ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
                                    {"blocker": 2, "ruling": "file", "reason": reason}])
         self.assertEqual(ended.get("step"), "enqueued", ended)
-        self.assertEqual(follow_ups(self.db), [])
+        self.assertEqual(len(follow_ups(self.db)), 1)
         self.assertEqual(ruled_on(self.db, prefix), [])
-        self.assertEqual(len(ruled_on(self.db, cited)), 1)
-        [note] = [body for body in self.decisions() if " ruling 2 at " in body]
-        self.assertIn(f": FILE as sd:{cited}, ", note)
+        self.assertEqual(ruled_on(self.db, cited), [])
 
     def test_a_run_at_the_cap_rules_its_blockers_and_delivers(self):
         """sd:10286: a run at the cap with one fixable and one rejectable blocker delivers without a park. The
@@ -7704,14 +7703,15 @@ class ItemCap(Case):
 
     def test_a_file_ruling_that_cites_a_filed_item_files_no_second(self):
         """sd:14780: the lead filed the blocker itself and ruled `file - filed as system sd:N`; the run filed a
-        duplicate per ruling (sd:14661 beside sd:14660). A cited item that exists is the filing; a citation of
-        no item, or of one only by substring, still files one."""
+        duplicate per ruling (sd:14661 beside sd:14660). Only a reason that starts `filed as sd:N`, N open, is
+        the filing (lead 2026-12-19, round 9); any other wording still files one."""
         from sd_db.writes import create_item
 
-        for reason, reused in (("rare shape; filed as system sd:{} per rule", True),
-                               ("same class, already filed as sd:{}", True),
-                               ("added to system sd:{} per rule", True),
-                               ("filed as system sd:999999 per rule", False),
+        for reason, reused in (("filed as sd:{} per rule", True),
+                               ("rare shape; filed as system sd:{} per rule", False),
+                               ("same class, already filed as sd:{}", False),
+                               ("added to system sd:{} per rule", False),
+                               ("filed as sd:999999 per rule", False),
                                ("see sd:{}", False)):
             with self.subTest(reason=reason):
                 self.setUp()
@@ -7737,16 +7737,16 @@ class ItemCap(Case):
     def test_a_file_ruling_whose_cite_the_reason_cut_ends_on_files_no_wrong_item(self):
         """Review of build 4456 (sd:14822): a FILE reason cut at REASON_MAX can end inside its cite, so
         `filed as sd:14660` read as an open sd:1466: the blocker went to the wrong item and its follow-up
-        was dropped. The cite reads from the whole reason; the cut one is what the notes record."""
+        was dropped. A cite past the reason's start is no filing (lead 2026-12-19, round 9): it files one."""
         cited, prefix, reason = boundary_cite(self.db, self.repo)
         self.answered(f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}", [
             {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}])
         self.plan(claude=["rule_apart"], sd_review=["clean"])
         ended = self.supervisor().run()
         self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
-        self.assertEqual(follow_ups(self.db), [])
+        self.assertEqual(len(follow_ups(self.db)), 1)
         self.assertEqual(ruled_on(self.db, prefix), [])
-        self.assertEqual(len(ruled_on(self.db, cited)), 1)
+        self.assertEqual(ruled_on(self.db, cited), [])
 
     def test_a_file_ruling_citing_an_item_the_build_delivers_files_one(self):
         """Review of build 4456 (sd:14780): `filed as sd:<lead>` cited an open item this build closes; the
@@ -7757,7 +7757,7 @@ class ItemCap(Case):
                 self.capped_run("blocking2", members=2)
                 self.release()
                 [question] = self.questions()
-                reason = f"original issue filed as sd:{self.items[member]}, track this separately"
+                reason = f"filed as sd:{self.items[member]}, track this separately"
                 add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: "
                                                              f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}")
                 build.retry(self.db, self.bundle["build"], who="operator")
@@ -7770,7 +7770,8 @@ class ItemCap(Case):
                 self.assertEqual(len(follow_ups(self.db)), 1)
 
     def test_a_cited_item_reads_only_a_whole_citation_of_a_stored_item(self):
-        """sd:14780: extreme reasons cite nothing, never raise: empty, huge ids, markup, newlines, non-ASCII."""
+        """sd:14780: extreme reasons cite nothing, never raise: empty, huge ids, markup, newlines, non-ASCII.
+        Only a reason that starts with the exact form `filed as sd:N` cites (lead 2026-12-19, round 9)."""
         from sd_db.build_run_review import cited_item
         from sd_db.writes import create_item
 
@@ -7778,22 +7779,28 @@ class ItemCap(Case):
         for reason, expected in (("", None), (" " * 10000, None), ("filed as sd:" + "9" * 40, None),
                                  ("filed as sd:9223372036854775808", None), (f"filed as sd:{cited}0", None),
                                  (f"refiled as sd:{cited}", None), (f"filed as sd:{cited}x", None),
-                                 (f"<b>filed as sd:{cited}</b>", cited), (f"x\nFiled As fleet sd:{cited}", cited),
-                                 (f"déjà filed as système sd:{cited}", cited), (f"filed as\nsd:{cited}", None)):
+                                 (f"filed as sd:{cited}", cited), (f"filed as sd:{cited}; déjà <b>vu</b>", cited),
+                                 (f"<b>filed as sd:{cited}</b>", None), (f"x\nFiled As fleet sd:{cited}", None),
+                                 (f"Filed as sd:{cited}", None), (f"filed as fleet sd:{cited}", None),
+                                 (f"added to sd:{cited}", None), (f"déjà filed as système sd:{cited}", None),
+                                 (f"filed as\nsd:{cited}", None), (f"not filed as sd:{cited}, track this", None),
+                                 (f"original issue filed as sd:{cited}, this recurrence added to sd:{cited}", None),
+                                 (f"was filed as sd:{cited} earlier", None)):
             with self.subTest(reason=reason[:40]):
                 self.assertEqual(cited_item(self.db, reason), expected)
 
     def test_a_cited_item_that_is_closed_is_no_filing(self):
         """Lane review of bundle 4398: a reason citing a done item (`filed as sd:N, fixed; track this recurrence`)
-        left the blocker with no open follow-up; only an open item is the filing, so the next open one counts."""
+        left the blocker with no open follow-up; only an open item is the filing, and no later cite stands in."""
         from sd_db.build_run_review import cited_item
         from sd_db.writes import create_item
 
         done = create_item(self.db, kind="task", title="fixed before", repo=str(self.repo))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (done,))
         open_one = create_item(self.db, kind="task", title="filed", repo=str(self.repo))
-        self.assertIsNone(cited_item(self.db, f"previous occurrence filed as sd:{done} was fixed"))
-        self.assertEqual(cited_item(self.db, f"filed as sd:{done}; added to sd:{open_one}"), open_one)
+        self.assertIsNone(cited_item(self.db, f"filed as sd:{done}, fixed; track this recurrence"))
+        self.assertIsNone(cited_item(self.db, f"filed as sd:{done}; filed as sd:{open_one}"))
+        self.assertEqual(cited_item(self.db, f"filed as sd:{open_one}"), open_one)
 
     def test_a_copy_that_swaps_the_reasons_records_the_leads(self):
         """Lead review at f65bd958c: `cap_differs` read the verbs alone, so swapped reasons went into the notes
