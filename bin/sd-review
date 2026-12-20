@@ -973,8 +973,8 @@ class Rebuttal(NamedTuple):
 def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None,
                       branch: str | None = None) -> list[Rebuttal]:
     """This branch's rebutted findings, read-only (pack sd:9270): the prompt lists them and the gate matches them.
-    A rebuttal counts only from a receipt whose head is the base or in base..head: a reused branch name inherits
-    nothing from a merged or abandoned branch. `through`, sd-ship's cap, reads no receipt id past it (sd:9973). No cutoff at the head's commit time: a retry at the same head must read the
+    A rebuttal counts only from a receipt whose head is the base or in base..head, or a message-only amend of HEAD
+    (`sd_review_material.on_branch`): a reused branch name inherits nothing from a merged or abandoned branch. `through`, sd-ship's cap, reads no receipt id past it (sd:9973). No cutoff at the head's commit time: a retry at the same head must read the
     receipt recorded after it; the same receipts still ask the same request (sd:1397). A failed read says so on
     stderr and reviews without them; a planning subject, a detached HEAD, no GitHub origin and no database have
     nothing. `branch` names the branch for a caller that reviews it in a detached tree: the lane's early review
@@ -1018,7 +1018,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
                 ["--literal-pathspecs", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", receipt,
                  *([span[0]] if subject.scope != "worktree" else []), "--", path], root)
         return followed_line(diffs[receipt, path], line) if isinstance(path, str) else None
-    return rebuttals(rows, span[2].__contains__, unchanged, line_now)
+    return rebuttals(rows, sd_review_material.on_branch(root, span), unchanged, line_now)
 
 
 #: A `-U0` hunk header: the old side's start and count, then the new side's; a count of 1 may be left out.
