@@ -92,6 +92,7 @@ Why: unchecked, one grill proposed a refusal that already existed and reversed o
 Its terms are its subject, each file it names, and each name its fix adds or removes: a command, a flag, a config key, a refusal text.
 
 1. Rulings: for each term, run `sd store items --grep='<term>' --json`, and again with `--parked`, which the plain read leaves out.
+   When the finding names an item, also run `sd store items --grep='sd:<n>' --json` and again with `--parked`: a ruling may cite the item and share no term with the finding.
    For each row, run `sd task show <id> --json` and read every note on it whose `kind` is decision, with its `id` and `timestamp`, not only the notes its `matches` names.
    A ruling's body may hold only the answer, as `Ruling on note #<id>: keep`: read it with the question it names.
 2. Mechanisms: for each term and each managed repository, run `git -C '<path>' grep -n -I -F -e '<term>' origin/HEAD --`.
@@ -100,9 +101,11 @@ Its terms are its subject, each file it names, and each name its fix adds or rem
 These hits are candidates, never rulings by themselves: a word a hit shares with the finding binds nothing.
 A candidate binds the finding only when one of these holds:
 
-- A decision note answers, through its `Ruling on note #<id>` link, a question that asks about the change the finding proposes.
-- A decision note or a rule line cites the item the finding names, as `sd:<n>`, or the finding's fix edits or deletes that rule line.
+- A decision note decides the change the finding proposes: its subject is the mechanism the fix adds, removes or changes, and it states an outcome for it, as `Keep the cap at 4 builders because of memory pressure`.
+  This holds for a note recorded with `--kind decision` alone, the way agents record routine rulings, and for one recorded with `--answers`, whose subject is the question its `Ruling on note #<id>` link names.
+- A decision note or a rule line cites the finding's item as `sd:<n>`, a whole token with no digit after it (`sd:144550` does not cite `sd:14455`), or the finding's fix edits or deletes that rule line.
 
+A decision about something else stays a candidate, even when it shares words with the finding: the term in an item title, in an aside or in the question of another ruling.
 Why: a shared word on an item title, on the ruling of an unrelated question or on a rule that only mentions it read as a ruling the operator never made.
 Drop every other candidate: it enters no `Rulings read` list and blocks no recommendation.
 

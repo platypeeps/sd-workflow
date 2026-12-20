@@ -602,7 +602,7 @@ class KissAuditRuns(unittest.TestCase):
     def rulings(self, term: str) -> dict[int, str]:
         """Every decision note the step's lookups find for `term`, by id, the parked read included."""
         section = self.filing()
-        [grep] = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep=")]
+        [grep] = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep='<term>'")]
         [show] = [c for c in prescribed_commands(section) if c.startswith("sd task show")]
         self.assertIn("again with `--parked`", section)
         found: dict[int, str] = {}
@@ -693,12 +693,17 @@ class KissAuditRuns(unittest.TestCase):
     def test_an_incidental_text_match_binds_no_ruling(self):
         """Lane review of sd:14455: the lookups match on shared words, so a ruling on an unrelated
         question, on an item whose title only holds the term, came back as a binding ruling. A hit
-        is a candidate; it binds only through its answers link or an explicit `sd:<n>` cite."""
+        is a candidate. It binds when it decides the finding's change, linked by `--answers` or
+        recorded with `--kind decision` alone, or cites the finding's item as a whole token; the
+        lookups also search that cite, which may share no term with the finding."""
         section = self.filing()
         self.assertIn("These hits are candidates, never rulings by themselves", section)
         self.assertIn("A candidate binds the finding only when one of these holds:", section)
-        self.assertIn("through its `Ruling on note #<id>` link, a question that asks about the change", section)
-        self.assertIn("cites the item the finding names, as `sd:<n>`", section)
+        self.assertIn("A decision note decides the change the finding proposes", section)
+        self.assertIn("recorded with `--kind decision` alone", section)
+        self.assertIn("whose subject is the question its `Ruling on note #<id>` link names", section)
+        self.assertIn("a whole token with no digit after it", section)
+        self.assertIn("A decision about something else stays a candidate", section)
         self.assertIn("Drop every other candidate: it enters no `Rulings read` list", section)
         self.assertNotIn("treat it as a ruling", section)
         term = "cap at 4 builders"
@@ -720,27 +725,44 @@ class KissAuditRuns(unittest.TestCase):
         copy = item(f"Help copy names the {term}")
         incidental = note(copy, f"--kind decision --answers "
                                 f"{note(copy, '--kind question', 'Use sentence case in Help headings?' + options)}", "yes")
+        memory = item("Machine memory")
+        bare = note(memory, "--kind decision", f"Keep the {term} because of memory pressure")
+        colours = item("Dashboard colours")
+        aside = note(colours, "--kind decision", f"Use teal headings; the {term} is unrelated")
         finding_item = item("Raise the builder cap")
-        lane = item(f"Lane notes on the {term}")
-        cites = note(lane, "--kind decision", f"sd:{finding_item} stays as filed")
-        # The prescribed lookups return all three: a shared word reaches each.
-        [grep] = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep=")]
-        [show] = [c for c in prescribed_commands(section) if c.startswith("sd task show")]
-        notes: dict[int, dict] = {}
-        for read in (grep, grep.replace(" --json", " --parked --json")):
-            done = self.shell(read, value=term)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            for row in json.loads(done.stdout):
-                notes.update({n["id"]: n for n in json.loads(self.shell(show.replace("<id>", str(row["id"]))).stdout)["notes"]})
+        gate = item("Gate scheduling")
+        cites = note(gate, "--kind decision", f"sd:{finding_item} stays as filed")
+        longer = note(item("Other work"), "--kind decision", f"sd:{finding_item}0 stays as filed")
+        section_commands = prescribed_commands(section)
+        [by_term] = [c for c in section_commands if c.startswith("sd store items --grep='<term>'")]
+        [by_cite] = [c for c in section_commands if c.startswith("sd store items --grep='sd:<n>'")]
+        [show] = [c for c in section_commands if c.startswith("sd task show")]
+
+        def decisions(grep: str, value: str) -> dict[int, dict]:
+            found: dict[int, dict] = {}
+            for read in (grep, grep.replace(" --json", " --parked --json")):
+                done = self.shell(read, value=value)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                for row in json.loads(done.stdout):
+                    shown = json.loads(self.shell(show.replace("<id>", str(row["id"]))).stdout)["notes"]
+                    found.update({n["id"]: n for n in shown})
+            return found
+
+        notes = decisions(by_term, term)
+        # The term reads miss the cite: it shares no word with the finding.
+        self.assertNotIn(cites, notes)
+        notes.update(decisions(by_cite, str(finding_item)))
         candidates = {i for i, n in notes.items() if n["kind"] == "decision"}
-        self.assertEqual(candidates, {on_point, incidental, cites})
+        self.assertEqual(candidates, {on_point, incidental, bare, aside, cites, longer})
 
         def binds(body: str) -> bool:
             linked = re.match(r"Ruling on note #(\d+)", body)
-            asked = linked is not None and term in notes[int(linked.group(1))]["body"]
-            return asked or f"sd:{finding_item}" in body
+            subject = notes[int(linked.group(1))]["body"] if linked else body
+            decided = re.match(rf"(Keep|Drop|Raise) the {re.escape(term)}", subject) is not None
+            cited = re.search(rf"(?<![\w:])sd:{finding_item}(?!\d)", body) is not None
+            return decided or cited
 
-        self.assertEqual({i for i in candidates if binds(notes[i]["body"])}, {on_point, cites})
+        self.assertEqual({i for i in candidates if binds(notes[i]["body"])}, {on_point, bare, cites})
 
 
 class ReviewRoundFixes(unittest.TestCase):
