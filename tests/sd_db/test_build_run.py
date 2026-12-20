@@ -10469,6 +10469,39 @@ class Tick(Case):
         self.assertTrue(any(body.startswith(f"Build run {run['id']}: no rebuild") and f"waits on sd:{first}" in body
                             for body in notes), notes)
 
+    def reopened_question(self, run):
+        """The run's question on the bundle's lead, ruled then taken back: the claim of a retried bundle reads it
+        (`bundle_asked`) and blocks the bundle."""
+        asked = add_note(self.db, self.items[0], "question",
+                         f"Build run {run['id']}: Which shape?\nOption: A (Recommended)\nOption: B")
+        ruling = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{ruling}: question #{asked} asks again.")
+        return asked
+
+    def test_a_conflict_rebuild_waits_while_a_bundle_question_is_open(self):
+        """sd:14811: the rebuild handed the lane entry back and queued the bundle, and only the claim read the
+        question reopened since; it blocked the bundle with its entry already cancelled. It reads it first."""
+        run = self.enqueued()
+        asked = self.reopened_question(run)
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": self.CONFLICT}
+        self.assertEqual(self.tick()["claimed"], [])
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        self.assertNotIn("handed_back", self.stored("e1"))
+        self.assertEqual(self.statuses(), ["in_progress"])
+        notes = [row["body"] for row in self.db.execute("SELECT body FROM note WHERE item = ?", self.items)]
+        self.assertTrue(any(body.startswith(f"Build run {run['id']}: no rebuild")
+                            and f"waits on question note #{asked}" in body for body in notes), notes)
+
+    def test_fix_on_a_failed_lane_entry_refuses_while_a_bundle_question_is_open(self):
+        """sd:14811, Fix's side: it reads the claim's question hold before it hands the entry back."""
+        run = self.enqueued()
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        asked = self.reopened_question(run)
+        with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[0]} waits on question note #{asked}"):
+            build.lane_fix_check(self.db, run["id"])
+        self.assertEqual(self.stored("e1")["status"], "failed")
+
     def test_a_rebuild_names_the_base_that_conflicted(self):
         """pack sd:7008: the finding said origin/main whatever base the lane merged."""
         self.enqueued()
