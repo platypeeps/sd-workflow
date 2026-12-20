@@ -86,6 +86,21 @@ class TheSections(TodayCase):
         self.assertEqual(today.delivered(self.connection), [])
         self.assertEqual([row["id"] for row in today.closed_by_hand(self.connection)], [by_hand])
 
+    def test_a_reason_that_names_a_move_is_no_move(self):
+        """Lane review of sd:13971: Today read `-> done` and `-> blocked` anywhere in a status note, so a
+        block reason naming a Jira move to Done listed an open item as closed by hand, and a reason naming
+        a move to blocked read as the item's block."""
+        held = self.item("Held", status="in_progress")
+        transition(self.connection, held, "blocked", who="operator", reason="waits on example.test")
+        workflow.change_status(self.connection, held, "blocked", who="operator",
+                               reason="Jira transition In Progress -> Done failed")
+        moved = self.item("Moved", status="planning")
+        transition(self.connection, moved, "in_progress", who="operator", reason="was planning -> blocked")
+        self.assertEqual(today.closed_by_hand(self.connection), [])
+        self.assertEqual(today.delivered(self.connection), [])
+        row = self.connection.execute(f"SELECT {today._WAIT_COLUMNS} FROM item WHERE id = ?", (moved,)).fetchone()
+        self.assertEqual((row["moved"], row["blocked_at"]), (None, None))
+
     def test_landing_is_each_items_newest_live_entry_with_its_place(self):
         first, second, third, finished, failed, delivered = (
             self.item(title) for title in ("First", "Second", "Third", "Finished", "Failed", "Delivered"))
@@ -428,6 +443,23 @@ class TheSections(TodayCase):
         self.connection.execute("DELETE FROM state")
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(built, "Review found blockers"), (stale, "Waiting on Alex for the keys")])
+
+    def test_a_new_block_reason_after_the_enqueue_names_the_merges_wait(self):
+        """Lane review of sd:13971: a new reason on a blocked item kept the stamp its block began at, so a
+        prepared entry enqueued after that block read the reason as written before it and named no wait. The
+        note carries when it was written; the block start comes from the move, so Blocked's `since` stays."""
+        began = "2026-09-03T09:00:00+00:00"  # before WHEN, the lane entry's enqueue
+        held = self.item("Blocked, then enqueued by hand", repo=APP)
+        transition(self.connection, held, "blocked", who="build", reason="Review found blockers")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (began, held))
+        self.lane("example-owner/app", f"e-{held}", item=held, status="prepared", step="prepare")
+        workflow.change_status(self.connection, held, "blocked", who="operator", reason="Waiting on Alex")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]}, {held: "Waiting on Alex"})
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual([(row["id"], row["why"], row["since"]) for row in today.blocked(self.connection)],
+                         [(held, "Waiting on Alex", began)])
+        self.assertEqual(workflow.item_state(self.connection, held)["item"]["status_since"], began)
 
     def test_riders_fold_under_the_lead_their_blocked_reason_names(self):
         """sd:12922: a blocked item whose reason reads `rides draft #N (sd:M)` rides M's pull request; one that
