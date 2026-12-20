@@ -244,3 +244,46 @@ class ThePluginPages(BrowserSession):
             plugins.install()
         self.assertEqual(plugins.SKIPPED, [{"prefix": "", "root": "", "why": "sd plugin list exited 1: no"}])
         self.assertIsNotNone(v2.page("/tasks"))
+
+
+    # sd:14980: a plugin's static `.html` (an Archify diagram) serves at `/ui/<prefix>/<name>.html` under the
+    # documents policy. v2's TYPES skipped `.html`, so the address 404ed, and the pin named one of the as-deployed
+    # diagram's two inline scripts, so its runtime did not run.
+
+    #: The two inline scripts of an as-deployed Archify diagram (the on-call plugin's architecture page, archify
+    #: 3.3.x): its loader and its runtime. The JSON data block between them is not script, so it needs no hash.
+    DEPLOYED = ("sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
+                "sha256-Owbh/RlxsQsy7nJtV52x22MhJo8hs8yQjADn4emtKbk=")
+
+    def _serve(self, text: str):
+        folder = Path(plugins.LOADED[0]["root"]) / "pages" / "static"
+        (folder / "diagram.html").write_text(text, encoding="utf-8")
+        plugins.install()
+        return self.request("/ui/ex/diagram.html")
+
+    def test_a_static_html_serves_with_the_documents_policy(self):
+        from sd_dashboard import documents
+
+        status, headers, body = self._serve("<!doctype html><title>diagram</title>")
+        self.assertEqual((status, body), (200, "<!doctype html><title>diagram</title>"))
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Security-Policy"], documents.POLICY)
+
+    def test_both_inline_scripts_of_the_deployed_diagram_are_pinned(self):
+        from sd_dashboard import documents
+
+        _, headers, _ = self._serve("<!doctype html><title>diagram</title>")
+        script_src = next(part.split()[1:] for part in headers["Content-Security-Policy"].split(";")
+                          if part.strip().startswith("script-src "))
+        for digest in self.DEPLOYED:
+            self.assertIn(digest, documents.DIAGRAM_SCRIPTS)
+            self.assertIn(f"'{digest}'", script_src)
+
+    def test_an_unpinned_inline_script_gets_no_hash(self):
+        from sd_dashboard import documents
+
+        script = b"window.unpinned = 1;"
+        status, headers, _ = self._serve(f"<!doctype html><script>{script.decode()}</script>")
+        self.assertEqual(status, 200)
+        self.assertNotIn(documents._digest(script), headers["Content-Security-Policy"])
+        self.assertNotIn("'unsafe-inline' ", headers["Content-Security-Policy"].split("script-src")[1].split(";")[0])
