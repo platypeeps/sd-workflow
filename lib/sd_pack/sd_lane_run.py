@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 import sd_lib
 import sd_ship_workflow
@@ -222,14 +222,30 @@ def lane_checkout(path: pathlib.Path) -> pathlib.Path:
     """The main checkout of `path`'s lane, resolved: a linked worktree shares its lane (`lane_dir`, sd:14109).
 
     A folder inside a checkout names its lane, as `-C` does: the run's root is
-    the top level (`repo_root`). A git that gives no answer leaves the path.
+    the top level (`repo_root`). A path outside a repository is its own lane.
+    A git that gives no answer raises: the path it kept named no lane, so a
+    `--skip` under load matched nothing and the lane ran (sd:14109).
     """
     path = pathlib.Path(path).expanduser().resolve()
     try:
         top = sd_lib.repo_root(path) if path.is_dir() else None
-    except sd_lib.GitUnavailable:
-        top = None
-    return sd_lib.main_worktree_root(top or path).resolve()
+    except sd_lib.GitUnavailable as error:
+        raise LaneError(f"git gave no answer for {path}'s lane: {error}") from None
+    if top is None:
+        return path
+    if sd_lib.git_dirs(top) is None:
+        raise LaneError(f"git gave no answer for {top}'s lane: git rev-parse --git-dir failed")
+    return sd_lib.main_worktree_root(top).resolve()
+
+
+def is_skipped(checkout: pathlib.Path, skipped: Collection[pathlib.Path]) -> bool:
+    """Whether `checkout`'s lane is in `skipped`. A lane git cannot name may be one, so it counts (sd:14109)."""
+    if not skipped:
+        return False
+    try:
+        return lane_checkout(checkout) in skipped
+    except LaneError:
+        return True
 
 
 def skipped_lanes(root: pathlib.Path, skip: Iterable[pathlib.Path]) -> frozenset[pathlib.Path]:
@@ -282,7 +298,7 @@ def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[path
         return None
     others: dict[str, tuple[str, Queue]] = {}
     for path, checkout in hosted:
-        if lane_checkout(checkout) in skipped:
+        if is_skipped(checkout, skipped):
             continue
         try:
             other = queue_for(checkout, environ)
@@ -678,7 +694,8 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     with exit 0: the satellite's follow fixes it, not a retry (sd:6425).
     A `skip` checkout is left to its own job (`lane run -C`), which a
     machine's job still names (pack sd:9668); each runner is told the
-    skips, and yields to no such lane (`older_waiting`, sd:14109).
+    skips, and yields to no such lane (`older_waiting`, sd:14109). A skip
+    git cannot name refuses the tick before any lane starts (`lane_checkout`).
     """
     deadline = clock() + run_budget_seconds(environ)
     skipped = {lane_checkout(path) for path in skip}  # a worktree names its lane, as in each runner (sd:14109)
@@ -709,7 +726,7 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     # A skipped lane is skipped only where it is hosted: elsewhere it is settled as before, and it keeps
     # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
     lanes += skip_rows(hosted, others, skipped)
-    order = longest_waiting_first([lane for lane in hosted if lane_checkout(lane[1]) not in skipped], environ)
+    order = longest_waiting_first([lane for lane in hosted if not is_skipped(lane[1], skipped)], environ)
     lanes += ran_last_tick_last(order, environ)  # before any start: a runner this run starts is never read
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
                           functools.partial(new_work, environ), cap=lane_parallel(environ),
@@ -765,12 +782,27 @@ def skip_rows(hosted: list[tuple[str, pathlib.Path]], others: list[tuple[str, pa
     """A row per hosted lane `--skip` names, and per `--skip` that names no managed checkout.
 
     A typo once said nothing, so the lane it meant ran here and in its own job (pack sd:9669).
+    A hosted lane git cannot name may be a skipped one: it gets its own row and
+    waits for the next tick, and no skip is called unknown beside it (sd:14109).
     """
-    known = {lane_checkout(checkout) for _, checkout in hosted + others}
-    return ([{"path": path, "skipped": "its own job runs this lane (--skip)"}
-             for path, checkout in hosted if lane_checkout(checkout) in skipped]
-            + [{"path": str(path), "skipped": "--skip names no managed checkout", "code": "skip_unknown"}
-               for path in sorted(skipped - known)])
+    if not skipped:
+        return []
+    rows: list[dict[str, Any]] = []
+    known: set[pathlib.Path] = set()
+    unread = False
+    for path, checkout in hosted + others:
+        try:
+            lane = lane_checkout(checkout)
+        except LaneError as error:
+            unread = True
+            if (path, checkout) in hosted:
+                rows.append({"path": path, "skipped": f"{error}; the next run retries", "code": "lane_unknown"})
+            continue
+        known.add(lane)
+        if lane in skipped and (path, checkout) in hosted:
+            rows.append({"path": path, "skipped": "its own job runs this lane (--skip)"})
+    return rows + ([] if unread else [{"path": str(path), "skipped": "--skip names no managed checkout",
+                                       "code": "skip_unknown"} for path in sorted(skipped - known)])
 
 
 def held_lanes(checkouts: list[pathlib.Path], environ: dict[str, str],

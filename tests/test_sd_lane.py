@@ -13918,6 +13918,75 @@ class HostedOrder(Lane):
         self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
         self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
 
+    @contextlib.contextmanager
+    def git_silent(self, path: pathlib.Path, how: str) -> Iterator[None]:
+        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None."""
+        silent = path.resolve()
+        real_root, real_dirs = sd_lib.repo_root, sd_lib.git_dirs
+
+        def repo_root(start: Any = None) -> Any:
+            if how == "repo_root" and pathlib.Path(start).resolve() == silent:
+                raise sd_lib.GitUnavailable(f"git rev-parse --show-toplevel did not finish within 3s in {start}")
+            return real_root(start)
+
+        def git_dirs(root: Any) -> Any:
+            return None if how == "git_dirs" and pathlib.Path(root).resolve() == silent else real_dirs(root)
+        with mock.patch.object(sd_lib, "repo_root", repo_root), mock.patch.object(sd_lib, "git_dirs", git_dirs):
+            yield
+
+    def silent_skips(self, checkout: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+        """Each way git's silence once left a `--skip` naming nothing: a timed-out `repo_root` kept a folder
+        inside the checkout, and a `git_dirs` with no answer kept a linked worktree, not the main checkout."""
+        return [("repo_root", self.subfolder(checkout)), ("git_dirs", self.linked(checkout, f"{checkout.name}-wt"))]
+
+    def test_a_runner_whose_skip_git_cannot_read_refuses_before_any_claim(self) -> None:
+        """sd:14109 lane review: `sd-ship -C /repo/src lane run --skip .` under load. The skip's git lookup
+        timed out, the lookup kept `/repo/src`, the run missed its own lane, claimed and merged. A skip git
+        cannot read may name this lane: the run refuses before the lock, and every entry stays pending."""
+        self.three_entries()
+        for how, named in self.silent_skips(self.repo):
+            with self.subTest(how=how), self.git_silent(named, how), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
+                sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_hosted_run_whose_skip_git_cannot_read_starts_no_lane(self) -> None:
+        """sd:14109 lane review: the tick resolves its skips once; one git cannot read named no lane, so
+        the tick started the lane its own job runs. It refuses before any lane starts; the next tick retries."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        for how, named in self.silent_skips(later):
+            with self.subTest(how=how), self.git_silent(named, how), patch_family(sd_lane, "run_lane", recorded), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
+                sd_lane.run_hosted(self.environ, self.ship, skip=[named])
+        self.assertEqual(order, [])
+
+    def test_a_hosted_lane_git_cannot_read_is_neither_started_nor_waited_for(self) -> None:
+        """sd:14109 lane review: with skips set, a hosted lane whose own checkout git cannot read may be one
+        of them. The tick leaves it out with a row, the next tick retries, and a runner does not yield to it."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        skipped = self.tmp / "skipped-14109"
+        skipped.mkdir()
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with self.git_silent(later, "repo_root"), patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[skipped])
+        self.assertEqual(order, [self.repo])
+        [row] = [row for row in answer["lanes"] if row["path"] == str(later)]
+        self.assertEqual(row["code"], "lane_unknown")
+        self.assertIn("git gave no answer", row["skipped"])
+        self.three_entries()
+        with self.git_silent(later, "repo_root"):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[skipped])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
     def test_a_hosted_run_names_the_lanes_it_skips_to_each_runner(self) -> None:
         """sd:14109: a runner is its own process, so the tick's `--skip` reaches it on its command line."""
         later = self.second_lane("2026-12-13T20:05:00Z")
