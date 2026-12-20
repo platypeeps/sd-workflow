@@ -13207,6 +13207,20 @@ class CancelEnded(SharedQueue):
             sd_lane.cancel(self.repo, 2, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def test_a_parked_close_cancels_its_own_prepared_entry_before_the_bundle_failure(self) -> None:
+        """sd:14949 lane prepare: item 2's own prepared entry comes first; a newer failed bundle of item 1
+        that closes item 2 made the owner guard refuse the parked item's cancel before it was reached."""
+        sd_lane.enqueue_entry(self.committed("topic-2", "own")[0], 2, "fix: two", self.body, self.environ,
+                              claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="prepared"))
+        tree, _ = self.committed("topic-1", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="red"))
+        self.item_row(2, "parked")
+        row = sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertIn("sd:2 is parked", row["reason"])
+        self.assertEqual([each["status"] for each in self.entries()], ["cancelled", "failed"])
+
     def test_a_close_cancels_bundle_failures_under_its_owners_newer_one(self) -> None:
         """sd:14949. Item 1's newest failure is on a split branch that does not close item 2; the older bundle
         failures are history to item 1, so cancelling item 2 ends them and leaves item 1's newest as it is."""

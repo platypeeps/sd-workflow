@@ -125,23 +125,13 @@ def check_claim(running: dict[str, Any] | None, item: int, expected: str | None)
                         code=STALE_CLAIM)
 
 
-def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int],
-                  free: Collection[int] = ()) -> list[dict[str, Any]]:
-    """The failed or skipped entries `lane cancel` of `item` ends: its own (`stale_lane_ended`), else, read the same
-    way, the ones that name it a close, which held its work and refused its bundle drop for good (sd:14949). Those
-    refuse while their own item's newest entry is that failure: that item's Fix or Retry still reads it. They refuse
-    too while they hold another member's work, its newest entry among them, unless it is in `free`, the items done
-    or set aside: the cancel would release that work with no word (review of sd:14949)."""
-    sd_lib.import_sd_db()  # `update` already required it; the call puts the checkout's `lib/` first
+def refuse_close_holders(entries: list[dict[str, Any]], ended: list[dict[str, Any]], item: int,
+                         order: dict[str, int], free: Collection[int]) -> None:
+    """Refuse ending `ended`, the failures that name `item` a close, while another item still reads them
+    (`ended_entries`): their owner, whose newest entry one is, or an open member they hold."""
+    sd_lib.import_sd_db()  # as in `ended_entries`
     from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415
 
-    ended = stale_lane_ended(entries, item, order)
-    if ended:
-        return ended
-    rode = {id(row): row for row in entries if item in lane_delivered(row)}
-    # Each read as `item`'s own, so the one rule judges them; `ref` maps a copy back to its stored row.
-    copies = [{**row, "item": item, "ref": ref} for ref, row in rode.items()]
-    ended = [rode[copy["ref"]] for copy in stale_lane_ended(copies, item, order)]
     for owner in dict.fromkeys(row.get("item") for row in ended):
         if {id(row) for row in stale_lane_ended(entries, owner, order)[:1]} & set(map(id, ended)):
             raise LaneError(f"sd:{owner}'s newest entry is the failure that holds sd:{item}; "
@@ -152,6 +142,27 @@ def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int
         if other != item and other not in free and any(newest is row for row in ended):
             raise LaneError(f"these failed entries hold sd:{other}'s work too, and it is open: cancelling them "
                             f"for sd:{item} would release it; park or cancel sd:{other} first")
+
+
+def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int],
+                  free: Collection[int] = ()) -> list[dict[str, Any]]:
+    """The failed or skipped entries `lane cancel` of `item` ends: its own (`stale_lane_ended`), else, read the same
+    way, the ones that name it a close, which held its work and refused its bundle drop for good (sd:14949). Those
+    refuse while their own item's newest entry is that failure: that item's Fix or Retry still reads it. They refuse
+    too while they hold another member's work, its newest entry among them, unless it is in `free`, the items done
+    or set aside: the cancel would release that work with no word (review of sd:14949). An item with a prepared
+    entry of its own ends none of them: `cancel` takes that entry instead (lane prepare of sd:14949)."""
+    sd_lib.import_sd_db()  # `update` already required it; the call puts the checkout's `lib/` first
+    from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415
+
+    ended = stale_lane_ended(entries, item, order)
+    if ended or stale_prepared(entries, item):  # its own prepared entry is the cancel's, not a bundle's failure
+        return ended
+    rode = {id(row): row for row in entries if item in lane_delivered(row)}
+    # Each read as `item`'s own, so the one rule judges them; `ref` maps a copy back to its stored row.
+    copies = [{**row, "item": item, "ref": ref} for ref, row in rode.items()]
+    ended = [rode[copy["ref"]] for copy in stale_lane_ended(copies, item, order)]
+    refuse_close_holders(entries, ended, item, order, free)
     return ended
 
 
