@@ -13172,6 +13172,19 @@ class CancelEnded(SharedQueue):
             sd_lane.cancel(self.repo, 2, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def test_a_close_cancels_bundle_failures_under_its_owners_newer_one(self) -> None:
+        """sd:14949. Item 1's newest failure is on a split branch that does not close item 2; the older bundle
+        failures are history to item 1, so cancelling item 2 ends them and leaves item 1's newest as it is."""
+        tree, _ = self.committed("topic-1", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="bundle"))
+        sd_lane.enqueue_entry(self.committed("topic-3", "split")[0], 1, "fix: one", self.body, self.environ,
+                              claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="split"))
+        sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "failed"])
+        self.assertFalse(self.held(2))
+
     def test_a_bound_cancel_of_a_failed_entry_is_refused(self) -> None:
         """`--expected-claim` names a running claim; a failed entry has none, so it refuses as before (sd:3330)."""
         self.ended("failed")

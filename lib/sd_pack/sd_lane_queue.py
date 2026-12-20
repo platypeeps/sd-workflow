@@ -138,7 +138,7 @@ def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int
     copies = [{**row, "item": item, "ref": ref} for ref, row in rode.items()]
     ended = [rode[copy["ref"]] for copy in stale_lane_ended(copies, item, order)]
     for owner in dict.fromkeys(row.get("item") for row in ended):
-        if {id(row) for row in stale_lane_ended(entries, owner, order)} & set(map(id, ended)):
+        if {id(row) for row in stale_lane_ended(entries, owner, order)[:1]} & set(map(id, ended)):
             raise LaneError(f"sd:{owner}'s newest entry is the failure that holds sd:{item}; "
                             f"end it with `sd-ship lane cancel {owner}`")
     return ended
