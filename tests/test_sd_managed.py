@@ -116,7 +116,7 @@ class TheDirectCommands(Fixture):
         "sd-ship": ["observe", "--item", "1", "--json"],
         "sd-review": ["--scope", "branch", "--explain", "--json"],
         "sd-check": ["--dry-run", "--json"],
-        "sd-status": ["--json"],
+        "sd-status": ["--json"],  # runs lib/sd_pack/sd_status_cli.py
     }
 
     def run_command(self, name: str, root: pathlib.Path, *extra: str) -> subprocess.CompletedProcess:

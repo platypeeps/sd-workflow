@@ -500,11 +500,29 @@ def record_unless_moved(database: pathlib.Path, key: str, identity: Mapping[str,
         reading["receipt_error"] = str(error)
 
 
-def _connect(database: pathlib.Path | None, *, write: bool) -> Any:
+def _connect(database: pathlib.Path | None, *, write: bool, check_build: bool = False) -> Any:
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         raise LookupError(imported.problem or "no sd_db library")
+    if check_build:
+        return imported.module.connect(database, write=write, check_build=True)
     return imported.module.connect(database, write=write)
+
+
+def build_refusal(database: pathlib.Path) -> str | None:
+    """The hub's refusal of this process's `sd_db` build on a strict read of `database`, or None.
+
+    As `sd_lane_process.build_refused`, for the database a gate names: `sd gate check` asks before any work
+    (`sd_main_gate.build_first`). Only a build fault is one: any other fault the gate's own reads and
+    writes meet as they did, so a hub that is down still leaves a gate that ran.
+    """
+    import sd_ship_workflow  # noqa: PLC0415 -- the fault names; read without importing sd_db
+    try:
+        _connect(database, write=False, check_build=True).close()
+    except Exception as error:  # noqa: BLE001 -- only a build fault stops the gate here
+        if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
+            return f"{type(error).__name__}: {error}"[:400]
+    return None
 
 
 def lookup(database: pathlib.Path, key: str, identity: Mapping[str, Any], now: float | None = None) -> dict[str, Any] | None:
