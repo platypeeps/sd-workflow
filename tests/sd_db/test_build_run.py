@@ -1785,6 +1785,18 @@ class Supervise(Case):
         return [json.loads(body)["proposal"] for (body,) in self.db.execute(
             "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%' ORDER BY id")]
 
+    def test_a_builders_file_ruling_whose_cite_the_reason_cut_ends_on_files_no_wrong_item(self):
+        """Review of build 4456 (sd:14822), the builder's own rulings file: its reason is cut at REASON_MAX as
+        it reads, so a cite cut at that boundary named another open item and the follow-up was dropped. A cite
+        past the reason's start is no filing (lead 2026-12-19, round 9): it files its own follow-up."""
+        cited, prefix, reason = boundary_cite(self.db, self.repo)
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "file", "reason": reason}])
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(follow_ups(self.db)), 1)
+        self.assertEqual(ruled_on(self.db, prefix), [])
+        self.assertEqual(ruled_on(self.db, cited), [])
+
     def test_a_run_at_the_cap_rules_its_blockers_and_delivers(self):
         """sd:10286: a run at the cap with one fixable and one rejectable blocker delivers without a park. The
         builder rules in a file; the supervisor records each ruling as a decision note and the reject as a
@@ -7628,6 +7640,52 @@ class ItemCap(Case):
         self.assertNotIn("a.py:2 pin check", prompt)
         self.assertNotIn("Class pass", prompt)
 
+    def held_split_brief(self, *, between=None, members=3):
+        """The capped bundle's lead answers its question, `between` writes after the answer, then a subset
+        Retry holds its split, and the fresh Build's brief."""
+        self.capped_run(members=members)
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: reject - covered")
+        if between:
+            between()
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "cancelled", self.latest()["detail"])
+        self.release()
+        self.claim_again()
+        return build_run.BRIEF.format(**self.supervisor().brief())
+
+    def test_a_held_split_after_an_applied_cap_answer_sends_no_older_review_blockers(self):
+        """Pack sd:14790: once a ruling round applied the answer, `older_cap_answers` dropped it, the bound
+        fell to 0, and the held split's window revived the parked blockers the answer ruled."""
+        prompt = self.held_split_brief(between=lambda: add_note(
+            self.db, self.items[0], "comment",
+            f"Build run {'a' * 32} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: work.txt:1 a blocker"))
+        self.assertNotIn("a.py:2 pin check", prompt)
+
+    def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
+        """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
+        review blockers, so an item the capped bundle never held lost blockers parked before the answer."""
+        def elsewhere():
+            # A newer cap question on items[0], asked by another bundle that never held items[1], answered.
+            [question] = self.questions()
+            other = create_item(self.db, kind="task", title="Build me elsewhere", repo=str(self.repo), status="ready")
+            lead = self.db.execute("INSERT INTO build (item, role, scope, status, run_count) SELECT ?, role, "
+                                   "scope, 'cancelled', 1 FROM build WHERE id = ?",
+                                   (other, self.bundle["build"])).lastrowid
+            run = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+            run.update(id="c" * 32, build=lead, run=1, branch="build/elsewhere")
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(run)}) VALUES ({', '.join('?' for _ in run)})",
+                            tuple(run.values()))
+            asked = add_note(self.db, self.items[0], "question",
+                             question["body"].replace(self.bundle["id"], "c" * 32))
+            add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: 1: reject - moved")
+        prompt = self.held_split_brief(between=elsewhere)
+        self.assertEqual([line for line in prompt.splitlines() if "a.py:2 pin check" in line],
+                         [f"- sd:{self.items[1]}: The last review round left these blockers: a.py:2 pin check"])
+
     def test_a_cap_ruling_round_takes_no_ask(self):
         """Round 2 review: a cap answer is whole, so its ruling round offers no `ask`, and an `ask` row in its
         file does not read: the run ends blocked with no per-member question (sd:13852)."""
@@ -7688,6 +7746,107 @@ class ItemCap(Case):
         rebutted = [json.loads(body)["proposal"]["findings"][0]["reason"] for (body,) in self.db.execute(
             "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%' ORDER BY key")]
         self.assertEqual(rebutted, [lead[0], f"filed as follow-up sd:{filed}: {lead[1]}"])
+
+    def test_a_file_ruling_that_cites_a_filed_item_files_no_second(self):
+        """sd:14780: the lead filed the blocker itself and ruled `file - filed as system sd:N`; the run filed a
+        duplicate per ruling (sd:14661 beside sd:14660). Only a reason that starts `filed as sd:N`, N open, is
+        the filing (lead 2026-12-19, round 9); any other wording still files one."""
+        from sd_db.writes import create_item
+
+        for reason, reused in (("filed as sd:{} per rule", True),
+                               ("rare shape; filed as system sd:{} per rule", False),
+                               ("same class, already filed as sd:{}", False),
+                               ("added to system sd:{} per rule", False),
+                               ("filed as sd:999999 per rule", False),
+                               ("see sd:{}", False)):
+            with self.subTest(reason=reason):
+                self.setUp()
+                cited = create_item(self.db, kind="task", title="the lead's own filing", repo=str(self.repo))
+                reason = reason.format(cited)
+                self.answered(f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}", [
+                    {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}])
+                self.plan(claude=["rule_apart"], sd_review=["clean"])
+                ended = self.supervisor().run()
+                self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+                titles = [title for (title,) in self.db.execute(
+                    "SELECT title FROM item WHERE title LIKE 'Review follow-up from build %'")]
+                self.assertEqual(len(titles), 0 if reused else 1, titles)
+                [note] = [body for (body,) in self.db.execute(
+                    "SELECT body FROM note WHERE item = ? AND body GLOB 'Build run * ruling 2 at *'", (self.items[0],))]
+                if reused:
+                    self.assertIn(f": FILE as sd:{cited}, ", note)
+                    rebutted = [json.loads(body)["proposal"]["findings"][0]["reason"] for (body,) in self.db.execute(
+                        "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                        "'ship-adjudication:build-run:%:ruling:%:2'")]
+                    self.assertEqual(rebutted, [f"filed as follow-up sd:{cited}: {reason}"])
+
+    def test_a_file_ruling_whose_cite_the_reason_cut_ends_on_files_no_wrong_item(self):
+        """Review of build 4456 (sd:14822): a FILE reason cut at REASON_MAX can end inside its cite, so
+        `filed as sd:14660` read as an open sd:1466: the blocker went to the wrong item and its follow-up
+        was dropped. A cite past the reason's start is no filing (lead 2026-12-19, round 9): it files one."""
+        cited, prefix, reason = boundary_cite(self.db, self.repo)
+        self.answered(f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}", [
+            {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+        self.assertEqual(len(follow_ups(self.db)), 1)
+        self.assertEqual(ruled_on(self.db, prefix), [])
+        self.assertEqual(ruled_on(self.db, cited), [])
+
+    def test_a_file_ruling_citing_an_item_the_build_delivers_files_one(self):
+        """Review of build 4456 (sd:14780): `filed as sd:<lead>` cited an open item this build closes; the
+        blocker went there as a comment, and the merge closed it, so no open follow-up held the blocker."""
+        for member in (0, 1):
+            with self.subTest(member=member):
+                self.setUp()
+                self.capped_run("blocking2", members=2)
+                self.release()
+                [question] = self.questions()
+                reason = f"filed as sd:{self.items[member]}, track this separately"
+                add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: "
+                                                             f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}")
+                build.retry(self.db, self.bundle["build"], who="operator")
+                self.claim_again()
+                (self.plans / "rulings.txt").write_text(json.dumps([
+                    {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}]))
+                self.plan(claude=["rule_apart"], sd_review=["clean"])
+                ended = self.supervisor().run()
+                self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+                self.assertEqual(len(follow_ups(self.db)), 1)
+
+    def test_a_cited_item_reads_only_a_whole_citation_of_a_stored_item(self):
+        """sd:14780: extreme reasons cite nothing, never raise: empty, huge ids, markup, newlines, non-ASCII.
+        Only a reason that starts with the exact form `filed as sd:N` cites (lead 2026-12-19, round 9)."""
+        from sd_db.build_run_review import cited_item
+        from sd_db.writes import create_item
+
+        cited = create_item(self.db, kind="task", title="filed", repo=str(self.repo))
+        for reason, expected in (("", None), (" " * 10000, None), ("filed as sd:" + "9" * 40, None),
+                                 ("filed as sd:9223372036854775808", None), (f"filed as sd:{cited}0", None),
+                                 (f"refiled as sd:{cited}", None), (f"filed as sd:{cited}x", None),
+                                 (f"filed as sd:{cited}", cited), (f"filed as sd:{cited}; déjà <b>vu</b>", cited),
+                                 (f"<b>filed as sd:{cited}</b>", None), (f"x\nFiled As fleet sd:{cited}", None),
+                                 (f"Filed as sd:{cited}", None), (f"filed as fleet sd:{cited}", None),
+                                 (f"added to sd:{cited}", None), (f"déjà filed as système sd:{cited}", None),
+                                 (f"filed as\nsd:{cited}", None), (f"not filed as sd:{cited}, track this", None),
+                                 (f"original issue filed as sd:{cited}, this recurrence added to sd:{cited}", None),
+                                 (f"was filed as sd:{cited} earlier", None)):
+            with self.subTest(reason=reason[:40]):
+                self.assertEqual(cited_item(self.db, reason), expected)
+
+    def test_a_cited_item_that_is_closed_is_no_filing(self):
+        """Lane review of bundle 4398: a reason citing a done item (`filed as sd:N, fixed; track this recurrence`)
+        left the blocker with no open follow-up; only an open item is the filing, and no later cite stands in."""
+        from sd_db.build_run_review import cited_item
+        from sd_db.writes import create_item
+
+        done = create_item(self.db, kind="task", title="fixed before", repo=str(self.repo))
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (done,))
+        open_one = create_item(self.db, kind="task", title="filed", repo=str(self.repo))
+        self.assertIsNone(cited_item(self.db, f"filed as sd:{done}, fixed; track this recurrence"))
+        self.assertIsNone(cited_item(self.db, f"filed as sd:{done}; filed as sd:{open_one}"))
+        self.assertEqual(cited_item(self.db, f"filed as sd:{open_one}"), open_one)
 
     def test_a_copy_that_swaps_the_reasons_records_the_leads(self):
         """Lead review at f65bd958c: `cap_differs` read the verbs alone, so swapped reasons went into the notes
@@ -13583,6 +13742,32 @@ class Heartbeat(Case):
         self.assertNotEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
         undo()
         self.assertEqual([signal.getsignal(signum) for signum in build_run_heart.SIGNALS], before)
+
+
+def boundary_cite(db, repo):
+    """Open items `prefix` and `cited`, `cited` // 10 == `prefix`, and a FILE reason citing `cited` that
+    REASON_MAX cuts to a cite of `prefix` (review of build 4456)."""
+    from sd_db.writes import create_item
+
+    prefix = create_item(db, kind="task", title="an unrelated open item", repo=str(repo))
+    cited = prefix
+    while cited < prefix * 10:
+        cited = create_item(db, kind="task", title="the lead's own filing", repo=str(repo))
+    assert cited // 10 == prefix, (cited, prefix)
+    tail = f" filed as sd:{prefix}"
+    reason = "x" * (build_run.REASON_MAX - len(tail)) + f" filed as sd:{cited}"
+    assert " ".join(reason.split())[:build_run.REASON_MAX].endswith(tail)
+    return cited, prefix, reason
+
+
+def follow_ups(db):
+    return [title for (title,) in db.execute("SELECT title FROM item WHERE title LIKE 'Review follow-up from build %'")]
+
+
+def ruled_on(db, item):
+    """The ruling-round comments on `item`: the ones a FILE ruling leaves on the item it cites."""
+    return [body for (body,) in db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%ruling round ruled%'",
+                                           (item,))]
 
 
 if __name__ == "__main__":

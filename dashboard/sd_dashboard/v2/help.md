@@ -68,7 +68,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 ## The repositories
 
-- `sd-workflow`: this command pack (`sd`, `sd-ship`, `sd-review`, the dashboard, the skills). It is cloned under `~/repos/`; the hub runs a pinned checkout that only the lane or a hub refresh moves, and the skills are served from `~/.local/share/sd-ai-command-pack`.
+- `sd-workflow`: this command pack (`sd`, `sd-ship`, `sd-review`, the dashboard, the skills). `sd db`, `sd status`, `sd note`, `sd rules`, `sd pr-state`, `sd size-report` and `sd skill-adopt` are verbs of `sd`; each old `sd-*` name but `sd-db` still runs its verb. It is cloned under `~/repos/`; the hub runs a pinned checkout that only the lane or a hub refresh moves, and the skills are served from `~/.local/share/sd-ai-command-pack`.
 - `system`: machine setup (`machine-setup.sh`), the scheduled jobs (`local-cron-jobs`) and `repo-sync`. It is cloned under `~/repos/`; the lane moves the hub's pinned checkout, and each satellite moves to the hub-pin tag.
 - The private config repository at `SYSTEM_TOOLS_CONFIG` (default `~/.config/system`): the values `system` reads and never commits, per machine and shared: each tool's `.env`, the cron jobs, the machine-setup profiles, the repo-sync lists and `agent-prompt/local.md`. Every machine has it cloned at that path; you commit and push a change there yourself, and each machine's nightly machine-setup pulls and applies it, which moves it.
 - `sd-plugins`: the plugins. It is cloned under `~/repos/`; `sd plugin add` registers it and `sd plugin update` moves it.

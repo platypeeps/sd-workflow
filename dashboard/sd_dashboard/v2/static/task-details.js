@@ -256,7 +256,11 @@
     }
     const staleDet = id => { DET.gen[id] = (DET.gen[id] || 0) + 1; delete DET.items[id]; delete DET.reading[id]; };
     // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).
-    const adopt = rows => rows.forEach(t => { const d = DET.items[t.id]; if (d && d.revision !== t.revision) { staleDet(t.id); if (selected() === t.key) readDet(t.id); } });
+    // sd:14501: an ack elsewhere moves a contribution's state, not the item's revision, so Details offering Acknowledge
+    // are read again too; the open ones keep drawing until the new reading lands.
+    const adopt = rows => rows.forEach(t => { const d = DET.items[t.id]; if (!d) return;
+      if (d.revision !== t.revision) { staleDet(t.id); if (selected() === t.key) readDet(t.id); }
+      else if (d.notes.some(n => n.answerable)) { if (selected() === t.key) readDet(t.id, true); else staleDet(t.id); } });
     // The rows' objects are the reader's (adopt below): it puts them after each read and retires a row the read stopped
     // listing. The Details' notes and builds follow their row: once it is not listed, they run nothing either.
     const objectOf = t => ({ id: t.key, type: 'item', label: `${label(t)} ${t.title}`, item: t.id });

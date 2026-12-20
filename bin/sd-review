@@ -500,9 +500,9 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
                        merge_base if base is None else _main_base(root), delta)
 
-    items = [i for i in sd_lib.work_items(root) if i.status in ("planning", "in_progress")]
-    if not items:
-        raise UsageError(f"no planning or in_progress work item under {sd_lib.WORK_DIR}")
+    items, inactive = sd_review_material.planning_items(root, sd_lib.work_items(root), item)
+    if inactive or not items:
+        raise UsageError(inactive or f"no planning or in_progress work item under {sd_lib.WORK_DIR}")
     if item is not None:
         named = [i for i in items if pathlib.Path(i.path).name == item]
         if not named:

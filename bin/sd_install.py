@@ -1085,14 +1085,12 @@ def prune_empty_dirs(start: Path) -> None:
 def bin_commands(checkout: Path) -> list[str]:
     """The extensionless executables in `bin/`: `sd` and the `sd-*` commands.
 
-    Enumerated from the directory, never from a list here. The `sd_*.py` beside
-    them are modules and are excluded by their suffix.
+    Enumerated from the directory, never from a list here. The `sd_*.py` beside them are modules, excluded
+    by their suffix; so are the hooks `HOOK_SPECS` names: settings.json runs each by its path (sd:13597).
     """
-    return sorted(
-        entry.name
-        for entry in (checkout / "bin").glob("sd*")
-        if entry.suffix == "" and entry.is_file() and os.access(entry, os.X_OK)
-    )
+    hooks = {Path(command).name for command, _event, _matchers in HOOK_SPECS}
+    return sorted(entry.name for entry in (checkout / "bin").glob("sd*") if entry.suffix == ""
+                  and entry.is_file() and os.access(entry, os.X_OK) and entry.name not in hooks)
 
 
 @dataclass(frozen=True)
