@@ -201,7 +201,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                 for one in lane_delivered(row) if isinstance(one, int)]
         free.clear()
         free.update(found[0] for found in connection.execute(
-            f"SELECT id, status, fields FROM item WHERE id IN ({', '.join('?' * len(rode))})", rode)
+            "SELECT id, status, fields FROM item WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(rode),))
             if found[1] == "done" or item_set_aside((found[1], found[2])))
         if stale_prepared(stored(connection, queue.repository), item):
             receipts[:] = [receipt for receipt in sd_ship_squash.merged_receipts(connection, queue.repository)
