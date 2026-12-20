@@ -40,6 +40,7 @@ from sd_db import (
     build_asked,
     build_run,
     build_run_base,
+    build_run_fix,
     build_run_heart,
     database,
     draft,
@@ -7437,6 +7438,35 @@ class ItemCap(Case):
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
+
+    def lead_capped(self, drop_item):
+        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), its round-cap split
+        handed to `drop_item` (sd:15113)."""
+        self.runs_before(1, members=2)
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
+            "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
+        drop.drop_item.side_effect = drop_item(drop)
+        with mock.patch.object(build_run_fix, "bundle_drop", return_value=drop):
+            ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        return drop
+
+    def test_past_the_cap_the_uncapped_member_leaves_in_one_drop(self):
+        drop = self.lead_capped(lambda drop: None)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
+        self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
+        [question] = self.questions()
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
+        self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
 
     def test_one_run_fixes_twice_rules_at_round_3_then_asks(self):
         """Within one run, round 2 takes a plain fix and round 3 the ruling round (sd:14520: no class pass);

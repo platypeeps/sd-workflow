@@ -61,18 +61,31 @@ def _asked_by(connection, runs: list[Any]) -> list[Any]:
         if (row["body"] or "").startswith(starts)), key=lambda row: row["id"])
 
 
-def bundle_asked(connection, item: int) -> str:
+def bundle_asked(connection, item: int, *, passing: int | None = None) -> str:
     """`waits on question note #N`, and ` on its bundle's lead sd:M` when it sits on another item, while a run
     `item` rode in (`_rode`) waits on its own question (`_asked_by`), or "". The question sits on the lead alone
     (sd:13852), so each path that builds an item of the bundle asks here before it writes: the bundle's Retry
     and a Drop of the lead's item, and each one that builds a member apart or releases it, a fresh Build,
-    auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped."""
+    auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped. `passing`: the
+    one question note a round-cap split resolves in its own writes (`cap_question`, sd:15113)."""
     waits = next((row for row in _asked_by(connection, _rode(connection, item))
-                  if row["resolved_at"] is None and standing_ruling(connection, row) is None), None)
+                  if row["id"] != passing and row["resolved_at"] is None
+                  and standing_ruling(connection, row) is None), None)
     if waits is None:
         return ""
     where = "" if waits["item"] == item else f" on its bundle's lead sd:{waits['item']}"
     return f"waits on question note #{waits['id']}{where}{cap_waits(connection, waits['id'])}"
+
+
+def cap_question(connection, note: int, lead: int, run: str) -> bool:
+    """Whether `note` is the round-cap question build run `run` asked on its lead `lead`, still open and with no
+    standing ruling: the one question a round-cap split passes over and resolves (sd:15113)."""
+    row = connection.execute("SELECT id, item, body, resolved_at FROM note WHERE id = ? AND kind = 'question'",
+                             (note,)).fetchone()
+    body = (row["body"] or "") if row else ""
+    return (row is not None and row["item"] == lead and row["resolved_at"] is None and bool(run)
+            and body.startswith(f"Build run {run}: ") and CAP_QUESTION.match(body) is not None
+            and standing_ruling(connection, row) is None)
 
 
 def carried_rulings(connection, item: int, bundle: int) -> list[Any]:

@@ -582,6 +582,14 @@ def _ship_body():
     return importlib.import_module("sd_ship_body")
 
 
+@functools.cache
+def bundle_drop():
+    """`lib/sd_pack/sd_bundle_drop.py`, the bundle drop a round-cap split runs (sd:15113); beside `sd_ship_body`."""
+    import importlib  # noqa: PLC0415 - only a round-cap split needs it
+    _ship_body()  # puts `bin/` and `lib/sd_pack/` on the path
+    return importlib.import_module("sd_bundle_drop")
+
+
 def with_refs(body: str, items: Collection[int]) -> str | None:
     """`body` with `Refs:` lines for each of `items` no live one names yet, or None when an added line would
     name nothing (an unclosed fence or comment). Only a live line counts (ruling on sd:10379), and each added

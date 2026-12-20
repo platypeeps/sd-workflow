@@ -1,0 +1,13 @@
+feat(builds): split uncapped members out at the round cap
+
+At the item round cap, the members the cap does not name now leave the
+bundle in one drop and each builds alone from the base. The capped
+members build on a new lead, whose run asks the round-cap question
+again past its review (ruling #147855).
+
+The drop takes a set (`also`) and passes over the one round-cap
+question its run asked (`asked`), which its writes resolve. A refused
+split leaves the question open for the whole bundle and notes why on
+the lead. design.md holds the failure table.
+
+Closes: sd:15113

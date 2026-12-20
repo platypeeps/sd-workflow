@@ -29,7 +29,7 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
-from .build_run_dispatch import log_dir
+from .build_run_dispatch import bundle_drop, log_dir
 from .database import transaction
 from .writes import add_note, record_state
 
@@ -135,9 +135,35 @@ class FixSteps:
                     add_note(self.db, self.lead, "question", question)
 
         self.once("cap-question", ask)
-        return self.finish(
+        ended = self.finish(
             "blocked", f"{CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
                        f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}")
+        if ended.get("outcome") == "blocked":
+            self.split_capped(capped, mark)
+        return ended
+
+    def split_capped(self, capped: dict[int, int], mark: str) -> None:
+        """After the round cap's blocked end, the members the cap does not name leave the bundle in one drop and
+        each builds alone; the capped ones build on a new lead (sd:15113, ruling #147855). The drop resolves this
+        run's question (`mark`) in its own writes: until then, any stop leaves the whole bundle waiting on it, as
+        before. A refused drop leaves it so and says why on the lead."""
+        skipped = set(self.skipped()) - {self.lead}
+        uncapped = [item for item in [self.lead, *self.others] if item not in skipped and item not in capped]
+        if not uncapped:
+            return
+        found = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
+                                "= ? ORDER BY id DESC LIMIT 1", (self.lead, len(mark), mark)).fetchone()
+        if found is None:
+            return
+        drop = bundle_drop()
+        try:
+            drop.drop_item(self.db, build, uncapped[0], also=tuple(uncapped[1:]), asked=found["id"],
+                           who=f"build run {self.ident}")
+        except (drop.DropRefused, build.BuildRefused) as refused:
+            names = ", ".join(f"sd:{item}" for item in uncapped)
+            add_note(self.db, self.lead, "comment",
+                     f"Build run {self.ident}: the round-cap split of {names} refused: {refused}. Question note "
+                     f"#{found['id']} holds the whole bundle"[:build.FINDING_MAX])
 
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.

@@ -2071,3 +2071,105 @@ class DropDeadBundle(LaneFailedRepo):
         self.db.execute("UPDATE build SET result = ? WHERE id = ?",
                         (f"{build.SKIPPED_ALONE}{run['id']}: no commit; the builder: sd:1 dropped from build run", run["build"]))
         self.assertTrue(build.retry_state(self.db, {"id": run["id"], "build": run["build"]})["allowed"])
+
+
+class RoundCapSplit(Repo):
+    """sd:15113: at the round cap, the members the cap does not name leave the bundle in one drop and each
+    builds alone; the capped ones stay on a new lead, and the run's own question is resolved with the drop."""
+
+    def cap_question(self, run, lead):
+        return add_note(self.db, lead, "question", (
+            f"Build run {run['id']}: past the cap of 3 blocking review rounds per item (sd:{lead} 4), so no fix "
+            "round runs. Rule every blocker below:\n1. a.txt:1 a blocker\n"
+            "Option: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"))
+
+    def split(self, run, items, capped):
+        """`FixSteps.split_capped` of the run's supervisor, on a stand-in holding what it reads."""
+        mark = f"Build run {run['id']}: past the cap of "
+        stand_in = mock.Mock(db=self.db, ident=run["id"], lead=items[0], others=items[1:], skipped=lambda: [])
+        build_run.Supervisor.split_capped(stand_in, dict.fromkeys(capped, 4), mark)
+
+    def latest(self, item):
+        return self.db.execute("SELECT id, status, parent FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
+                               (item,)).fetchone()
+
+    def resolved(self, note):
+        return self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0] is not None
+
+    def test_a_set_drop_takes_two_members_out_in_one_split(self):
+        items, ids, run = self.bundle()
+        lead_id = self.next_lead()
+        queued = DROP.drop_item(self.db, build, items[1], also=(items[2],), who="operator")
+        new = Path(run["work_path"]).parent / f"repo-build-{lead_id}"
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual([entry["item"] for entry in queued], [items[0], items[1], items[2]])
+        self.assertEqual(queued[0]["id"], lead_id)
+        for item in items[1:]:
+            row = self.latest(item)
+            self.assertEqual((row["status"], row["parent"]), ("queued", None), "each builds alone")
+            [left] = [body for (body,) in self.db.execute(
+                "SELECT body FROM note WHERE item = ? AND body LIKE 'Bundle drop: sd:%'", (item,))]
+            self.assertIn(f"Bundle drop: sd:{item} left build {ids[0]}", left)
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"cancelled"})
+
+    def test_a_capped_run_drops_its_uncapped_members(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        lead_id = self.next_lead()
+        self.split(run, items, [items[0]])
+        self.assertTrue(self.resolved(asked), "the drop resolves the run's own question")
+        new = Path(run["work_path"]).parent / f"repo-build-{lead_id}"
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.latest(items[0])["id"], lead_id)
+        for item in items[1:]:
+            self.assertEqual(self.latest(item)["status"], "queued")
+        notes = [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ?", (items[0],))]
+        self.assertTrue(any(body.startswith(f"Round-cap split: question note #{asked} resolved") for body in notes))
+
+    def test_an_uncapped_lead_builds_alone_and_a_capped_member_leads(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        lead_id = self.next_lead()
+        self.split(run, items, [items[1]])
+        self.assertTrue(self.resolved(asked))
+        self.assertEqual(self.latest(items[1])["id"], lead_id)
+        self.assertEqual(self.files(Path(run["work_path"]).parent / f"repo-build-{lead_id}"), ["README", "b.txt"])
+        for item in (items[0], items[2]):
+            self.assertEqual(self.latest(item)["status"], "queued", "the open question holds no dropped item")
+
+    def test_all_capped_drops_nothing(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        self.split(run, items, items)
+        self.assertFalse(self.resolved(asked))
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
+
+    def test_the_split_passes_over_only_its_own_question(self):
+        items, ids, run = self.bundle(asks=True)
+        asked = self.cap_question(run, items[0])
+        self.split(run, items, [items[0]])
+        self.assertFalse(self.resolved(asked), "the question stands for the whole bundle")
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
+        self.unmade(run)
+        [said] = [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%refused%'", (items[0],))]
+        self.assertIn(f"Question note #{asked} holds the whole bundle", said)
+        # Named directly, a note that is no round-cap question of this run passes nothing.
+        other = add_note(self.db, items[0], "question", "a question by hand\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(DROP.DropRefused, f"note #{other} is no open round-cap question"):
+            DROP.drop_item(self.db, build, items[1], asked=other, who="operator")
+
+    def test_an_answer_before_the_writes_refuses_the_split(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        real = DROP.split_branch
+
+        def answered(plan, done):
+            add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: 1: fix - an input")
+            return real(plan, done)
+
+        with mock.patch.object(DROP, "split_branch", answered):
+            self.split(run, items, [items[0]])
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
+        self.assertEqual(self.statuses(items), ["blocked"] * 3)
+        self.unmade(run)
