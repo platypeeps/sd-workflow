@@ -670,6 +670,7 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("Drop every other candidate: it enters no `Rulings read` list", section)
         self.assertNotIn("treat it as a ruling", section)
         term = "cap at 4 builders"
+        options = "\nOption: keep (Recommended)\nOption: drop"
 
         def note(item: int, args: str, body: str) -> int:
             done = self.shell(f"sd task note {item} {args} --json --body='{body}'")
@@ -682,11 +683,11 @@ class KissAuditRuns(unittest.TestCase):
             return json.loads(done.stdout)["item"]["id"]
 
         caps = item("Builder caps")
-        on_point = note(caps, f"--kind decision --answers {note(caps, '--kind question', f'Keep the {term}?')}",
+        on_point = note(caps, f"--kind decision --answers {note(caps, '--kind question', f'Keep the {term}?{options}')}",
                         "keep")
         copy = item(f"Help copy names the {term}")
         incidental = note(copy, f"--kind decision --answers "
-                                f"{note(copy, '--kind question', 'Use sentence case in Help headings?')}", "yes")
+                                f"{note(copy, '--kind question', 'Use sentence case in Help headings?' + options)}", "yes")
         finding_item = item("Raise the builder cap")
         lane = item(f"Lane notes on the {term}")
         cites = note(lane, "--kind decision", f"sd:{finding_item} stays as filed")
