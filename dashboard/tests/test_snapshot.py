@@ -293,17 +293,18 @@ class TheServer(BrowserSession):
             def warm(self):
                 self.warmed += 1
         kept, summed = (Warm(), Warm(), Warm()), threading.Event()
-        seen = {}
+        seen: dict = {}
 
-        def summary(connection, *, now, fleet):
-            seen.update(thread=threading.current_thread(), fleet=fleet)
+        def summary(connection, *, now, fleet, served_commit):
+            seen.update(thread=threading.current_thread(), fleet=fleet, served_commit=served_commit)
             summed.set()
         with mock.patch.object(health_screen, "summary", summary):
-            server._warm(self.path, kept)
+            server._warm(self.path, kept, "c" * 40)
             self.assertTrue(summed.wait(10))
         self.assertEqual([one.warmed for one in kept], [1, 1, 1])
         self.assertIsNot(seen["thread"], threading.current_thread())
         self.assertIs(seen["fleet"], kept[0])
+        self.assertEqual(seen["served_commit"], "c" * 40)
 
     def test_serving_runs_the_warm_up_main_sets(self):
         built = server.build(self.path, port=0)
