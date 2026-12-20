@@ -3701,8 +3701,8 @@ _STATED_RE = re.compile(
 )
 
 
-#: A trailer line, `Key: value`, and a continuation line, indented under one.
-_TRAILER_LINE = re.compile(r"^[A-Za-z0-9-]+[ \t]*:")
+#: A trailer line, `Key: value` or the line `git cherry-pick -x` appends (sd:14990), and a continuation under one.
+_TRAILER_LINE = re.compile(r"^(?:[A-Za-z0-9-]+[ \t]*:|\(cherry picked from commit )")
 _CONTINUATION = re.compile(r"^[ \t]+\S")
 
 
