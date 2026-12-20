@@ -250,6 +250,20 @@ class SliceBuilderBodyTrailer(unittest.TestCase):
         self.assertIn("No line starts with `Closes:`, `Item:` or `Delivers:`", body)
 
 
+class SliceBuilderNamesAnItemOnEveryCommit(unittest.TestCase):
+    """sd:14753. The agent said partial work leaves the `Closes:` trailer
+    out, so a builder's commit below the tip named no item; `sd-ship
+    prepare` refuses that commit on a rebase merge, and the lead squashed
+    after review, which cost a review round."""
+
+    def test_the_slice_builder_names_its_item_on_a_partial_commit(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        flat = " ".join(body.split())
+        self.assertNotIn("partial work just leaves the trailer out", flat)
+        self.assertIn("names its item with `Refs: sd:N`", flat)
+        self.assertIn("refuses a commit below the tip that names no item", flat)
+
+
 class SliceBuilderDecisionNote(unittest.TestCase):
     """sd:3112. A builder that skips an item for an operator decision writes a
     `question` note with `Option:` lines, which the dashboard shows as buttons;

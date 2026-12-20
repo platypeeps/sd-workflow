@@ -526,9 +526,9 @@ class TheQueueStates(unittest.TestCase):
 class TheCoverage(ScreenCase):
     """sd:11226: Help names every page in the rail and every item kind; a new one fails here until help.md says it."""
 
-    #: Rail entries a plugin fills (pack sd:11262): help.md names their /sdw address in text, as a link to a page the
-    #: plugin may not serve on this machine is refused.
-    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/sdw/studio"}
+    #: Rail entries a plugin fills (pack sd:11262, sd:11260): help.md names their address in text, as a link to a page
+    #: the plugin may not serve on this machine is refused.
+    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/sdw/studio", "Home": "/home", "HOA": "/hoa"}
 
     def test_help_md_links_every_rail_page(self):
         body = help_screen.HELP.read_text(encoding="utf-8")

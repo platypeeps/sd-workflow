@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 #: The trees the gate runs; their own tests may call killpg bare on purpose.
 TREES = ("bin", "dashboard", "lib")
 CAUGHT = {"PermissionError", "OSError"}
-#: Functions that read a killed run's pipe with a bound of their own, by `path:function`.
-BOUNDED_READERS = {"dashboard/sd_dashboard/hoa_download.py:_lines"}
 
 
 def sources():
@@ -50,14 +48,6 @@ def _parsed(source: str):
 def _killpgs(module: ast.AST) -> list[ast.Call]:
     return [node for node in ast.walk(module) if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute) and node.func.attr == "killpg"]
-
-
-def _enclosing(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> list[str]:
-    """Names of the functions around `node`, innermost first."""
-    names = []
-    while (node := _function(parents.get(node), parents)) is not None:
-        names.append(node.name)
-    return names
 
 
 def _function(node: ast.AST, parents: dict[ast.AST, ast.AST]):
@@ -100,7 +90,7 @@ def unbounded_reads(name: str, source: str) -> list[str]:
     """`name:line` of each read in `source` that can wait on a grandchild after a killpg.
 
     Two shapes: a `communicate()` with no `timeout` after a killpg in the same function, and a loop over a
-    `.stdout` in a module that calls killpg (it reads to EOF), outside `BOUNDED_READERS`.
+    `.stdout` in a module that calls killpg (it reads to EOF).
     """
     module, parents = _parsed(source)
     killers = _killpgs(module)
@@ -115,8 +105,7 @@ def unbounded_reads(name: str, source: str) -> list[str]:
                 found.add(f"{name}:{node.lineno}")
     for node in ast.walk(module):
         if isinstance(node, ast.For) and isinstance(node.iter, ast.Attribute) and node.iter.attr == "stdout":
-            if not any(f"{name}:{function}" in BOUNDED_READERS for function in _enclosing(node, parents)):
-                found.add(f"{name}:{node.lineno}")
+            found.add(f"{name}:{node.lineno}")
     return sorted(found)
 
 
@@ -139,8 +128,6 @@ class KillpgSurvivesEperm(unittest.TestCase):
         for source, want in cases:
             with self.subTest(source=source):
                 self.assertEqual(unbounded_reads("x.py", source), want)
-        reader = "def _lines(p):\n    def pump():\n        for line in p.stdout:\n            pass\n" + kill
-        self.assertEqual(unbounded_reads("dashboard/sd_dashboard/hoa_download.py", reader), [])
 
     def test_the_scan_reads_the_extensionless_python_scripts_in_bin(self):
         names = {path.name for path in sources()}

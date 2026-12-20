@@ -2037,13 +2037,13 @@ def items_created_since(connection: sqlite3.Connection, since: str) -> list[dict
 
 
 def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
-    """Every question and decision note of each item that has one from `since` on, older ones too, by item then id:
-    `id`, `item`, `timestamp`, `kind`, `body`, `session` (operator attention, sd:11193)."""
+    """Every question, decision and `On note #` comment of each item with a question or decision from `since` on,
+    by item then id: `id`, `item`, `timestamp`, `kind`, `body`, `session`, `harness_session` (sd:11193, sd:14378)."""
     return connection.execute(
-        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session, note.harness_session FROM note "
         "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
-        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
-        (since,)).fetchall()
+        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') "
+        "OR (note.kind = 'comment' AND note.body LIKE 'On note #%') ORDER BY note.item, note.id", (since,)).fetchall()
 
 
 __all__ += ["asks_and_rulings", "body_text", "items_created_since"]
