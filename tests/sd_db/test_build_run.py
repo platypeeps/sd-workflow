@@ -40,7 +40,7 @@ from sd_db import (
     build_asked,
     build_run,
     build_run_base,
-    build_run_fix,
+    build_run_dispatch,
     build_run_heart,
     database,
     draft,
@@ -7440,27 +7440,34 @@ class ItemCap(Case):
         self.assertEqual(len(self.questions()), 1)
 
     def lead_capped(self, drop_item):
-        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), its round-cap split
-        handed to `drop_item` (sd:15113)."""
+        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
+        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
         self.runs_before(1, members=2)
         record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
             "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
         self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
         drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
         drop.drop_item.side_effect = drop_item(drop)
-        with mock.patch.object(build_run_fix, "bundle_drop", return_value=drop):
+        hosts = build.lane_hosts(self.db)
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
             ended = self.supervisor().run()
-        self.assertEqual(ended["outcome"], "blocked", ended)
+            self.assertEqual(ended["outcome"], "blocked", ended)
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
+            drop.drop_item.assert_not_called()
+            self.release()
+            build_run_dispatch.split_capped(self.db, hosts)
+            build_run_dispatch.split_capped(self.db, hosts)
         return drop
 
-    def test_past_the_cap_the_uncapped_member_leaves_in_one_drop(self):
+    def test_past_the_cap_the_uncapped_member_leaves_in_one_drop_once_released(self):
         drop = self.lead_capped(lambda drop: None)
         [question] = self.questions()
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
                                                who=f"build run {self.bundle['id']}")
 
     def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
-        self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
+        drop = self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
+        self.assertEqual(drop.drop_item.call_count, 1, "a refused split is tried once")
         [question] = self.questions()
         self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
         said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",

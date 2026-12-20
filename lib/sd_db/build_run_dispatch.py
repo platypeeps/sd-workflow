@@ -33,7 +33,7 @@ from .build_run_judge import (
 )
 from .database import transaction
 from .workflow import WorkflowError
-from .writes import add_note, record_state
+from .writes import add_note, record_state, resolve_state
 
 #: The pack checkout this module runs from: its `dashboard/dashboard.sh` is the health check.
 PACK = Path(__file__).resolve().parents[2]
@@ -289,6 +289,7 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     reaped = build.reap(connection, probe=probe, kill=kill, hosts=hosts)
     if hub:
         reaped += draft.reap(connection, probe=probe, kill=kill, hosts=hosts)
+    split = split_capped(connection, hosts)  # after the reap, which releases a capped run (sd:15113)
     moved = watch(connection, lane=lane, probe=probe, hosts=hosts)
     swept = sweep(connection, hosts=hosts)
     stopped = build.stop_on_blocks(connection) if hub else None
@@ -321,7 +322,7 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
         if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued":
             spawn(row["id"])
             spawned.append(row["id"])
-    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
+    return {"reaped": reaped, "split": split, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
             "picked": picked, "claimed": claimed, "drafted": drafted, "spawned": spawned, "why": why}
 
 
@@ -580,6 +581,53 @@ def _ship_body():
         if folder not in sys.path:
             sys.path.append(folder)
     return importlib.import_module("sd_ship_body")
+
+
+#: The checkpoint key prefix of a round-cap split a run left for the dispatch tick, by run (sd:15113): its body
+#: names the run's round-cap question and the members the cap does not name.
+CAP_SPLIT = "build-cap-split:"
+
+
+def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
+    """Each round-cap split a released run of this machine left (`FixSteps.capped_end`, sd:15113): the members
+    the cap does not name leave the bundle in one drop and each builds alone, the capped ones on a new lead. The
+    run's lease holds until the reap reads its supervisor gone, and a drop refuses a held run, so the tick runs it
+    after the reap. Its record is resolved before the drop, so a stop or a second tick drops nothing twice; a
+    refused drop leaves the question for the whole bundle, as before, and says why on the lead. The runs split."""
+    split = []
+    for row in connection.execute("SELECT id, key, body FROM state WHERE kind = 'checkpoint' AND resolved_at IS NULL "
+                                  "AND substr(key, 1, ?) = ? ORDER BY id", (len(CAP_SPLIT), CAP_SPLIT)).fetchall():
+        ident = row["key"][len(CAP_SPLIT):]
+        ran = connection.execute("SELECT owner, outcome, released_at FROM runner_run WHERE id = ?",
+                                 (ident,)).fetchone()
+        if ran is not None and not build.mine(ran, hosts):
+            continue  # its own host's tick drops it, where its worktree is
+        if ran is not None and ran["outcome"] == "blocked" and ran["released_at"] is None:
+            continue  # held: the supervisor or a group may still live
+        try:
+            body = json.loads(row["body"])
+        except (TypeError, ValueError):
+            body = None
+        question, items = (body.get("question"), body.get("items")) if isinstance(body, dict) else (None, None)
+        resolve_state(connection, row["id"])
+        if ran is None or ran["outcome"] != "blocked" or not isinstance(question, int) \
+                or not isinstance(items, list) or not items \
+                or not all(isinstance(item, int) and not isinstance(item, bool) for item in items):
+            continue
+        on = connection.execute("SELECT item FROM note WHERE id = ?", (question,)).fetchone()
+        drop = bundle_drop()
+        try:
+            drop.drop_item(connection, build, items[0], also=tuple(items[1:]), asked=question,
+                           who=f"build run {ident}")
+        except (drop.DropRefused, build.BuildRefused) as refused:
+            if on is not None:
+                names = ", ".join(f"sd:{item}" for item in items)
+                add_note(connection, on["item"], "comment",
+                         f"Build run {ident}: the round-cap split of {names} refused: {refused}. Question note "
+                         f"#{question} holds the whole bundle"[:build.FINDING_MAX])
+            continue
+        split.append(ident)
+    return split
 
 
 @functools.cache

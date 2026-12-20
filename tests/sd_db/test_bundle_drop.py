@@ -16,7 +16,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sd_db import build, build_run, operations, paths, runner, today, workflow, writes
+from sd_db import (
+    build,
+    build_run,
+    build_run_dispatch,
+    operations,
+    paths,
+    runner,
+    today,
+    workflow,
+    writes,
+)
 from sd_db.testing.family import patch_family, patch_family_multiple
 from sd_db.writes import add_note, create_build, record_state, upsert_repo
 
@@ -78,7 +88,7 @@ class Repo(Case):
         git(work, "add", "-A")
         git(work, "commit", "-q", "-m", message)
 
-    def bundle(self, cite_second=True, asks=False):
+    def bundle(self, cite_second=True, asks=False, release=True):
         """Three items built on one branch, ended blocked: the lead's commit, the second's, a review fix citing the
         lead, the third's. (items, build ids, run). `cite_second` False: the second's commit is an
         uncited edit of the lead's file instead. `asks`: the run ends with a question of its own, on the lead."""
@@ -97,9 +107,14 @@ class Repo(Case):
         build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
         build.end(self.db, run["id"], "blocked", "3 review rounds left blockers: a.txt:1 lead",
                   question=f"Build run {run['id']} cannot rule on: x\nOption: A (Recommended)\nOption: B" if asks else None)
-        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        if release:
+            self.release()
         ids = [member["id"] for member in build.run(self.db, run["id"])["members"]]
         return items, ids, run
+
+    def release(self):
+        """The reap reads the supervisor gone and releases the ended run."""
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
 
     def delivers(self, item, name="1.txt", text="1\n"):
         """origin/main lands `item`'s work in a squash whose trailer delivers it, as `sd-ship` writes one."""
@@ -2083,11 +2098,34 @@ class RoundCapSplit(Repo):
             "round runs. Rule every blocker below:\n1. a.txt:1 a blocker\n"
             "Option: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"))
 
-    def split(self, run, items, capped):
-        """`FixSteps.split_capped` of the run's supervisor, on a stand-in holding what it reads."""
-        mark = f"Build run {run['id']}: past the cap of "
-        stand_in = mock.Mock(db=self.db, ident=run["id"], lead=items[0], others=items[1:], skipped=lambda: [])
-        build_run.Supervisor.split_capped(stand_in, dict.fromkeys(capped, 4), mark)
+    def split(self, run, items, capped, asked=None):
+        """The split `FixSteps.capped_end` leaves for the dispatch tick, then the tick's split; the runs split."""
+        asked = asked or self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'question'",
+                                         (items[0],)).fetchone()[0]
+        uncapped = [item for item in items if item not in capped]
+        if uncapped:
+            record_state(self.db, "checkpoint", key=f"{build_run_dispatch.CAP_SPLIT}{run['id']}",
+                         body={"question": asked, "items": uncapped})
+        return build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db))
+
+    def open_splits(self):
+        return self.db.execute("SELECT COUNT(*) FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                               "'build-cap-split:%' AND resolved_at IS NULL").fetchone()[0]
+
+    def test_a_held_run_splits_only_once_the_reap_releases_it(self):
+        """The blocker on build/sd-4589: the supervisor split its own run, whose lease it still held, so every
+        drop refused. The tick waits for the release, then splits once."""
+        items, ids, run = self.bundle(release=False)
+        asked = self.cap_question(run, items[0])
+        self.assertEqual(self.split(run, items, [items[0]], asked), [])
+        self.assertEqual(self.open_splits(), 1, "a held run keeps its split for a later tick")
+        self.assertFalse(self.resolved(asked))
+        self.release()
+        self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [run["id"]])
+        self.assertTrue(self.resolved(asked))
+        self.assertEqual(self.latest(items[1])["status"], "queued")
+        self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [], "once")
+        self.assertEqual(self.open_splits(), 0)
 
     def latest(self, item):
         return self.db.execute("SELECT id, status, parent FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
@@ -2116,7 +2154,7 @@ class RoundCapSplit(Repo):
         items, ids, run = self.bundle()
         asked = self.cap_question(run, items[0])
         lead_id = self.next_lead()
-        self.split(run, items, [items[0]])
+        self.assertEqual(self.split(run, items, [items[0]]), [run["id"]])
         self.assertTrue(self.resolved(asked), "the drop resolves the run's own question")
         new = Path(run["work_path"]).parent / f"repo-build-{lead_id}"
         self.assertEqual(self.files(new), ["README", "a.txt"])
@@ -2140,14 +2178,15 @@ class RoundCapSplit(Repo):
     def test_all_capped_drops_nothing(self):
         items, ids, run = self.bundle()
         asked = self.cap_question(run, items[0])
-        self.split(run, items, items)
+        self.assertEqual(self.split(run, items, items), [])
         self.assertFalse(self.resolved(asked))
         self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
 
     def test_the_split_passes_over_only_its_own_question(self):
         items, ids, run = self.bundle(asks=True)
         asked = self.cap_question(run, items[0])
-        self.split(run, items, [items[0]])
+        self.assertEqual(self.split(run, items, [items[0]], asked), [])
+        self.assertEqual(self.open_splits(), 0, "one try: a refused split is not tried again")
         self.assertFalse(self.resolved(asked), "the question stands for the whole bundle")
         self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
         self.unmade(run)
@@ -2169,7 +2208,7 @@ class RoundCapSplit(Repo):
             return real(plan, done)
 
         with mock.patch.object(DROP, "split_branch", answered):
-            self.split(run, items, [items[0]])
+            self.split(run, items, [items[0]], asked)
         self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
         self.assertEqual(self.statuses(items), ["blocked"] * 3)
         self.unmade(run)

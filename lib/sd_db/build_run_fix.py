@@ -29,7 +29,7 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
-from .build_run_dispatch import bundle_drop, log_dir
+from .build_run_dispatch import CAP_SPLIT, log_dir
 from .database import transaction
 from .writes import add_note, record_state
 
@@ -126,44 +126,26 @@ class FixSteps:
         question = "\n".join([head, *lines]) + options
         mark = f"Build run {self.ident}: {CAP_ASKED}"
 
+        # The members the cap does not name, which the dispatch tick drops once the reap releases the run: its
+        # lease holds while this supervisor lives, and a drop refuses a held run (sd:15113, ruling #147855).
+        skipped = set(self.skipped()) - {self.lead}
+        uncapped = [item for item in [self.lead, *self.others] if item not in skipped and item not in capped]
+
         def ask() -> None:
             # Found by its opening, as `rule` finds its note: a supervisor that walks here again without its marks
-            # (a new image, a lost answer) asks nothing twice.
+            # (a new image, a lost answer) asks nothing twice. The split's record lands with the question.
             with transaction(self.db):
                 if not self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
                                        "= ?", (self.lead, len(mark), mark)).fetchone():
-                    add_note(self.db, self.lead, "question", question)
+                    asked = add_note(self.db, self.lead, "question", question)
+                    if uncapped:
+                        record_state(self.db, "checkpoint", key=f"{CAP_SPLIT}{self.ident}",
+                                     body={"question": asked, "items": uncapped})
 
         self.once("cap-question", ask)
-        ended = self.finish(
+        return self.finish(
             "blocked", f"{CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
                        f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}")
-        if ended.get("outcome") == "blocked":
-            self.split_capped(capped, mark)
-        return ended
-
-    def split_capped(self, capped: dict[int, int], mark: str) -> None:
-        """After the round cap's blocked end, the members the cap does not name leave the bundle in one drop and
-        each builds alone; the capped ones build on a new lead (sd:15113, ruling #147855). The drop resolves this
-        run's question (`mark`) in its own writes: until then, any stop leaves the whole bundle waiting on it, as
-        before. A refused drop leaves it so and says why on the lead."""
-        skipped = set(self.skipped()) - {self.lead}
-        uncapped = [item for item in [self.lead, *self.others] if item not in skipped and item not in capped]
-        if not uncapped:
-            return
-        found = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
-                                "= ? ORDER BY id DESC LIMIT 1", (self.lead, len(mark), mark)).fetchone()
-        if found is None:
-            return
-        drop = bundle_drop()
-        try:
-            drop.drop_item(self.db, build, uncapped[0], also=tuple(uncapped[1:]), asked=found["id"],
-                           who=f"build run {self.ident}")
-        except (drop.DropRefused, build.BuildRefused) as refused:
-            names = ", ".join(f"sd:{item}" for item in uncapped)
-            add_note(self.db, self.lead, "comment",
-                     f"Build run {self.ident}: the round-cap split of {names} refused: {refused}. Question note "
-                     f"#{found['id']} holds the whole bundle"[:build.FINDING_MAX])
 
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.

@@ -27,12 +27,16 @@ its old commits named in a note. The capped members stay on a new lead.
 ## Approach
 
 1. `capped_end` asks its question on the lead and ends the run blocked, as
-   before. The question is written first, so any stop after it leaves
-   today's state: the whole bundle waits on the question.
-2. After the end, `split_capped` drops the uncapped members, the ones the run
-   delivers (not `skipped`) and the cap does not name, in one
-   `drop_item(..., also=..., asked=N)` call. `N` is the run's own round-cap
-   question.
+   before. In the question's transaction it records the split: a
+   `build-cap-split:<run>` checkpoint naming the question and the uncapped
+   members, the ones the run delivers (not `skipped`) that the cap does not
+   name. Any stop after it leaves today's state: the whole bundle waits on
+   the question.
+2. A blocked run keeps its lease until the reap reads its supervisor gone
+   (`_release`), and a drop refuses a held run. So the dispatch tick runs
+   the split, after its reap: `split_capped` takes each open record of a
+   released run of this host. It resolves the record first, then calls
+   `drop_item(..., also=..., asked=N)` once. `N` is the run's question.
 3. `drop_plan` takes a set: `item` plus `also`. Each one must be a member of
    the same ended bundle. The kept members are the rest, under the new lead.
    `asked` names the one question the waits checks pass over. It must be the
@@ -65,14 +69,15 @@ the wrong lines. The cost is one builder run and one review on the new lead.
 | Step | State moved | Failure | Recovery | Test |
 |---|---|---|---|---|
 | ask | question on lead | supervisor stops | `once` asks no twice; question stands, bundle whole | existing cap tests |
-| end | run blocked | stop before split | question stands; Retry rules the whole bundle | test_a_refused_split_leaves_the_question |
-| plan | nothing | a commit cites no item, a member moved, a design | DropRefused: comment on lead, question stands | test_a_refused_split_leaves_the_question |
+| end | run blocked, lease held | tick before the release | record waits for a later tick | test_a_held_run_splits_only_once_the_reap_releases_it |
+| tick | record resolved | stop before the drop | no split; question stands, bundle whole | test_a_held_run_splits_only_once_the_reap_releases_it |
+| plan | nothing | a commit cites no item, a member moved, a design | DropRefused: comment on lead, question stands | test_a_refused_round_cap_split_leaves_the_question_for_the_bundle |
 | plan | nothing | another question waits | refused: only `asked` is passed over | test_the_set_drop_passes_over_only_the_named_question |
 | reserve | reserved build row | stop after | existing: drop_release on refusal | existing drop tests |
 | split | new branch, worktree | cherry-pick fails | undo_split removes both, row released | existing drop tests |
 | writes | rows, question | plan changed or question answered meanwhile | refused in the transaction; split undone; question stands | test_an_answer_before_the_writes_refuses_the_split |
 | writes | rows, question | commit lands | dropped items queued alone, kept on new lead, question resolved | test_a_capped_run_drops_its_uncapped_members |
-| replay | none | supervisor walks again after a hub fault | the end replays from `ending`; no second split | the drop refuses a member already gone |
+| replay | none | a second tick | the record is resolved; no second split | test_a_held_run_splits_only_once_the_reap_releases_it |
 ```
 
 ## Acceptance criteria
