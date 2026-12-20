@@ -715,7 +715,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         call then), or when no such pull request is open. A head the default base holds too is no stack. A
         failed read raises `Unread`, never a guessed base; the base is fetched once found.
         """
-        if not self.work.is_dir():
+        if not (self.work / ".git").exists():  # a folder git has not made a worktree yet holds no refs to read
             return None
         default = self.default_base()
         # Local refs first: with no origin branch under the head that the default base lacks (the run's own
