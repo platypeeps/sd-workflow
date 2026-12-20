@@ -3329,6 +3329,40 @@ class Supervise(Case):
         self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
         self.assertIn("sd gate check gave no result", ended["why"])
 
+    def gate_check_says(self, report: dict, summary: str):
+        """A managed gate whose `sd gate check` waited out a busy slot on stderr, then printed `report`."""
+        waits = "".join(f"still waiting for a gate slot after {n * 60}s: 2 of 2 in use; slot 1 held by tests "
+                        f"(pid {n}) in example.test/worktree\n" for n in range(1, 40))
+        said = json.dumps({"exit_code": 1, "status": "failure", "summary": summary, "report": report})
+        tools = self.root / "tools"
+        (tools / "check.py").write_text(f"import sys\nsys.stderr.write({waits!r})\nprint({said!r})\nsys.exit(1)\n",
+                                        encoding="utf-8")
+        check = [sys.executable, str(tools / "check.py")]
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")], check=check)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1", "fix"], sd_review=["blocking", "offdelta", "clean"])
+        return self.supervisor(checks=lambda work: []).run()
+
+    def test_a_failed_gate_s_finding_is_its_summary_not_its_slot_wait(self):
+        """sd:15028: the gate waited 391 s for a busy slot, then a test failed; the finding kept the last 1500
+        characters of stdout and stderr, which were the slot-wait lines, so the lead ruled a real failure gate
+        contention. The finding is the gate's own summary."""
+        failed = "sd-check fail (precheck pass, check fail: shard tests.test_example: 1s exit=1)"
+        self.gate_check_says({"status": "fail", "gate_slot": {"timed_out": False, "waited_seconds": 391.0}}, failed)
+        fix = self.calls("claude")[2]["argv"]
+        prompt = fix[fix.index("-p") + 1]
+        self.assertIn(failed, prompt)
+        self.assertNotIn("still waiting for a gate slot", prompt)
+
+    def test_a_gate_that_ran_out_its_slot_wait_is_no_fix_round(self):
+        """sd:15028: a gate that found no free slot in its bound ran no check: unknown, never a code blocker."""
+        ended = self.gate_check_says({"status": "fail", "gate_slot": {"timed_out": True}},
+                                     "sd-check fail: no gate slot came free")
+        self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
+        self.assertIn("no gate slot", ended["why"])
+
     def test_a_filed_follow_up_is_a_rebuttal_the_lane_review_honours(self):
         """Review of sd:9769: the lane reviews the branch again; the same finding must not block it there."""
         import importlib.machinery
@@ -5869,6 +5903,11 @@ class Supervise(Case):
         for brief in (build_run.BRIEF, build_run.FIX):
             self.assertNotIn("Refs: sd:N", brief)
         self.assertIn("its item's `Closes: sd:N` trailer on it", " ".join(build_run.FIX.split()))
+
+    def test_the_brief_says_prepare_refuses_a_commit_naming_no_item(self):
+        """sd:14753: `sd-ship prepare` refuses a commit below the tip that names no item, as a rebase lands it
+        as it is; the brief says why each commit carries its trailer, so a lead need not squash after review."""
+        self.assertIn("refuses a commit below the tip that names no item", " ".join(build_run.BRIEF.split()))
 
     def test_the_brief_runs_make_precheck_before_the_report(self):
         """sd:12840: the lane failed on precheck tests and the mypy ratchet a builder never ran; the brief

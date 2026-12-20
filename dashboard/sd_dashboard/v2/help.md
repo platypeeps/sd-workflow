@@ -40,7 +40,7 @@
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
 - [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
-- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
 - [Help](/help): this page.
 
 ## Item kinds

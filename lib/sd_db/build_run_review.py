@@ -1144,11 +1144,19 @@ class ReviewSteps:
             if code == 125 and self.refused():  # the gate started nothing: unknown, never a failure of the code
                 raise Unread(f"sd gate run did not start `{said}`; see {self.out('checks.err')}")
             if code != 0:
-                tail = "".join(path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
-                               for path in (self.out("checks"), self.out("checks.err")))
+                out, err = (path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+                            for path in (self.out("checks"), self.out("checks.err")))
+                tail = out + err
                 if managed and code == 1 and not tail.lstrip().startswith("{"):
                     # `sd gate check` refused (no worktree, no commit): it printed no result, so no check ran.
                     raise Unread(f"sd gate check gave no result at {head[:12]}: {tail.strip()[-500:]}")
+                if managed and code == 1:
+                    # sd:15028: the gate's slot-wait lines on stderr filled the tail and hid what failed, so a
+                    # failed test read as a busy gate. Its summary says what failed; a run with no slot ran nothing.
+                    summary, timed_out = _gate_said(out)
+                    if timed_out:
+                        raise Unread(f"sd gate check ran no check at {head[:12]}: no gate slot came free in its bound")
+                    tail = summary or tail
                 return [{"path": said, "line": "-", "summary": f"exit {code}: {tail.strip()[-1500:]}"}]
             # A check that rewrote a tracked file tested a tree `head` does not hold; an unread status raises Unread.
             changed = _read([*self.tools.git, "-C", str(self.work), "-c", "core.quotePath=false", "status",
@@ -1270,3 +1278,19 @@ class ReviewSteps:
                  + (f" (class {row.get('family')}; instances: {', '.join(map(str, row['instances']))})"
                     if isinstance(row.get("instances"), list) and row["instances"] else "") for row in blockers]
         return "; ".join(lines[:limit]) if limit else "\n".join(f"- {line}" for line in lines)
+
+
+def _gate_said(out: str) -> tuple[str, bool]:
+    """`sd gate check`'s JSON result on stdout: its `summary` ("" when it names none), and whether its gate
+    waited out the slot bound and ran no check (`report.gate_slot.timed_out`, pack sd:7412). Not JSON: ("", False)."""
+    try:
+        said = json.loads(out)
+    except ValueError:
+        return "", False
+    if not isinstance(said, dict):
+        return "", False
+    report = said.get("report")
+    slot = report.get("gate_slot") if isinstance(report, dict) else None
+    summary = said.get("summary")
+    return (summary if isinstance(summary, str) else "",
+            isinstance(slot, dict) and slot.get("timed_out") is True)
