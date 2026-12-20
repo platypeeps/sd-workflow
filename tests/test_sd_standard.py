@@ -257,6 +257,14 @@ class Standard(unittest.TestCase):
         self.github = FakeGitHub(model(fail={"GET /rules/branches/main": (502, "Bad Gateway")}))
         self.assertEqual(self.merge_step().state, "unknown")
 
+    def test_settings_that_leave_a_method_out_declare_nothing(self) -> None:
+        """Ruling on sd:15103: settings with no squash field declared rebase, a later pick, for good."""
+        self.owners = ("someone-else",)
+        del self.github.state["repo"]["allow_squash_merge"]
+        step = self.merge_step()
+        self.assertEqual(step.state, "unknown")
+        self.assertIn("allow_squash_merge", step.detail)
+
     def test_an_incomplete_ruleset_declares_nothing(self) -> None:
         """Review of sd:15103: a ruleset answer with no enforcement read as no rule, so D5 declared squash
         where the ruleset allows only rebase."""
@@ -558,8 +566,10 @@ class GithubMethod(unittest.TestCase):
             (None, empty, None), ([], empty, None), ("allow_squash_merge", empty, None),
             (every, unread, None), ({}, empty, None),
             ({"allow_squash_merge": "true", "allow_rebase_merge": 1}, empty, None),
-            ({"allow_merge_commit": True}, linear, None),
-            ({"allow_merge_commit": True, "allow_rebase_merge": True}, linear, "rebase"),
+            ({"allow_merge_commit": True, "allow_rebase_merge": False, "allow_squash_merge": False}, linear,
+             None),
+            ({"allow_merge_commit": True, "allow_rebase_merge": True, "allow_squash_merge": False}, linear,
+             "rebase"),
             (every, empty, "squash"),
         ]
         for metadata, read, want in cases:
@@ -609,7 +619,22 @@ class GithubMethod(unittest.TestCase):
                 read = {"rulesets": rulesets, "error": ""} | ({} if rules is None else {"rules": rules})
                 self.assertIsNone(sd_protection.github_method(every, read))
                 self.assertTrue(sd_protection.ruleset_gap(read))
+        # Ruling on sd:15103 (declare only on a complete read): `read_rulesets` dropped a rules entry that
+        # is no object before `ruleset_gap` saw it, and settings that leave a merge field out picked a
+        # later method in the order.
+        pages = {"rules": [None, dict(rebase_only, ruleset_id=1)], "ruleset": active}
+        fetched = sd_protection.read_rulesets(
+            lambda endpoint: (200, pages["rules"] if "/rules/" in endpoint else pages["ruleset"]),
+            "repos/operator/example", "main")
+        self.assertTrue(sd_protection.ruleset_gap(fetched))
+        self.assertIsNone(sd_protection.github_method(every, fetched))
         complete = {"rules": [dict(rebase_only, ruleset_id=1)], "rulesets": {1: active}, "error": ""}
+        for field in sd_protection.ALLOW_FIELD.values():
+            with self.subTest(f"{field} not reported"):
+                partial = {key: value for key, value in every.items() if key != field}
+                self.assertIsNone(sd_protection.github_method(partial, complete))
+                self.assertIn(field, sd_protection.declaration_gap(partial, complete))
+        self.assertEqual(sd_protection.declaration_gap(every, complete), "")
         self.assertEqual((sd_protection.github_method(every, complete), sd_protection.ruleset_gap(complete)),
                          ("rebase", ""))
 

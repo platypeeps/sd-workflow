@@ -497,7 +497,7 @@ class PrepareSteps(ShipState):
             read = self.api.rulesets_observed(base)
         except Refusal as refused:  # a request that never answered is unread, as `refuse_unlandable` reads it
             read = {"error": str(refused)}
-        method, gap = sd_protection.github_method(metadata, read), sd_protection.ruleset_gap(read)
+        method, gap = sd_protection.github_method(metadata, read), sd_protection.declaration_gap(metadata, read)
         if method is None:
             print(f"sd-ship: the policy declares no merge_method and GitHub's answer for {base} names none "
                   f"to declare{': ' + gap if gap else ''}", file=sys.stderr)

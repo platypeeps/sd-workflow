@@ -122,7 +122,7 @@ def read_rulesets(fetch: Fetch, prefix: str, branch: str) -> dict[str, Any]:
 
     Returns `{"rules": [...], "rulesets": {id: object}, "error": str}`.
     `error` is non-empty when something could not be observed -- the rules
-    endpoint did not answer 200 with a list, or a cited ruleset did not
+    endpoint did not answer 200 with a list of objects, or a cited ruleset did not
     answer 200 with an object -- and then `rules` and `rulesets` hold what
     was read before the fault. A caller that gates a merge refuses on it; a
     caller that reports names it. Only a 200 is an answer here: the rules
@@ -141,7 +141,9 @@ def read_rulesets(fetch: Fetch, prefix: str, branch: str) -> dict[str, Any]:
             message = body.get("message") if isinstance(body, dict) else None
             return {"rules": rules, "rulesets": {},
                     "error": f"{message or 'branch rulesets could not be observed'} (HTTP {status})"}
-        rules.extend(rule for rule in body if isinstance(rule, dict))
+        if not all(isinstance(rule, dict) for rule in body):  # a rule not read, not one absent (sd:15103)
+            return {"rules": rules, "rulesets": {}, "error": f"a branch rule answered as no object (page {page})"}
+        rules.extend(body)
         if len(body) < PAGE_SIZE:
             break
     else:
@@ -541,15 +543,28 @@ def ruleset_gap(read: dict[str, Any]) -> str:
     return ""
 
 
+def declaration_gap(metadata: Any, read: dict[str, Any]) -> str:
+    """What the settings (`metadata`) and `read` leave unknown for a declaration, "" for nothing.
+
+    A declaration lasts, so it is made from a complete read alone (ruling on sd:15103): settings that
+    leave a merge field out, or report it as no bool, would pick a later method in the order.
+    """
+    if not isinstance(metadata, dict):
+        return "the repository settings answered as no object"
+    unread = [field for field in ALLOW_FIELD.values() if not isinstance(metadata.get(field), bool)]
+    if unread:
+        return f"the repository settings do not report {', '.join(unread)}"
+    return ruleset_gap(read)
+
+
 def github_method(metadata: Any, read: dict[str, Any]) -> str | None:
     """The merge method GitHub lands on the base branch, for a policy that declares none (sd:15103).
 
-    Of squash, rebase and merge, the first the repository settings (`metadata`) enable, `True` only,
-    and the base's active rulesets (`read`, `read_rulesets`' answer) allow; linear history leaves out
-    merge. None when the rulesets did not read whole (`ruleset_gap`) or no method fits: the caller
-    declares nothing.
+    Of squash, rebase and merge, the first the repository settings (`metadata`) enable and the base's
+    active rulesets (`read`, `read_rulesets`' answer) allow; linear history leaves out merge. None when
+    the read is not complete (`declaration_gap`) or no method fits: the caller declares nothing.
     """
-    if not isinstance(metadata, dict) or ruleset_gap(read):
+    if declaration_gap(metadata, read):
         return None
     methods, linear = landing_rules(read["rules"], read["rulesets"])
     return next((name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True

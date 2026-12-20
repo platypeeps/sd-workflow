@@ -1,0 +1,11 @@
+fix(ship): declare a merge method only from a complete read
+
+Ruling on sd:15103: declare merge_method only on a complete read.
+Two gaps were left. read_rulesets dropped a rules entry that is no
+object, so ruleset_gap never saw it; it now answers an error, which
+the merge gate already refuses on. Repository settings that left a
+merge field out picked a later method in the order; the new
+declaration_gap names each field not reported, and prepare and
+sd fleet standard step D5 both read it and declare nothing.
+
+Closes: sd:15103

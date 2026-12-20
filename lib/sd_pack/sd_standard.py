@@ -469,9 +469,10 @@ def merge_method_step(call: sd_ci.Call, connection: Any, row: Any, repo: dict, o
         return Step("D5", "row", subject, "ok", str(held), held, held)
     base = str((policy or {}).get("base") or repo["default_branch"])
     read = sd_protection.read_rulesets(lambda endpoint: call("GET", endpoint, None), PREFIX, base)
-    if gap := sd_protection.ruleset_gap(read):
-        return Step("D5", "row", subject, "unknown", f"the rulesets on {base} were not read whole: {gap}")
-    method = sd_protection.github_method({**repo, "allow_rebase_merge": False} if owned else repo, read)
+    settings = {**repo, "allow_rebase_merge": False} if owned else repo
+    if gap := sd_protection.declaration_gap(settings, read):
+        return Step("D5", "row", subject, "unknown", f"GitHub's answer for {base} was not read whole: {gap}")
+    method = sd_protection.github_method(settings, read)
     if method is None:
         return Step("D5", "row", subject, "skip", f"GitHub lands no merge method on {base}: enable one, then "
                     "check again")
