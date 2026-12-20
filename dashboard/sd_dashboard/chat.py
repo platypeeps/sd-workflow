@@ -123,14 +123,28 @@ def _context(state: dict | None, *, scope: str, page: str, selected: dict | None
     return "\n".join(lines + ["---", "", "Question:", text, ""])
 
 
+#: A quote mark that opens or closes a string on a line; an apostrophe inside a word (`it's`) is none.
+_QUOTE = re.compile(r"""(?<!\\)"|(?<![\w\\])'|(?<!\\)'(?!\w)""")
+
+
 def _tilde(text: str) -> str:
-    """`text` with each path under HOME as `~` (sd:14379), only where a shell expands `~`: at the text's start, or
-    after whitespace, a backtick or `(`. A path in quotes or after `=` or `:` stays, as does a name that only starts
-    as HOME does or holds it further in: pasted, `~` there names no folder."""
+    """`text` with each path under HOME as `~` (sd:14379), only where a shell expands `~` to it.
+
+    HOME is rewritten when it starts a word (the text's start, or after whitespace, a backtick or `(`), ends as a
+    path part does (`/`, whitespace, the end, a closing bracket or quote, or `.,;:` that ends a sentence) and sits
+    in no quoted string on its line. So a sibling folder (`<home>.old`), a path after `=` or `:`, and a path
+    anywhere inside quotes stay as written: pasted, `~` there names another folder or none. An odd count of quote
+    marks before it on the line is a string still open; unsure, the path stays."""
     home = str(Path.home()).rstrip("/")
     if not home:
         return text
-    return re.sub(rf"(?:(?<=\A)|(?<=[\s`(])){re.escape(home)}(?![^/\s.,;:)\]'\"`])", "~", text)
+
+    def shorten(found: re.Match) -> str:
+        line = text[text.rfind("\n", 0, found.start()) + 1:found.start()]
+        marks = [mark[-1] for mark in _QUOTE.findall(line)]
+        return found[0] if marks.count('"') % 2 or marks.count("'") % 2 else "~"
+
+    return re.sub(rf"(?:(?<=\A)|(?<=[\s`(])){re.escape(home)}(?=/|\s|\Z|[)\]'\"`]|[.,;:](?:\s|\Z))", shorten, text)
 
 
 def answer(connection, text: str, *, scope: str, page: str, selected: dict | None):

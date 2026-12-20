@@ -248,6 +248,19 @@ class TheFailures(ChatCase):
         self.assertEqual(answer["answer"], (f'cd "{home}/my dir" && cat \'{home}/a\' && X={home}/b PATH=/bin:{home}/c\n'
                                             "`~/d` (~/e)"))
 
+    def test_a_sibling_folder_and_a_path_inside_a_quoted_string_stay(self):
+        """Second review of sd:14379: `<home>.old/log` drew as `~.old/log`, another folder, and a path after a space
+        inside quotes (`grep -F "cwd <home>/repos"`) took a `~` no shell expands there. Both stay. A sentence's
+        closing period and an apostrophe in prose are no folder name and no quote: those paths still shorten."""
+        home = str(self.home)
+        kept = (f"cat {home}.old/log {home},v {home}:x\n"
+                f'grep -F "cwd {home}/repos" run.log\n'
+                f"sh -c 'cat {home}/a' and \"{home}\"\n")
+        (self.double / "reply").write_text(kept + f"It's in {home}/logs, not {home}. Don't use ({home}/b).\n")
+        status, _, answer = self.ask()
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["answer"], kept + "It's in ~/logs, not ~. Don't use (~/b).")
+
     def test_a_long_answer_is_cut(self):
         (self.double / "reply").write_text("x" * (chat.ANSWER_MAX + 50))
         status, _, answer = self.ask()
