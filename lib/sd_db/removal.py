@@ -825,7 +825,9 @@ def _plan_repo(connection, path, *, with_items, home):
               "item": [], "note": [], "build": [], "cost": []}
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")
                  for (key,) in _votes(connection, "SELECT key FROM vote WHERE repo=? ORDER BY key", (path,))]
-    found = connection.execute("SELECT id, status FROM item WHERE repo=? ORDER BY id", (path,)).fetchall()
+    from .checkouts import items_of
+
+    found = items_of(connection, path)
     items = [ident for ident, _ in found]
     malformed = []
     # sd:13614: an open item still needs its repo, so even --with-items keeps it.
