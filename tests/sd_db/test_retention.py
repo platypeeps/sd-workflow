@@ -1292,7 +1292,6 @@ class TheLaneLogs(PruneCase):
         report = self.db.execute("SELECT body FROM item WHERE id=?", (pruned.report,)).fetchone()
         self.assertIn("5 old lane log(s) removed", json.loads(report["body"])["text"])
 
-    @hub_only
     def test_a_shots_folder_whose_rmdir_fails_keeps_its_pngs_and_is_reported(self):
         """sd:14399: the PNGs went, then the folder's rmdir failed and the prune said nothing."""
         from sd_db import retention as module
@@ -1308,7 +1307,6 @@ class TheLaneLogs(PruneCase):
         self.assertEqual(len(problems), 1)
         self.assertIn(f"{self.repo.name}/{folder.name}: Permission denied", problems[0])
 
-    @hub_only
     def test_a_file_that_reaches_a_shots_folder_mid_prune_is_reported(self):
         """sd:14399: a file written while the PNGs went failed the rmdir; the prune hid it."""
         from sd_db import retention as module
