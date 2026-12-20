@@ -2135,8 +2135,10 @@ class Runner(Lane):
         caught_up = sd_lane.caught_up
 
         def another_run_ends_first(worktree: pathlib.Path, expected: str) -> str:
+            # A queue read leaves an ended entry's body out (sd:14319); an enqueue gives the new entry its own.
             sd_lane.update(self.store(), lambda entries: entries.append(
-                {**entries[0], "id": "later", "position": 2, "expected_head": moved}))
+                {**entries[0], "id": "later", "position": 2, "expected_head": moved,
+                 "body": self.body.read_text(encoding="utf-8")}))
             return caught_up(worktree, expected)
         with patch_family(sd_lane, "caught_up", another_run_ends_first):
             with self.assertRaises(sd_lane.LaneError) as refused:
@@ -6489,6 +6491,49 @@ class HubReads(SharedQueue):
         self.assertLess(time.monotonic() - started, 1.0, "a hub read waited on the write lock")
         self.assertIsNone(stop)
         self.assertTrue(writer.in_transaction, "a hub read waited until the writer rolled back")
+
+
+class EndedBodies(SharedQueue):
+    """sd:14319: a queue read left every ended entry's pull-request text in the database, 11 MB of it."""
+
+    def ended(self, text: str) -> None:
+        """Item 1 enqueued with body `text`, run until it stops prepared: an end `retry` takes."""
+        self.body.write_text(text, encoding="utf-8")
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
+
+    def test_the_enqueue_read_under_the_lock_leaves_out_ended_bodies(self) -> None:
+        self.ended("Item: sd:1\n" + "ended words\n" * 20000)
+        import sd_db.workflow as workflow
+        real, reads = workflow.lane_stored, []
+
+        def measured(connection: Any, repository: str, *rest: Any) -> list[dict]:
+            rows = real(connection, repository, *rest)
+            reads.append((connection.in_transaction, len(json.dumps(rows))))
+            return rows
+        tree = self.worktree("topic")
+        self.body.write_text("Item: sd:2\n", encoding="utf-8")
+        with mock.patch.object(workflow, "lane_stored", measured):
+            sd_lane.enqueue_entry(tree, 2, "fix: two", self.body, self.environ, claim="deliver")
+        locked = [size for held, size in reads if held]
+        self.assertTrue(locked, "no queue read ran in the enqueue's write transaction")
+        self.assertLess(max(locked), 10000, "the enqueue read an ended entry's body under the lock")
+        prepared, pending = self.entries()
+        self.assertEqual(("body" in prepared, pending["body"]), (False, "Item: sd:2\n"))
+
+    def test_a_retry_takes_the_ended_entrys_body(self) -> None:
+        text = "Item: sd:1\n\nWords é <b>of</b> the entry.\n"
+        self.ended(text)
+        self.assertEqual(sd_lane.retry(self.repo, 1, self.environ, manual=True)["body"], text)
+        self.assertEqual(self.entries()[-1]["body"], text)
+
+    def test_a_change_to_an_ended_entry_keeps_its_body(self) -> None:
+        self.ended("Item: sd:1\nkept\n")
+        sd_lane.update(self.store(), lambda rows: [row.update(note="seen") for row in rows
+                                                   if row.get("status") == "prepared"])
+        key, last = self.rows()[-1]
+        self.assertEqual((last.get("note"), last.get("body")), ("seen", "Item: sd:1\nkept\n"))
 
 
 class EnqueuePrechecks(SharedQueue):
