@@ -39,9 +39,8 @@ def snooze_row(args: argparse.Namespace) -> int:
         until = None if args.clear else args.until
         duration = SNOOZE_FOR.fullmatch(until or "")
         if duration:
-            unit = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[duration[2]]
-            until = (datetime.datetime.now(datetime.UTC)
-                     + datetime.timedelta(**{unit: int(duration[1])})).isoformat(timespec="seconds")
+            until = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+                **{sd_work.SINCE_UNITS[duration[2]]: int(duration[1])})).isoformat(timespec="seconds")
         reader = sd_handoff_rows.connect(sd_db, write=False)
         try:
             refuse_hub_only(reader, "sd today snooze")
