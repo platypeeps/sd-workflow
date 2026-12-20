@@ -18,6 +18,9 @@ A refusal test also needs a positive success control.
 An absence assertion alone can pass after a usage error, missing dependency, or early crash.
 Check the successful exit code and output unique to the intended path before asserting absent refusal text.
 
+A test that restates a constant or mirrors the code's branches passes by construction.
+It proves nothing: assert an outcome the code computes, from an input the test chose.
+
 Static checks catch identical operands, literal-only assertions, and missing assertions.
 They cannot prove that a realistic defect makes a test fail.
 Report mutation evidence separately from ordinary test success.
