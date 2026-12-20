@@ -162,7 +162,13 @@ def _load(name: str, module_name: str) -> Any:
     return module
 
 
-status = _load("sd-status", "sd_status_under_test")
+status = _load("../lib/sd_pack/sd_status_cli.py", "sd_status_under_test")
+
+
+def _tool_source(name: str) -> str:
+    """A `bin/` tool's code: a command folded into `sd` keeps it in `lib/sd_pack/` (sd:13597)."""
+    folded = BIN.parent / "lib" / "sd_pack" / f"{name.replace('-', '_')}_cli.py"
+    return (folded if folded.is_file() else BIN / name).read_text(encoding="utf-8")
 
 WORKFLOW = """\
 name: Tests
@@ -1653,7 +1659,7 @@ class RepoResolutionTests(StatusFixture):
     def test_no_action_accepts_a_repository_path(self) -> None:
         for module, tool in (
             (status, "sd-status"),
-            (_load("sd-pr-state", "sd_pr_state_under_test"), "sd-pr-state"),
+            (_load("../lib/sd_pack/sd_pr_state_cli.py", "sd_pr_state_under_test"), "sd-pr-state"),
         ):
             parser = module.build_parser()
             banned = {
@@ -1812,9 +1818,9 @@ class IssueSectionTests(StatusFixture):
         with `bin/`, and `lib/` beside it, the one `sd_db` (sd:3280); the copy
         reports the same gap the full checkout does.
         """
-        tools = self.base / "tools"
+        tools = self.base / "pack" / "bin"  # `lib/` finds the `bin/` beside it (sd:13597)
         shutil.copytree(BIN, tools, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(BIN.parent / "lib", self.base / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(BIN.parent / "lib", tools.parent / "lib", ignore=shutil.ignore_patterns("__pycache__"))
         self.with_github(pulls=[])
         completed = self.run_tool(tools / "sd-status")
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -2540,7 +2546,7 @@ class WorkItemInventoryTests(InventoryFixture):
         self.assertEqual(status.IDLE_DAYS, status.sd_lib.DEFAULT_DAYS)
         builds = [
             ast.unparse(node.value)
-            for node in ast.walk(ast.parse(SD_STATUS.read_text(encoding="utf-8")))
+            for node in ast.walk(ast.parse(_tool_source("sd-status")))
             if isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "IDLE_DAYS" for t in node.targets)
         ]
@@ -5370,7 +5376,7 @@ class SkillPageClaimTests(StatusFixture):
         # wrong is a page citing a tool that is gone (sd:836 N-7).
         self.assertEqual([], sorted(name for name in tools if not (BIN / name).is_file()),
                          "the page names a bin/ tool that is not in bin/")
-        sources = {name: (BIN / name).read_text(encoding="utf-8") for name in sorted(tools)}
+        sources = {name: _tool_source(name) for name in sorted(tools)}
 
         def defines(source: str, name: str) -> bool:
             return bool(re.search(rf"^\s*(?:(?:def|class)\s+{name}\b|{name}\s*[:=])",

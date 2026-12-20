@@ -68,7 +68,8 @@ def build_refused() -> str | None:
         return None
     from sd_db.database import connect, default_path  # noqa: PLC0415
     try:
-        connect(default_path(), write=False).close()
+        # A read that asks for the build check: only that one meets the hub's refusal (sd:13608).
+        connect(default_path(), write=False, check_build=True).close()
     except Exception as error:  # noqa: BLE001 -- only a build fault stops the child
         if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
             return f"{type(error).__name__}: {error}"[:400]

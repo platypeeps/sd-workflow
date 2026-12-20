@@ -108,7 +108,7 @@ def export(edges) -> tuple[int, int, float]:
 
 def _get(url: str, *, timeout: float) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "sd-dashboard"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 -- the two fixed https hosts above
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 -- the two fixed https hosts above  # nosec B310
         body = response.read(LIMIT + 1)
     if len(body) > LIMIT:
         raise ValueError(f"the answer is over {LIMIT // (1024 * 1024)} MiB")

@@ -299,7 +299,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db.today import landing_ids
 
     from .email_draft import _swept_by
-    from .places import area_of, checkout, realm_of, report_realm
+    from .places import area_of, checkout, placed_repo, realm_of, report_realm
 
     label = repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
@@ -360,14 +360,15 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # The place Tasks' Realm HOA and Home filter on: the HOA and Home pages' Tasks rule (`places.area_of`).
             # pack sd:8010: an item's own area (`fields.area`) wins, and `area_set` says so: such a row sits in its
             # area's tab alone, not in Personal or a realm tab.
-            "area": area_of(row["repo"], row["kind"], hoa, own := workflow.item_area(state["item"])),
+            "area": area_of(placed := placed_repo(row["repo"], state["item"]), row["kind"], hoa,
+                            own := workflow.item_area(state["item"])),
             "area_set": bool(own) and row["kind"] != "report",
             # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
             "hotfix": workflow.item_hotfix(state["item"]) or "off",
             "hotfix_off": hotfix_unread(state["item"]),
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
             "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
-                      else realm_of(row["repo"], row["kind"], rules, hoa)),
+                      else realm_of(placed, row["kind"], rules, hoa)),
             # File GitHub issue and File Jira issue (sd:5103): where each would file, or why it is off; and the
             # issue the item's ref names, for the row's link icon.
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
@@ -698,6 +699,34 @@ def _artifact(item) -> dict | None:
     return {**out, "text": done.stdout} if done.returncode == 0 else out
 
 
+def _writing(connection, item) -> dict | None:
+    """A writing piece's current draft and its review checks, read from one snapshot as v1's item page read them
+    (sd:14818). `draft` is None when the file does not read (item-view.js's `markdown` drops its frontmatter), and
+    `problems` names a read that failed. None for any other item."""
+    if item["kind"] != "idea" or item["piece"] is None:
+        return None
+    from sd_db import writing
+
+    try:
+        detail = writing.piece_state(connection, item["id"])["writing"]
+    except (WorkflowError, ValueError, KeyError) as error:
+        # The page still opens, and says the checks were not read rather than that they pass.
+        return {"stage": item["stage"], "ok": False, "problems": [f"not read: {error}"], "draft": None}
+    return {"stage": detail["stage"], "ok": detail["gates"]["ok"], "problems": detail["gates"]["problems"],
+            "draft": detail["document"]}
+
+
+def _report_truncated(item, fields: dict | None) -> bool | None:
+    """Whether a report's kept output is cut, for the item page's notice (sd:14819); None for any other item."""
+    from .reports_screen import _cut
+
+    if item["kind"] != "report":
+        return None
+    fields = fields or {}
+    report, repeats = fields.get("report"), fields.get("repeats")
+    return _cut(report if isinstance(report, dict) else {}, repeats)
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, contributions, operations
 
@@ -742,10 +771,12 @@ def _details(connection, item: int, *, now: str) -> dict:
         "published": _published(connection, state, fields or {}),
         # False when the fields do not read: Details says so and names the terminal's command, as v1's page did.
         "fields_read": fields is not None,
+        "report_truncated": _report_truncated(state["item"], fields),
         "blocked_by": _blocked_by(connection, state),
         "base": _base(state),
         "brief": _brief(state["item"]),
         "artifact": _artifact(state["item"]),
+        "writing": _writing(connection, state["item"]),
         "proposals": _proposals(state),
         "experiment": _experiment(connection, state, fields),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],

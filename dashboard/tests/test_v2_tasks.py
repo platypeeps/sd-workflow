@@ -315,6 +315,19 @@ class TheDocuments(ScreenCase):
                 self.assertIs(got["fields_read"], False)
         self.assertIs(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["fields_read"], True)
 
+    def test_a_reports_details_say_whether_its_kept_output_is_cut(self):
+        """sd:14819: /item/<id> redirects to the item page, which drew a cut report body as the whole report; v1's page
+        said "Output was truncated" (`reports_screen._cut`). The details carry that verdict: True or False for a report,
+        None for any other item."""
+        from sd_db import reporting
+
+        for truncated in (True, False):
+            item = reporting.ingest(self.connection, job="fixture", run_id=f"cut-{truncated}",
+                                    started="2026-09-08T00:00:00Z", ended="2026-09-08T00:01:00Z", exit_code=0,
+                                    text="Fine", source_path="/fixture/log", truncated=truncated)["item"]["id"]
+            self.assertIs(tasks_screen.details(self.connection, item, now=NOW)["report_truncated"], truncated)
+        self.assertIsNone(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["report_truncated"])
+
     def test_a_folder_backed_items_details_carry_its_artifact_at_the_recorded_commit(self):
         """sd:13654 blocker 2: v1's item page read a `docs/work` row's artifact from git at `source_commit`, not the
         stored body (screens.py, test_screens' fixture); the item page that replaced it decoded the body alone and said
@@ -2443,6 +2456,20 @@ shellRun(cmd('note.answer'), C.get('note:{note["id"]}')); await flush();""", ans
         self.assertEqual(out["R"]["resolve"], "resolved 2026-09-09")
         self.assertEqual(out["R"]["cli"], f"sd task contribution ack --note {note['id']}")
         self.assertEqual(out["posts"], [[f"/api/notes/{note['id']}/answer", {"revision": row["revision"]}, 64]])
+
+    def test_an_acknowledgement_elsewhere_drops_the_cached_acknowledge(self):
+        """sd:14501: an ack from the CLI or the Contributions page closes no note, so the item's revision stays and the
+        cached Details kept Acknowledge, whose write then refused. A reread reads a followup's Details again."""
+        plan, ask = self.ids["plan"], self.ids["ask"]
+        note = self.details[str(plan)]["notes"][0]
+        note.update(answerable=True, resolved="2026-09-09T00:00:00+00:00")
+        out = self.run_page(f"""open({plan}); await flush(); R.before = cmd('note.answer').when(C.get('note:{note["id"]}'));
+DETAILS[{plan}] = JSON.parse(JSON.stringify(DETAILS[{plan}])); DETAILS[{plan}].notes[0].answerable = false;
+ELS.main.listeners.change.forEach(f => f({{ target: {{ dataset: {{ edit: 'p', key: '{ask}' }}, value: '1' }} }}));
+await flush(); await flush(); R.after = cmd('note.answer').when(C.get('note:{note["id"]}')); R.html = ELS.details.html;""", self.ECHO)
+        self.assertEqual(out["R"]["before"], True)
+        self.assertEqual(out["R"]["after"], "no contribution request of this note is on you")
+        self.assertNotIn(">Acknowledge<", out["R"]["html"])
 
     def test_a_done_refused_on_open_followups_shows_each_and_done_resolve_all(self):
         """sd:10429: the refusal names each followup; Details list each with Resolve, and Done, resolve all closes both."""
@@ -4658,6 +4685,16 @@ class TheItemPage(ScreenCase):
         page = self.run_item(f"/items/{plan}")["R"]["item"]
         self.assertIn("The artifact at <code>docs/work/x/prd.md</code> could not be read from <code>abc1234</code>.", page)
         self.assertNotIn("does not parse", page)
+
+    def test_a_cut_report_says_so_on_its_item_page(self):
+        """sd:14819: the redirected report page drew a cut body with no notice; v1 said the source log has the rest."""
+        plan = self.ids["plan"]
+        notice = "Output was truncated. The complete source remains in the log."
+        self.assertNotIn(notice, self.run_item(f"/items/{plan}")["R"]["item"])
+        self.details[str(plan)]["report_truncated"] = False
+        self.assertNotIn(notice, self.run_item(f"/items/{plan}")["R"]["item"])
+        self.details[str(plan)]["report_truncated"] = True
+        self.assertIn(notice, self.run_item(f"/items/{plan}")["R"]["item"])
 
     def test_a_brief_reads_formatted_with_its_actions_and_opening_it_marks_it_read(self):
         """sd:11229: Read lands here; the brief draws as blocks without its frontmatter, offers Mark read, Make task and

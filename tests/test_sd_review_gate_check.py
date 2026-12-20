@@ -247,6 +247,114 @@ class GateCheck(GateRepo):
         self.assertEqual((gate["status"], gate["detail"]), ("fail", "worktree refused"))
         self.assertFalse((self.tmp / "runs").exists())
 
+    def stale_satellite(self, moved_after: int = 0):
+        """`connect` on a satellite the hub refuses: any write session, and a read that asks for the build
+        check, meets `BuildMismatch` as `sd_db.hub.Hub.open` raises it, the follow hook first. The first
+        `moved_after` strict reads pass: the hub moved builds after them. Returns the stand-in and its calls."""
+        import sd_gate_run
+        from sd_db import hub, remote
+
+        library = sd_gate_run.sd_lib.import_sd_db().module
+        real, asked = library.connect, []
+
+        def stale(path=None, *, write=True, check_build=False, **rest):
+            asked.append((write, check_build))
+            strict = [call for call in asked if call == (False, True)]
+            if write is not False or (check_build and len(strict) > moved_after):
+                mismatch = remote.BuildMismatch("build", "a" * 16, "b" * 16, hub_build="b" * 16)
+                if hub.on_mismatch is not None:
+                    hub.on_mismatch(mismatch)
+                raise mismatch
+            return real(path, write=False, **rest)
+
+        return mock.patch.object(library, "connect", stale), asked
+
+    def builder_check(self, root: pathlib.Path, database: pathlib.Path, follow) -> tuple[int, str]:
+        """`sd gate check` in this process, its follow armed with `follow` as `bin/sd` arms it: `(exit, stdout)`."""
+        import argparse
+
+        import sd_main_gate
+        from sd_db import hub
+
+        lib = sd_main_gate.sd_lib
+        self.addCleanup(setattr, lib, "on_mismatch", lib.on_mismatch)
+        self.addCleanup(setattr, hub, "on_mismatch", hub.on_mismatch)
+        lib.on_mismatch = follow
+        said = io.StringIO()
+        with mock.patch.dict("os.environ", dict(self.environment()), clear=True), contextlib.chdir(root), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+            return sd_main_gate.gate_check(argparse.Namespace(base="main", database=database)), said.getvalue()
+
+    def test_a_stale_build_satellite_is_refused_before_any_check_runs(self) -> None:
+        """Lane review at 767e5afaa (ruling #138208): a satellite one build behind reads on the relaxed
+        handshake (sd:13608), so `sd gate check` ran its checks and met the refusal only at its receipt
+        write, where the follow replayed the whole gate and the worktree was never removed. The strict
+        build check now runs first: the refusal comes before any check or worktree.
+
+        Ruling #138725: the refusal that stands is `sd`'s own, one line and exit 1. It escaped the verb as
+        the library's `BuildMismatch`, a traceback where the structured answer goes."""
+        import sd_main_base
+
+        root, database = self.repo()
+        followed: list = []
+        stale, asked = self.stale_satellite()
+        with stale, self.assertRaises(sd_main_base.Refusal) as refused:
+            self.builder_check(root, database, followed.append)
+        self.assertIn("no check ran: BuildMismatch: sd_db build mismatch", str(refused.exception))
+        self.assertEqual(len(followed), 1, "the follow is asked once, at the strict read")
+        self.assertFalse((self.tmp / "runs").exists(), "no check ran on a build the hub refuses")
+        self.assertEqual(asked, [(False, True)], "the strict read is the first open, and the last")
+        self.assertEqual(len(git(root, "worktree", "list").splitlines()), 1, "no gate worktree is left")
+
+    def test_a_hub_that_moves_builds_while_the_checks_run_starts_no_follow(self) -> None:
+        """Ruling #138208's class, a write after work starts triggers a follow replay: the strict read
+        passed, the hub moved builds during the checks, and the receipt write met the refusal with the
+        follow still armed. A read-only session does not stop a follow (review of build/sd-3780), so it
+        ran the whole gate again. Past the strict read the follow is off: the pass stands, without a receipt."""
+        root, database = self.repo()
+        followed: list = []
+        stale, asked = self.stale_satellite(moved_after=1)
+        with stale:
+            code, said = self.builder_check(root, database, followed.append)
+        result = json.loads(said)
+        self.assertEqual((code, result["status"]), (0, "success"), said[:2000])
+        self.assertEqual(followed, [], "a refusal after the checks started is kept, not followed")
+        self.assertIn("sd_db build mismatch", result["receipt_error"])
+        self.assertEqual(len((self.tmp / "runs").read_text().splitlines()), 1)
+        self.assertIn((True, False), asked, "the receipt write was tried")
+
+    def test_a_stale_build_satellites_review_gate_still_reports(self) -> None:
+        """Ruling #138725: the strict build check sat in the gate every caller shares, so `sd-review
+        --gate-check` met `BuildMismatch` where it catches the gate's own error, and printed a traceback
+        for its JSON report. sd-review arms no follow, so no write of its gate replays it: it asks no
+        build check, and its gate runs and reports as it does on main, the receipt write refused."""
+        root, database = self.repo()
+        stale, asked = self.stale_satellite()
+        with stale:
+            gate = self.gate(root, database)
+        self.assertEqual((gate["status"], gate["source"]), ("pass", "gate"), json.dumps(gate)[:2000])
+        self.assertNotIn((False, True), asked, "only `sd gate check` asks for the build check")
+        self.assertEqual(len((self.tmp / "runs").read_text().splitlines()), 1)
+
+    def test_a_gate_that_records_nothing_asks_no_build_check(self) -> None:
+        """The merge gate (`record=False`) writes no row, so a relaxed read serves it (sd:13608)."""
+        import sd_gate_run
+
+        root, database = self.repo()
+        self.gate(root, database)
+        library = sd_gate_run.sd_lib.import_sd_db().module
+        real, asked = library.connect, []
+
+        def spy(path=None, **options):
+            asked.append(options.get("check_build", False))
+            return real(path, **options)
+
+        with mock.patch.dict("os.environ", dict(self.environment()), clear=True), \
+                mock.patch.object(library, "connect", spy):
+            sd_gate_run.check_in_worktree(root, git(root, "rev-parse", "HEAD"), base=sd_gate_run.base_ref("main"),
+                                          database=database, record=False)
+        self.assertNotIn(True, asked)
+
     def test_gate_check_needs_branch_scope(self) -> None:
         root, _ = self.repo()
         completed = subprocess.run([sys.executable, str(pathlib.Path(sd_review._BIN) / "sd-review"), "--gate-check", "main"],
