@@ -293,6 +293,10 @@ class Sessions(ScreenCase):
         held["/work/system"] = {"branch": f"build/sd-{orphan}", "dirty": 0, "unpushed": 0}
         row = self.read([agent()], fleet=trees, work=held.__getitem__)["sessions"][0]
         self.assertEqual([], row["tasks"])
+        # An explicit `sd-<n>` wins over a later number (pack sd:15116 review).
+        held["/work/system"] = {"branch": f"sd-{orphan}-retry-{built}", "dirty": 0, "unpushed": 0}
+        row = self.read([agent()], fleet=trees, work=held.__getitem__)["sessions"][0]
+        self.assertEqual([(t["item"], t["via"]) for t in row["tasks"]], [(orphan, f"branch sd-{orphan}-retry-{built}")])
 
     def test_another_sessions_agents_are_not_this_sessions(self):
         """Evidence: a session reads only the transcript and subagents under its own id."""

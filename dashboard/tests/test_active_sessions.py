@@ -111,14 +111,17 @@ class Join(ScreenCase):
         built = self.item("the build's item")
         plain = self.item("a plain branch", status="in_progress")
         orphan = self.item("an item whose id no build holds", status="in_progress")
+        explicit = self.item("an explicit sd number", status="in_progress")
         self.connection.execute("INSERT INTO build (id, item, role, status) VALUES (?, ?, 'author', 'running')",
                                 (collided, built))
         self.connection.commit()
         found = self.read(fleet_doc=sessions([tree(f"{self.wt}/b", f"build/sd-{collided}"),
                                               tree(f"{self.wt}/p", f"fix-{plain}"),
-                                              tree(f"{self.wt}/o", f"build/sd-{orphan}")]))
+                                              tree(f"{self.wt}/o", f"build/sd-{orphan}"),
+                                              tree(f"{self.wt}/e", f"sd-{explicit}-retry-{plain}")]))
         self.assertEqual("", found["sources"]["fleet"])
-        self.assertEqual({(built, f"branch build/sd-{collided}"), (plain, f"branch fix-{plain}")},
+        self.assertEqual({(built, f"branch build/sd-{collided}"), (plain, f"branch fix-{plain}"),
+                          (explicit, f"branch sd-{explicit}-retry-{plain}")},
                          {(row["item"], row["via"]) for row in found["rows"] if row["kind"] == "worktree"})
 
     def test_a_launch_note_is_a_session_while_herdr_lists_its_pane(self):
