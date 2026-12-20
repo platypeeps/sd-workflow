@@ -43,11 +43,32 @@ class PrepareSteps(ShipState):
         another failure says nothing, and the lane does not retry it.
         """
         before = self.history.spent(self.state)
+        self.unpushed_rewrite: tuple[str, str] | None = None
         try:
             return self.prepare_head()
         except Refusal as error:
             error.details["passes_spent"] = self.history.spent(self.state) - before
             raise
+        finally:
+            self.put_back_rewrite()
+
+    def put_back_rewrite(self) -> None:
+        """Put the branch back at the head prepare was given when its rewrite was never pushed (sd:14929).
+
+        A rebase prepare amends the tip with its trailers; one that stopped before the push left the
+        checkout there, and the next prepare's lease refused the pushed head as one it never held. Only
+        the head prepare wrote moves: a commit made on top of it stays. A reset that fails is named, and
+        the stop that got here is the one raised.
+        """
+        rewrite, self.unpushed_rewrite = self.unpushed_rewrite, None
+        if rewrite is None:
+            return
+        try:
+            if git(self.root, "rev-parse", "HEAD") == rewrite[1]:
+                git(self.root, "reset", "-q", "--keep", rewrite[0])
+        except Refusal as error:
+            print(f"sd-ship: the branch stays at {rewrite[1][:12]}, not put back at {rewrite[0][:12]}: {error}",
+                  file=sys.stderr)
 
     def train_landed(self) -> bool:
         """Whether this member joined a train whose pull request GitHub merged (sd:9923).
@@ -201,6 +222,8 @@ class PrepareSteps(ShipState):
         pushed_from = head
         if rebase:
             head = self.rebase_branch(base, head)
+            if head != pushed_from:
+                self.unpushed_rewrite = (pushed_from, head)
             self.assert_current_base(base, head)
             if closing is not None and self.publishing:
                 self.save(pending={**self.state["pending"], "closing": {**closing, "head": head}})
@@ -246,6 +269,7 @@ class PrepareSteps(ShipState):
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
         fork = self.head_repo()[1]
         git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
+        self.unpushed_rewrite = None
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
         # Only an open pull request binds. A merged or closed one that once

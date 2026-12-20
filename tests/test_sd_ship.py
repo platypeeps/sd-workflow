@@ -2248,6 +2248,33 @@ roles:
         (self.root / name).write_text("tip = 1\n")
         _git(self.root, "add", name)
 
+    def test_a_rebase_prepare_that_fails_after_its_rewrite_puts_the_branch_back(self):
+        """sd:14929. Prepare amended the tip with its trailers, then stopped before the push: the checkout
+        stayed at the amended head, so the next prepare's lease refused the pushed head as never held."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        queued = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.Ship, "check_review", side_effect=ship.Refusal("fixture: review stopped")):
+            with self.assertRaisesRegex(ship.Refusal, "fixture: review stopped"):
+                self.delivering()
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+        self.delivering()
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+
+    def test_a_rebase_prepare_keeps_a_commit_made_after_its_rewrite(self):
+        """sd:14929. The put-back moves only the head prepare wrote; a commit on top of it stays."""
+        self.rebase_branch()
+
+        def commit_then_stop(operation, *args, **kwargs):
+            self.changed("late.py")
+            _git(self.root, "commit", "-q", "-m", f"fix: late\n\nRefs: sd:{self.item}\nAuthored-with: human")
+            raise ship.Refusal("fixture: review stopped")
+        with patch.object(ship.Ship, "check_review", commit_then_stop):
+            with self.assertRaisesRegex(ship.Refusal, "fixture: review stopped"):
+                self.delivering()
+        self.assertEqual(_git(self.root, "show", "-s", "--format=%s", "HEAD"), "fix: late")
+
     def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
         """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default
         branch, and the merge lands it there; main stays where it was."""
