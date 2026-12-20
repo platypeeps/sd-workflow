@@ -381,11 +381,19 @@ class TheSecurity(unittest.TestCase):
 #: sd:12649: Help's top-level groups, in order, and the sections each holds.
 HELP_GROUPS = {
     "Getting started": ["Say this to a session", "Pages", "Item kinds"],
-    "Installation": ["Machines", "The repositories", "Plugins"],
-    "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security"],
-    "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
-    "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions"],
-    "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],
+    "Installation": ["Machines", "The repositories", "Plugins", "Pack design", "Skill paths and intake",
+                     "What it writes on a machine", "What it writes in a repository", "Platforms it does not render to",
+                     "Installer modes", "Codex invocation metadata", "What it owns, and what it will not touch",
+                     "Commands in detail", "Maintaining in detail"],
+    "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security", "Available controls",
+                      "Defaults", "Opt-in", "No-CI mode", "Modes", "Providers", "Standing authorization", "Overrides"],
+    "Architecture": ["How work flows", "The lane and gates", "Where artifacts live", "The path for a change", "Reviews",
+                     "Advisory", "Mutation checks", "Parallel work", "Never in a shared repository",
+                     "Authority and review"],
+    "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions", "Daily use",
+                        "Daily workflow in detail", "Contributions"],
+    "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory", "Recovery",
+                        "Limits of the controls"],
     "References": ["Where answers live"],
 }
 
@@ -413,6 +421,23 @@ class TheLinks(unittest.TestCase):
         links = re.findall(r"(?<!!)\[[^\]]+\]\((/[^)\s]*)\)", body)
         self.assertIn("/health", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
+
+    def test_the_workflow_rules_live_in_help_and_each_doc_link_names_a_section(self):
+        # sd:13612: the workflow and pack references merged into Help; WORKFLOW.md's "Full section" links and
+        # the README's land on a Help section, and no link names a retired reference page.
+        root = help_screen.HELP.parents[3]
+        slugs = {re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")
+                 for title in re.findall(r"^## (.+)$", help_screen.HELP.read_text(encoding="utf-8"), re.M)}
+        workflow = (root / "WORKFLOW.md").read_text(encoding="utf-8")
+        full = re.findall(r"^Full section: \[[^\]]+\]\(([^)]+)\)", workflow, re.M)
+        self.assertGreater(len(full), 10, full)
+        for page in ("WORKFLOW.md", "README.md", "docs/advanced.md", "docs/providers.md"):
+            text = (root / page).read_text(encoding="utf-8")
+            with self.subTest(page=page):
+                self.assertEqual(re.findall(r"\]\(\S*(?:workflow|pack)-reference\.md[^)]*\)", text), [])
+                anchors = re.findall(r"\]\((?:\.\./)?dashboard/sd_dashboard/v2/help\.md#([^)]+)\)", text)
+                self.assertEqual([anchor for anchor in anchors if anchor not in slugs], [])
+        self.assertEqual([link for link in full if not link.startswith("dashboard/sd_dashboard/v2/help.md#")], [])
 
     def test_a_link_to_a_route_no_page_serves_is_refused(self):
         with self.assertRaisesRegex(ValueError, "no dashboard page"):
