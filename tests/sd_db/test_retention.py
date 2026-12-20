@@ -1293,6 +1293,42 @@ class TheLaneLogs(PruneCase):
         self.assertIn("5 old lane log(s) removed", json.loads(report["body"])["text"])
 
     @hub_only
+    def test_a_shots_folder_whose_rmdir_fails_keeps_its_pngs_and_is_reported(self):
+        """sd:14399: the PNGs went, then the folder's rmdir failed and the prune said nothing."""
+        from sd_db import retention as module
+
+        folder = self.shots(f"shots-{self.done}-20260801T010203", days=40)
+        self.logs.chmod(0o555)  # the folder's own rmdir is refused; its PNGs could still go
+        self.addCleanup(self.logs.chmod, 0o755)
+
+        removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual(removed, 0)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["home-dark-1.png", "home-light-1.png"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(f"{self.repo.name}/{folder.name}: Permission denied", problems[0])
+
+    @hub_only
+    def test_a_file_that_reaches_a_shots_folder_mid_prune_is_reported(self):
+        """sd:14399: a file written while the PNGs went failed the rmdir; the prune hid it."""
+        from sd_db import retention as module
+
+        folder = self.shots(f"shots-{self.done}-20260801T010203", days=40)
+        original = module._unlink
+
+        def unlink(path):
+            (folder / "late.png").write_bytes(b"png")
+            return original(path)
+
+        with mock.patch.object(module, "_unlink", unlink):
+            removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual(removed, 0)
+        self.assertEqual([path.name for path in folder.iterdir()], ["late.png"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(f"{self.repo.name}/{folder.name}: Directory not empty", problems[0])
+
+    @hub_only
     def test_a_log_cited_after_an_escaped_newline_in_a_json_note_stays(self):
         """sd:13650 lead review: a note that holds JSON writes a newline as two letters, and the `n` joined the file
         name after it, so a cited log and a cited shot both went."""
