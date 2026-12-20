@@ -14,6 +14,9 @@ manifest's `config` holds. Core pages and the other plugins keep serving. A plug
 here, with its routes, so all three change together, on the next start (lane review of sd:12211). `LOADED` names each
 plugin read and the commit its checkout was at, for Health's row beside the served commit: a lifecycle verb needs a
 restart, and a stale load shows there.
+
+`read` is `sd plugin api PATH` (sd:14782): one plugin page's GET, run in the caller's process on its own read-only
+connection as the server's `_api` runs it, with no browser session and no fleet, jobs or services backend.
 """
 
 from __future__ import annotations
@@ -27,8 +30,9 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-__all__ = ["LOADED", "SKIPPED", "install", "load"]
+__all__ = ["LOADED", "SKIPPED", "install", "load", "read"]
 
 #: `sd plugin list --json`'s ceiling: it reads every manifest and each checkout's head.
 LIST_SECONDS = 30.0
@@ -295,3 +299,29 @@ def install(entries: list[dict] | None = None) -> None:
     v2.extend(pages, assets, html)
     LOADED.extend(loaded)
     SKIPPED.extend(skipped)
+
+
+def read(connection, target: str, *, now: str) -> tuple[int, object]:
+    """A loaded plugin page's GET at `target`, a path with any query, as `(status, document)`; `install` runs first.
+
+    `ValueError` for a path no plugin page reads (a core page's included: its reads want the server's backends), a
+    query the route does not take, or an answer that is a picture, not JSON.
+    """
+    from .. import v2
+
+    split = urlsplit(target)
+    if not split.path.startswith("/api/") or split.fragment or split.scheme or split.netloc:
+        raise ValueError(f"{target!r} is not an /api/ path")
+    found = v2.api(split.path)
+    if found is None or found[0] in v2.CORE:
+        prefix = split.path.split("/")[2]
+        why = [entry["why"] for entry in SKIPPED if entry["prefix"] in ("", prefix)]
+        raise ValueError(f"no plugin page reads {split.path}" + (f": {why[0]}" if why else ""))
+    page, route = found
+    if split.query and not route.query:
+        raise ValueError(f"{page.section} does not accept query parameters")
+    answer = route.read(v2.registry.Read(connection=connection, now=now, path=split.path,
+                                         parameters=parse_qs(split.query, keep_blank_values=True)))
+    if isinstance(answer, tuple) and len(answer) == 3:
+        raise ValueError(f"{split.path} answers a picture ({answer[2]}), not JSON")
+    return answer if isinstance(answer, tuple) else (200, answer)

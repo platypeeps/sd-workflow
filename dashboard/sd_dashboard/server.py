@@ -51,7 +51,7 @@ from sd_db.database import schema_version
 from sd_db.errors import SdDbError
 from sd_db.schema import SCHEMA_VERSION
 
-from . import auth, caching, runtime
+from . import auth, caching, documents, runtime
 from .markup import escape
 
 __all__ = ["CSP", "Dashboard", "SECURITY_HEADERS", "build", "capture_followup", "main", "route"]
@@ -151,9 +151,9 @@ def _usage_kept(database):
     return Snapshot(read)
 
 
-def _warm(database, kept) -> None:
+def _warm(database, kept, served_commit) -> None:
     """Start the slow reads in the background so the first page after a start finds them (sd:5064): each kept read, and
-    Health's walkers and doctor, as `health_screen.summary` starts them."""
+    Health's walkers and doctor, with the served commit each request passes: without it Services kept a stale row."""
     from . import health_screen
 
     for one in kept:
@@ -163,7 +163,7 @@ def _warm(database, kept) -> None:
         try:
             connection = sd_db.connect(database, write=False)
             try:
-                health_screen.summary(connection, now=_now(), fleet=kept[0])
+                health_screen.summary(connection, now=_now(), fleet=kept[0], served_commit=served_commit)
             finally:
                 connection.close()
         except Exception as failure:  # noqa: BLE001 - a warm-up that fails leaves the first page to read as before
@@ -1596,8 +1596,8 @@ class Dashboard(BaseHTTPRequestHandler):
         found = asset(name)
         if found is None:
             return self._page(404, "No such file.")
-        body, kind = found
-        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True)
+        body, kind = found  # a static page, such as a plugin's diagram, answers under a document's policy (sd:14980)
+        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True, policy=documents.POLICY if kind.startswith("text/html") else None)
 
     def _static(self, name: str, query: str = "") -> None:
         if name not in STATIC_FILES:
@@ -1852,7 +1852,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
         server.server_close()
         return 0
     kept = (options["fleet_backend"], options["metrics_backend"], options["usage_backend"])
-    server.warm_up = lambda: _warm(arguments.database, kept)
+    server.warm_up = lambda: _warm(arguments.database, kept, getattr(server.RequestHandlerClass, "served_commit", None))
     server.piece_sweep = lambda: _piece_sweep(arguments.database)
     # A run a command started before the last stop is watched again, so its journal record ends (sd:5541).
     from . import command_journal

@@ -715,6 +715,27 @@ def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_IN
     return body
 
 
+def read_services(connection: sqlite3.Connection, backend=None):
+    """`sd services list`'s inventory in two steps; the seam a test fills, since a real read runs launchctl.
+
+    This call reads the database on the caller's thread; the call it returns runs launchctl and touches no connection,
+    so Services is a pooled area whose scan runs on its own thread (pack sd:14502).
+    """
+    from sd_db import services
+
+    try:
+        observe = services.inventory_read(connection, backend=backend)
+    except subprocess.SubprocessError as failure:
+        raise RuntimeError(f"launchctl gave no answer: {failure}") from failure
+
+    def launchctl() -> dict:
+        try:
+            return observe()
+        except subprocess.SubprocessError as failure:
+            raise RuntimeError(f"launchctl gave no answer: {failure}") from failure
+    return launchctl
+
+
 #: The doctor's deadline: it runs `brew doctor`, which takes tens of seconds on a quiet machine.
 DOCTOR_SECONDS = 180.0
 MACHINE_SETUP = system_checkout() / "local-machine-setup" / "machine-setup.sh"

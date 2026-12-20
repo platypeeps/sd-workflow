@@ -599,6 +599,28 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual([row["item"] for row in doc["prs"]["rows"]], [cancelled],
                          "a cancelled entry hid the open pull request's wait")
 
+    def test_a_lane_row_on_a_replaced_pull_request_folds_no_rider(self):
+        """sd:14806 (sd:14254 note #135767): a lead's failed lane entry on a replaced draft stands, so its open
+        wait on the new pull request is left out of `prs`; Today then folded the old draft's riders under the
+        lead by the entry's `pull`. A lane row whose item, or an item it closes, waits on another pull request
+        names none, so every rider keeps its row; one on the wait's own pull request keeps it."""
+        from sd_db import build
+
+        lead, url = self.pr_item(961, ("2026-09-06T10:00:00Z", "awaiting_them"))
+        bundle = {"item": 13, "title": "Bundle", "status": "failed", "step": "prepare", "reason": "gate failed",
+                  "expected_head": "c" * 40, "finished_at": "2026-09-06T10:30:00Z", "branch": "build/bundle",
+                  "closes": [lead]}
+        own = {**bundle, "item": lead, "title": "Lead", "branch": "build/lead", "closes": []}
+        for entry in (own, bundle):
+            for pull, kept in (("https://github.com/example/system/pull/960", ""), (url, url)):
+                with self.subTest(item=entry["item"], pull=pull), \
+                        mock.patch.object(build, "pull_url", return_value=pull):
+                    self.list([entry])
+                    doc = self.doc()
+                    row = next(r for r in doc["lanes"][0]["rows"] if r.get("item") == entry["item"])
+                    self.assertEqual((row["state"], row["pull"]), ("blocked", kept))
+                    self.assertEqual(doc["prs"]["rows"], [], "the lane row stands for the lead")
+
     def test_a_malformed_item_is_said_and_the_other_pr_rows_still_show(self):
         # sd:7863 (note 46123): pr_waits read every item strictly, so one malformed item emptied the PR rows.
         from sd_db.workflow import capture_task

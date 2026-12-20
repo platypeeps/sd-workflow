@@ -1810,6 +1810,43 @@ class RebuttalScopeTests(RepeatFixture):
                                                    self.environment())
                 self.assertEqual([entry.text for entry in seen], ["on this branch", "at the base"])
 
+    def test_a_rejection_holds_after_a_message_only_amend_of_its_head(self) -> None:
+        """sd:14955: the lead rejects at A, then an amend that only rewrites the message moves the head
+        to A'. A was off the branch, so the review at A' blocked on the rejected finding again. A
+        receipt at a commit with the reviewed head's tree and parents judged that very code."""
+        rejected = self.head
+        self.head = self.commit("commit", "--quiet", "--amend", "--allow-empty", "-m", "anchor\n\nItem: sd:1")
+        self.adjudication(("lane claim", "rebutted", "x"), head=rejected)
+        self.assertEqual(self.review_answering(self.repeat("lane claim"))["lane claim"],
+                         ("advisory", "bin/tool.py"))
+        for scope in ("worktree", "branch"):
+            with self.subTest(scope=scope):
+                seen = sd_review.rebutted_findings(self.root, sd_review.resolve_subject(self.root, scope), None,
+                                                   self.environment())
+                self.assertEqual([entry.text for entry in seen], ["lane claim"])
+
+    def test_an_amend_that_changes_the_tree_or_parents_inherits_nothing(self) -> None:
+        """sd:14955: only a message-only amend carries; one that edits a file, or moves the commit onto
+        another parent, is other code. A ref name or a short id is never a receipt head."""
+        rejected = self.head
+        (self.root / "bin").mkdir(exist_ok=True)
+        (self.root / "bin" / "other.py").write_text("y = 2\n", encoding="utf-8")
+        self.commit("add", "bin/other.py")
+        edited = self.commit("commit", "--quiet", "--amend", "-m", "anchor, edited")
+        self.commit("checkout", "--quiet", "--detach", self.base)  # the edited tree on another parent
+        (self.root / "bin").mkdir(exist_ok=True)
+        (self.root / "bin" / "other.py").write_text("y = 2\n", encoding="utf-8")
+        self.commit("add", "bin/other.py")
+        moved = self.commit("anchor, edited")
+        self.commit("checkout", "--quiet", BRANCH)
+        self.commit("reset", "--quiet", "--hard", edited)
+        self.head = edited
+        for index, head in enumerate((rejected, moved, "HEAD", edited[:12])):
+            self.adjudication((f"claim {index}", "rebutted", "x"), head=head, key=f"k{index}", line=10 + index)
+        seen = sd_review.rebutted_findings(self.root, sd_review.resolve_subject(self.root, "branch"), None,
+                                           self.environment())
+        self.assertEqual([entry.text for entry in seen], [])
+
     def test_a_fix_verification_reads_the_receipts_at_its_base(self) -> None:
         """Round 10: sd-ship verifies a fix with `--base <the previous reviewed head>`; that head's receipt
         is the one the reviewer must see."""

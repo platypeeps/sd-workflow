@@ -101,10 +101,17 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.html")
 #: policy at all. A diagram page whose scripts do not match these two simply
 #: does not run them; it still renders, because the SVG is in the markup.
 #: Re-measure with `dashboard.sh docs --hashes` after upgrading archify.
-DIAGRAM_SCRIPTS = (
-    "sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
-    "sha256-Hf2euWzsppfIgB74TEEv3Gtu0cBIeeq/DW08HLPSEn4=",
+#: Pinned per archify build, its loader and its runtime: two builds stand
+#: while served diagrams carry both, the docs' pages the older and a
+#: plugin's as-deployed page the newer (sd:14980). `--hashes` passes pages
+#: that carry one whole build.
+DIAGRAM_BUILDS = (
+    ("sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
+     "sha256-Hf2euWzsppfIgB74TEEv3Gtu0cBIeeq/DW08HLPSEn4="),
+    ("sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
+     "sha256-Owbh/RlxsQsy7nJtV52x22MhJo8hs8yQjADn4emtKbk="),
 )
+DIAGRAM_SCRIPTS = tuple(dict.fromkeys(digest for build in DIAGRAM_BUILDS for digest in build))
 
 #: The foundation's theme control script (`THEME_JS` in the pack's
 #: `sd_research_tokens.py`), inline in the head of every research and design
