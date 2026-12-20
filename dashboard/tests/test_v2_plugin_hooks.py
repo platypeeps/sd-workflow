@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 import time
+import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr
@@ -99,13 +100,6 @@ class Hooks(BrowserSession):
         super().setUp()
         self.addCleanup(plugins.install, [])  # first in, last out: the core's own pages are back when it runs
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        for name in GONE:
-            if hasattr(sd_dashboard, name):
-                held = getattr(sd_dashboard, name)
-                self.addCleanup(setattr, sd_dashboard, name, held)
-                delattr(sd_dashboard, name)
-        self.enterContext(mock.patch.dict(sys.modules, {f"sd_dashboard.{name}": None for name in GONE}))
-        self.enterContext(mock.patch.object(v2, "CORE", tuple(p for p in v2.CORE if p.routes[0] not in ("/hoa", "/home"))))
         self.enterContext(mock.patch.object(source_intake, "_state", lambda: self.tmp / "intake"))
         self.enterContext(mock.patch.object(command_journal, "POLL_SECONDS", 0.05))
         self.install()
@@ -333,3 +327,14 @@ class ThePluginHooks(Hooks):
             self.assertEqual(self.skipped(hoa=HOA.replace(upload, '"/api/hoa/core"')), [("hoa", "upload /api/hoa/core is another POST's address")])
         twice = HOA.replace("uploads=(", 'uploads=(Upload("/api/hoa/attach/file", (".pdf",), 1), ')
         self.assertEqual(self.skipped(hoa=twice), [("hoa", "upload /api/hoa/attach/file is another POST's address")])
+
+
+class TheCutover(unittest.TestCase):
+    """sd:11260: the core serves no HOA or Home page and ships none of their code; the plugins serve both."""
+
+    def test_the_core_serves_no_hoa_or_home_page_and_ships_none_of_their_code(self):
+        self.assertEqual({route for page in v2.CORE for route in page.routes} & {"/hoa", "/home"}, set())
+        self.assertEqual(sorted(name for name in v2.ASSETS if re.match(r"(hoa|home)[.-]", name)), [])
+        here = Path(sd_dashboard.__file__).parent
+        self.assertEqual([name for name in GONE if (here / f"{name}.py").exists()], [])
+        self.assertEqual([name for name in ("hoa.html", "home.html") if (here / "v2" / name).exists()], [])

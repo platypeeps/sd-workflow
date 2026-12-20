@@ -372,7 +372,7 @@ class TheStripInTheUsageDropdown(ScreenCase):
             return rule.findall(re.sub(r"/\*.*?\*/", "", (static / name).read_text(encoding="utf-8"), flags=re.S))
 
         placed = re.compile(r"\bposition:\s*(relative|absolute|fixed|sticky)")
-        for name in ("shell.css", "contributions.css", "home.css", "notes.css"):
+        for name in ("shell.css", "contributions.css", "notes.css"):
             for selector, body in rules(name):
                 if placed.search(body):
                     for slot in ("[data-again]", ".head-acts", ".tools", ".datebar"):
@@ -455,12 +455,6 @@ R.hidden = OUT.gets.length;
         self.assertEqual(out["R"]["timers"], [5 * 60 * 1000])
         self.assertEqual((out["R"]["loaded"], out["R"]["visible"], out["R"]["hidden"]), (1, 2, 2))
 
-    def test_the_kiosk_gives_the_usage_summary_read_again_s_touch_size(self):
-        """Lead review of 8f483c6: Home's kiosk enlarged #read-again to 4rem but left the Usage summary beside it small."""
-        css = re.sub(r"/\*.*?\*/", "", (V2 / "static" / "home.css").read_text(encoding="utf-8"), flags=re.S)
-        [selector] = [found for found in re.findall(r"([^{}]+)\{[^{}]*min-height:\s*4rem", css)
-                      if "html[data-kiosk] #read-again" in found]
-        self.assertIn("html[data-kiosk] #usage-sum", [part.strip() for part in selector.split(",")])
 
 class TheStripRoute(BrowserSession):
     def test_the_strip_route_answers_the_strip_and_refuses_a_query(self):

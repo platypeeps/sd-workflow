@@ -1602,7 +1602,7 @@ class DetachedRunners(unittest.TestCase):
     line on stderr means the module imported; a missing `sd_db` stops it before then."""
 
     FILES = ("issue_filing", "adversarial", "publish_drain", "research_deck")
-    MODULES = ("hoa_download", "research_experiments", "realm_sweep")
+    MODULES = ("research_experiments", "realm_sweep")
 
     def clean(self, home):
         from sd_dashboard import runner_environment

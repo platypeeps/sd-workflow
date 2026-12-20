@@ -30,7 +30,8 @@
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
 - Watches, at `/sdw/watches` from the sdw plugin: the company and product watches.
 - Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
-- [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
+- Home, at `/home` from the home plugin: the house tiles, the property Map and the Koi pond.
+- HOA, at `/hoa` from the hoa plugin: the HOA assets and items, with Overview, Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.

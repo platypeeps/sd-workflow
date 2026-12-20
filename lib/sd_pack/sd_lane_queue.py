@@ -1178,7 +1178,7 @@ def runner_alive(pid: Any) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:  # EPERM: a process holds the pid
+    except (OSError, OverflowError):  # EPERM: a process holds the pid; one past the kernel's range is a doubt
         return True
     return True
 

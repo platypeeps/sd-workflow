@@ -1158,8 +1158,7 @@ def track(connection: Any, url: str, scope: str | None, root: pathlib.Path, home
         if len(entries) >= MAX_TRACKED:
             raise IntakeError(f"{MAX_TRACKED} repositories are tracked already; untrack one first")
         if kind == "watch":
-            entry = {"url": repo, "kind": kind, "scope": None, "refreshed": None, "result": None,
-                     "pin": None, "item": None}
+            entry = {"url": repo, "kind": kind, "scope": None, "refreshed": None, "result": None, "pin": None, "item": None}
         else:
             skills = installed_from(root, home).get(repo.lower(), {}).get("skills", [])
             default = "user" if skills and all(s["scope"] == "user" for s in skills) else "pack"
@@ -1180,11 +1179,10 @@ WATCH_SOURCE = "skill-intake-watch"
 def watch_item(connection: Any, repo: str, root: pathlib.Path) -> int:
     """The open item for `repo`'s watch notes, made once: a rerun finds the one an earlier run made.
 
-    One item may hold a source and `external_id`. The first is the URL;
-    once the operator closed that one, the next is `<URL>#<the done
-    item>`, so a done item is not read as no item (review of sd:13232).
-    A URL holds no `#`, and the prefix is compared whole, so a longer
-    repository name is never this one's.
+    One item may hold a source and `external_id`. The first is the URL; once the operator closed that one, the next is
+    `<URL>#<the done item>`, so a done item is not read as no item (review of sd:13232). A URL holds no `#`, and the
+    prefix is compared whole, so a longer repository name is never this one's. The item's repository is the working
+    folder's registered checkout, else `root`'s: the installed sd's root is the serving copy, in no row (sd:14535).
     """
 
     key = repo.lower()
@@ -1196,10 +1194,12 @@ def watch_item(connection: Any, repo: str, root: pathlib.Path) -> int:
         return live
     external = f"{key}#{int(rows[0][0])}" if rows else key
     name, sd_db = repo[len(GITHUB):], sd_lib.import_sd_db().module
-    home_repo = sd_lib.registered_base(root, sd_db, connection)
-    if sd_db.repos.row_for(connection, home_repo) is None:
-        raise IntakeError(f"{root} is no registered repository, so the watch has no item to hold its notes; "
-                          "run it from a registered checkout")
+    for place in (pathlib.Path.cwd(), root):
+        if sd_db.repos.row_for(connection, home_repo := sd_lib.registered_base(place, sd_db, connection)) is not None:
+            break
+    else:
+        raise IntakeError(f"neither {pathlib.Path.cwd()} nor {root} is a registered repository, so the watch has "
+                          "no item to hold its notes; run it from a registered checkout")
     return int(_writes().create_item(
         connection, kind="task", title=f"Watch {name}: adopt, watch or untrack its changes", repo=home_repo,
         source=WATCH_SOURCE, external_id=external,
