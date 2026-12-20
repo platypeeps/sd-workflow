@@ -117,6 +117,18 @@ class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/row", "/api/settings/list")
 
 
+class TheUnsetHint(unittest.TestCase):
+    """A plain `sd config unset` deletes this machine's line first and leaves the shared row the page shows (sd:13217):
+    an empty value names `--shared` for the row, and the plain unset for the line."""
+
+    def test_an_empty_value_names_the_shared_unset_and_the_line_unset(self):
+        for ask, key in ((settings_screen.request, "sd.copilot_review"), (settings_screen.request_plugin, "pp.folder")):
+            with self.assertRaises(ValueError) as said:
+                ask({"key": key.removeprefix("sd."), "value": " "} if key.startswith("sd.") else {"key": key, "value": ""})
+            self.assertIn(f"sd config unset --shared {key}", str(said.exception))
+            self.assertIn(f"sd config unset {key} removes this machine's line", str(said.exception))
+
+
 class TheFleetRead(unittest.TestCase):
     """sd:3989: the Fleet section reads `sd config list sd --json`; a failed read names its reason and lists nothing."""
 

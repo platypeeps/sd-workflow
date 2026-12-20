@@ -141,6 +141,12 @@ def document(*, now: str) -> dict:
         return {**doc, "plugins": None, "plugins_reason": str(failed)}
 
 
+def _unset_hint(name: str) -> str:
+    """A plain unset deletes this machine's line first and leaves the shared row shown here (sd:13217)."""
+    return (f"{name} takes a value; unset the shared row with sd config unset --shared {name}; "
+            f"sd config unset {name} removes this machine's line.")
+
+
 def request(payload) -> object:
     """`POST /api/settings/fleet {key, value}`: the write that runs `sd config set`, or `ValueError` (400) before sd runs."""
     key, value = payload.get("key"), payload.get("value")
@@ -148,7 +154,7 @@ def request(payload) -> object:
         raise ValueError(f"Expected {{key, value}}, the key one of {', '.join(FLEET)}.")
     value = value.strip()
     if not value or value.startswith("-"):
-        raise ValueError(f"sd.{key} takes a value; unset it with sd config unset sd.{key}.")
+        raise ValueError(_unset_hint(f"sd.{key}"))
     return lambda connection: _set("sd", key, value)
 
 
@@ -161,7 +167,7 @@ def request_plugin(payload) -> object:
         raise ValueError("Expected {key, value}, the key <prefix>.<key> of a registered plugin.")
     value = value.strip()
     if not value or value.startswith("-"):
-        raise ValueError(f"{key} takes a value; unset it with sd config unset {key}.")
+        raise ValueError(_unset_hint(key))
     return lambda connection: _set(found[1], found[2], value)
 
 
