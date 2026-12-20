@@ -26,12 +26,6 @@ def _in_window(rows, since: float) -> list[tuple[int, str]]:
     return sorted({(owner, run) for owner, run, at in rows if (stamp := _seconds(at)) is not None and stamp >= since})
 
 
-def _cancelled_build_runs(connection, since: float) -> list[tuple[int, str]]:
-    """`(build, run id)` of each build run of a build that ended `cancelled` at or after `since`, no member of
-    it delivered (`waste_reads.cancelled_build_runs`)."""
-    return _in_window(waste_reads.cancelled_build_runs(connection), since)
-
-
 def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(item, run id)` of each build run an item cancelled at or after `since` was in
     (`waste_reads.cancelled_item_runs`). Its charge stops at its exit: a run started after its cancel is the
@@ -85,7 +79,7 @@ def waste(connection, *, now: str) -> dict:
     """What the last `WASTE_DAYS` spent on work that delivered nothing, read from rows already held.
 
     `builds`: the build runs of each build that ended `cancelled` in the window, no member of it delivered
-    (`_cancelled_build_runs`), `count` the builds that ran. `items`: the build runs of each item cancelled in
+    (`waste_reads.cancelled_build_runs`), `count` the builds that ran. `items`: the build runs of each item cancelled in
     the window (`_cancelled_item_runs`), `count` the items that ran; an item never built spent nothing. Each
     holds `runs`, `unknown` and `usd` as `_run_spend` reads them, API-equivalent dollars. A cancelled item's
     build is often cancelled too, so `total` reads the distinct runs of both once.
@@ -99,7 +93,8 @@ def waste(connection, *, now: str) -> dict:
     start = _stamp(now) - timedelta(days=WASTE_DAYS)
     since = start.timestamp()
     with usage._snapshot(connection):
-        builds, items = _cancelled_build_runs(connection, since), _cancelled_item_runs(connection, since)
+        builds = _in_window(waste_reads.cancelled_build_runs(connection), since)
+        items = _cancelled_item_runs(connection, since)
         costs = reads.run_cost_rows(connection, sorted({run for _owner, run in [*builds, *items]}))
         rounds = reads.repeat_blockers(connection, start.isoformat(timespec="seconds"))
         retries = _lane_retries(connection, since)
