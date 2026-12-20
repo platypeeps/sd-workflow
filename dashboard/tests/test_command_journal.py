@@ -305,9 +305,7 @@ class TheSteps(ScreenCase):
                   "Retry build · build 7 with a finding"),
                  ("/api/tasks/build", {"items": [12, 13], "revisions": {}}, "Build · sd:12, sd:13"),
                  ("/api/today/github/copilot-review", {"repo": "example-org/system", "number": 41},
-                  "Request Copilot · example-org/system 41"),
-                 ("/api/hoa/attach", {"asset": "pump-2", "link": "https://drive.google.com/x", "name": "Manual"},
-                  "Attach · pump-2 Manual"))
+                  "Request Copilot · example-org/system 41"))
         for path, payload, label in cases:
             with self.subTest(path=path, label=label):
                 note = command_journal.record(self.path, self.connection, path, payload, "local", writes.now(), {"ok": True})

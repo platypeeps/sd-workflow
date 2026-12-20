@@ -432,14 +432,13 @@ class TheDashboardSettings(BrowserSession):
 
     def test_the_read_lists_each_list_with_its_source_and_the_review_keys(self):
         writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n")
-        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + ["dashboard.hoa_thresholds", "dashboard.home_map", "dashboard.koi_water", issues.CATEGORIES_SETTING, "display.timezone", "dashboard.queue_advisories", "dashboard.home_map_extent", "home.drive_folder", "home.google_account", "dashboard.metrics_bill_split", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.queue_advisories", "dashboard.metrics_bill_split", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "database"))
-        self.assertEqual((held["dashboard.hoa_thresholds"]["source"], held["dashboard.report_families"]["source"]), ("database", "unset"))
+        self.assertEqual(held["dashboard.report_families"]["source"], "unset")
         self.assertTrue(all(held[key]["lines"] for key in setting_rows.LISTS))
         self.assertEqual((held["adversarial.model"]["value"], held["adversarial.effort"]["value"]), ("gpt-fixture", None))
 
@@ -451,11 +450,11 @@ class TheDashboardSettings(BrowserSession):
         self.assertEqual(writes.read_settings(self.connection, ["dashboard.report_families"]), {})
 
     def test_a_stale_digest_refuses_with_409(self):
-        shown = self.read()["dashboard.hoa_thresholds"]
-        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|10")
-        status, _, answer = self.save("dashboard.hoa_thresholds", "tank|below|12", shown["digest"])
+        shown = self.read()["dashboard.realms"]
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/a\n")
+        status, _, answer = self.save("dashboard.realms", "realm|work|Work|/repos/b\n", shown["digest"])
         self.assertEqual(status, 409, answer)
-        self.assertEqual(writes.read_settings(self.connection, ["dashboard.hoa_thresholds"]), {"dashboard.hoa_thresholds": "tank|below|10"})
+        self.assertEqual(writes.read_settings(self.connection, ["dashboard.realms"]), {"dashboard.realms": "realm|work|Work|/repos/a\n"})
 
     def test_a_clear_since_the_read_refuses_with_409(self):
         # A cleared row holds None, as no row does: the digest tells the two apart, so an old tab cannot bring a value back.
@@ -637,22 +636,6 @@ class TheDashboardSettings(BrowserSession):
         for bad in ("scan account", "scan-account,", "-scan", "a/b"):
             status, _, answer = self.post("/api/settings/row", {"key": key, "value": bad, "before": "scan-account,other-account"})
             self.assertEqual(status, 400, (bad, answer))
-
-    def test_the_home_drive_keys_are_rows_this_page_sets_and_the_attachments_read(self):
-        """Review of sd:8112: no sd config prefix declares home.*, so Settings is where both keys are set."""
-        from sd_dashboard import hoa_attach
-
-        held = self.read()
-        self.assertEqual(held["home.drive_folder"]["source"], "unset")
-        self.assertIn("Home Map", held["home.drive_folder"]["description"])
-        for key, value in (("home.drive_folder", "HROOT-12345"), ("home.google_account", "operator@example.test")):
-            status, _, answer = self.post("/api/settings/row", {"key": key, "value": value, "before": None})
-            self.assertEqual((status, answer["was"]), (200, None), answer)
-        self.assertEqual(hoa_attach._settings(self.connection, "home.drive_folder", "home.google_account"),
-                         ("HROOT-12345", "operator@example.test"))
-        status, _, answer = self.post("/api/settings/row", {"key": "home.google_account", "value": "not an address",
-                                                            "before": "operator@example.test"})
-        self.assertEqual(status, 400, answer)
 
 
 class TheThemeMoved(unittest.TestCase):

@@ -39,7 +39,7 @@ class ThePluginPages(BrowserSession):
         self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
         sd = pack_library().parent / "bin" / "sd"
         for prefix, section, route, body in (("ex", "Example", "/ex", None), ("bad", "Bad", "/bad", "raise RuntimeError('boom')\n"),
-                                             ("hoa", "Plugin HOA", "/hoa", None)):
+                                             ("help", "Plugin Help", "/help", None)):
             root = tmp / prefix
             (root / "pages" / "static").mkdir(parents=True)
             (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
@@ -133,16 +133,16 @@ class ThePluginPages(BrowserSession):
 
     def test_a_raising_module_and_a_core_route_are_skipped_and_named_on_health(self):
         skipped = {p["prefix"]: p["why"] for p in plugins.SKIPPED}
-        self.assertEqual(sorted(skipped), ["bad", "hoa"])
+        self.assertEqual(sorted(skipped), ["bad", "help"])
         self.assertIn("a page module did not import: RuntimeError: boom", skipped["bad"])
-        self.assertEqual(skipped["hoa"], "route /hoa collides with a core page")
-        self.assertNotEqual(v2.page("/hoa"), None, "the core HOA page keeps serving")
+        self.assertEqual(skipped["help"], "route /help collides with a core page")
+        self.assertNotEqual(v2.page("/help"), None, "the core Help page keeps serving")
         self.assertNotIn("Plugin HOA", v2.SECTIONS)
         self.assertIsNone(v2.page("/bad"))
         heads, rows = health_screen._plugin_rows(plugins.LOADED, plugins.SKIPPED)
         self.assertEqual(heads, "ex at no commit")
         self.assertEqual([(r["id"], r["state"], r["detail"]) for r in rows],
-                         [("plugin:bad", "warning", skipped["bad"]), ("plugin:hoa", "warning", skipped["hoa"])])
+                         [("plugin:bad", "warning", skipped["bad"]), ("plugin:help", "warning", skipped["help"])])
 
     def test_a_route_or_api_outside_the_prefix_is_skipped(self):
         folder = Path(plugins.LOADED[0]["root"]) / "pages"
