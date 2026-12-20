@@ -1109,6 +1109,24 @@ class TheWatch(TrackedCase):
         self.assertEqual(self.row(), [entry])
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item").fetchone()[0], 1)
 
+    def test_a_watch_from_the_serving_copy_files_on_the_working_folders_checkout(self) -> None:
+        """sd:14535: the installed sd's root is the serving copy, no registered repository; the watch item goes to
+        the registered checkout the operator stands in."""
+        serving = self.root.parent / "serving"
+        serving.mkdir()
+        with mock.patch.object(intake.pathlib.Path, "cwd", return_value=self.root):
+            entry = intake.track(self.connection, self.REPO, None, serving, self.home, "watch")["watched"][0]
+        repo = self.connection.execute("SELECT repo FROM item WHERE id = ?", (entry["item"],)).fetchone()[0]
+        self.assertEqual(Path(repo).expanduser().resolve(), self.root)
+
+    def test_a_watch_from_no_registered_folder_is_refused(self) -> None:
+        serving = self.root.parent / "serving"
+        serving.mkdir()
+        with mock.patch.object(intake.pathlib.Path, "cwd", return_value=serving), \
+                self.assertRaisesRegex(intake.IntakeError, "is a registered repository"):
+            intake.track(self.connection, self.REPO, None, serving, self.home, "watch")
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM item").fetchone()[0], 0)
+
     def test_a_watch_whose_item_write_was_lost_finds_its_item_again(self) -> None:
         """A run stopped after the item and before the row's write makes no second item on its rerun."""
         made = intake.watch_item(self.connection, self.REPO, self.root)
