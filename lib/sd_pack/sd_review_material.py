@@ -11,7 +11,7 @@ import os
 import pathlib
 import re
 import subprocess
-from typing import Any
+from typing import Any, Callable
 
 import sd_lib
 
@@ -351,3 +351,20 @@ def input_manifest(inventory: list[dict[str, Any]], prompt: str, overheads: dict
             "dependency_boundaries": "directory hints; semantic dependencies require operator review",
             "cross_branch_concerns": ["Keep shared interfaces, imports, migrations, and their tests coordinated."],
             "review_complete": False}
+
+
+def on_branch(root: pathlib.Path, span: tuple[str, str, frozenset[str]]) -> Callable[[str], bool]:
+    """Whether a receipt's head is one `span` may name, or a message-only amend of the reviewed head: the same
+    tree and parents (sd:14955). A re-stamp that rewrites only the head's message must not orphan a ruling of
+    that very code. Only a full commit id counts; one git cannot read is off the branch."""
+    seen: dict[str, str | None] = {}
+
+    def shape(commit: str) -> str | None:
+        if commit not in seen:
+            seen[commit] = sd_lib.git_output(["log", "-1", "--format=%T %P", f"{commit}^{{commit}}", "--"], root)
+        return seen[commit]
+
+    def on(head: str) -> bool:
+        return head in span[2] or (bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head))
+                                   and shape(head) is not None and shape(head) == shape(span[0]))
+    return on
