@@ -102,7 +102,7 @@ def cell_grammar(case, markup):
 
 def run_js(body):
     """The list block with markup.js, as the shell has it; body sets R."""
-    script = (STAND_IN + MARKUP_JS + "\nconst { html, plural } = window.markup;\n"
+    script = (STAND_IN + MARKUP_JS + "\nconst { html, plural, markdown } = window.markup;\n"
               + "const ICON = n => html`<svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-${n}\"/></svg>`;\n"
               + FETCH_JS + LIST_JS + "\nvar R = {};\n(async () => { try {\n" + body
               + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -343,9 +343,29 @@ class TheChat(unittest.TestCase):
         self.assertEqual(out["lost"], {"text": "No answer: the dashboard did not reply (Load failed).", "failed": True})
         self.assertEqual(out["empty"], {"text": "No answer: the server sent none.", "failed": True})
 
+    def test_an_answer_draws_its_markdown_and_a_failure_stays_text(self):
+        """sd:14379: the pane printed ** and backticks as typed. An answer draws bold, lists and inline code; a failure
+        is the server's words, drawn as text; markup in either is escaped."""
+        out = self.run_chat("""
+  R.answer = chatAnswer('**Next:** run `make test`.\\n\\n- one\\n- two\\n\\n1. first\\n\\n<b>raw</b>', false).text;
+  R.failed = chatAnswer('No answer: **x** `y`', true).text;""")
+        self.assertEqual(out["answer"], '<div class="answer"><p><strong>Next:</strong> run <code>make test</code>.</p>'
+                                        "<ul><li>one</li><li>two</li></ul><ol><li>first</li></ol>"
+                                        "<p>&lt;b&gt;raw&lt;/b&gt;</p></div>")
+        self.assertEqual(out["failed"], '<p class="failed">No answer: **x** `y`</p>')
+
+    def test_an_answers_lines_stay_lines(self):
+        """Review of sd:14379: a brief's renderer joins a paragraph's lines, so two commands on two lines drew as one
+        invalid command. An answer keeps each line break; a brief still joins them, as the server's renderer does."""
+        out = self.run_chat("""
+  R.answer = chatAnswer('Run:\\nsd task show 1\\nsd task note 1 x', false).text;
+  R.brief = markdown('one\\ntwo').text;""")
+        self.assertEqual(out["answer"], '<div class="answer"><p>Run:<br>sd task show 1<br>sd task note 1 x</p></div>')
+        self.assertEqual(out["brief"], "<p>one two</p>")
+
     def test_the_mockup_line_is_gone_from_the_built_dashboard(self):
         self.assertNotIn("No chat backend is connected", SHELL_JS)
-        self.assertIn(".msg p.answer, .msg p.failed { white-space: pre-wrap;", SHELL_CSS)
+        self.assertIn(".msg p.failed { white-space: pre-wrap;", SHELL_CSS)
 
 
 class TheActBar(unittest.TestCase):
@@ -2191,7 +2211,7 @@ class TheRowActions(unittest.TestCase):
     ROW_ACTIONS = re.search(r"  function rowActions\(id, \{ icons = false \} = \{\}\) \{.*?\n  \}\n", SHELL_JS, re.S).group(0)
 
     def row(self, command, call="rowActions('r1')", extra=""):
-        script = (STAND_IN + MARKUP_JS + "\nconst { html, plural } = window.markup;\n"
+        script = (STAND_IN + MARKUP_JS + "\nconst { html, plural, markdown } = window.markup;\n"
                   + "const ICON = n => html`<svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-${n}\"/></svg>`;\n"
                   + SETTLE_JS + "\nconst OBJ = new Map([['r1', { id: 'r1', type: 'row', label: 'notes.html' }]]);\n"
                   + f"const CMD = {command};\nconst live = () => [CMD{extra}];\n" + self.ROW_ACTIONS

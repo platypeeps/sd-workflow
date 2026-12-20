@@ -1067,8 +1067,10 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
             if held:
                 raise LaneError(f"sd:{item} is already held by the lane circuit breaker")
             breaker = tripped.pop("breaker", None)
-            tripped.pop("tripped_at", None)
-            tripped.update(status="pending", released_trip=breaker if isinstance(breaker, dict) else {})
+            # The trip's span stays on record: Metrics counts it apart from lane wait (sd:14254).
+            tripped.update(status="pending", released_trip={**(breaker if isinstance(breaker, dict) else {}),
+                                                            "tripped_at": tripped.pop("tripped_at", None),
+                                                            "released_at": stamp_now()})
             require_sd_db()
             from sd_db.build import reattach  # noqa: PLC0415
             from sd_db.workflow import place_marked  # noqa: PLC0415

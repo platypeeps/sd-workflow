@@ -396,7 +396,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits by round into
   // full-gate lane rounds (the whole prepare of the claim that failed the gate; no gate-only time is on record) and review-only rounds; it is the one strong hue, the other phases muted neutrals.
   const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gated', label: 'Review and fix: full-gate lane rounds' },
-    { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'prepare', label: 'Lane prepare' },
+    { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'tripped', label: 'Lane breaker hold' }, { id: 'prepare', label: 'Lane prepare' },
     { id: 'post', label: 'Post-merge' }];
   const PH_WINDOWS = [{ id: 'today', label: 'Today' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }];
   const phm = s => s == null ? '-' : s < 5940 ? `${(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${(s / 3600).toFixed(1)} h`;

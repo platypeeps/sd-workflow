@@ -326,9 +326,12 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 
     sd_db = sd_handoff_rows.library()
     try:
-        from sd_db import repos, workflow
+        from sd_db import repos, sessions, workflow
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
+    # sd:14659: the session running prune read a merged tree by path, and its own hold kept the tree.
+    own = sessions.harness()
+    exclude = (own,) if own else ()
     sys.path.insert(0, str(BIN.parent / "dashboard"))
     connection = sd_handoff_rows.connect(sd_db, write=False)
     try:
@@ -342,11 +345,11 @@ def prune_worktrees(args: argparse.Namespace) -> int:
             return 1
         keys = [row["path"]]
         found = collectors.merged_worktrees(collectors.Walk(cleanup.WRITE_SECONDS, "the merged worktree read"), keys,
-                                            collectors.merged_heads(connection))
+                                            collectors.merged_heads(connection, exclude=exclude))
         kept = [{"name": tree["path"], "why": tree["kept"]} for tree in found["trees"] if tree["kept"]]
         result: Any = {"ok": True, "done": [], "refused": kept}
         if len(kept) < len(found["trees"]):
-            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys)
+            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys, exclude=exclude)
     except (ValueError, workflow.StaleItem, sd_db.SdDbError, sqlite3.Error) as error:
         print(f"sd builds prune: {error}", file=sys.stderr)
         return 1
@@ -625,7 +628,9 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     The lane's own line check over the title, the body and each commit
     `head` adds to `base`, then the leak guard over the same range when
     the repository's pre-push hook runs it. A guard that cannot answer
-    adds nothing: the push still checks.
+    adds nothing: the push still checks. So does a check whose policy read
+    the hub did not answer (`hub_unavailable`): the builder has no fix for
+    it, and the enqueue reads the policy again (review of build/sd-4275).
     """
     import sd_lane
     import sd_lib
@@ -636,7 +641,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     try:
         skip = sd_lane.imported(worktree, branch, head, environ)
     except sd_lane.LaneError as error:
-        found.append(str(error))
+        found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     else:
         # The line checks, then the repository's declared commit convention, each as enqueue applies it
         # (sd:13357); one refusal hides neither. The answer is stored and sent to the builder, so the
@@ -648,7 +653,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
             try:
                 check()
             except sd_lane.LaneError as error:
-                found.append(str(error))
+                found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""
     try:
         guarded = "local-leak-guard" in (Path(worktree) / hook).read_text(encoding="utf-8")
