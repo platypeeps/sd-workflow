@@ -89,14 +89,15 @@ Build the findings, one line each, the ones most worth a question first: the new
 
 Check each finding against earlier rulings and existing mechanisms before it enters the body; these lookups only read.
 Why: unchecked, one grill proposed a refusal that already existed and reversed operator rulings.
-Its terms are its subject, each file it names, and each name its fix adds or removes: a command, a flag, a config key, a refusal text.
+Its terms are its subject, each file it names, each name its fix adds or removes (a command, a flag, a config key, a refusal text), and the item it names, as the term `sd:<n>`.
+Why `sd:<n>`: a decision note or a rule line may cite the item and share no other term with the finding.
 
 1. Rulings: for each term, run `sd store items --grep='<term>' --json`, and again with `--parked`, which the plain read leaves out.
-   When the finding names an item, also run `sd store items --grep='sd:<n>' --json` and again with `--parked`: a ruling may cite the item and share no term with the finding.
    For each row, run `sd task show <id> --json` and read every note on it whose `kind` is decision, with its `id` and `timestamp`, not only the notes its `matches` names.
    A ruling's body may hold only the answer, as `Ruling on note #<id>: keep`: read it with the question it names.
 2. Mechanisms: for each term and each managed repository, run `git -C '<path>' grep -n -I -F -e '<term>' origin/HEAD --`.
    Exit 1 means no hit. A hit in CLAUDE.md, AGENTS.md or `.claude/rules/` is a repository rule line, cited by its path and line.
+   Both searches match `sd:<n>` as text: keep its hit only where it stands as a whole token, as the binding rules below say.
 
 These hits are candidates, never rulings by themselves: a word a hit shares with the finding binds nothing.
 A candidate binds the finding only when one of these holds:

@@ -704,6 +704,7 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("whose subject is the question its `Ruling on note #<id>` link names", section)
         self.assertIn("a whole token with no digit after it", section)
         self.assertIn("A decision about something else stays a candidate", section)
+        self.assertIn("and the item it names, as the term `sd:<n>`", section)
         self.assertIn("Drop every other candidate: it enters no `Rulings read` list", section)
         self.assertNotIn("treat it as a ruling", section)
         term = "cap at 4 builders"
@@ -735,7 +736,6 @@ class KissAuditRuns(unittest.TestCase):
         longer = note(item("Other work"), "--kind decision", f"sd:{finding_item}0 stays as filed")
         section_commands = prescribed_commands(section)
         [by_term] = [c for c in section_commands if c.startswith("sd store items --grep='<term>'")]
-        [by_cite] = [c for c in section_commands if c.startswith("sd store items --grep='sd:<n>'")]
         [show] = [c for c in section_commands if c.startswith("sd task show")]
 
         def decisions(grep: str, value: str) -> dict[int, dict]:
@@ -751,7 +751,7 @@ class KissAuditRuns(unittest.TestCase):
         notes = decisions(by_term, term)
         # The term reads miss the cite: it shares no word with the finding.
         self.assertNotIn(cites, notes)
-        notes.update(decisions(by_cite, str(finding_item)))
+        notes.update(decisions(by_term, f"sd:{finding_item}"))
         candidates = {i for i, n in notes.items() if n["kind"] == "decision"}
         self.assertEqual(candidates, {on_point, incidental, bare, aside, cites, longer})
 
@@ -763,6 +763,28 @@ class KissAuditRuns(unittest.TestCase):
             return decided or cited
 
         self.assertEqual({i for i in candidates if binds(notes[i]["body"])}, {on_point, bare, cites})
+        # A rule line that cites the item binds too; only the `sd:<n>` term's repository search finds it.
+        [git_grep] = re.findall(r"`(git -C '<path>' grep [^`]+)`", section)
+        repo = self.home / "rules-repo"
+        (repo / ".claude" / "rules").mkdir(parents=True)
+        (repo / ".claude" / "rules" / "lane.md").write_text(
+            f"Keep the lane serial (fleet sd:{finding_item}).\nRetry twice (sd:{finding_item}0).\n", encoding="utf-8")
+        for words in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.test",
+                                                       "commit", "-qm", "init"],
+                      ["update-ref", "refs/remotes/origin/HEAD", "HEAD"]):
+            subprocess.run(["git", "-C", str(repo), *words], check=True, capture_output=True,
+                           env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+        def rule_hits(value: str) -> list[str]:
+            command = git_grep.replace("<path>", str(repo)).replace("<term>", value)
+            done = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, check=False,
+                                  cwd=self.home, env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+            self.assertIn(done.returncode, (0, 1), done.stderr)
+            return done.stdout.splitlines()
+
+        self.assertEqual(rule_hits(term), [])
+        cited = [line for line in rule_hits(f"sd:{finding_item}") if binds(line)]
+        self.assertEqual(cited, [f"origin/HEAD:.claude/rules/lane.md:1:Keep the lane serial (fleet sd:{finding_item})."])
 
 
 class ReviewRoundFixes(unittest.TestCase):
