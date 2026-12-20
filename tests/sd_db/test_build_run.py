@@ -7502,6 +7502,27 @@ class ItemCap(Case):
         self.assertEqual(ruled_on(self.db, prefix), [])
         self.assertEqual(len(ruled_on(self.db, cited)), 1)
 
+    def test_a_file_ruling_citing_an_item_the_build_delivers_files_one(self):
+        """Review of build 4456 (sd:14780): `filed as sd:<lead>` cited an open item this build closes; the
+        blocker went there as a comment, and the merge closed it, so no open follow-up held the blocker."""
+        for member in (0, 1):
+            with self.subTest(member=member):
+                self.setUp()
+                self.capped_run("blocking2", members=2)
+                self.release()
+                [question] = self.questions()
+                reason = f"original issue filed as sd:{self.items[member]}, track this separately"
+                add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: "
+                                                             f"1: REJECT - the pin is checked in b.py:9\n2: file - {reason}")
+                build.retry(self.db, self.bundle["build"], who="operator")
+                self.claim_again()
+                (self.plans / "rulings.txt").write_text(json.dumps([
+                    {"blocker": 1, "ruling": "reject"}, {"blocker": 2, "ruling": "file"}]))
+                self.plan(claude=["rule_apart"], sd_review=["clean"])
+                ended = self.supervisor().run()
+                self.assertEqual(ended.get("step"), "enqueued", self.latest()["detail"])
+                self.assertEqual(len(follow_ups(self.db)), 1)
+
     def test_a_cited_item_reads_only_a_whole_citation_of_a_stored_item(self):
         """sd:14780: extreme reasons cite nothing, never raise: empty, huge ids, markup, newlines, non-ASCII."""
         from sd_db.build_run_review import cited_item

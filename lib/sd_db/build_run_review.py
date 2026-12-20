@@ -73,11 +73,13 @@ FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
 CITED = re.compile(r"\b(?:filed as|added to) (?:[\w.-]+ )?sd:(\d{1,18})\b", re.IGNORECASE)
 
 
-def cited_item(db: sqlite3.Connection, reason: str) -> int | None:
+def cited_item(db: sqlite3.Connection, reason: str, delivered: Collection[int] = ()) -> int | None:
     """The first item `reason` cites as the blocker's filing that is open in the store, else None (sd:14780):
-    a done item tracks nothing more, so a ruling citing one still files a follow-up."""
+    a done item tracks nothing more, and one in `delivered` closes with the build, so a ruling citing either
+    still files a follow-up."""
     for match in CITED.finditer(reason):
-        if db.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
+        if int(match[1]) not in delivered and db.execute(
+                "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
             return int(match[1])
     return None
 
@@ -1074,7 +1076,7 @@ class ReviewSteps:
                                (self.lead, len(mark), mark)).fetchone():
                 return
             # A reason citing the item the lead filed is that filing: a second is a duplicate (sd:14780).
-            filed = cited_item(self.db, reason) if follow_up else None
+            filed = cited_item(self.db, reason, {self.lead, *self.others}) if follow_up else None
             reason = reason[:REASON_MAX]  # after the cite: a cut can end inside it, as another item (sd:14822)
             if filed:
                 add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round ruled this review "
