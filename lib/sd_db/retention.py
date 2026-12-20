@@ -116,6 +116,9 @@ its snapshot restored and compared, and never before. What the table says:
                      The lane root is `lane_log_root`'s. Another name, a
                      symlink, or a shots folder holding anything but PNGs
                      stays; a lane entry that does not read keeps them all.
+                     A shots folder its parent will not let go keeps
+                     its PNGs; one that does not go is named in the
+                     report (sd:14399).
                      They are removed, not compressed: nothing reads a lane
                      log after its entry closed.
     runner journals  rewritten, never removed (sd:12283).  A released run's
@@ -159,6 +162,7 @@ directory verified again and its checkpoint row found in this database.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -659,17 +663,17 @@ def _named(name: str, cited: set[str]) -> bool:
 def _remove_shots(folder: Path, cited: set[str]) -> bool:
     """Remove a shots folder whose every entry is a PNG file `dashboard.sh shots` names and none `cited`;
     leave one holding anything else, or a cited PNG, whole: a note cites a shot by its file name alone, and
-    those repeat across folders (lane review of build/sd-3758)."""
+    those repeat across folders (lane review of build/sd-3758). A folder whose rmdir its parent refuses keeps
+    its PNGs; a failed rmdir raises, so the caller names it (sd:14399)."""
     files = list(folder.iterdir())
     if any(not SHOT_FILE.fullmatch(file.name) or not _regular(file) or _named(file.name, cited)
            for file in files):
         return False
+    if not os.access(folder.parent, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder.parent))
     for file in files:
         _unlink(file)
-    try:
-        folder.rmdir()
-    except OSError:  # a file arrived meanwhile: the next night takes it
-        return False
+    folder.rmdir()  # a file that arrived meanwhile fails it: named, and the next night takes the folder
     return True
 
 
