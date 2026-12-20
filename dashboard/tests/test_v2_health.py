@@ -1838,6 +1838,20 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
+    def test_a_reading_dated_after_now_cannot_call_it_missing(self):
+        """Lane review: a satellite clock ahead of this one dates its reading after a registration it may have
+        listed before; a reading dated after now proves nothing, so the area is unknown and no prune is offered."""
+        from sd_db import checkouts
+
+        self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:58:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        self.reading("sat-a", [self.sat], at="2026-09-06T12:08:00Z")
+        held, unread, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        self.assertIn("dated after now", unread.get("sat-a", ""))
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.assertEqual([row["state"] for row in self.rows() if row["id"] == "missing:unread"], ["unknown"])
+
     def test_a_known_host_with_no_reading_leaves_the_area_unknown(self):
         """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
         a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and a repo it may hold

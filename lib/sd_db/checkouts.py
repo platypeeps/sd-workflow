@@ -76,7 +76,7 @@ def checkout_readings(connection: sqlite3.Connection, now: str
     """`({host: [repo key, ...]}, {host: why}, {host: stamp})`: the checkouts each host's newest machine reading
     lists, at any age, then the hosts that cannot answer for a checkout they leave out, and why, then when each
     listing host read. A reading that lists none (one from before sd:13614, or one not parsed) cannot answer, nor
-    can one older than its interval: the host may have cloned since, so its silence proves no absence. Nor can a
+    can one older than its interval or dated after `now`: the host may have cloned since, so its silence proves no absence. Nor can a
     reading answer for a repo registered after it (`unlisted_since`). A host the database names with no reading
     (`known_hosts`) cannot answer either: the hosts are never taken from the readings alone.
     """
@@ -102,6 +102,9 @@ def checkout_readings(connection: sqlite3.Connection, now: str
             continue
         if age > interval:
             unread[host] = f"{host}'s machine reading of {stamp} is older than its interval of {interval} s"
+        elif age < 0:
+            # A clock ahead of this one may date a list taken before a registration after it (lane review).
+            unread[host] = f"{host}'s machine reading of {stamp} is dated after now ({now})"
     for host in known_hosts(connection) - {*listed, *unread}:
         unread[host] = f"{host} has recorded no machine reading"
     return listed, unread, read_at
