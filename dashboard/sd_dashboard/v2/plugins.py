@@ -208,7 +208,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         prefix, root = entry.get("prefix") or "", str(entry.get("root") or "")
         prefix = prefix if isinstance(prefix, str) else repr(prefix)
         why = (entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError"))
-        if why or not re.fullmatch(r"[a-z]{2,5}", prefix):
+        if why or not re.fullmatch(r"[a-z]{2,8}", prefix):
             skipped.append({"prefix": prefix, "root": root, "why": str(why or f"prefix {prefix!r} is not a plugin prefix")})
             continue
         folder = Path(str(entry["pages"])).resolve() if entry.get("pages") else None

@@ -274,17 +274,25 @@ class RefusalTests(PluginFixture):
         self.assert_refused("plugin", "add", str(root), because="declares no `prefix`")
 
     def test_a_malformed_prefix_refuses(self) -> None:
-        self.assert_refused(
-            "plugin", "add", str(self.plugin(prefix="Toolong")),
-            because="not two to five lowercase letters",
-        )
+        for prefix in ("Upper", "x", "ninechars", "a1"):
+            with self.subTest(prefix=prefix):
+                self.assert_refused(
+                    "plugin", "add", str(self.plugin(name=f"p{len(prefix)}{prefix}", prefix=prefix)),
+                    because="not two to eight lowercase letters",
+                )
+
+    def test_an_eight_letter_prefix_registers(self) -> None:
+        """sd:15114: the research plugin keeps `/research` and `/api/research/*`, so its prefix is eight letters."""
+        added = self.run_sd("plugin", "add", str(self.plugin(name="research", prefix="research")))
+        self.assertEqual(added.returncode, 0, added.stderr)
 
     def test_a_reserved_prefix_refuses(self) -> None:
         # Lead review of build/sd-3014: `build.rate_hold.<host>` is the runner's, keyed per host, so no exact
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
         # Class pass, next round: `sweep.<realm>.*` is the realm sweep's, keyed per realm, the one other core
         # settings namespace a plugin prefix fits (hoa and home keep exact keys in CORE_SETTINGS).
-        for reserved in ("sd", "se", "build", "sweep"):
+        # sd:15114: eight letters fit `refresh.*`, `skills.*`, `display.*` and `issues.*`, core rows too.
+        for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"):
             with self.subTest(prefix=reserved):
                 self.assert_refused(
                     "plugin", "add", str(self.plugin(name=reserved, prefix=reserved)),

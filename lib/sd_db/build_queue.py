@@ -33,6 +33,7 @@ from .build_base import (
     RESTORING,
     REVIEW_PARKED,
     REVIEWED,
+    ROUND_BLOCKERS,
     SCOPE,
     SKIPPED,
     SPLIT,
@@ -320,6 +321,29 @@ def parked_finding(detail: str | None) -> str:
     return f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX]
 
 
+def repeated_round(connection, run: dict, item: int) -> str:
+    """The head when `run`'s last two blocking rounds found the same blockers there, so its fix round changed
+    nothing and a plain Retry repeats them (sd:15115); "" otherwise. Each round writes one `ROUND_HEAD` row and one
+    `ROUND_BLOCKERS` note on the lead (the note once); only those since the run started count. A replayed round
+    writes its head again, so rows and notes pair by position only when their counts agree; else "", and Retry
+    goes, as it did before."""
+    from .build_run_base import ROUND_HEAD  # noqa: PLC0415 - build_run_base imports build, which imports this
+
+    heads = [row[0] for row in connection.execute(
+        "SELECT body FROM state WHERE kind = 'checkpoint' AND key = ? AND timestamp >= ? ORDER BY id",
+        (f"{ROUND_HEAD}{run['build']}", run["created_at"]))]
+    said = [row[0] for row in connection.execute(
+        "SELECT body FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ? AND timestamp >= ? "
+        "ORDER BY id", (item, len(ROUND_BLOCKERS), ROUND_BLOCKERS, run["created_at"]))]
+    if len(heads) != len(said) or len(heads) < 2 or heads[-1] != heads[-2] or said[-1] != said[-2]:
+        return ""
+    try:
+        head = json.loads(heads[-1])
+    except ValueError:
+        return ""
+    return head if isinstance(head, str) else ""
+
+
 def retry_state(connection, run: dict, *, held: bool = False) -> dict:
     """Retry on an ended run: only the lead's latest run, released, whose bundle ended blocked or cancelled.
 
@@ -567,6 +591,14 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             fresh = queue(connection, free, who=who) if free else []
             return {"run": ran, "queued": [{"id": row["id"], "item": row["item"], "status": row["status"]}
                                                  for row in fresh]}
+        # A run parked at the round cap whose fix round left head and blockers as they were: a plain Retry runs the
+        # same rounds again. Send to builder carries the ruling that changes them (sd:15115). Read past `ahead`:
+        # a lead that waits on its members reruns nothing, and they build fresh (review of build/sd-4553).
+        if last and not finding and parked_finding(last.get("detail")) and (
+                head := repeated_round(connection, last, current["item"])):
+            raise BuildRefused(f"Retry refused: its last two review rounds left the same blockers at head "
+                               f"{head[:12]}, so a Retry repeats them; Send to builder with a ruling on each, "
+                               "or cancel it")
         # A member whose question still waits on the operator leaves this Retry, parked, as `behind` does: its
         # builder would only skip it again (sd:10819). The lead stays: its worktree holds the bundle's work, so
         # its own question refuses the Retry, which wrote nothing yet (sd:11146).
