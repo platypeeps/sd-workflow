@@ -1533,7 +1533,7 @@ def newest_entry(connection: Any, repository: str, item: int | None,
     sits above older finished ones.
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("item") == item
+    return max((row for row in stored(connection, repository, item) if row.get("item") == item
                 and row.get("status") not in skip),
                key=lambda row: order.get(row["id"], 0), default=None)
 #: A cancel or hold refused for a pending member the running lead's train is merging (review of sd:9923).

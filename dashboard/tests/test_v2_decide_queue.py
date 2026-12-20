@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import now_screen, tasks_screen, v2
-from sd_db import create_item, workflow
+from sd_db import create_item, set_item_fields, workflow, writes
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
@@ -584,6 +584,33 @@ class TheTodayLine(ScreenCase):
         [line] = [row for row in listed if row["id"] == "followups"]
         self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
         self.assertEqual(line["what"], "2 followups you owe are overdue")
+
+    def test_today_counts_writing_pieces_waiting_on_the_operator(self):
+        """sd:11230: Today has one line, "Writing: N in review, N ready to publish", linking the sdw Board at each
+        stage; a parked piece, an idea that is no piece and other stages count nothing, and none waiting is no line."""
+        self.assertEqual(now_screen.writing_rows(self.connection), [])
+
+        def piece(stage, slug, *, parked=False):
+            item = create_item(self.connection, kind="idea", title=f"Piece {slug}", status="in_progress", stage=stage)
+            set_item_fields(self.connection, item, piece=slug)
+            if parked:  # the row a piece's own park control leaves, without its file move
+                writes.park(self.connection, item, who="operator", reason="later")
+            return item
+
+        piece("review", "a")
+        piece("review", "b")
+        piece("ready", "c")
+        piece("drafting", "d")
+        piece("review", "e", parked=True)
+        create_item(self.connection, kind="idea", title="No piece", status="planning", stage="review")
+        self.connection.commit()
+        [line] = now_screen.writing_rows(self.connection)
+        self.assertEqual(line["what"], "Writing: 2 in review, 1 ready to publish")
+        self.assertEqual(line["links"], [{"label": "Review", "n": 2, "href": "/sdw/writing?stage=review"},
+                                         {"label": "Ready", "n": 1, "href": "/sdw/writing?stage=ready"}])
+        listed = now_screen.needs(now_screen.writing_rows(self.connection), work=[], live=set(), today=NOW[:10],
+                                  lanes=[], briefs=[])
+        self.assertEqual([row["id"] for row in listed], ["writing"])
 
     def test_today_asks_five_ideas_a_day_and_counts_as_the_ideas_tab_does(self):
         """sd:11222: Today's "to decide" line asks up to five ideas and links Decide's Ideas; its count is the tab's

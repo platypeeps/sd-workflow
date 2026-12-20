@@ -500,6 +500,23 @@ def review_answer(root: pathlib.Path, argv, kwargs: dict) -> subprocess.Complete
     return subprocess.CompletedProcess(list(argv), code, output.getvalue(), errors.getvalue())
 
 
+def shim_environment(programs: pathlib.Path) -> dict[str, str]:
+    """A `gh` shim child's environment: no harness variable, no `PATH` past `programs` (sd:14198).
+
+    The shim's `#!/usr/bin/env python3` ran whichever `python3` the real `PATH`
+    held, with the gate's coverage `sitecustomize` on `PYTHONPATH`; one without
+    coverage warned on stderr and failed a gate (sd:13611). Here `python3` is
+    this interpreter, linked beside the shim, and `clean_environment` drops the
+    harness's variables, so the child prints only what the shim prints.
+    """
+    interpreter = programs.parent / "interpreter"
+    if not interpreter.exists():
+        interpreter.mkdir()
+        (interpreter / "python3").symlink_to(sys.executable)
+    return clean_environment(**fixture_homes(os.environ), SHIP_DOUBLE=os.environ["SHIP_DOUBLE"],
+                             PATH=os.pathsep.join((str(programs), str(interpreter))))
+
+
 def fixture_homes(environment: dict[str, str]) -> dict[str, str]:
     """`environment`'s `HOME` and config roots, which `clean_environment` would point elsewhere (sd:3133).
 
@@ -743,19 +760,21 @@ roles:
                  ["gh", "api", f"repos/{slug}/no-such-route", "--method", "GET"],
                  ["gh", "api", f"repos/{slug}/no-such-route", "--method", "POST", "--input", "-"]]
         shim = self.programs / "gh"
+        # A gate's harness puts its own sitecustomize on PYTHONPATH; one that writes to stderr stands in here.
+        noisy = self.directory / "harness"
+        noisy.mkdir()
+        (noisy / "sitecustomize.py").write_text("import sys\nprint('harness: noise', file=sys.stderr)\n")
+        os.environ["PYTHONPATH"] = str(noisy)
+        environment = shim_environment(self.programs)
         for argv in calls:
             with self.subTest(argv=argv):
-                kwargs = {"cwd": self.root, "text": True, "capture_output": True, "timeout": 60,
+                kwargs = {"cwd": self.root, "text": True, "capture_output": True, "timeout": 60, "env": environment,
                           **({"input": json.dumps({"a": 1})} if "--input" in argv else {})}
                 child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         cwd=self.root, text=True)
+                                         cwd=self.root, text=True, env=environment)
                 output, errors = child.communicate(kwargs.get("input"), timeout=60)
                 answered = shim_answer(self.double, shim, argv, kwargs)
                 self.assertIsNotNone(answered)
-                # Under the gate the child's interpreter loads the coverage sitecustomize, which may warn on
-                # stderr; that line is the harness's, not the shim's (lane gate at acb9c80ae).
-                errors = "".join(line for line in errors.splitlines(keepends=True)
-                                 if not line.startswith("sitecustomize: coverage.py"))
                 self.assertEqual((answered.returncode, answered.stdout, answered.stderr),
                                  (child.returncode, output, errors))
         self.assertEqual([call.door for call in self.remote.calls], ["gh"] * 2 * len(calls))
@@ -772,7 +791,8 @@ roles:
         self.assertIsNone(shim_answer(self.double, shim, argv, {"cwd": self.root}))
         shim.write_text(SHIM + "# a test's own gh\n")
         self.assertIsNone(shim_answer(self.double, shim, argv, kwargs))
-        written = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=60)
+        written = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=60,
+                                 env=shim_environment(self.programs))
         self.assertEqual(json.loads(written.stdout)["full_name"], self.remote.slug)
 
     def test_the_in_process_review_prints_what_the_review_child_prints(self):
