@@ -269,6 +269,7 @@ this module keeps the command line and imports each name its callers read.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import pathlib
@@ -583,7 +584,8 @@ def add_lane_verbs(commands: Any) -> None:
                              "limit (sd:5774); it ends once each started, not when each drained (sd:13467)")
     runner.add_argument("--skip", type=pathlib.Path, action="append", default=[], metavar="CHECKOUT",
                         help="with --hosted: leave this checkout's lane to its own `lane run -C` job; repeat it "
-                             "(pack sd:9668)")
+                             "(pack sd:9668). A hosted run passes it to each runner it starts, which yields to "
+                             "no such lane; a run whose own lane it names, by any worktree, refuses (sd:14109)")
     runner.add_argument("--budget", type=float, metavar="SECONDS",
                         help="claim no entry after this many seconds; a hosted run passes what is left of its own")
     pruner = verbs.add_parser("prune", help="delete each local branch no worktree holds whose changes are on origin's "
@@ -612,7 +614,8 @@ def lane_main(args: Any) -> int:
         if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
-            return publish_hosted(run_hosted(environ, start=child_lane, skip=args.skip))
+            return publish_hosted(run_hosted(environ, start=functools.partial(child_lane, skip=args.skip),
+                                             skip=args.skip))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
@@ -651,7 +654,8 @@ def lane_main(args: Any) -> int:
                               expected_revision=args.expected_revision)
         else:
             with term_at_job_limit():
-                result = run_lane(root, environ, deadline=run_deadline(args))
+                result = run_lane(root, environ, skip=args.skip,
+                                  deadline=None if args.budget is None else clock() + args.budget)
     except (LaneError, sd_lib.ConfigError, OSError) as error:
         print(json.dumps({"ok": False, **refusal(error)}, indent=2, sort_keys=True))
         return 3
@@ -676,13 +680,6 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
     args.expected_head, args.claim = found["expected_head"], "deliver"
     return found["worktree"]
-
-
-def run_deadline(args: Any) -> float | None:
-    """A plain `lane run`'s claim deadline; it refuses `--skip`, which only `--hosted` reads (pack sd:9668)."""
-    if args.skip:
-        raise LaneError("--skip needs --hosted: a `lane run -C` job runs one lane and skips none")
-    return None if args.budget is None else clock() + args.budget
 
 
 def term_self(_number: int, _frame: Any) -> None:

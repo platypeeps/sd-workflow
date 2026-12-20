@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 import sd_lib
 import sd_ship_workflow
@@ -61,6 +61,7 @@ from sd_lane_git import prepared_rebase, pushed_catch_up
 from sd_lane_land import (
     advance,
     claim_entry,
+    dead_here,
     finish_entry,
     lane_root_lock,
     owe_post_merge,
@@ -132,7 +133,8 @@ def load_stop(environ: dict[str, str]) -> str | None:
 
 
 def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_ship,
-             gate: Gate = default_gate, note: Note | None = None, deadline: float | None = None) -> dict[str, Any]:
+             gate: Gate = default_gate, note: Note | None = None, deadline: float | None = None,
+             skip: Iterable[pathlib.Path] = ()) -> dict[str, Any]:
     """Drain this repository's queue in order under its runner lock; never wait for the lock.
 
     It first reclaims dead holders here
@@ -153,7 +155,10 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     a refresh waits on (`refresh_waiting`, sd:11207), seen before it waits
     for the next entry's gate and before each train member (sd:13983). After each
     entry it yields to another hosted lane that waits with an older entry
-    (`older_waiting`, sd:14064), seen at the same point. A stopped run
+    (`older_waiting`, sd:14064), seen at the same point, but never to a
+    `skip` lane, which the hosted run that started it leaves to its own
+    job (sd:14109); a `skip` that names its own lane, by any of its
+    worktrees (`lane_checkout`), refuses before its lock. A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
     on it, and says how that went in `speculative_gate` (sd:3361). So does a
     run that ends on SIGTERM or an exception; the TERM reaches the gate's group
@@ -161,6 +166,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     merged runs `post_merge` once its runner lock is released (sd:3566).
     """
     refuse_elsewhere(root, environ)
+    skipped = skipped_lanes(root, skip)  # read before any claim
     queue = queue_for(root, environ)
     own_lock = queue.lock_file
     with runner_lock(queue) as locked:
@@ -198,7 +204,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                     if stopped is None:  # before the next gate's wait, which a waiting refresh outwaits too (sd:13983)
                         stopped = refresh_waiting(environ)
                     if stopped is None:  # between entries only: the first claim never yields (sd:14064)
-                        stopped = older_waiting(queue, environ)
+                        stopped = older_waiting(queue, environ, skipped)
                     if stopped is not None:
                         answer["stopped"] = stopped
                         break
@@ -212,7 +218,45 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     return post_merge(root, queue, environ, answer)
 
 
-def older_waiting(queue: Queue, environ: dict[str, str]) -> str | None:
+def lane_checkout(path: pathlib.Path) -> pathlib.Path:
+    """The main checkout of `path`'s lane, resolved: a linked worktree shares its lane (`lane_dir`, sd:14109).
+
+    A folder inside a checkout names its lane, as `-C` does: the run's root is
+    the top level (`repo_root`). A path outside a repository is its own lane.
+    A git that gives no answer raises: the path it kept named no lane, so a
+    `--skip` under load matched nothing and the lane ran (sd:14109).
+    """
+    path = pathlib.Path(path).expanduser().resolve()
+    try:
+        top = sd_lib.repo_root(path) if path.is_dir() else None
+    except sd_lib.GitUnavailable as error:
+        raise LaneError(f"git gave no answer for {path}'s lane: {error}") from None
+    if top is None:
+        return path
+    if sd_lib.git_dirs(top) is None:
+        raise LaneError(f"git gave no answer for {top}'s lane: git rev-parse --git-dir failed")
+    return sd_lib.main_worktree_root(top).resolve()
+
+
+def is_skipped(checkout: pathlib.Path, skipped: Collection[pathlib.Path]) -> bool:
+    """Whether `checkout`'s lane is in `skipped`. A lane git cannot name may be one, so it counts (sd:14109)."""
+    if not skipped:
+        return False
+    try:
+        return lane_checkout(checkout) in skipped
+    except LaneError:
+        return True
+
+
+def skipped_lanes(root: pathlib.Path, skip: Iterable[pathlib.Path]) -> frozenset[pathlib.Path]:
+    """`skip`'s lanes (`lane_checkout`); a run whose own lane is among them refuses: its own job runs it."""
+    skipped = frozenset(lane_checkout(path) for path in skip)
+    if lane_checkout(root) in skipped:
+        raise LaneError(f"--skip names this lane, {root}'s, by a worktree of it: its own `lane run -C` job runs it")
+    return skipped
+
+
+def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[pathlib.Path]) -> str | None:
     """Why the runner claims no next entry while another lane waits with an older one, or None (sd:14064).
 
     A runner claims entry after entry until its queue is empty or its budget
@@ -228,6 +272,14 @@ def older_waiting(queue: Queue, environ: dict[str, str]) -> str | None:
     A lane with a runner drains itself and makes none yield, else two busy
     lanes would yield to each other. A read that fails is unknown, and the
     runner claims on as it did before: no lane is known to wait.
+
+    Two lanes wait for no room this runner holds, and make none yield
+    (sd:14109). A lane in `skipped` (`lane_checkout`) is started by its
+    own job, never by the hosted tick (`run_hosted`, which names its
+    skips to each runner). A lane with an entry running under a holder
+    its next run cannot settle claims nothing: `claim_entry` refuses
+    beside it. That is a holder on another machine, or one here whose
+    pid lives (`dead_here`).
     """
     imported = sd_lib.import_sd_db()
     if imported.module is None:
@@ -246,6 +298,8 @@ def older_waiting(queue: Queue, environ: dict[str, str]) -> str | None:
         return None
     others: dict[str, tuple[str, Queue]] = {}
     for path, checkout in hosted:
+        if is_skipped(checkout, skipped):
+            continue
         try:
             other = queue_for(checkout, environ)
         except (LaneError, sd_lib.ConfigError, OSError):
@@ -257,8 +311,13 @@ def older_waiting(queue: Queue, environ: dict[str, str]) -> str | None:
 
     def stamps(connection: Any) -> tuple[str | None, dict[str, str]]:
         mine = next((entry_stamp(row) for row in stored(connection, queue.repository) if runnable(row)), None)
-        return mine, {repository: oldest_stamp(stored(connection, repository)) for repository in others
-                      if freeze_window(connection, repository) is None}
+        host, theirs = this_host(), dict[str, str]()
+        for repository in others:
+            rows = stored(connection, repository)
+            if freeze_window(connection, repository) is None and not any(
+                    row.get("status") == "running" and not dead_here(row, host) for row in rows):
+                theirs[repository] = oldest_stamp(rows)
+        return mine, theirs
     try:
         mine, theirs = on_hub(queue, stamps, write=False)
     except LaneError:
@@ -634,10 +693,12 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     A build refusal on the repo-table read (`BUILD_FAULTS`) skips the run
     with exit 0: the satellite's follow fixes it, not a retry (sd:6425).
     A `skip` checkout is left to its own job (`lane run -C`), which a
-    machine's job still names (pack sd:9668).
+    machine's job still names (pack sd:9668); each runner is told the
+    skips, and yields to no such lane (`older_waiting`, sd:14109). A skip
+    git cannot name refuses the tick before any lane starts (`lane_checkout`).
     """
     deadline = clock() + run_budget_seconds(environ)
-    skipped = {pathlib.Path(path).expanduser().resolve() for path in skip}
+    skipped = {lane_checkout(path) for path in skip}  # a worktree names its lane, as in each runner (sd:14109)
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         raise LaneError(f"lane run --hosted reads the repo table: {imported.problem}")
@@ -661,11 +722,12 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
         connection.close()  # a lane runs for hours; each reads its host again on its own connection
     lanes += settle_others(others, environ)
     def inline(checkout: pathlib.Path, budget: float) -> StartedLane:
-        return inline_lane(lambda: run_lane(checkout, environ, ship, gate, note, clock() + budget))
+        return inline_lane(lambda: run_lane(checkout, environ, ship, gate, note, clock() + budget, skipped))
     # A skipped lane is skipped only where it is hosted: elsewhere it is settled as before, and it keeps
     # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
-    lanes += skip_rows(hosted, others, skipped)
-    order = longest_waiting_first([lane for lane in hosted if lane[1].resolve() not in skipped], environ)
+    left = skip_rows(hosted, others, skipped)  # one read per lane: a hosted lane with a row does not start
+    lanes += left
+    order = longest_waiting_first([lane for lane in hosted if lane[0] not in {row["path"] for row in left}], environ)
     lanes += ran_last_tick_last(order, environ)  # before any start: a runner this run starts is never read
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
                           functools.partial(new_work, environ), cap=lane_parallel(environ),
@@ -721,12 +783,27 @@ def skip_rows(hosted: list[tuple[str, pathlib.Path]], others: list[tuple[str, pa
     """A row per hosted lane `--skip` names, and per `--skip` that names no managed checkout.
 
     A typo once said nothing, so the lane it meant ran here and in its own job (pack sd:9669).
+    A hosted lane git cannot name may be a skipped one: it gets its own row and
+    waits for the next tick, and no skip is called unknown beside it (sd:14109).
     """
-    known = {checkout.resolve() for _, checkout in hosted + others}
-    return ([{"path": path, "skipped": "its own job runs this lane (--skip)"}
-             for path, checkout in hosted if checkout.resolve() in skipped]
-            + [{"path": str(path), "skipped": "--skip names no managed checkout", "code": "skip_unknown"}
-               for path in sorted(skipped - known)])
+    if not skipped:
+        return []
+    rows: list[dict[str, Any]] = []
+    known: set[pathlib.Path] = set()
+    unread = False
+    for path, checkout in hosted + others:
+        try:
+            lane = lane_checkout(checkout)
+        except LaneError as error:
+            unread = True
+            if (path, checkout) in hosted:
+                rows.append({"path": path, "skipped": f"{error}; the next run retries", "code": "lane_unknown"})
+            continue
+        known.add(lane)
+        if lane in skipped and (path, checkout) in hosted:
+            rows.append({"path": path, "skipped": "its own job runs this lane (--skip)"})
+    return rows + ([] if unread else [{"path": str(path), "skipped": "--skip names no managed checkout",
+                                       "code": "skip_unknown"} for path in sorted(skipped - known)])
 
 
 def held_lanes(checkouts: list[pathlib.Path], environ: dict[str, str],
@@ -824,7 +901,8 @@ def inline_lane(run: Callable[[], dict[str, Any]]) -> StartedLane:
 RUNNER_ANSWERS = "runners"
 
 
-def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = None) -> StartedLane:
+def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = None,
+               skip: Iterable[pathlib.Path] = ()) -> StartedLane:
     """`sd-ship -C <checkout> lane run --budget <seconds>` as a detached child (sd:5774, sd:13467).
 
     A child, not a thread: `run_lane` ends its `sd-ship` groups on SIGTERM
@@ -836,14 +914,17 @@ def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = N
     goes to `<pid>-<token>.out` and `.err` in `RUNNER_ANSWERS`, which no
     pipe limit blocks and which outlive this run; it names them `new-` until
     the pid is known, and a later tick reads a `new-` pair once it is older
-    than `JOB_SECONDS`.
+    than `JOB_SECONDS`. Each `skip` goes on its command line as `--skip`,
+    resolved here: the child's `-C` would read a relative one from its
+    own checkout (sd:14109).
     """
     folder = lane_dir(checkout, dict(os.environ)) / RUNNER_ANSWERS
     folder.mkdir(parents=True, exist_ok=True)
     token = secrets.token_hex(4)
     started = [folder / f"new-{token}.out", folder / f"new-{token}.err"]
     argv = argv or [sys.executable, str(BIN / "sd-ship"), "-C", str(checkout), "lane", "run",
-                    "--budget", str(max(0, int(budget)))]
+                    "--budget", str(max(0, int(budget))),
+                    *(word for path in skip for word in ("--skip", str(pathlib.Path(path).expanduser().resolve())))]
     with open(started[0], "w", encoding="utf-8") as out, open(started[1], "w", encoding="utf-8") as err:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ),
                                    start_new_session=True)

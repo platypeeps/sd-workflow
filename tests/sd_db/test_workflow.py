@@ -228,6 +228,24 @@ class ItemArea(WorkflowCase):
 
 
 class StatusGuards(WorkflowCase):
+    def test_a_new_block_reason_keeps_the_time_the_block_began(self):
+        """Lane review of sd:13971: the note that records a new reason is no move. Stamped now, it read as one:
+        `status_since` and Today's `since` jumped to the edit and hid the days waited. It carries the stamp
+        the block began at, and still reads as the latest reason."""
+        from sd_db import today  # noqa: PLC0415
+
+        began = "2026-12-01T00:00:00+00:00"
+        item = self.capture()["item"]["id"]
+        change_status(self.db, item, "blocked", who="operator", reason="first: held")
+        self.db.execute("UPDATE note SET timestamp = ? WHERE item = ? AND kind = 'status_change'", (began, item))
+        add_note(self.db, item, kind="comment", body="a later word", session="operator")
+        state = change_status(self.db, item, "blocked", who="operator", reason="second: waits on example.test")
+        self.assertEqual(state["item"]["status_since"], began)
+        moves = [note["body"] for note in state["notes"] if note["kind"] == "status_change"]
+        self.assertEqual(moves[-1], "blocked -> blocked by operator: second: waits on example.test")
+        (held,) = [row for row in today.blocked(self.db) if row["id"] == item]
+        self.assertEqual((held["since"], held["why"]), (began, "second: waits on example.test"))
+
     def test_unknown_status_is_refused_without_history(self):
         state = self.capture()
         with self.assertRaises(TransitionRefused):

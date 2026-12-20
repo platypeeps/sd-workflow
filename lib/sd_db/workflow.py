@@ -17,7 +17,7 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import hygiene, paths, repos
+from . import hygiene, paths, repos, status_notes
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
@@ -37,6 +37,7 @@ from .writes import (
     TransitionRefused,
     add_note,
     create_item,
+    now,
     park,
     park_record,
     read_settings,
@@ -1535,7 +1536,7 @@ def change_status(
         # map's answer to its stage, so no status write is its own (sd:3972).
         refuse_base_status(row)
         if row["status"] == target:
-            return state
+            return item_state(connection, item) if status_notes.reblocked(connection, state, target, reason, who, session) else state
         if target == "ready":
             # A ready item is always buildable: an open question a draft run
             # asked is answered first (pack sd:6361, ruling #31097). Questions
@@ -1576,7 +1577,6 @@ def change_status(
                     if cancel:
                         held.pop("completion")
                     if landed is not None:
-                        from .writes import now  # noqa: PLC0415
                         left_receipt = {"reopened": now()}
                         held["completion"] = {**landed, **left_receipt}
                     held.pop(KEPT_FOLLOWUPS, None)

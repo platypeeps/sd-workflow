@@ -214,13 +214,10 @@ def _days_between(earlier: str | None, later: str) -> int | None:
 #: never moved, the row's own creation. Requirement 5 wants "days-since-ready"
 #: and requirement 5's age histogram wants "days in their current status";
 #: both are this column against the clock.
-_STATUS_SINCE = """
-    COALESCE(
-        (SELECT MAX(note.timestamp) FROM note
-          WHERE note.item = item.id AND note.kind = 'status_change'),
-        item.created_at
-    )
-"""
+#: SQL true for a status note that is a move: a new reason on a blocked item is none (sd:13971).
+MOVED = "note.body NOT GLOB 'blocked -> blocked by *'"
+_STATUS_SINCE = f"""COALESCE((SELECT MAX(note.timestamp) FROM note WHERE note.item = item.id
+    AND note.kind = 'status_change' AND {MOVED}), item.created_at)"""
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
