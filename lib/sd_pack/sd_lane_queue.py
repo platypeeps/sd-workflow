@@ -6,6 +6,7 @@ Part of `sd_lane`, split by verb (pack sd:11310); it imports lower lane siblings
 from __future__ import annotations
 
 import calendar
+import json
 import os
 import pathlib
 import re
@@ -61,12 +62,12 @@ from sd_lane_checks import (
     newest_entry,
     pending_entry,
     refuse_unruled,
-    refuse_untabled,
     session_field,
     tip_past,
     train_merging_stop,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
+from sd_lane_owners import refuse_unowned_manual
 
 
 def reclaim(row: dict[str, Any], *, released: bool = False) -> dict[str, Any]:
@@ -141,7 +142,10 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     entry on another branch, stays prepared (sd:12793). An item whose
     newest entry failed or was skipped has those entries cancelled
     (`reads.stale_lane_ended`, pack sd:5838): its work landed in another item's bundle,
-    and Landing showed it for ever.
+    and Landing showed it for ever. A parked or cancelled item's prepared
+    entry needs no proof (sd:14539): setting the item aside says the work
+    waits. Its branch and pull request stay, so `lane retry --manual`
+    queues it again.
     """
     if expected_claim is not None and not all(expected_claim.partition(":")[::2]):
         raise LaneError(f"name the claim as <holder token>:<step>, as `sd-ship lane list` prints them, "
@@ -150,6 +154,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     receipts: list[dict[str, Any]] = []
     order: dict[str, int] = {}
     done: list[bool] = [False]
+    aside: list[str] = [""]  # "parked" or "cancelled": the item was set aside (sd:14539)
     closed: dict[str, tuple[str, tuple[str, ...], int, str]] = {}  # entry id -> its branch and heads, the pull, its head
     github_read: list[bool] = [False]
 
@@ -159,8 +164,9 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         if stale_prepared(stored(connection, queue.repository), item):
             receipts[:] = [receipt for receipt in sd_ship_squash.merged_receipts(connection, queue.repository)
                            if receipt.get("item") == item and receipt.get("phase") == "merged"]
-            found = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
+            found = connection.execute("SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()
             done[0] = bool(found) and found[0] == "done"
+            aside[0] = item_set_aside(found)
 
     def mark(entries: list[dict[str, Any]]) -> dict[str, Any]:
         check_revision(entries, expected_revision)
@@ -191,7 +197,8 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
             return ended[0]
         prepared = stale_prepared(entries, item)
         if prepared:
-            proven = prepared_proofs(root, prepared, receipts, closed, order, done=done[0], partial=github_read[0])
+            proven = prepared_proofs(root, prepared, receipts, closed, order, done=done[0], partial=github_read[0],
+                                     aside=aside[0])
             for row, merge in proven:
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
@@ -215,8 +222,10 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
 
 def prepared_proofs(root: pathlib.Path, prepared: list[dict[str, Any]], receipts: list[dict[str, Any]],
                     closed: dict[str, tuple[str, tuple[str, ...], int, str]], order: dict[str, int], *,
-                    done: bool, partial: bool) -> list[tuple[dict[str, Any], str]]:
+                    done: bool, partial: bool, aside: str = "") -> list[tuple[dict[str, Any], str]]:
     """Each prepared entry `cancel` may drop, with why: a merged receipt, or its pull request closed unmerged.
+
+    `aside`, the item parked or cancelled, is proof for an entry with neither (sd:14539).
 
     `closed` is GitHub's answer read outside the write, used only while the
     entry keeps the branch and heads it was read for (sd:12634). An entry
@@ -235,6 +244,10 @@ def prepared_proofs(root: pathlib.Path, prepared: list[dict[str, Any]], receipts
             proven.append((row, merged_by_hand(root, row, receipts, done=done)))
         except LaneError as error:
             proof = closed.get(str(row.get("id")))
+            if (proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row))) and aside:
+                proven.append((row, f"sd:{row.get('item')} is {aside}; its branch stays, so "
+                                    "`sd-ship lane retry --manual` queues it again"))
+                continue
             if proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row)):
                 refusal = refusal or error
                 kept.append(row)
@@ -320,6 +333,24 @@ def closed_pull(root: pathlib.Path, branch: str, heads: tuple[str, ...]) -> tupl
             except LaneError:
                 continue
     return None
+
+
+def item_set_aside(found: Any) -> str:
+    """ "parked" or "cancelled" for an item row (status, fields) the operator set aside, else "" (sd:14539).
+
+    A cancel is a done item whose completion outcome is cancelled (`progress.cancel`); fields that do not
+    read are no cancel.
+    """
+    if not found:
+        return ""
+    if found[0] == "parked":
+        return "parked"
+    try:
+        fields = json.loads(found[1]) if found[0] == "done" and isinstance(found[1], str) else None
+    except ValueError:
+        return ""
+    completion = fields.get("completion") if isinstance(fields, dict) else None
+    return "cancelled" if isinstance(completion, dict) and completion.get("outcome") == "cancelled" else ""
 
 
 def stale_prepared(entries: list[dict[str, Any]], item: int) -> list[dict[str, Any]]:
@@ -871,6 +902,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     `check_unmerged`. The new entry joins the queue last, as any enqueue
     does. A branch that moves after these reads leaves the entry pending;
     the runner's head check (`checkout_for`) then skips it `HEAD_MOVED`.
+    A `manual` grant, new or kept from the last entry, that the merge would
+    refuse refuses before the publish (`refuse_unowned_manual`, sd:14073).
     """
     def newest_at_expected_head(connection: Any) -> dict[str, Any]:
         latest = newest_entry(connection, queue.repository, item)
@@ -908,6 +941,9 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         raise LaneError(f"sd:{item}'s last entry names no branch; queue it with `sd-ship lane enqueue`")
     if not isinstance(last.get("body"), str):
         raise LaneError(f"sd:{item}'s last entry kept no body; enqueue it again with --body-file")
+    authority = "manual" if manual or last.get("authority") == "manual" else None
+    if authority:
+        refuse_unowned_manual(root)
     if cancelled:
         branch_unmoved(root, last)
         check_unmerged(root, queue, last)
@@ -916,8 +952,6 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     def retried_body(connection: Any) -> None:
         check_item(connection, root, item, last["body"], last.get("claim"), tuple(last.get("closes") or ()),
                    str(last.get("title") or ""), last["branch"])
-        # The stored body is republished: from the 2nd blocking round it needs its table (review of sd:12832).
-        refuse_untabled(connection, (item, *(last.get("closes") or ())), last["body"])
     on_hub(queue, retried_body)
     worktree, head = pathlib.Path(str(last.get("worktree"))), last["expected_head"]
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
@@ -934,7 +968,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     keep = ("repository", "item", "branch", "title", "body", "acceptance", "claim", "closes", "cited", "enqueued_on",
             "worktree")
     entry = {**{key: last.get(key) for key in keep}, "id": entry_id(), "expected_head": head,
-             "authority": "manual" if manual or last.get("authority") == "manual" else None,
+             "authority": authority,
              "status": "pending", "enqueued_at": stamp_now(), **session_field(environ)}  # watch --mine (sd:11249)
     added = add_entry(queue, entry, check=still_newest)
     return {**added, "retried": {"status": last["status"], "finished_at": last.get("finished_at")}}
@@ -991,13 +1025,20 @@ def hold_moved_hotfix(entries: list[dict[str, Any]], rows: list[dict[str, Any]],
     """Record on `row`, moved from index `was` of the pending `rows`, when hot, the ids of the `entries` running
     now, whenever it was marked: its place is the operator's, so a requeue of one of them goes behind it and
     passes it no more (`hotfix_moved`, sd:13593). One it passed keeps its record: the move set where `row`
-    stands, not where they do."""
-    if rows.index(row) == was or not row.get("hotfix"):
+    stands, not where they do. A move down sets no hot entry ahead of a running one it was not placed ahead of
+    (`hotfix_passed`): that one's record is dropped, so the requeue keeps it ahead of `row` (sd:14050)."""
+    at = rows.index(row)
+    if at == was or not row.get("hotfix"):
         return
     running = [entry.get("id") for entry in entries if entry.get("status") == "running"]
     moved = prior if isinstance(prior := row.get("hotfix_moved"), list) else []
-    if new := [held for held in running if held not in moved]:
-        row["hotfix_moved"] = [*moved, *new]
+    passed = held if isinstance(held := row.get("hotfix_passed"), list) else []
+    if at > was:
+        moved = [held for held in moved if held not in running or held in passed]
+        running = [held for held in running if held in passed]
+    moved = [*moved, *(held for held in running if held not in moved)]
+    if moved or "hotfix_moved" in row:
+        row["hotfix_moved"] = moved
 
 
 def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bool,
@@ -1026,12 +1067,17 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
             if held:
                 raise LaneError(f"sd:{item} is already held by the lane circuit breaker")
             breaker = tripped.pop("breaker", None)
-            tripped.pop("tripped_at", None)
-            tripped.update(status="pending", released_trip=breaker if isinstance(breaker, dict) else {})
+            # The trip's span stays on record: Metrics counts it apart from lane wait (sd:14254).
+            tripped.update(status="pending", released_trip={**(breaker if isinstance(breaker, dict) else {}),
+                                                            "tripped_at": tripped.pop("tripped_at", None),
+                                                            "released_at": stamp_now()})
             require_sd_db()
+            from sd_db.build import reattach  # noqa: PLC0415
             from sd_db.workflow import place_marked  # noqa: PLC0415
 
             place_marked(hub["connection"], entries, tripped, enqueue_order(hub["connection"], queue.repository))
+            # The build run the trip ended waits on the entry again, so its merge gets the check (sd:14558).
+            reattach(hub["connection"], tripped)
             return tripped
         row = pending_entry(entries, item)
         if held:
@@ -1112,7 +1158,7 @@ def ended_kind(queue: Queue) -> str:
 
     try:
         database = hub_database(queue.environ)
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
         try:
             host = sd_lib.lane_host(connection, queue.repository)[0]
         finally:
@@ -1132,7 +1178,7 @@ def runner_alive(pid: Any) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:  # EPERM: a process holds the pid
+    except (OSError, OverflowError):  # EPERM: a process holds the pid; one past the kernel's range is a doubt
         return True
     return True
 

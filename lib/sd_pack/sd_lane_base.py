@@ -128,9 +128,6 @@ BREAKER_ROUND = 6
 #: A tripped entry's status, `sd_db.reads.LANE_TRIPPED`: its own word, not a held pending entry, so a reader of
 #: pending or live entries that does not know it counts it in neither (lane review of pack sd:13602).
 TRIPPED = "tripped"
-#: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
-#: no failure table.
-UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
@@ -333,7 +330,8 @@ def on_hub(queue: Queue, work: Callable[[Any], Any], *, write: bool = True) -> A
     from sd_db.database import connect, transaction  # noqa: PLC0415
     from sd_db.errors import SdDbError  # noqa: PLC0415
     try:
-        connection = connect(hub_database(queue.environ), write=write)
+        # Every lane read asks for the build check: its caller acts on a refusal, or writes next (sd:13608).
+        connection = connect(hub_database(queue.environ), write=write, check_build=True)
         try:
             if write:
                 with transaction(connection):
@@ -364,13 +362,14 @@ def _key_range(prefix: str) -> tuple[str, str]:
     return prefix, prefix[:-1] + ";"
 
 
-def stored(connection: Any, repository: str) -> list[dict[str, Any]]:
+def stored(connection: Any, repository: str, item: int | None = None) -> list[dict[str, Any]]:
     """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history.
 
-    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way."""
+    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way. An ended
+    entry carries its `body` only when `item` names its item (sd:14319)."""
     require_sd_db()
     from sd_db.workflow import lane_stored  # noqa: PLC0415
-    return lane_stored(connection, repository)
+    return lane_stored(connection, repository, item)
 
 
 def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:

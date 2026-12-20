@@ -6,13 +6,16 @@ head they answer; they do not establish whether a rebuttal is substantively true
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import operator
 import os
 import pathlib
 import posixpath
 import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
@@ -171,6 +174,48 @@ def lead_context(operation: Any, head: str) -> tuple[dict, list[dict]] | None:
         (row for row in record["findings"] if isinstance(row, dict) and row.get("disposition") == "blocking"), 1)]
     return ({"repository": operation.repository, "branch": operation.branch, "head": head,
              "source": sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": digest(record)}, rows) if rows else None
+
+
+def _claim(row: Any) -> str:
+    """A finding as a build's ruling records it (`ReviewSteps.rule`): its file, line, words and evidence."""
+    return json.dumps([row.get(name) for name in ("path", "line", "summary", "evidence")], sort_keys=True, default=str)
+
+
+def build_ruled(connection: Any, where: dict, findings: list) -> bool:
+    """sd:14779. Whether a build's ruling round rebutted each blocking one of `findings` at exactly the head
+    `where` names, on its repository and branch: the `ruled` receipts `ReviewSteps.rule` records, whose
+    evidence and lapse rules `sd-review` keeps. A run whose rulings add no commit delivers that head with no
+    second review; they judged that tree alone. No blocking finding is no ruling.
+
+    One ruling (a receipt key) answers one blocker (sd:14839): two blockers of one claim need two rulings of
+    one run, and a retry run ruling the same blocker again adds none (the most any one run holds)."""
+    bound = [where.get(name) for name in ("repository", "branch", "head")]
+    findings = [row for row in findings if isinstance(row, dict) and row.get("disposition") == "blocking"]
+    if not (findings and isinstance(bound[2], str) and bound[2]):
+        return False
+    rulings = {key: _ruled_claims(body, bound) for key, body in connection.execute(
+        "SELECT key, body FROM state WHERE kind = 'checkpoint' AND substr(key, 1, 28) = 'ship-adjudication:build-run:' "
+        "AND instr(key, ?) > 0 ORDER BY id", (f":ruling:{bound[2]}:",))}
+    runs: dict[str, Counter] = {}
+    for key, claims in rulings.items():
+        runs.setdefault(key[28:].partition(":ruling:")[0], Counter()).update(claims)
+    return Counter(map(_claim, findings)) <= functools.reduce(operator.or_, runs.values(), Counter())
+
+
+def _ruled_claims(body: Any, bound: list) -> set:
+    """The claims one build receipt rules (`ruled`, rebutted with a reason) when its bindings are `bound`
+    (repository, branch, head); a body that does not read rules none."""
+    try:
+        value = json.loads(body)
+    except (TypeError, ValueError, RecursionError):
+        return set()
+    proposal = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
+    if not isinstance(proposal, dict) or not isinstance(proposal.get("findings"), list) or not isinstance(
+            proposal.get("bindings"), dict) or [proposal["bindings"].get(name) for name in ("repository", "branch", "head")] != bound:
+        return set()
+    return {_claim(row["raw_finding"]) for row in proposal["findings"] if isinstance(row, dict)
+            and row.get("ruled") is True and row.get("response_disposition") in DISPOSITIONS
+            and isinstance(row.get("reason"), str) and row["reason"].strip() and isinstance(row.get("raw_finding"), dict)}
 
 
 def recorded_key(operation: Any, bindings: dict) -> str:

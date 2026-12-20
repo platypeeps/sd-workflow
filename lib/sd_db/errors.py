@@ -55,7 +55,7 @@ class SchemaTooNew(SdDbError):
     or restoring an older snapshot over live rows, would be the wrong advice.
     A detached checkout, as the serving tree is, cannot pull, and
     `sd-install --pull` refuses one (sd:3415): there the remedy names the
-    `repo-sync.sh` verb that moves it, `follow` where `hub.json` makes the
+    `repo-sync` verb that moves it, `follow` where `hub.json` makes the
     machine a satellite, else `refresh` on the hub.
     """
 
@@ -66,8 +66,8 @@ class SchemaTooNew(SdDbError):
         self.built_for = built_for
         checkout = _checkout()
         on_branch = None if checkout is None else _on_branch(checkout)
-        move = ("`repo-sync.sh follow` on this satellite" if hub.configured()
-                else "`repo-sync.sh refresh` on the hub")
+        move = ("`repo-sync follow` on this satellite" if hub.configured()
+                else "`repo-sync refresh` on the hub")
         if checkout is None:
             remedy = ("install the matching version of sd-db into this "
                       "virtualenv, or restore a snapshot taken before the migration")

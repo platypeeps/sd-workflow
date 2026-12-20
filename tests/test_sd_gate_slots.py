@@ -464,6 +464,83 @@ class SlotCount(unittest.TestCase):
         rule = sd_gate_slots.LoadRule(limit=10.0, settle=60.0, source="test")
         self.assertIsInstance(sd_gate_slots.load_hold(state, rule, 1.0, 1.0, 1000.0), str)
 
+    def test_a_slot_record_names_the_repo_and_the_placement_and_status_shows_them(self):
+        """sd:13836: a held `sd-local-gate-<pid>-*` folder showed its placement but not its repo. The info record
+        names the repository the gate's worktree belongs to and where its folder sits, a Docker head's reason
+        too, and the status and waiting lines show both.
+
+        The placement is the test's own, not the host's (sd:13836 lead review): the RAM disk is set by
+        `sd_tmpdisk.within`, and a holder in no git checkout and no gate folder is set by a git ceiling and by
+        a plain folder, run both at a top level and inside a folder named as a gate's, as a gate's `TMPDIR` is."""
+        import sd_tmpdisk
+
+        for ram in (False, True):
+            for nested in (False, True):
+                with self.subTest(ram=ram, nested=nested):
+                    self.slot_record(ram=ram, nested=nested, within=sd_tmpdisk)
+
+    def slot_record(self, *, ram: bool, nested: bool, within) -> None:
+        docker = "ram disk" if ram else "off disk: a Docker head (sd:13435)"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(within, "within", return_value=ram), \
+                mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(pathlib.Path(tmp).resolve())}):
+            base = pathlib.Path(tmp).resolve() / ("sd-local-gate-77-outer/tmp" if nested else "top")
+            repo = base / "example-repo"
+            repo.mkdir(parents=True)
+
+            def git(*argv: str, cwd: pathlib.Path = repo) -> None:
+                subprocess.run(["git", "-c", "user.email=gate@example.test", "-c", "user.name=operator",
+                                "-c", "commit.gpgsign=false", *argv], cwd=cwd, env=clean_environment(), check=True,
+                               capture_output=True, timeout=60)
+            git("init", "-q", "-b", "main", ".")
+            (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "one")
+            tree = base / "sd-local-gate-4242-abc_1" / "tree"
+            git("worktree", "add", "-q", "--detach", str(tree), "HEAD")
+            lock = base / "slots" / "slot.1.lock"
+            lock.parent.mkdir()
+            lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            sd_gate_slots.write_info(lock, os.getpid(), "sd-check tree", str(tree))
+            record = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
+            self.assertEqual((record["repo"], record["placement"]), (str(repo), docker))
+            with open(lock, "r+") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                holders = sd_gate_slots.read_holders(lock.parent)
+            self.assertEqual([(h["repo"], h["placement"]) for h in holders], [(str(repo), docker)])
+            report = {"directory": str(lock.parent), "slots": 1, "holders": holders, "waiters": [], "lane_gates": [],
+                      "load": [], "load_max": 0, "settle_seconds": 0, "last_admitted": None}
+            self.assertIn(f"(repo {repo}, {docker})", sd_gate_slots.render_queue(report))
+            # A holder in a plain folder: no repo; a placement only inside a gate's folder, its outer one here,
+            # whose folder tracks nothing, so no Docker head keeps it off the disk. The top-level case is the
+            # file system root: the host's temp dir may itself lie in a gate's folder, as in a local gate.
+            plain = base / "plain" if nested else pathlib.Path(os.sep)
+            plain.mkdir(exist_ok=True)
+            sd_gate_slots.write_info(lock, os.getpid(), "plain", str(plain))
+            self.assertEqual({k: v for k, v in json.loads(lock.with_suffix(".info").read_text()).items()
+                              if k in ("repo", "placement")},
+                             {"repo": "", "placement": ("ram disk" if ram else "off disk") if nested else ""})
+        self.assertEqual(sd_gate_slots.where_text({"repo": "", "placement": ""}), "")
+
+    def test_a_lone_copy_of_the_helper_writes_a_record_inside_a_gate_folder(self):
+        """Lead review of sd:13836: the harness fixtures copy `sd_gate_slots.py` alone, and inside a gate's folder
+        the placement read imported modules that copy has not, so the run ended. The placement is only a hint."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary).resolve()
+            tree = root / "sd-local-gate-77-outer" / "tree"
+            tree.mkdir(parents=True)
+            (root / "sd_gate_slots.py").write_bytes(SLOTS.read_bytes())
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import sd_gate_slots; "
+                 "sd_gate_slots.write_info(pathlib.Path(sys.argv[1]) / 'slot.1.lock', 7, 'lone', sys.argv[2])",
+                 str(root), str(tree)], cwd=tree, capture_output=True, text=True, timeout=60, check=False,
+                env=clean_environment())
+            self.assertEqual(done.returncode, 0, done.stderr)
+            record = json.loads((root / "slot.1.info").read_text(encoding="utf-8"))
+        self.assertEqual((record["label"], record["placement"]), ("lone", ""))
+        self.assertEqual(sd_gate_slots.slot_text("a\nb"), "a b")
+        self.assertEqual(sd_gate_slots.slot_text(["x"]), "")
+
     def test_the_machine_setting_is_a_declared_core_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = pathlib.Path(tmp) / "sd-ai-command-pack" / "config.json"

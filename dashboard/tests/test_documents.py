@@ -8,7 +8,9 @@ that must not resolve rather than about the page that renders when one does.
 from __future__ import annotations
 
 import io
+import json
 import os
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -613,6 +615,98 @@ class AppPolicy(unittest.TestCase):
         self.assertEqual(root.images, ("tiles.example.test",))
 
 
+class Pins(unittest.TestCase):
+    """sd:14637: a `pin|<key>|<file>|<label>` line pins one opted-in page to Today, and only that page may be framed."""
+
+    def conf(self, text):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        reports = base / "reports"
+        reports.mkdir()
+        for name in ("board.app.html", "other.app.html", "board.html"):
+            (reports / name).write_bytes(APP_PAGE)
+        conf = base / "documents.conf"
+        conf.write_text(f"root|civic|Civic|{reports}\n" + text, encoding="utf-8")
+        return conf, base / "repos"
+
+    def test_every_accepted_pin_line_is_a_bounded_opted_in_page_and_every_other_line_pins_nothing(self):
+        """A property test over generated lines: extreme, empty, long, non-ASCII, markup, NUL and traversal fields."""
+        rng = random.Random(14637)
+        keys = ["civic", "", "Civic", "a" * 200, "../x", "ci/vic", "civic\x00", "ćivic", ".civic", "c<b>", "1", "civic "]
+        files = ["board.app.html", "board.html", "", "../board.app.html", "a/board.app.html", "board.app.htm", ".app.html",
+                 "BOARD.APP.HTML", "b" * 300 + ".app.html", "board\x00.app.html", "bøard.app.html", "<i>.app.html", "x.app.html"]
+        labels = ["Board", "", "x" * 60, "x" * 61, "Bo\x00ard", "Bo\nard", "<script>alert(1)</script>", "Café ☕",
+                  " ", " ", "a" * 10000, "Board\x7f"]
+        lines = []
+        for _ in range(600):
+            parts = ["pin", rng.choice(keys), rng.choice(files), rng.choice(labels)]
+            lines.append("|".join(parts[:rng.choice([1, 2, 3, 4, 4, 4, 4, 5])]))
+        accepted = 0
+        for line in lines:
+            with tempfile.TemporaryDirectory() as tmp:
+                conf = Path(tmp) / "documents.conf"
+                conf.write_bytes(line.encode("utf-8", "surrogatepass") + b"\n")
+                pins = documents._configured(conf).pins
+            # The oracle reads the line as the file does: a newline or U+2028 in a label ends the line there.
+            expected = []
+            for each in line.splitlines():
+                fields = [f.strip() for f in each.split("|")]
+                if (len(fields) == 4 and fields[0] == "pin" and documents.NAME.fullmatch(fields[1] + ".html")
+                        and documents.NAME.fullmatch(fields[2]) and fields[2].endswith(documents.APP_SUFFIX)
+                        and 0 < len(fields[3]) <= documents.PIN_LABEL and fields[3].isprintable()):
+                    expected.append(tuple(fields[1:]))
+            self.assertEqual(pins, expected[:1], repr(line))
+            for key, name, label in pins:
+                accepted += 1
+                self.assertTrue(documents.NAME.fullmatch(name) and name.endswith(".app.html"), repr(line))
+                self.assertTrue(0 < len(label) <= 60 and "\x00" not in label and "|" not in label, repr(line))
+                self.assertNotIn("/", key + name)
+        self.assertGreater(accepted, 0)
+
+    def test_a_repeated_pin_keeps_the_first_label(self):
+        conf, repos = self.conf("pin|civic|board.app.html|Board\npin|civic|board.app.html|Second\n")
+        self.assertEqual(documents._configured(conf).pins, [("civic", "board.app.html", "Board")])
+        self.assertEqual(documents.pinned(conf, repos),
+                         [{"id": "pin-civic-board", "label": "Board", "href": "/documents/civic/board.app.html"}])
+
+    def test_only_the_pinned_opted_in_page_is_framed(self):
+        conf, repos = self.conf("pin|civic|board.app.html|Board\npin|civic|board.html|Plain\n")
+        (root,) = documents.roots(conf, repos)
+        self.assertEqual(root.pins, frozenset({"board.app.html"}))
+        self.assertTrue(documents.framed(root, "board.app.html"))
+        for name in ("other.app.html", "board.html", "Board.app.html"):
+            self.assertFalse(documents.framed(root, name), name)
+        self.assertEqual(directives(documents.policy(root, "board.app.html", APP_PAGE))["frame-ancestors"], ["'self'"])
+        self.assertEqual(directives(documents.policy(root, "other.app.html", APP_PAGE))["frame-ancestors"], ["'none'"])
+        self.assertEqual(documents.policy(root, "board.html", APP_PAGE), documents.POLICY)
+
+    def test_a_skipped_or_missing_page_or_an_unknown_key_is_no_view(self):
+        for text in ("pin|civic|board.app.html|Board\nskip|civic|board.app.html\n", "pin|civic|gone.app.html|Gone\n",
+                     "pin|nowhere|board.app.html|Board\n"):
+            conf, repos = self.conf(text)
+            self.assertEqual(documents.pinned(conf, repos), [], text)
+
+    def test_a_malformed_config_or_root_pins_none_and_raises_nothing(self):
+        """Review of build 4332: `pinned()` runs on every signed-in page's `/ui/sections.js`, so no config it can be
+        handed may raise there. Each line or file below raised from `pinned()` before; a bad root drops its own pin."""
+        conf, repos = self.conf("pin|civic|board.app.html|Board\n")
+        good = [{"id": "pin-civic-board", "label": "Board", "href": "/documents/civic/board.app.html"}]
+        head = conf.read_bytes()
+        for tail, expected in ((b"root|bad|Bad|/tmp/a\x00b\npin|bad|board.app.html|Bad\n", good),
+                               (b"root|bad|Bad|~nosuchuser-example/x\n", []),
+                               (b"label|civic|\xff\xfe\n", [])):
+            conf.write_bytes(head + tail)
+            self.assertEqual(documents.pinned(conf, repos), expected, tail)
+
+    def test_two_pins_whose_ids_slug_alike_keep_the_first(self):
+        conf, repos = self.conf("pin|civic|board.app.html|Board\n")
+        reports = conf.parent / "reports"
+        (reports / "Board.app.html").write_bytes(APP_PAGE)
+        conf.write_text(conf.read_text(encoding="utf-8") + "pin|civic|Board.app.html|Upper\n", encoding="utf-8")
+        self.assertEqual([p["label"] for p in documents.pinned(conf, repos)], ["Board"])
+
+
 class AppServing(BrowserSession):
     """The served bytes: the header a browser receives, and what `/api/` answers a sandboxed page."""
 
@@ -652,6 +746,73 @@ class AppServing(BrowserSession):
                 status, _, _ = self.request("/api/contributions", method=method,
                                             headers={"Cookie": self.cookie, "Origin": origin})
                 self.assertEqual(status, 403, (origin, method))
+
+    def pin(self, text="pin|civic|map.app.html|Map\n"):
+        conf = documents.CONFIG
+        conf.write_text(conf.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    def test_a_pinned_page_may_be_framed_by_the_dashboard_alone(self):
+        self.pin()
+        status, headers, _ = self.request("/documents/civic/map.app.html")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Frame-Options"], "SAMEORIGIN")
+        self.assertEqual(directives(headers["Content-Security-Policy"])["frame-ancestors"], ["'self'"])
+        self.assertTrue(headers["Content-Security-Policy"].startswith("sandbox allow-scripts allow-downloads;"))
+        self.assertRegex(headers["Last-Modified"], r"^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$")
+
+    def test_every_other_document_response_under_a_pinned_root_refuses_framing(self):
+        self.pin()
+        (Path(documents.CONFIG).parent / "reports" / "other.app.html").write_bytes(APP_PAGE)
+        for path, code in (("/documents/civic/other.app.html", 200), ("/documents/civic/brief.html", 200),
+                           ("/documents/civic/gone.app.html", 404), ("/documents/civic/map.app.html/", 404)):
+            status, headers, _ = self.request(path)
+            self.assertEqual(status, code, path)
+            self.assertEqual(headers["X-Frame-Options"], "DENY", path)
+            self.assertNotIn("Last-Modified", headers, path)
+            self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"], path)
+
+    def test_an_unpinned_opted_in_page_refuses_framing(self):
+        status, headers, _ = self.request("/documents/civic/map.app.html")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(directives(headers["Content-Security-Policy"])["frame-ancestors"], ["'none'"])
+
+    def today_pins(self, cookie=True):
+        status, _, body = self.request("/ui/sections.js", headers={"Cookie": self.cookie} if cookie else None)
+        self.assertEqual(status, 200)
+        line = next(line for line in body.splitlines() if line.startswith("window.TODAY_PINS = "))
+        return json.loads(line[len("window.TODAY_PINS = "):].rstrip(";"))
+
+    def test_sections_names_each_served_pin_to_a_signed_in_page(self):
+        self.assertEqual(self.today_pins(), [])
+        self.pin("pin|civic|map.app.html|Map <b>\npin|civic|gone.app.html|Gone\n")
+        self.assertEqual(self.today_pins(), [{"id": "pin-civic-map", "label": "Map <b>", "href": "/documents/civic/map.app.html"}])
+        self.assertEqual(self.today_pins(cookie=False), [])
+
+    def test_a_skipped_pin_is_no_view_and_its_address_refuses_framing(self):
+        self.pin("pin|civic|map.app.html|Map\nskip|civic|map.app.html\n")
+        self.assertEqual(self.today_pins(), [])
+        status, headers, _ = self.request("/documents/civic/map.app.html")
+        self.assertEqual((status, headers["X-Frame-Options"]), (404, "DENY"))
+
+    def test_a_config_that_is_not_utf8_leaves_sections_answering(self):
+        self.pin()
+        documents.CONFIG.write_bytes(documents.CONFIG.read_bytes() + b"label|civic|\xff\xfe\n")
+        self.assertEqual(self.today_pins(), [])
+
+    def test_a_config_that_cannot_be_read_as_data_is_a_404_not_a_raise(self):
+        """sd:14649: `located` raised ValueError or RuntimeError out of the route; each is a 404 now."""
+        for tail in (b"label|civic|\xff\xfe\n", b"root|bad|Bad|~nosuchuser-example/x\n"):
+            documents.CONFIG.write_bytes(documents.CONFIG.read_bytes() + tail)
+            status, _, _ = self.request("/documents/civic/map.app.html")
+            self.assertEqual(status, 404, tail)
+            documents.CONFIG.write_bytes(documents.CONFIG.read_bytes().removesuffix(tail))
+
+    def test_an_unreadable_config_pins_nothing(self):
+        self.pin()
+        os.chmod(documents.CONFIG, 0)
+        self.addCleanup(os.chmod, documents.CONFIG, 0o600)
+        self.assertEqual(self.today_pins(), [])
 
     def test_api_still_reads_with_the_dashboards_own_origin(self):
         status, _, _ = self.request("/api/contributions", headers={"Cookie": self.cookie, "Origin": self.base})

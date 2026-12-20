@@ -295,6 +295,76 @@ class TheDocuments(ScreenCase):
              "links": [link("gdrive", "https://example.test/d"), link("site", "javascript:alert(1)", safe=False)]},
         ])
 
+    def test_a_report_whose_fields_do_not_read_still_has_details(self):
+        """sd:13654 blocker 1: /item/<id> moved to the item page, which reads these Details. v1's page rendered a report
+        whose `fields` do not read with a warning and the terminal's command (sd:775, sd:873); `_published` parsed them
+        unguarded, so `{not json` raised JSONDecodeError and `NaN` AttributeError, and the report had no page. Each value
+        `reporting.UNREADABLE_FIELDS` refuses, and NULL and '', now read with `fields_read` false."""
+        from sd_db import reporting
+
+        for index, value in enumerate((None, "", "{not json", "NaN", '{"a": Infinity}', "[1]",
+                                       "[" * 1100 + "]" * 1100, "[" * 10000 + "]" * 10000)):
+            with self.subTest(fields=value[:24] if isinstance(value, str) else value):
+                item = reporting.ingest(self.connection, job="fixture", run_id=f"unread-{index}",
+                                        started="2026-09-08T00:00:00Z", ended="2026-09-08T00:01:00Z",
+                                        exit_code=0, text="Fine", source_path="/fixture/log")["item"]["id"]
+                self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (value, item))
+                self.connection.commit()
+                got = tasks_screen.details(self.connection, item, now=NOW)
+                self.assertEqual(got["published"], [])
+                self.assertIs(got["fields_read"], False)
+        self.assertIs(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["fields_read"], True)
+
+    def test_a_reports_details_say_whether_its_kept_output_is_cut(self):
+        """sd:14819: /item/<id> redirects to the item page, which drew a cut report body as the whole report; v1's page
+        said "Output was truncated" (`reports_screen._cut`). The details carry that verdict: True or False for a report,
+        None for any other item."""
+        from sd_db import reporting
+
+        for truncated in (True, False):
+            item = reporting.ingest(self.connection, job="fixture", run_id=f"cut-{truncated}",
+                                    started="2026-09-08T00:00:00Z", ended="2026-09-08T00:01:00Z", exit_code=0,
+                                    text="Fine", source_path="/fixture/log", truncated=truncated)["item"]["id"]
+            self.assertIs(tasks_screen.details(self.connection, item, now=NOW)["report_truncated"], truncated)
+        self.assertIsNone(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["report_truncated"])
+
+    def test_a_folder_backed_items_details_carry_its_artifact_at_the_recorded_commit(self):
+        """sd:13654 blocker 2: v1's item page read a `docs/work` row's artifact from git at `source_commit`, not the
+        stored body (screens.py, test_screens' fixture); the item page that replaced it decoded the body alone and said
+        it does not parse. The Details now carry the file at the recorded commit, and say when git cannot read it."""
+        import shutil
+        import tempfile
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        git = lambda *argv: subprocess.run(["git", "-C", str(root), *argv], check=True, capture_output=True, text=True).stdout  # noqa: E731
+        for argv in (["init", "-q", "-b", "main"], ["config", "maintenance.auto", "false"], ["config", "gc.auto", "0"],
+                     ["config", "user.email", "fixture@example.test"], ["config", "user.name", "Fixture"]):
+            git(*argv)
+        doc = root / "docs/work/2026-09-24-x/prd.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text("# The landed text\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "landed")
+        landed = git("rev-parse", "HEAD").strip()
+        doc.write_text("# A later text\n", encoding="utf-8")
+        git("commit", "-qam", "later")
+        repo = self.repo(str(root))
+        item = self.item("a folder-backed item", repo=repo, source="docs/work", path="docs/work/2026-09-24-x/prd.md",
+                         body="the row's own body")
+        self.connection.execute("UPDATE item SET source_commit = ? WHERE id = ?", (landed, item))
+        self.connection.commit()
+        self.assertEqual(tasks_screen.details(self.connection, item, now=NOW)["artifact"],
+                         {"path": "docs/work/2026-09-24-x/prd.md", "commit": landed, "text": "# The landed text\n"})
+        for commit in ("0" * 40, "--output=x", None):
+            with self.subTest(commit=commit):
+                self.connection.execute("UPDATE item SET source_commit = ? WHERE id = ?", (commit, item))
+                self.connection.commit()
+                want = "# A later text\n" if commit is None else None
+                self.assertEqual(tasks_screen.details(self.connection, item, now=NOW)["artifact"],
+                                 {"path": "docs/work/2026-09-24-x/prd.md", "commit": commit or "HEAD", "text": want})
+        self.assertIsNone(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["artifact"])
+
     def test_a_writing_pieces_details_list_each_publication_claims_url(self):
         # sd:3465: a claim belongs to a writing piece; `writing.piece_state` reads its claims, and one with no url is left out.
         from sd_db import writing
@@ -848,6 +918,23 @@ type('done elsewhere'); key('Enter'); OUT.second = await q;""")
         self.assertFalse(out["result"]["yes"], "OK ran with the required field empty")
         self.assertEqual((out["second"]["yes"], out["second"]["values"]), (True, {"reason": "done elsewhere"}))
 
+    def test_a_multiple_field_is_checkboxes_and_answers_every_checked_value(self):
+        """sd:13654 lead ruling #138198: Apply proposals picks any subset, as the v1 page's checkboxes did; a select
+        named one proposal or all, so two of three took two builds. OK stays off until one box is checked."""
+        out = self.confirm("""const boxes = [{ value: '71', checked: false }, { value: '72', checked: false }, { value: '73', checked: false }];
+inputs.notes = boxes;
+const p = confirmAction({ title: 'Apply proposals?', ok: 'Apply', fields: [{ name: 'notes', label: 'Apply', multiple: true, required: true,
+  options: [{ value: '71', label: 'a:1 · <b>One</b>' }, { value: '72', label: 'a:2 · Two' }, { value: '73', label: 'a:3 · Three' }] }] });
+OUT.form = confirmDlg.html; OUT.off = yes.disabled;
+boxes[0].checked = true; boxes[2].checked = true; (L.input || []).forEach(f => f({})); OUT.on = !yes.disabled;
+close('yes'); OUT.result = await p;""")
+        self.assertIn('<input type="checkbox" name="notes" value="71">', out["form"])
+        self.assertIn('&lt;b&gt;One&lt;/b&gt;', out["form"], "a proposal's text was drawn as markup")
+        self.assertNotIn("<select", out["form"])
+        self.assertTrue(out["off"], "OK was on with no proposal checked")
+        self.assertTrue(out["on"])
+        self.assertEqual((out["result"]["yes"], out["result"]["values"]), (True, {"notes": ["71", "73"]}))
+
     def test_a_field_with_options_is_a_select_and_answers_the_choice(self):
         """sd:3450: Snooze asks which time in one dialog: a field with options is a select, its first option the default."""
         out = self.confirm("""inputs.until = { value: 'snooze-hour', tagName: 'SELECT' };
@@ -1004,6 +1091,8 @@ class TheScript(ScreenCase):
             ["item.park", "item", "undo", None, True, True, True],
             ["item.unpark", "item", "safe", None, True, True, False],
             ["item.note", "item", "safe", "n", None, True, False],
+            ["item.apply", "item", "confirm", None, True, True, False],  # Apply proposals (sd:13654 review)
+            ["item.registered", "item", "safe", None, None, True, False],  # Run registered command (sd:13654 review)
             ["item.fix", "item", "safe", "f", True, True, False],
             ["item.adversarial-review", "item", "safe", None, True, True, False],
             ["item.email", "item", "safe", "d", True, True, False],
@@ -1488,6 +1577,103 @@ change('det-p', '1'); change('det-p', '1'); await flush();""", self.ECHO)
         self.assertIn(f"#{plan} repo → none · sd task edit {plan} --no-repo", msgs)
         self.assertIn(f"#{plan} due removed · sd task edit {plan} --clear-due", msgs)
 
+    def test_a_set_priority_can_be_cleared_in_details_and_in_the_edit_dialog(self):
+        """sd:13654: the item page's Priority select offered Unprioritized on a row that had one; Details and Edit
+        offered the empty choice only while the priority was unset, so nothing on the page cleared it."""
+        plan = self.ids["plan"]
+        self.assertEqual(self.row("plan")["priority"], 2)
+        clear = '<option value="">not recorded</option><option value="1">P1</option><option value="2" selected>P2</option>'
+        out = self.run_page(self.CHANGE + f"""const D = MADE.find(e => /date-dlg/.test(e.className || ''));
+const pri = El('pri-in'), due = El('due-in'), form = El('form'); pri.value = '2';
+form.querySelector = s => s === '#pri-in' ? pri : s === '#due-in' ? due : El('cli'); D.querySelector = () => form;
+open({plan}); await flush(); R.details = ELS.details.html;
+shellRun(cmd('item.edit'), C.get('{plan}')); await flush(); R.edit = D.html;
+pri.value = ''; D.returnValue = 'set'; D.onclose(); await flush(); R.first = OUT.posts.length;
+change('det-p', '2'); await flush(); change('det-p', ''); await flush();""", self.ECHO)
+        self.assertIn(f'<select id="det-p" class="fld">{clear}', out["R"]["details"])
+        self.assertIn(f'<select id="pri-in">{clear}', out["R"]["edit"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(out["R"]["first"], 1, "the Edit dialog's Save sent no write for the cleared priority")
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"priority": None}), (f"/api/items/{plan}", {"priority": 2}),
+                                  (f"/api/items/{plan}", {"priority": None})])
+        msgs = [t[0] for t in out["toasts"]]
+        self.assertIn(f"#{plan} edited · sd task edit {plan} --clear-priority", msgs)
+        self.assertIn(f"#{plan} priority P2 → unset · sd task edit {plan} --clear-priority", msgs)
+
+    def test_an_edit_dialog_due_change_keeps_a_stored_priority_of_zero(self):
+        """sd:13654 round-cap blocker 1: Edit drew a stored priority 0 as "not recorded", and Save read that as a
+        change, so a due-date edit sent priority null; Undo then sent 0, which workflow refuses."""
+        plan = self.ids["plan"]
+        self.connection.execute("UPDATE item SET priority = 0 WHERE id = ?", (plan,))
+        self.connection.commit()
+        self.details[str(plan)] = tasks_screen.details(self.connection, plan, now=NOW)
+        self.doc = self.read()
+        self.assertEqual(self.row("plan")["priority"], 0)
+        out = self.run_page(self.CHANGE + f"""const D = MADE.find(e => /date-dlg/.test(e.className || ''));
+const pri = El('pri-in'), due = El('due-in'), form = El('form'); pri.value = ''; due.value = '2026-12-20';
+form.querySelector = s => s === '#pri-in' ? pri : s === '#due-in' ? due : El('cli'); D.querySelector = () => form;
+open({plan}); await flush();
+shellRun(cmd('item.edit'), C.get('{plan}')); await flush();
+D.returnValue = 'set'; D.onclose(); await flush();""", self.ECHO)
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"due": "2026-12-20"})])
+
+    MOVE = """const D = MADE.find(e => /date-dlg/.test(e.className || ''));
+const why = El('mv-why'), form = El('form'), btn = El('b'); btn.click = () => {{ R.clicks = (R.clicks || 0) + 1; }};
+form.querySelector = s => s === '#mv-why' ? why : btn; D.querySelector = () => form;
+open({plan}); await flush(); shellRun(cmd('item.move'), C.get('{plan}')); await flush(); R.html = D.html;
+const key = (k, target) => {{ let stopped = false; form.listeners.keydown.forEach(f => f({{ key: k, target, preventDefault() {{ stopped = true; }} }})); return stopped; }};
+"""
+
+    def test_move_to_takes_an_optional_reason_and_sends_it_with_the_status(self):
+        """sd:13654: the item page's Status form had a Reason the transition recorded, and a Done the library refuses
+        for a branch with no recorded merge asks for one. The Move to dialog, its replacement, took none."""
+        plan = self.ids["plan"]
+        said = "no PR: it's docs only, see #42"
+        out = self.run_page(self.MOVE.format(plan=plan) + f"""why.value = {json.dumps('  ' + said + ' ')};
+D.returnValue = 'blocked'; D.onclose(); await flush();
+R.cli = cmd('item.status.blocked').cli(C.get('{plan}')); R.undo = !!OUT.toasts.at(-1).undo;""", self.ECHO)
+        self.assertIn('<label class="label" for="mv-why">Reason (optional)</label>', out["R"]["html"])
+        self.assertIn('<input id="mv-why" type="text" autocomplete="off" aria-describedby="mv-why-help">', out["R"]["html"])
+        self.assertIn(f'<code data-cli="blocked">sd task status {plan} blocked</code>', out["R"]["html"])
+        self.assertEqual([(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]],
+                         [(f"/api/items/{plan}/status", {"status": "blocked", "reason": said})])
+        self.assertEqual(out["posts"][0][1]["revision"], self.row("plan")["revision"])
+        shown = "'no PR: it'\\''s docs only, see #42'"
+        self.assertEqual(out["toasts"][-1][0], f"#{plan} Ready → Blocked · sd task status {plan} blocked --reason {shown}")
+        self.assertEqual(out["R"]["undo"], True)
+        self.assertEqual(out["R"]["cli"], f"sd task status {plan} blocked", "the reason is the dialog's, not the command's")
+
+    def test_move_to_with_no_reason_sends_the_status_alone(self):
+        plan = self.ids["plan"]
+        out = self.run_page(self.MOVE.format(plan=plan) + """why.value = '   ';
+D.returnValue = 'blocked'; D.onclose(); await flush();""", self.ECHO)
+        self.assertEqual([{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]], [{"status": "blocked"}])
+        self.assertEqual(out["toasts"][-1][0], f"#{plan} Ready → Blocked · sd task status {plan} blocked")
+
+    def test_move_to_done_on_a_repeating_task_asks_once_and_keeps_the_reason(self):
+        # A repeating task's Done is the completion command, which confirms first: the reason rides its write too.
+        self.repeat_plan()
+        plan = self.ids["plan"]
+        out = self.run_page(self.MOVE.format(plan=plan) + """why.value = 'done by hand';
+D.returnValue = 'done'; D.onclose(); await flush(); R.confirms = OUT.confirms.slice();""", self.ECHO)
+        self.assertEqual(out["R"]["confirms"], ["item.complete"])
+        self.assertEqual([{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]],
+                         [{"status": "done", "reason": "done by hand"}])
+        self.assertTrue(out["toasts"][-1][0].endswith(f"sd task status {plan} done --reason 'done by hand'"), out["toasts"])
+
+    def test_a_key_typed_in_the_reason_moves_nothing_and_enter_there_submits_nothing(self):
+        # Keys 1-5 pick a status in this dialog, and Enter in a text box submits a form's first button: a reason holds
+        # digits ("see #42"), and neither key may move the task or close the dialog under the text.
+        plan = self.ids["plan"]
+        out = self.run_page(self.MOVE.format(plan=plan) + """R.digit = key('4', why); R.inField = R.clicks || 0;
+R.enter = key('Enter', why); R.afterEnter = R.clicks || 0; R.elsewhere = key('4', btn); R.outside = R.clicks || 0;
+R.posts = OUT.posts.length;""", self.ECHO)
+        self.assertEqual([out["R"]["digit"], out["R"]["inField"]], [False, 0], "a digit in the reason is text")
+        self.assertEqual([out["R"]["enter"], out["R"]["afterEnter"]], [True, 0], "Enter in the reason submits nothing")
+        self.assertEqual([out["R"]["elsewhere"], out["R"]["outside"]], [True, 1], "a digit on a button still picks its status")
+        self.assertEqual(out["R"]["posts"], 0)
+
     # sd:6231: the write moves the stored row's kind and repo too, so the reread after it lists the row as the server would.
     KIND_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
   if ('kind' in body) row.kind = body.kind; if ('repo' in body) { row.repo_path = body.repo; if (!body.repo) row.repo = 'no repo'; }
@@ -1771,6 +1957,19 @@ change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush()
         self.details[str(port)]["item"]["body"] = json.dumps({"text": "Task words"})
         out = self.run_page(f"open({port}); await flush(); R.port = ELS.details.html;")
         self.assertIn('<textarea id="det-body" class="fld" rows="4">\nTask words</textarea>', out["R"]["port"])
+
+    def test_details_say_when_the_fields_do_not_read(self):
+        """sd:13654 blocker 1: v1's item page said a report's fields are not valid JSON and named the terminal's
+        acknowledge (sd:775); the item page that replaced it says the same, and nothing for fields that read."""
+        plan = self.ids["plan"]
+        out = self.run_page(f"open({plan}); await flush(); R.good = ELS.details.html;")
+        self.assertNotIn("not valid JSON", out["R"]["good"])
+        self.details[str(plan)]["fields_read"] = False
+        self.details[str(plan)]["item"]["kind"] = "report"
+        out = self.run_page(f"open({plan}); await flush(); R.bad = ELS.details.html;")
+        self.assertIn(f"The saved fields are missing or not valid JSON, so the sections they feed are empty. "
+                      f"Read the item from the terminal: <code>sd task show {plan} --json</code>. "
+                      f"A report finishes there too: <code>sd reports acknowledge {plan}</code>.", out["R"]["bad"])
 
     # A field the operator is in when Details redraws: its live node, the text and the caret, as the redraw found them.
     EDITING = """const editing = (id, value, extra) => { const n = Object.assign(El(id), { value, selectionStart: 4, selectionEnd: 6 }, extra || {});
@@ -2061,10 +2260,170 @@ document.dispatchEvent({{ type: 'keydown', key: '2', target: El('card'), prevent
 R.comment = cmd('note.resolve').when(C.get('note:{self.details[str(plan)]["notes"][1]["id"]}'));
 shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
         self.assertEqual(out["R"]["when"], True)
-        self.assertEqual(out["R"]["comment"], "a comment note has nothing to resolve")
+        self.assertEqual(out["R"]["comment"], True)
         self.assertEqual(out["confirms"], ["note.resolve"])
         self.assertEqual(out["posts"], [[f"/api/notes/{note}/resolve", {"revision": row["revision"]}, 64]])
         self.assertEqual(out["toasts"], [[f"Resolved note {note} · sd note resolve {note}", False]])
+
+    def kinds_of_notes(self, plan):
+        """One open note of each kind a person writes, a resolved question and a record, on `plan`: kind -> id."""
+        notes, made = self.details[str(plan)]["notes"], {}
+        for n, kind in enumerate([*workflow.NOTE_KINDS, "resolved", "execution"], 9001):
+            made[kind] = n
+            notes.append({**notes[1], "id": n, "kind": "question" if kind == "resolved" else kind, "body": f"A <i>{kind}</i> ünïcode",
+                          "resolved": "2026-09-09T00:00:00+00:00" if kind == "resolved" else None, "answerable": False})
+        return made
+
+    def test_resolve_is_on_for_every_kind_of_note_a_person_writes(self):
+        """sd:13654, round-cap ruling #138724: the v1 item page resolved a comment, question, decision and proposal as
+        it did an action; v2's Resolve was off for all four, so a question closed only from the terminal."""
+        plan = self.ids["plan"]
+        made = self.kinds_of_notes(plan)
+        out = self.run_page(f"""open({plan}); await flush(); const N = {json.dumps(made)}, R_ = cmd('note.resolve');
+R.when = Object.fromEntries(Object.entries(N).map(([k, id]) => [k, R_.when(C.get('note:' + id))]));
+R.said = Object.fromEntries(Object.entries(N).map(([k, id]) => [k, R_.consequence(C.get('note:' + id))]));
+R.primary = Object.entries(N).filter(([, id]) => R_.primary(C.get('note:' + id))).map(([k]) => k);
+R.cli = R_.cli(C.get('note:' + N.question)); R.det = ELS.details.html;""")
+        self.assertEqual(out["R"]["when"], {**dict.fromkeys(workflow.NOTE_KINDS, True), "resolved": "resolved 2026-09-09",
+                                            "execution": "a note of kind execution is a record; it has nothing to resolve"})
+        self.assertEqual(out["R"]["said"]["action"], "Closes the action. Nothing reopens it.")
+        self.assertEqual(out["R"]["said"]["question"], "Closes the question with no ruling recorded. Nothing reopens it.")
+        self.assertEqual(out["R"]["said"]["comment"], "Closes the comment. Nothing reopens it.")
+        self.assertEqual(out["R"]["primary"], ["action"], "the row's button stays the action's; the menu and v resolve the rest")
+        self.assertEqual(out["R"]["cli"], f"sd note resolve {made['question']}")
+        # Details say which notes are closed, whatever their kind, and draw a note's text as text.
+        self.assertIn("<b>question</b> · resolved A &lt;i&gt;resolved&lt;/i&gt; ünïcode", out["R"]["det"])
+        self.assertIn("<b>question</b> A &lt;i&gt;question&lt;/i&gt; ünïcode", out["R"]["det"])
+        self.assertIn("<b>action</b> · open A &lt;i&gt;action&lt;/i&gt; ünïcode", out["R"]["det"])
+
+    def test_resolve_posts_each_kinds_note_once_with_the_items_revision(self):
+        plan = self.ids["plan"]
+        made = self.kinds_of_notes(plan)
+        row = next(r for r in self.doc["rows"] if r["id"] == plan)
+        answer = f"() => [200, {{ item: {{ id: {plan}, status: 'ready', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"
+        for kind in ("comment", "question", "decision", "proposal"):
+            with self.subTest(kind=kind):
+                note = made[kind]
+                out = self.run_page(f"""open({plan}); await flush(); shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
+                self.assertEqual(out["confirms"], ["note.resolve"])
+                self.assertEqual(out["posts"], [[f"/api/notes/{note}/resolve", {"revision": row["revision"]}, 64]])
+                self.assertEqual(out["toasts"], [[f"Resolved note {note} · sd note resolve {note}", False]])
+
+    def test_the_note_kinds_the_page_writes_and_resolves_are_the_librarys(self):
+        kinds = re.search(r"const NOTE_KINDS = \[([^\]]*)\]", TASK_DETAILS_JS)
+        assert kinds is not None, "task-details.js names no note kinds"
+        self.assertEqual(tuple(re.findall(r"'([a-z_]+)'", kinds.group(1))), workflow.NOTE_KINDS)
+
+    QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
+
+    def note_answer(self, plan, first="null"):
+        """The notes route's answer: `first` once, when given, then the item's state at a new revision."""
+        return f"""(() => {{ let refuse = {first}; return (path, body) => {{ const r = refuse; refuse = null;
+  return r || [200, {{ item: {{ id: {plan}, status: 'ready', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]; }}; }})()"""
+
+    def test_add_note_draws_a_textarea_and_the_five_kinds_and_answers_both(self):
+        """sd:13654, round-cap ruling #138724: the v1 item page's note form took text of any length and one of five
+        kinds; v2's Note opened Capture, a one-line box that files a comment. The form is the shell's confirm,
+        drawn here from the fields the command declares."""
+        plan = self.ids["plan"]
+        got = self.run_page(f"""const c = cmd('item.note'), o = C.get('{plan}');
+R.fields = c.fields ? c.fields(o) : null; R.label = c.label; R.cli = [c.cli(o), c.cli(o, {{ body: "it's", kind: 'action' }}), c.cli(o, {{ body: 'x', kind: 'a b' }})];
+R.sends = c.sends ? c.sends(o) : null;""")["R"]
+        self.assertIsNotNone(got["fields"], "Note asks for nothing: it opens the one-line capture")
+        self.assertEqual(got["label"], "Add note")
+        self.assertEqual(got["cli"], [f"sd task note {plan} '<text>' --kind comment", f"sd task note {plan} 'it'\\''s' --kind action",
+                                      f"sd task note {plan} 'x' --kind 'a b'"])
+        self.assertEqual(got["sends"], f"POST /api/items/{plan}/notes {{body, kind, revision}}")
+        out = TheConfirmFields("confirm").confirm(
+            "inputs.body = { value: '', tagName: 'TEXTAREA' }; inputs.kind = { value: 'comment', tagName: 'SELECT' };\n"
+            f"const p = confirmAction({{ title: 'Add note: #{plan}?', ok: 'Add note', danger: false, fields: {json.dumps(got['fields'])} }});\n"
+            "OUT.form = confirmDlg.html; OUT.off = yes.disabled;\n"
+            f"inputs.body.value = {json.dumps(self.QUESTION)} + '\\n'; inputs.kind.value = 'question'; (L.input || []).forEach(f => f({{}}));\n"
+            "OUT.on = !yes.disabled; close('yes'); OUT.result = await p;")
+        self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="3" spellcheck="false" required aria-required="true">', out["form"])
+        options = '<option value="comment" selected>Comment</option>' + "".join(
+            f'<option value="{kind}">{kind.capitalize()}</option>' for kind in workflow.NOTE_KINDS[1:])
+        self.assertIn(f'<select class="cap-in" id="cf-kind" name="kind" aria-describedby="cf-kind-help">{options}</select>', out["form"])
+        self.assertIn("An open action holds Done", out["form"])
+        self.assertTrue(out["off"], "OK was on with no text")
+        self.assertTrue(out["on"])
+        self.assertEqual((out["result"]["yes"], out["result"]["values"]), (True, {"body": self.QUESTION, "kind": "question"}))
+
+    def test_add_note_posts_the_text_and_the_kind_at_the_rows_revision(self):
+        plan = self.ids["plan"]
+        row = next(r for r in self.doc["rows"] if r["id"] == plan)
+        texts = {"comment": "A <b>plain</b> ünïcode note", "action": "Bring results", "question": self.QUESTION,
+                 "decision": "Rows.\nFiles cost a walk.", "proposal": "Drop $(the) `cache`"}
+        self.assertEqual(tuple(texts), workflow.NOTE_KINDS)
+        for kind, text in texts.items():
+            with self.subTest(kind=kind):
+                out = self.run_page(f"""FIELD_VALUES = {json.dumps({"body": text, "kind": kind})}; const reads = OUT.gets.length;
+shellRun(cmd('item.note'), C.get('{plan}')); await flush(); R.reads = OUT.gets.slice(reads);""", self.note_answer(plan))
+                self.assertEqual(out["confirms"], ["item.note"])
+                self.assertEqual(out["posts"], [[f"/api/items/{plan}/notes", {"body": text, "kind": kind, "revision": row["revision"]}, 64]])
+                said = "Note" if kind == "comment" else kind.capitalize()
+                self.assertEqual(out["toasts"], [[f"{said} added to #{plan}", False]], "a note has no Undo: nothing deletes one")
+                # The note moved the revision: the rows and the Details are read again, or the next write is stale.
+                self.assertIn("/api/tasks", out["R"]["reads"])
+                self.assertIn(f"/api/tasks/{plan}", out["R"]["reads"])
+
+    def test_add_note_with_no_kind_picked_is_a_comment_and_empty_text_runs_nothing(self):
+        plan = self.ids["plan"]
+        out = self.run_page(f"""FIELD_VALUES = {{ body: 'Seen' }}; shellRun(cmd('item.note'), C.get('{plan}')); await flush();
+FIELD_VALUES = {{ body: '  \\n ' }}; shellRun(cmd('item.note'), C.get('{plan}')); await flush();""", self.note_answer(plan))
+        self.assertEqual([p[1]["kind"] for p in out["posts"]], ["comment"])
+        self.assertEqual(out["toasts"][-1][0], "not run: OK is off until Note is typed")
+
+    def test_a_refused_note_keeps_its_text_and_kind_and_asks_again(self):
+        """A question needs its Option lines, so a first try is often refused: the form opens again with the text and
+        the kind, as a refused capture does, and a second OK posts once more."""
+        from sd_db import writes
+
+        plan = self.ids["plan"]
+        refusals = {"shape": f"[400, {{ error: {json.dumps(writes.QUESTION_SHAPE)} }}]",
+                    "stale": "[409, { error: 'The item changed. Reload it.', reload: true }]"}
+        for name, refusal in refusals.items():
+            with self.subTest(refusal=name):
+                out = self.run_page(f"""FIELD_VALUES = {{ body: 'Which store?', kind: 'question' }}; const o = C.get('{plan}');
+window.ON_CONFIRM = c => {{ if (OUT.confirms.length < 2) return; R.again = c.fields(o).map(f => [f.name, f.value]); R.why = c.fields(o)[0].help; FIELD_VALUES = {{}}; }};
+shellRun(cmd('item.note'), o); await flush();
+R.after = cmd('item.note').fields(o).map(f => [f.name, f.value, f.name === 'body' ? f.help : null]);""", self.note_answer(plan, refusal))
+                self.assertEqual(out["confirms"], ["item.note", "item.note"])
+                self.assertEqual(out["R"]["again"], [["body", "Which store?"], ["kind", "question"]])
+                self.assertEqual(out["R"]["why"], "Not added: " + (writes.QUESTION_SHAPE if name == "shape" else "The item changed. Reload it."))
+                self.assertEqual([(p[0], p[1]["body"], p[1]["kind"]) for p in out["posts"]],
+                                 [(f"/api/items/{plan}/notes", "Which store?", "question")] * 2)
+                self.assertIn(" not changed: ", out["toasts"][0][0])
+                self.assertEqual(out["toasts"][-1][0], f"Question added to #{plan}")
+                self.assertEqual(out["R"]["after"], [["body", "", ""], ["kind", "comment", None]], "a landed note left its draft in the form")
+
+    def test_a_note_with_no_answer_is_not_asked_again_and_keeps_its_text(self):
+        """A write the server never answered may have landed, so the form does not open again by itself: a second OK
+        could write the note twice. The text stays in the form for after the operator has looked."""
+        plan = self.ids["plan"]
+        out = self.run_page(f"""FIELD_VALUES = {{ body: 'Bring results', kind: 'action' }}; const o = C.get('{plan}');
+shellRun(cmd('item.note'), o); await flush(); R.kept = cmd('item.note').fields(o).map(f => [f.name, f.value]);
+R.why = cmd('item.note').fields(o)[0].help;""",
+                            "() => { throw new TypeError('Load failed'); }")
+        self.assertEqual(out["confirms"], ["item.note"])
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertIn("whether it changed is not known", out["toasts"][-1][0])
+        self.assertEqual(out["R"]["kept"], [["body", "Bring results"], ["kind", "action"]])
+        self.assertRegex(out["R"]["why"], r"^Not known if it was added: no answer \(.*\).*Look in the notes before you add it again\.$")
+
+    def test_a_refused_note_does_not_take_over_another_open_dialog(self):
+        """The shell has one confirm dialog (sd:11887): a form that opened while the note was being sent keeps its
+        text; the refused note waits, with its reason, for the next Add note."""
+        from sd_db import writes
+
+        plan = self.ids["plan"]
+        out = self.run_page(f"""FIELD_VALUES = {{ body: 'Which store?', kind: 'question' }}; const o = C.get('{plan}');
+const q = document.querySelector; document.querySelector = sel => sel === 'dialog[open]' ? El('other') : q(sel);
+shellRun(cmd('item.note'), o); await flush(); R.kept = cmd('item.note').fields(o).map(f => [f.name, f.value]);""",
+                            f"() => [400, {{ error: {json.dumps(writes.QUESTION_SHAPE)} }}]")
+        self.assertEqual(out["confirms"], ["item.note"], "the refused note opened its form over another dialog")
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertEqual(out["R"]["kept"], [["body", "Which store?"], ["kind", "question"]])
 
     def test_a_contribution_followups_cli_is_the_ack_that_answers_it(self):
         """Lead review of build/sd-13732-only at 15c58d143: Resolve named `sd note resolve` as its CLI, which leaves
@@ -2097,6 +2456,20 @@ shellRun(cmd('note.answer'), C.get('note:{note["id"]}')); await flush();""", ans
         self.assertEqual(out["R"]["resolve"], "resolved 2026-09-09")
         self.assertEqual(out["R"]["cli"], f"sd task contribution ack --note {note['id']}")
         self.assertEqual(out["posts"], [[f"/api/notes/{note['id']}/answer", {"revision": row["revision"]}, 64]])
+
+    def test_an_acknowledgement_elsewhere_drops_the_cached_acknowledge(self):
+        """sd:14501: an ack from the CLI or the Contributions page closes no note, so the item's revision stays and the
+        cached Details kept Acknowledge, whose write then refused. A reread reads a followup's Details again."""
+        plan, ask = self.ids["plan"], self.ids["ask"]
+        note = self.details[str(plan)]["notes"][0]
+        note.update(answerable=True, resolved="2026-09-09T00:00:00+00:00")
+        out = self.run_page(f"""open({plan}); await flush(); R.before = cmd('note.answer').when(C.get('note:{note["id"]}'));
+DETAILS[{plan}] = JSON.parse(JSON.stringify(DETAILS[{plan}])); DETAILS[{plan}].notes[0].answerable = false;
+ELS.main.listeners.change.forEach(f => f({{ target: {{ dataset: {{ edit: 'p', key: '{ask}' }}, value: '1' }} }}));
+await flush(); await flush(); R.after = cmd('note.answer').when(C.get('note:{note["id"]}')); R.html = ELS.details.html;""", self.ECHO)
+        self.assertEqual(out["R"]["before"], True)
+        self.assertEqual(out["R"]["after"], "no contribution request of this note is on you")
+        self.assertNotIn(">Acknowledge<", out["R"]["html"])
 
     def test_a_done_refused_on_open_followups_shows_each_and_done_resolve_all(self):
         """sd:10429: the refusal names each followup; Details list each with Resolve, and Done, resolve all closes both."""
@@ -3416,6 +3789,133 @@ R.reads = OUT.gets.filter(g => g === '/api/tasks/{port}').length;""", answer)
         self.assertEqual([p[:2] for p in out["posts"]], [[f"/api/builds/{asg['id']}/cancel", {"revision": asg["revision"]}]])
         self.assertGreaterEqual(out["R"]["reads"], 2, "the Details were not read again after the refusal")
 
+    # sd:13654 review round 2, class: a Details command this change added whose write left the page's row wrong.
+
+    PROPOSALS = [{"note": 71, "path": "contrib/x/SKILL.md", "lines": "5–6", "body": "Clarify"},
+                 {"note": 72, "path": "contrib/x/SKILL.md", "lines": "6–6", "body": "Bound it"}]
+
+    def applied(self, body, answer, prelude="var FAIL_TASKS = null;\n"):
+        plan = self.ids["plan"]
+        self.details[str(plan)]["proposals"] = self.PROPOSALS
+        return self.run_page(f"open({plan}); await flush(); const O = C.get('{plan}'); R.label = O.label;\n" + body, answer, prelude=prelude)
+
+    def test_apply_proposals_leaves_the_review_row_its_own(self):
+        """The apply route answers the new application task's state. Folded into the review's row, its title, status
+        and revision became that task's, so the next write on the review sent another item's revision."""
+        plan, revision = self.ids["plan"], self.row("plan")["revision"]
+        answer = f"""(path) => path === '/api/skill-reviews/{plan}/apply'
+  ? [200, {{ item: {{ id: 99999, title: 'Apply 2 proposals to x', kind: 'task', status: 'ready', priority: 1, due: null, recurrence: null }}, revision: '{"f" * 64}', builds: [{{ id: 5 }}] }}]
+  : [200, {{ item: {{ id: {plan}, status: 'ready', priority: null, due: null, recurrence: null }}, revision: '{"e" * 64}' }}]"""
+        # The rows read fails after the apply, so nothing but the write itself can have changed the row.
+        out = self.applied(f"""FAIL_TASKS = 'the store is locked'; const reads = OUT.gets.length;
+R.msg = await cmd('item.apply').run(O, {{ notes: ['71', '72'] }}).then(v => v.text); await flush();
+R.reads = OUT.gets.slice(reads);
+cmd('item.park').run(C.get('{plan}')); await flush();""", answer)
+        self.assertEqual(out["posts"][0][:2], [f"/api/skill-reviews/{plan}/apply", {"notes": [71, 72], "revision": revision}])
+        self.assertEqual(out["posts"][1][:2], [f"/api/items/{plan}", {"parked": True, "revision": revision}],
+                         "the next write sent the application task's revision")
+        self.assertIn("/api/tasks", out["R"]["reads"], "the rows were not read again")
+        self.assertIn(f"/api/tasks/{plan}", out["R"]["reads"], "the Details were not read again")
+        self.assertIn("2 proposal(s) queued to apply", out["R"]["msg"])
+
+    def test_apply_proposals_sends_one_pick_and_a_refusal_reads_again(self):
+        plan = self.ids["plan"]
+        answer = "(path) => [409, { error: 'The item changed. Reload it.', reload: true }]"
+        out = self.applied("""const reads = OUT.gets.length;
+try { await cmd('item.apply').run(O, { notes: ['72'] }); } catch (e) { R.err = e.message; } await flush();
+R.reads = OUT.gets.slice(reads); R.cli = cmd('item.apply').cli(O, { notes: ['72'] });""", answer)
+        self.assertEqual(out["posts"][0][1]["notes"], [72])
+        self.assertEqual(out["R"]["err"], "The item changed. Reload it.")
+        self.assertIn("/api/tasks", out["R"]["reads"], "a refused apply did not read the rows again")
+        self.assertEqual(out["R"]["cli"], f"sd skill apply {plan} 72")
+
+    def test_apply_proposals_sends_any_subset_in_one_request(self):
+        """sd:13654 lead ruling #138198: of three proposals, 71 and 73 go to one build in one post; the dialog's field
+        takes several, none checked at first, as the v1 page's checkboxes did."""
+        plan = self.ids["plan"]
+        self.PROPOSALS = [*type(self).PROPOSALS, {"note": 73, "path": "contrib/x/SKILL.md", "lines": "9–9", "body": "Drop it"}]
+        answer = "(path) => [200, { item: { id: 99999, status: 'ready' }, revision: 'f'.repeat(64), builds: [{ id: 5 }] }]"
+        out = self.applied("""const F = cmd('item.apply').fields(O)[0];
+R.field = { multiple: !!F.multiple, required: !!F.required, values: F.options.map(x => x.value), value: F.value || null };
+R.cli = cmd('item.apply').cli(O, { notes: ['71', '73'] });
+R.said = cmd('item.apply').consequence(O, { notes: ['71', '73'] });
+R.msg = await cmd('item.apply').run(O, { notes: ['71', '73'] }).then(v => v.text); await flush();""", answer)
+        self.assertEqual(out["R"]["field"], {"multiple": True, "required": True, "values": ["71", "72", "73"], "value": None})
+        applies = [p for p in out["posts"] if p[0] == f"/api/skill-reviews/{plan}/apply"]
+        self.assertEqual([p[1]["notes"] for p in applies], [[71, 73]])
+        self.assertEqual(out["R"]["cli"], f"sd skill apply {plan} 71 73")
+        self.assertIn("2 proposal(s)", out["R"]["said"])
+        self.assertIn("2 proposal(s) queued to apply", out["R"]["msg"])
+
+    INVENTORY = {"configured": True, "sha256": "c" * 64, "rejected": [], "items": [], "builds": [], "providers": [],
+                 "entries": [{"name": "inspect", "label": "Inspect", "argv": ["/bin/x"], "screens": ["item"], "mutates": False,
+                              "scope": "worktree", "placeholders": {}}]}
+
+    def registered(self, execute, prepare="[200, { execution: { note: 31 }, builds: [] }]"):
+        port = self.ids["port"]
+        inventory = {**self.INVENTORY, "item": port, "revision": self.row("port")["revision"]}
+        answer = f"""(path) => path.startsWith('/api/palette?') ? [200, {json.dumps(inventory)}]
+  : path === '/api/palette/prepare' ? {prepare} : path === '/api/palette/31/execute' ? {execute} : [404, {{ error: 'no answer' }}]"""
+        return self.run_page(f"""window.shell.ask = async a => ({{ yes: true, values: {{ command: 'inspect' }} }});
+open({port}); await flush(); R.on = cmd('item.registered').when(C.get('{port}')); const reads = OUT.gets.length;
+cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.slice(reads);""", answer)
+
+    def reread(self, out, why):
+        port = self.ids["port"]
+        self.assertIs(out["R"]["on"], True)
+        self.assertIn("/api/tasks", out["R"]["reads"], f"the rows were not read again {why}")
+        self.assertIn(f"/api/tasks/{port}", out["R"]["reads"], f"the Details were not read again {why}")
+
+    def test_a_registered_command_reads_the_rows_again_after_it_ran(self):
+        """prepare writes an exec note on the item, so its revision moves: a row left at the old one refused the next
+        Description edit as stale, on Tasks and on a place page."""
+        out = self.registered("[200, { exit_code: 0 }]")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/palette/prepare", "/api/palette/31/execute"])
+        self.assertEqual(out["posts"][0][1]["revision"], self.row("port")["revision"])
+        self.reread(out, "after the run")
+        self.assertIn(["Inspect ended with exit 0 · output in Activity", False], out["toasts"])
+
+    def test_a_registered_command_reads_the_rows_again_after_a_queued_build(self):
+        out = self.registered("[500, {}]", prepare="[200, { execution: { note: 31 }, builds: [{ id: 8 }] }]")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/palette/prepare"])
+        self.reread(out, "after the build was queued")
+
+    def test_a_registered_command_reads_the_rows_again_after_a_failed_execute(self):
+        # The prepare landed its note before the execute failed: the revision moved all the same.
+        out = self.registered("[500, { error: 'the command could not start' }]")
+        self.reread(out, "after the failed execute")
+
+    def test_a_failed_execute_says_the_outcome_is_unknown(self):
+        """sd:13654 lead ruling #138198: execute dispatches before it can fail (a timeout, runner_exec), and a 2xx
+        whose body cannot be read may have run it, so neither is 'not run'; v1 said to inspect it."""
+        for execute in ("[504, { error: 'the command timed out' }]", "[200, new Error('cut off')]", "[200, {}]"):
+            with self.subTest(execute=execute):
+                last = self.registered(execute)["toasts"][-1][0]
+                self.assertNotIn("not run", last)
+                self.assertIn("outcome unknown", last)
+                self.assertIn("Inspect it in Activity", last)
+
+    def test_a_late_inventory_leaves_an_open_dialog_its_draft(self):
+        """sd:13654 round-cap ruling #142759: the shell has one confirm dialog (sd:11887). An inventory that answers
+        while Add note is open asked over it, which replaced the form and dropped the unsaved text."""
+        port = self.ids["port"]
+        inventory = {**self.INVENTORY, "item": port, "revision": self.row("port")["revision"]}
+        out = self.run_page(f"""R.asks = 0; window.shell.ask = async a => {{ R.asks++; return {{ yes: false, values: {{}} }}; }};
+open({port}); await flush();
+const q = document.querySelector; document.querySelector = sel => sel === 'dialog[open]' ? El('note') : q(sel);
+cmd('item.registered').run(C.get('{port}')); await flush();""", f"() => [200, {json.dumps(inventory)}]")
+        self.assertEqual(out["R"]["asks"], 0, "the command picker opened over the open note form")
+        self.assertIn("close the open dialog", out["toasts"][-1][0])
+
+    def test_a_refused_prepare_says_not_run(self):
+        out = self.registered("[200, {}]", prepare="[409, { error: 'The item changed. Reload it.', reload: true }]")
+        self.assertIn("Inspect not run: The item changed. Reload it.", out["toasts"][-1][0])
+
+    def test_a_registered_command_reads_the_rows_again_after_a_refused_prepare(self):
+        out = self.registered("[200, {}]", prepare="[409, { error: 'The item changed. Reload it.', reload: true }]")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/palette/prepare"])
+        self.reread(out, "after the refused prepare")
+
     def test_the_cancel_confirm_promises_a_park_only_for_a_build(self):
         # Review round 4 of pack sd:9222: only a build's cancel parks; the confirm read the status alone, so a
         # queued or running build of another scope was promised a park that does not happen.
@@ -3878,7 +4378,7 @@ class TheFilterAddress(ScreenCase):
     def test_the_text_filter_reads_q_and_the_box_writes_it(self):
         self.assertEqual(self.listed("?view=list&q=BUDGET")[0], {902})
         self.assertEqual(self.listed("?view=list&q=%23904")[0], {904})
-        # The v1 capture check opens /tasks?q=<title> in the default view (static/dashboard.js).
+        # A link may open /tasks?q=<title> in the default view.
         self.assertEqual(self.listed("?q=" + quote("Send the reply"))[0], {901})
         shown, out = self.listed("?view=list", "const box = document.getElementById('shift-in'); box.value = ' Trip ';\n"
                                  "box.listeners.input[0]({ target: box }); await flush();")
@@ -4167,6 +4667,34 @@ class TheItemPage(ScreenCase):
         for part in ("Description", "Notes", "Check the budget first", "A plain comment", "History"):
             self.assertIn(part, item)
         self.assertIn(f"#{plan}", out["R"]["det"])
+
+    def test_a_folder_backed_item_draws_its_artifact_not_its_stored_body(self):
+        """sd:13654 blocker 2: v1 drew a `docs/work` row's file from git at its recorded commit (screens.py); the page
+        that replaced it decoded the stored body and said it does not parse. It draws the artifact, and says when git
+        could not read it there."""
+        plan = self.ids["plan"]
+        self.details[str(plan)]["item"]["body"] = "the row's own body"
+        self.details[str(plan)]["artifact"] = {"path": "docs/work/x/prd.md", "commit": "abc1234", "text": "# Landed\n\nThe <b>text</b>.\n"}
+        page = self.run_item(f"/items/{plan}")["R"]["item"]
+        self.assertIn("<h3>Landed</h3>", page)
+        self.assertIn("The &lt;b&gt;text&lt;/b&gt;.", page)
+        self.assertIn("Read from git: <code>docs/work/x/prd.md</code> at <code>abc1234</code>.", page)
+        self.assertNotIn("the row's own body", page)
+        self.assertNotIn("does not parse", page)
+        self.details[str(plan)]["artifact"]["text"] = None
+        page = self.run_item(f"/items/{plan}")["R"]["item"]
+        self.assertIn("The artifact at <code>docs/work/x/prd.md</code> could not be read from <code>abc1234</code>.", page)
+        self.assertNotIn("does not parse", page)
+
+    def test_a_cut_report_says_so_on_its_item_page(self):
+        """sd:14819: the redirected report page drew a cut body with no notice; v1 said the source log has the rest."""
+        plan = self.ids["plan"]
+        notice = "Output was truncated. The complete source remains in the log."
+        self.assertNotIn(notice, self.run_item(f"/items/{plan}")["R"]["item"])
+        self.details[str(plan)]["report_truncated"] = False
+        self.assertNotIn(notice, self.run_item(f"/items/{plan}")["R"]["item"])
+        self.details[str(plan)]["report_truncated"] = True
+        self.assertIn(notice, self.run_item(f"/items/{plan}")["R"]["item"])
 
     def test_a_brief_reads_formatted_with_its_actions_and_opening_it_marks_it_read(self):
         """sd:11229: Read lands here; the brief draws as blocks without its frontmatter, offers Mark read, Make task and

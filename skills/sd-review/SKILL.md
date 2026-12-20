@@ -113,20 +113,6 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
 4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run.
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
-### A blocking finding class
-
-Trigger: the first blocking round.
-Fix no single finding; run one class pass:
-
-1. Name the class.
-2. Enumerate every instance from the code, not from the findings.
-3. Put each instance in a table in `design.md` or the PR body: step, state moved, failure, recovery, test.
-4. Fix each row that lacks a recovery or a test, with a test that fails first.
-5. Send the next round with the table.
-
-Keep the pass within the change's own scope: a new reader, audit or entry kind becomes its own item.
-If the table shows the PR does too much, split it.
-
 ## Flags and results
 
 Read `skills/sd-review/references/flags-and-providers.md` in the sd-workflow checkout for the flags, the result fields, how local conventions reach the prompt, and the skill-suppression key.

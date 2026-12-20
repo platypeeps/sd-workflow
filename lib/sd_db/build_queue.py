@@ -1,6 +1,7 @@
 """Build queue verbs: queue, Retry, the bundle drop, and the split and left marks.
 
-Part of `build`, split by verb (pack sd:11310); it imports `build_base` and `build_closed` only.
+Part of `build`, split by verb (pack sd:11310); it imports `build_base`, `build_asked` and `build_closed`
+only.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from . import paths, reads, sessions, writes
+from .build_asked import asked, bundle_asked
 from .build_base import (
     _REPO,
     AGAIN,
@@ -29,7 +31,6 @@ from .build_base import (
     RESERVED,
     RESERVED_KEYS,
     RESTORING,
-    REVIEW_CLASS_PASS,
     REVIEW_PARKED,
     REVIEWED,
     SCOPE,
@@ -61,7 +62,6 @@ from .build_base import (
     _standing_rulings,
     _undesigned,
     aboard,
-    asked,
     asked_since,
     branch,
     branch_run,
@@ -151,8 +151,10 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     waiting = paused(connection, item, riding=here | _riding(connection, row["repo"]))
     if waiting:
         return f"item {item} {waiting}"
-    # A fresh build of an item a question holds would only skip it; a Retry reads its run's questions (sd:13626).
-    if lead is None and (waiting := asked(connection, item)):
+    # A fresh build of an item a question holds would only skip it; a Retry reads its run's questions (sd:13626),
+    # each member's too, from every bundle it rode in (`bundle_asked`): one a former lead's answer released waits
+    # again once that lead takes the answer back, whichever lead it builds under now (ruling #139805, sd:13852).
+    if waiting := (asked(connection, item) if lead is None else bundle_asked(connection, item)):
         return f"item {item} {waiting}"
     refused = _repo_refusal(row, connection)
     if refused:
@@ -310,13 +312,12 @@ def _design_first(item: int) -> str:
 
 
 def parked_finding(detail: str | None) -> str:
-    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers, then the class pass; "" for any
-    other run. Send to builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
+    """The finding for a run parked after REVIEW_ROUNDS: the last round's blockers; "" for any other run. Send to
+    builder prefills it, and a plain Retry sends it (pack sd:9262, sd:9498)."""
     parked = REVIEW_PARKED.search(detail or "")
     if not parked:
         return ""
-    return (f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX - len(REVIEW_CLASS_PASS) - 1]
-            + "\n" + REVIEW_CLASS_PASS)
+    return f"The last review round left these blockers: {parked[1].strip()}"[:FINDING_MAX]
 
 
 def retry_state(connection, run: dict, *, held: bool = False) -> dict:
@@ -541,6 +542,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         ahead, behind = _inside(connection, current["item"],
                                 [member for member in members if _current(connection, member)] + back)
         ahead = [member for member in ahead if only is None or member["item"] in only]
+        # A run's own question, asked once on the lead (sd:13852), holds the whole bundle: refused here, before
+        # the first write, so no member the lead waits on leaves, parks or queues ahead of the answer. Each run's
+        # (`bundle_asked`): one the lead answered and then took back waits again, whatever ran since. Any other
+        # question on the lead is the lead's alone, read below, after the members it waits on went on.
+        if waiting := bundle_asked(connection, current["item"]):
+            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} {waiting}; answer it, then Retry")
         if ahead:
             if finding:  # these build fresh, with no builder to send it to; the lane-failed path refuses it too
                 names = ", ".join("sd:" + str(member["item"]) for member in ahead)
@@ -607,9 +614,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         if back and last:
             # Stamped after the lead's own queueing, so a later leave of one still reads as after it (`_strays`).
             stamp = clock()
+            # The failure of the entry handed back, read before the hand-back rewrites it: the run's detail may
+            # name an older one (`lane_said`, sd:14474). A draft pull request has no entry; its detail says it.
+            failed = lane_said(entry[1]) if entry else last["detail"]
+            told = finding or f"the lane entry failed; fix what it names: {failed}"[:2000]
             if entry:
                 _hand_back(connection, entry[0], entry[1], ran, who=who, by="Retry", stamp=stamp)
-            told = finding or f"the lane entry failed; fix what it names: {last['detail']}"[:2000]
             _send_back(connection, back, FINDING + told, stamp, who=who, why=how, result=how, said=how)
         return {"run": ran, "queued": queued + [{**member, "status": "queued"} for member in back]}
 
@@ -683,6 +693,10 @@ def drop_plan(connection, item: int) -> dict:
             raise BuildRefused(f"Drop refused: {refused}") from None
     elif not state["allowed"]:
         raise BuildRefused(f"Drop refused: {state['reason']}")
+    # As Retry: a run's own question on the lead holds the whole bundle, the dropped item and the kept ones
+    # (sd:13852). Refused here, before the split, and again as `drop_writes` reads the plan before its first write.
+    if waiting := bundle_asked(connection, current["item"]):
+        raise BuildRefused(f"Drop refused: its lead sd:{current['item']} {waiting}; answer it, then Drop")
     # A lane entry on another branch holds the item's work (`held_elsewhere`, a hand split's own entry): that
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
     if held_elsewhere(connection, item, last["branch"]):
@@ -722,6 +736,11 @@ def drop_plan(connection, item: int) -> dict:
         raise BuildRefused(f"Drop refused: its lead sd:{current['item']} is done")
     if not kept:
         raise BuildRefused(f"Drop refused: sd:{item} is the only open item of build {lead}; Retry or cancel it")
+    # Each kept member's own bundle questions, and the dropped item's, which builds alone, before the split: the
+    # queue reads them too (`_press_refusal`), past the split's writes (blocker 2 of ruling #140985).
+    for each in (item, *(member["item"] for member in kept)):
+        if waiting := bundle_asked(connection, each):
+            raise BuildRefused(f"Drop refused: item {each} {waiting}; answer it, then Drop")
     # A design ships with code (`design_only_delivery`): one dropped builds alone, and a kept bundle of designs
     # alone leads one; either run blocks at delivery (review of sd:10096). A done design builds no more,
     # and dropping a done lead is the way to the kept commits once main delivers it (`done` below).
@@ -779,6 +798,15 @@ def drop_plan(connection, item: int) -> dict:
                            if one in states and states[one]["status"] == "done"),
             "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
             "lane_entry": entry}
+
+
+def lane_said(entry: dict) -> str:
+    """How lane entry `entry` ended, as the watch writes it in a `lane_failed` run's detail (`LANE_ENTRY`): its
+    reason, else its code. A send-back with no finding tells its builder this of the entry it hands back, read
+    before `_hand_back` rewrites it: the run's detail names the entry the watch read, and a lane Retry of it since
+    may have failed otherwise (sd:14474)."""
+    return (f"lane entry {entry.get('id')} {entry.get('status')}: "
+            f"{entry.get('reason') or entry.get('code') or 'no reason'}")
 
 
 def _failed_entry(connection, last: dict, *, actor: str = "Drop") -> tuple[str, dict]:
@@ -1100,10 +1128,13 @@ def _rebuild_since(connection, item: int) -> str | None:
 
 
 def _answered(connection, item: int, since: str) -> None:
-    """Refuse while a question the blocking run raised on `item` still waits on the operator."""
+    """Refuse while a question the blocking run raised, on `item` or on its bundle's lead (`bundle_asked`), still
+    waits on the operator."""
     if asked := open_question(connection, [item], since, pending=True):
         raise BuildRefused(f"item {item} waits on question note #{asked['id']}{cap_waits(connection, asked['id'])}; "
                            "answer it, then Build it")
+    if waiting := bundle_asked(connection, item):
+        raise BuildRefused(f"item {item} {waiting}; answer it, then Build it")
 
 
 def _blocking_run(connection, lead: int, reason: str) -> int | None:
@@ -1211,6 +1242,9 @@ def _leave_moved(connection, item: int, *, who: str) -> bool:
     if (_in_work_repo(connection, lead, state["status"], retry=state["item"], named=True)
             and not _in_work_repo(connection, lead, state["status"], retry=item, named=True)):
         _refuse_in_lane(connection, lead, [{"id": row["id"], "item": item}])
+        # Whatever its status: one set ready by hand reads no block below (sd:13852).
+        if waiting := bundle_asked(connection, item):
+            raise BuildRefused(f"item {item} {waiting}; answer it, then Build it")
         # The item keeps the status its fresh Build reads, and that Build's own checks: `_leave` set it ready,
         # past its builder's unanswered question, a block by hand and held in_progress work (ruling round of
         # build/sd-3336). Only its run's block lifts here, once answered, as the fresh Build lifts one: the row
@@ -1297,7 +1331,8 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
 def _asked(connection, members: list[dict], since: str | None) -> dict[int, int]:
     """The note id of each member item's question asked since the retried run's claim (`asked_since`) that still
     waits on the operator (sd:10819): Retry leaves such a member out, parked. A question from before the build
-    did not stop that run from building the item, so it holds no Retry either; no run read (None), none holds."""
+    did not stop that run from building the item, so it holds no Retry either; no run read (None), none holds.
+    The run's own question on the lead is not read here: Retry and Drop refuse on it first (sd:13852)."""
     if since is None:
         return {}
     return {member["item"]: found["id"] for member in members

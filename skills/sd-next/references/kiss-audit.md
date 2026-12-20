@@ -40,8 +40,8 @@ Count net lines per repository.
 
 Run `sd skill list --usage --json`.
 Take each skill whose last use is more than 60 days before that Monday, or never used and in `contrib/` for longer than that.
-Drop each skill a ruling kept: run `sd store items --grep 'Retire skills unused' --json`, and for each item whose `ref` field starts `skill-retire:`, read its notes as above.
-Drop the skill when a decision note there keeps it, naming it by its exact full name, not as part of a longer name.
+Drop each skill a ruling kept, on whatever item it was ruled: for each skill, run `sd store items --grep '<name>' --json` and `sd store items --grep '<name>' --parked --json`, and read the notes of each row with `sd task show <id> --json`.
+Drop the skill when a note of `kind` decision there keeps it, naming it by its exact full name, not as part of a longer name.
 If any remain, run exactly one `sd task add 'Retire skills unused 60 days: week to <date>' --priority 3 --no-repo --ref skill-retire:<YYYY-MM-DD> --body='<lines>'`, one line each: retire skill `<name>`, last `<date or never>`.
 That one call is the whole write: a refusal that names an item already carrying the ref means it is filed.
 

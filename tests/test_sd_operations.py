@@ -145,7 +145,8 @@ class OperationsCLI(unittest.TestCase):
         # sd:13404: the press settles the ended runs that hold its items first, as a tick would.
         runs = types.ModuleType("sd_db.build_run")
         order: list[str] = []
-        runs.settle_pressed = Mock(side_effect=lambda *args, **kwargs: order.append("settle"))
+        # sd:14567: and queues inside that settle's transaction, so a refused press settles nothing.
+        runs.settle_pressed = Mock(side_effect=lambda *args, press, **kwargs: (order.append("settle"), press()))
         queue.side_effect = lambda *args, **kwargs: order.append("queue") or queue.return_value
         with patch.dict(sys.modules, {"sd_db.build": builds, "sd_db.build_run": runs}), \
                 patch.object(sd_db, "build", builds, create=True), patch.object(sd_db, "build_run", runs, create=True):
@@ -421,6 +422,16 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual((beat, ended), ((0, "teammate run r1 beat\n"), (0, "teammate run r1 ended\n")))
         self.assertEqual(team.end.call_args.kwargs, {"reason": "reported"})
         self.connect.assert_called_with(sd_db, write=True)
+
+    def test_beat_help_names_the_budget_unit_and_its_cap(self):
+        """sd:13890: `--budget 21600` meant as seconds set a 15-day run; the help names minutes and the cap."""
+        help_text = io.StringIO()
+        with redirect_stdout(help_text), self.assertRaises(SystemExit):
+            self.parser.parse_args(["builds", "beat", "--help"])
+        said = " ".join(help_text.getvalue().split())
+        self.assertIn("in minutes, at most 1440", said)
+        # The item's note #135869: a start naming the lead alone left the bundle's other items without a run.
+        self.assertIn("name every item the branch builds", said)
 
     def test_the_dispatcher_is_one_verb_with_its_supervisor_and_sessions_as_flags(self):
         """pack sd:6356 (ruling #31545): `dispatch` takes `--supervise RUN` and `--sessions`; the two old verbs are
@@ -1221,6 +1232,30 @@ class OperationsCLI(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("run it from a registered checkout", error.getvalue())
             read.assert_not_called()
+
+    def test_builds_prune_counts_no_hold_of_the_session_that_runs_it(self):
+        """sd:14659: a lead read a merged tree by path, then ran `sd builds prune`; its own hold kept the tree.
+        Prune passes its own session to the read and the removal, and nothing outside a session."""
+        alpha, = self.registered_checkouts(self.pickup_database(), "alpha")
+        collectors, cleanup = self.prune_modules()
+        found = {"trees": [{"path": "/w/one", "kept": ""}], "unread": [], "revision": "r1"}
+        heads = Mock(return_value={})
+        remove = Mock(return_value={"ok": True, "row": "wt:merged", "done": ["/w/one"], "refused": []})
+        with patch.object(collectors, "merged_heads", heads), \
+                patch.object(collectors, "merged_worktrees", return_value=found), \
+                patch.object(cleanup, "remove_merged_worktrees", remove):
+            for session, exclude in (("session-own", ("session-own",)), (None, ())):
+                with self.subTest(session=session), patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("SD_AGENT_SESSION", None)
+                    if session:
+                        os.environ["CLAUDE_CODE_SESSION_ID"] = session
+                    else:
+                        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                    code, _ = self.call("builds", "prune")
+                    self.assertEqual(code, 0)
+                    self.assertEqual(heads.call_args.kwargs, {"exclude": exclude})
+                    self.assertEqual(remove.call_args.kwargs, {"exclude": exclude})
+                    self.assertEqual(remove.call_args.args[1:], ("r1", [alpha]))
 
     def test_builds_prune_removes_what_health_offers_and_names_each_kept_tree(self):
         """sd:11318: `sd builds prune` runs Health's Remove merged at the revision it read, and prints each tree

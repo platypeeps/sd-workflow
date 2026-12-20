@@ -9,8 +9,7 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), or from the item's 2nd blocking review round a
-           body with no failure table (sd:12832), publish the head,
+           (sd:5989), publish the head,
            then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
@@ -270,6 +269,7 @@ this module keeps the command line and imports each name its callers read.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import pathlib
@@ -334,7 +334,6 @@ from sd_lane_base import STACKED as STACKED
 from sd_lane_base import TRAIN as TRAIN
 from sd_lane_base import TRAIN_SENT as TRAIN_SENT
 from sd_lane_base import UNRULED as UNRULED
-from sd_lane_base import UNTABLED as UNTABLED
 from sd_lane_base import WRITE_PAUSE as WRITE_PAUSE
 from sd_lane_base import WRITE_RETRY_SECONDS as WRITE_RETRY_SECONDS
 from sd_lane_base import BuildRefused as BuildRefused
@@ -375,7 +374,6 @@ from sd_lane_checks import imported as imported
 from sd_lane_checks import left_stop as left_stop
 from sd_lane_checks import newest_entry as newest_entry
 from sd_lane_checks import refuse_ran as refuse_ran
-from sd_lane_checks import refuse_untabled as refuse_untabled
 from sd_lane_checks import ruled as ruled
 from sd_lane_checks import session_field as session_field
 from sd_lane_checks import unreverted as unreverted
@@ -413,6 +411,8 @@ from sd_lane_land import renew as renew
 from sd_lane_land import resolve_ended as resolve_ended
 from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
+from sd_lane_owners import default_ownership as default_ownership
+from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
@@ -584,7 +584,8 @@ def add_lane_verbs(commands: Any) -> None:
                              "limit (sd:5774); it ends once each started, not when each drained (sd:13467)")
     runner.add_argument("--skip", type=pathlib.Path, action="append", default=[], metavar="CHECKOUT",
                         help="with --hosted: leave this checkout's lane to its own `lane run -C` job; repeat it "
-                             "(pack sd:9668)")
+                             "(pack sd:9668). A hosted run passes it to each runner it starts, which yields to "
+                             "no such lane; a run whose own lane it names, by any worktree, refuses (sd:14109)")
     runner.add_argument("--budget", type=float, metavar="SECONDS",
                         help="claim no entry after this many seconds; a hosted run passes what is left of its own")
     pruner = verbs.add_parser("prune", help="delete each local branch no worktree holds whose changes are on origin's "
@@ -613,7 +614,8 @@ def lane_main(args: Any) -> int:
         if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
-            return publish_hosted(run_hosted(environ, start=child_lane, skip=args.skip))
+            return publish_hosted(run_hosted(environ, start=functools.partial(child_lane, skip=args.skip),
+                                             skip=args.skip))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
@@ -652,7 +654,8 @@ def lane_main(args: Any) -> int:
                               expected_revision=args.expected_revision)
         else:
             with term_at_job_limit():
-                result = run_lane(root, environ, deadline=run_deadline(args))
+                result = run_lane(root, environ, skip=args.skip,
+                                  deadline=None if args.budget is None else clock() + args.budget)
     except (LaneError, sd_lib.ConfigError, OSError) as error:
         print(json.dumps({"ok": False, **refusal(error)}, indent=2, sort_keys=True))
         return 3
@@ -677,13 +680,6 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
     args.expected_head, args.claim = found["expected_head"], "deliver"
     return found["worktree"]
-
-
-def run_deadline(args: Any) -> float | None:
-    """A plain `lane run`'s claim deadline; it refuses `--skip`, which only `--hosted` reads (pack sd:9668)."""
-    if args.skip:
-        raise LaneError("--skip needs --hosted: a `lane run -C` job runs one lane and skips none")
-    return None if args.budget is None else clock() + args.budget
 
 
 def term_self(_number: int, _frame: Any) -> None:

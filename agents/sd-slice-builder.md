@@ -75,6 +75,12 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    For the pack's dashboard run `dashboard/dashboard.sh shots --out <root>/<repository>/shots-<branch> /<page>...`;
    for another UI use its repository's capture tool, or say it has none.
    Name each PNG in the report, not in the pull-request body: the shots hold live data.
+   Then a delete pass, after the tests and precheck pass: run the `ponytail:ponytail-review` skill on the diff
+   against your base (`origin/main`, or the base your brief names), apply each cut that keeps the tests green,
+   then rerun step 5's tests and `make precheck`: a cut moves the head the gate runs.
+   Step 7's Summary gets one line per cut, `Cut: <what>`, else `Cut: nothing found`;
+   with no such skill, `Cut: skill not installed`. A docs-only or deletion-only change skips the pass.
+   Never cut validation at a trust boundary, error handling that prevents data loss, a security check or a test.
 7. Write the pull-request body to the path your brief names. It holds `## Summary`, one bullet group per item
    naming `<repo> sd:N`, and `## Test plan`, with the fail-first tests and focused test lines.
    No tables or checklists, except a failure table: a change that moves state in steps,

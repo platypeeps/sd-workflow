@@ -46,8 +46,9 @@ REPO_PATH_OPTIONS = frozenset({"--repo", "--repo-path", "--root", "--checkout", 
 # `enter_directory_from_argv`; a long spelling is one of the banned above.
 DIRECTORY_OPTION = "-C"
 LANE_COMMANDS = frozenset({"sd-ship", "sd-check", "sd-review", "sd-pr-state"})
-#: `sd_ship_cli.py` holds sd-ship's parser since sd:11310.
-DIRECTORY_OPTION_DECLARERS = LANE_COMMANDS | {"sd_lib.py", "sd_ship_cli.py"}
+#: `sd_ship_cli.py` holds sd-ship's parser since sd:11310, `sd_pr_state_cli.py`
+#: sd-pr-state's since sd:13597.
+DIRECTORY_OPTION_DECLARERS = LANE_COMMANDS | {"sd_lib.py", "sd_ship_cli.py", "sd_pr_state_cli.py"}
 
 
 def scanned_files() -> list[pathlib.Path]:

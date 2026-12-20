@@ -161,6 +161,13 @@ class OpenPrSweep(unittest.TestCase):
         self.assertIn("another open PR's base is this PR's head branch", text)
         self.assertIn("its base is not the repo's default branch", text)
 
+    def test_review_requests_count_only_by_name(self):
+        """sd:14712: `review-requested` also matches a team's request; 55
+        team requests read as the operator's, `user-review-requested` 0."""
+        text = self.text()
+        self.assertIn("user-review-requested:@me", text)
+        self.assertNotRegex(text, r"(?<!user-)review-requested:")
+
     def test_each_finding_is_filed_under_the_runs_ref(self):
         """A filed item needs no PR-to-item match, and a rerun's add refuses."""
         text = self.text()
@@ -428,6 +435,31 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("never by order", probe)
         self.assertNotIn("the decision note that follows it", probe)
         self.assertIn("A question no such decision names counts as not taken", probe)
+
+    def test_a_keep_ruling_on_any_item_drops_the_skill(self):
+        """sd:14390: the audit read keep rulings only on items whose ref starts `skill-retire:`, so a keep ruled on
+        any other item was missed and the skill was proposed for retirement again. Each read the section prescribes
+        for a skill's rulings finds a decision note on an item with no such ref, and none reads the ref alone."""
+        section = reference("sd-next", "kiss-audit.md").split("## 2. Unused skills", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("starts `skill-retire:`", section)
+        added = self.shell("sd task add 'Grill: which skills stay' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        ruled = self.shell(f"sd task note {item} --kind decision --body='Keep sd-example-skill: the weekly run uses it'")
+        self.assertEqual(ruled.returncode, 0, ruled.stderr)
+        reads = [c for c in prescribed_commands(section) if c.startswith("sd store items")]
+        self.assertTrue(reads and all("<name>" in c for c in reads), reads)
+        for command in reads:
+            with self.subTest(command=command):
+                done = self.shell(command.replace("<name>", "sd-example-skill"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                # `--parked` lists only parked items, which the plain read hides; the plain read finds this one.
+                if "--parked" not in command:
+                    self.assertIn(item, [row["id"] for row in json.loads(done.stdout)])
+        shown = next(c for c in prescribed_commands(section) if c.startswith("sd task show"))
+        notes = json.loads(self.shell(shown.replace("<id>", str(item))).stdout)["notes"]
+        self.assertIn(("decision", "Keep sd-example-skill: the weekly run uses it"),
+                      [(note["kind"], note["body"]) for note in notes])
 
     def test_each_path_is_quoted(self):
         text = reference("sd-next", "kiss-audit.md")
@@ -959,15 +991,16 @@ class ReviewRoundFixes(unittest.TestCase):
         for part in (decide, park):
             self.assertIn("no operator keep-parked ruling", part)
 
-    def test_a_capped_item_is_requeued_with_a_class_pass(self):
-        """sd:11159: past the round cap, record each blocker, name the class, then retry with a class pass."""
+    def test_a_capped_item_is_requeued_with_no_class_pass(self):
+        """sd:11159: past the round cap, rule each blocker, then retry; sd:14520: no class pass is asked."""
         triage = reference("sd-next", "triage.md")
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         park = triage.split("\n## Park review\n", 1)[1]
         for part in (decide, park):
             with self.subTest(part=part[:20]):
-                self.assertIn("name the blockers' class", part)
-                self.assertIn("class pass", part)
+                self.assertNotIn("class pass", part)
+        self.assertIn("a fix covers the instance reported", decide)
+        self.assertIn("Parked by the round cap: rule each build or review blocker", park)
 
     def test_a_capped_lane_blocker_is_fixed_or_rejected_not_retried(self):
         """sd:11159: a lane blocker past the cap is fixed or rejected, never filed or retried."""

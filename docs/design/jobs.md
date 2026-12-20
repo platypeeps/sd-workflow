@@ -12,7 +12,7 @@ and **exactly one** of two verbs.
 
 ```sh
 JOB_SCHEDULE="45 4 * * *"
-JOB_COMMAND="sd-db backup"
+JOB_COMMAND="sd db backup"
 ```
 
 - **`JOB_COMMAND`** runs a shell command under `bash -c`.

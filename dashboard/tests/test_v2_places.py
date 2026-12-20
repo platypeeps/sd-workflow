@@ -170,6 +170,33 @@ class Tasks(Fixture):
         self.assertEqual([(rows[i]["area"], rows[i]["area_set"]) for i in (self.other_item, errand, self.home_item)],
                          [("personal", True), ("acme", True), ("home", False)])
 
+    def test_a_plugin_kind_idea_with_a_topic_area_takes_its_plugins_checkout_realm(self):
+        """sd:13827: a vault idea whose `area:` is a topic (Observability, no area id) and whose `fields.kind` a
+        registered plugin declares sits in that plugin's checkout realm, not Home; a kind no plugin declares, and
+        an idea with a valid own area, keep the old rule."""
+        self.realms_row("realm|work|Work|/repos/writing*\n")
+        market = self.item("A market note", kind="idea", fields={"kind": "market", "area": "Observability"})
+        stray = self.item("A stray note", kind="idea", fields={"kind": "other", "area": "Observability"})
+        tagged = self.item("A tagged note", kind="idea", fields={"kind": "market", "area": "hoa"})
+        with mock.patch.dict(places.PLUGIN_KINDS, {"market": "/repos/writing"}, clear=True):
+            rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+            self.assertEqual((rows[market]["realm"], rows[market]["area"]), ("work", None))
+            self.assertEqual((rows[stray]["realm"], rows[stray]["area"]), ("personal", "home"))
+            self.assertEqual(rows[tagged]["area"], "hoa")
+            self.assertIn(market, self.ids(places.tasks(self.connection, "work", now=NOW)))
+            home = self.ids(places.tasks(self.connection, "home", now=NOW))
+            self.assertNotIn(market, home)
+            self.assertIn(stray, home)
+
+    def test_plugin_kinds_map_each_declared_kind_to_its_checkout(self):
+        """sd:13827: the first plugin declaring a kind wins; a checkout outside git falls back to the root."""
+        from sd_dashboard.v2 import plugins
+        entries: list[dict] = [{"root": "/repos/writing/plugin", "checkout": "/repos/writing", "kinds": ["market", "tip"]},
+                   {"root": "/repos/other", "kinds": ["tip", "lead"]}, {"root": "/repos/bad", "readable": False},
+                   {"root": "", "kinds": ["x"]}, {"root": "/repos/odd", "kinds": "market"}]
+        self.assertEqual(plugins.plugin_kinds(entries),
+                         {"market": "/repos/writing", "tip": "/repos/writing", "lead": "/repos/other"})
+
     def test_a_places_tasks_rows_are_the_tasks_pages_rows(self):
         # sd:5635: a Tasks row's Details on Home, HOA and a realm place are the Tasks page's own, so the view lists the
         # /api/tasks rows (tasks_screen._rows), with the revision, allowed moves, edit capability and issue targets.
@@ -1827,6 +1854,27 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         shell = (STATIC / "shell.js").read_text(encoding="utf-8")
         self.assertIn("['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]]", shell)
         self.assertEqual(r["pages"]["Tasks"], "/tasks")
+
+    def test_a_realm_place_keeps_a_label_a_plugin_page_also_holds(self):
+        """sd:14763: SHELL_PAGES carries each plugin section, so a plugin page labelled Work hid the realm place
+        Work from the rail. The place keeps the label; the plugin page stays reachable by its route."""
+        assert SHELL_PLACES is not None and SHELL_PLUGINS is not None, "shell.js lost a places or plugins block"
+        realms = [{"id": "work", "label": "Work", "place": "map"}]
+        plugins = [{"label": "Work", "route": "/wk"}, {"label": "Example", "route": "/ex"}]
+        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
+window.SHELL_REALMS = {json.dumps(realms)}; window.SHELL_PLUGINS = {json.dumps(plugins)};
+const PAGES = {{ Tasks: '/tasks', Work: '/wk', Example: '/ex' }};
+const GROUPS = [['Work', [['Tasks', 'list-todo', 'k']]], ['Places', [['Home', 'house', 'o']]], ['Fleet', []]];
+try {{
+{SHELL_PLACES.group(1)}
+{SHELL_PLUGINS.group(1)}
+R.groups = GROUPS; R.pages = PAGES;
+}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
+function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
+""")
+        self.assertEqual(r["groups"][1], ["Places", [["Work", "map", ""], ["Home", "house", "o"]]])
+        self.assertEqual(r["groups"][2], ["Plugins", [["Example", "package", ""]]])
+        self.assertEqual(r["pages"]["Work"], "/places?realm=work")
 
     def test_the_rail_and_palette_list_each_plugin_page_under_plugins(self):
         """sd:12383: a plugin page sat in no GROUPS entry, so neither the rail nor the palette listed it. Each one

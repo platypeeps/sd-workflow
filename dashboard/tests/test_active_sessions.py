@@ -616,6 +616,26 @@ class TodayDraws(ScreenCase):
         self.assertIn("Builds of gamma resumed ", out["R"]["line"])
         self.assertIn("by dashboard: &lt;i&gt;hold&lt;/i&gt; over.", out["R"]["line"])
 
+    def test_a_resume_from_an_earlier_day_names_its_date(self):
+        """sd:14490: an hour alone reads as today's; a lift or set from an earlier day names its date, a same-day one does not."""
+        self.grouped()
+        pickup = {"on": True, "value": "on", "since": NOW, "who": "operator", "reason": "back", "paused": {},
+                  "lifted": [{"repo": "/repos/gamma", "at": NOW, "who": "dashboard", "reason": "over",
+                              "paused_since": NOW, "paused_by": "operator"}], "error": ""}
+        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+        out = self.run_page(answer + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+        self.assertRegex(out["R"]["line"], r"Builds of gamma resumed 2026-09-0[567] \d\d:\d\d by dashboard")
+        self.assertRegex(out["R"]["line"], r"Set 2026-09-0[567] \d\d:\d\d by operator")
+        today = ("const nowIso = new Date().toISOString(), live = JSON.parse(JSON.stringify(" + json.dumps(builds) + "));\n"
+                 "live.pickup.lifted[0].at = nowIso; live.pickup.since = nowIso;\n"
+                 "ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                 " ? [200, live] : [404, { error: 'not served here' }];\n")
+        out = self.run_page(today + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+        self.assertRegex(out["R"]["line"], r"resumed \d\d:\d\d by dashboard")
+        self.assertRegex(out["R"]["line"], r"Set \d\d:\d\d by operator")
+
     def test_ready_items_that_could_not_be_read_say_so(self):
         self.grouped()
         self.doc["queues"] = {"rows": [], "suggested": [], "error": "database is locked"}

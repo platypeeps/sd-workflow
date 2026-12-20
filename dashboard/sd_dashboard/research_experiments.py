@@ -555,7 +555,7 @@ Never update, move or delete any page.
 4. Write {out} as {{"page": "<the page id>", "section": "written|skipped|stale", "status": "written|skipped|stale"}}.
 
 {REPLY}
-"""
+"""  # nosec B608 - a prompt for an agent, not SQL
 
 
 def _checked(asked: dict, folder: Path) -> tuple[str, dict]:

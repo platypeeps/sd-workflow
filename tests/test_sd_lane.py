@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest import mock
 
@@ -39,7 +39,23 @@ from sd_db.testing.family import patch_family  # noqa: E402
 
 #: The real writer, before a fixture replaces it: the round trip below runs it.
 REAL_NOTE = sd_lane.default_note
+#: The real ownership question, before `Lane.setUp` replaces it: the tests of whom it asks run it.
+REAL_OWNERSHIP = sd_lane.default_ownership
+#: A `gh api` for that question, answering from the files beside it. The fixture's origin is `example/pack`;
+#: any other repository path, such as the placeholder `gh` fills from `GH_REPO` or another remote, is `ambient`.
+OWNERSHIP_GH = """#!/bin/sh
+here=$(dirname "$0")
+case "$2" in
+  user) echo '{"login": "operator"}' ;;
+  repos/example/pack/collaborators*page=2*) cat "$here/origin-later" ;;
+  repos/example/pack/collaborators*) cat "$here/origin-people" ;;
+  */collaborators*) cat "$here/ambient-people" ;;
+  repos/example/pack) cat "$here/origin" ;;
+  *) cat "$here/ambient" ;;
+esac
+"""
 real_scratch_git = sd_lane.scratch_git
+import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
 
 from tests import git_template  # noqa: E402
@@ -218,6 +234,10 @@ class Lane(unittest.TestCase):
         patcher = patch_family(sd_lane, "default_note", self.note)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # No test asks GitHub who owns the fixture's origin; the ownership tests set their own answer.
+        patcher = patch_family(sd_lane, "default_ownership", lambda root: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         if self.runner_merge is not None:
             patcher = patch_family(sd_lane, "default_runner_merge", lambda root: self.runner_merge)
             patcher.start()
@@ -239,6 +259,31 @@ class Lane(unittest.TestCase):
             patcher = mock.patch("sd_db.database.served_by", lambda target, home=None: None, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    @contextlib.contextmanager
+    def asked_gh(self, *, origin: tuple[str, ...] = (), ambient: tuple[str, ...] = (),
+                 later: tuple[str, ...] = ()) -> Iterator[None]:
+        """The real ownership question, put to `OWNERSHIP_GH` first on PATH. `operator` administers both
+        repositories; `origin` and `ambient` name who else may push to each, `later` who else may push to
+        origin on the second page of its list, behind a first page of 99 readers."""
+        def people(pushers: tuple[str, ...], readers: int = 0) -> str:
+            return json.dumps([{"login": name, "permissions": {"admin": name == "operator", "push": True}}
+                               for name in pushers]
+                              + [{"login": f"reader-{number}", "permissions": {"admin": False, "push": False}}
+                                 for number in range(readers)])
+        programs = self.tmp / "ownership-bin"
+        programs.mkdir(exist_ok=True)
+        for name, full_name in (("origin", "example/pack"), ("ambient", "other/project")):
+            (programs / name).write_text(json.dumps(
+                {"full_name": full_name, "fork": False, "permissions": {"admin": True, "push": True}}), encoding="utf-8")
+        (programs / "origin-people").write_text(people(("operator", *origin), 99 if later else 0), encoding="utf-8")
+        (programs / "origin-later").write_text(people(later), encoding="utf-8")
+        (programs / "ambient-people").write_text(people(("operator", *ambient)), encoding="utf-8")
+        (programs / "gh").write_text(OWNERSHIP_GH, encoding="utf-8")
+        (programs / "gh").chmod(0o755)
+        with patch_family(sd_lane, "default_ownership", REAL_OWNERSHIP), \
+                mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            yield
 
     def register_items(self, count: int, remote: str = "https://github.com/example/pack.git") -> list[int]:
         """This checkout as a repository with `remote`, and `count` items of it, as prepare reads them (sd:3473)."""
@@ -299,12 +344,36 @@ class QueueOutlivesTheProcess(Lane):
         patcher = mock.patch.dict(os.environ, {"SYSTEM_TOOLS_CONFIG": str(self.config)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Nor does `default_ownership`'s patch reach the child: its `gh` is this stub, first on its PATH. It knows
+        # no login, so the ownership question goes unanswered and refuses nothing (lane review of sd:14073).
+        self.programs = self.tmp / "stub-bin"
+        self.programs.mkdir()
+        (self.programs / "gh").write_text("#!/bin/sh\necho 'gh stub: not logged in' >&2\nexit 1\n", encoding="utf-8")
+        (self.programs / "gh").chmod(0o755)
 
     def sd_ship(self, cwd: pathlib.Path, *args: str, chdir: str | None = None) -> subprocess.CompletedProcess:
         env = {**os.environ, **self.environ, "XDG_CONFIG_HOME": str(self.tmp / "xdg"),
-               "SYSTEM_TOOLS_CONFIG": str(self.config), "JEV_SD_DOCS_LINT": "0"}
+               "SYSTEM_TOOLS_CONFIG": str(self.config), "JEV_SD_DOCS_LINT": "0",
+               "PATH": f"{self.programs}{os.pathsep}{os.environ.get('PATH', '')}"}
         return subprocess.run([sys.executable, str(REPO_ROOT / "bin/sd-ship"), *(["-C", chdir] if chdir else []),
                                "lane", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+
+    def test_a_child_asks_no_gh_but_the_fixtures(self) -> None:
+        """Lane review of sd:14073. No patch of this process reaches a child `sd-ship`, so `retry --manual`
+        asked the caller's `gh` who owns the fixture's origin, and refused where it answered push-only."""
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        callers, ran = self.tmp / "callers-bin", self.tmp / "callers-gh-ran"
+        callers.mkdir()
+        (callers / "gh").write_text(
+            f"#!/bin/sh\ntouch '{ran}'\n[ \"$2\" = user ] && echo '{{\"login\": \"operator\"}}' && exit 0\n"
+            "echo '{\"full_name\": \"example/pack\", \"fork\": false, "
+            "\"permissions\": {\"admin\": false, \"push\": true}}'\n", encoding="utf-8")
+        (callers / "gh").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{callers}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            done = self.sd_ship(self.repo, "retry", "7", "--manual")
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertFalse(ran.exists(), "a child sd-ship ran the caller's gh")
 
     def test_a_c_that_names_a_file_refuses_each_lane_verb_without_a_traceback(self) -> None:
         """sd:5773. `sd-ship -C <file> lane list` raised AttributeError: lane verbs take no --json."""
@@ -422,6 +491,108 @@ class Enqueue(Lane):
             json.dumps({"config": {"sd": {"lane_root": str(self.tmp / "storage")}}}), encoding="utf-8")
         environ = {"XDG_CONFIG_HOME": str(config), "HOME": str(self.tmp)}
         self.assertEqual(sd_lane.queue_path(self.repo, environ), self.tmp / "storage" / self.repo_name / "lane/queue/queue.json")
+
+    def test_a_manual_enqueue_on_a_coowned_repository_refuses_before_any_push(self) -> None:
+        """sd:13125. A `--manual` entry on a repository others may push to ran a full prepare, then its
+        merge refused as ownership_refused. Enqueue now asks the same question and refuses first."""
+        others = sd_lib.RemoteAnswer(False, True, "operator-two may push to example/pack",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        with patch_family(sd_lane, "default_ownership", lambda root: others):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+            self.assertEqual(caught.exception.code, "ownership_refused")
+            self.assertIn("operator-two may push", str(caught.exception))
+            self.assertEqual(self.entries(), [])
+            # A row that says auto lets the co-owned merge go (`merge_ownership`), so it queues.
+            with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_an_unanswered_ownership_question_queues_a_manual_entry(self) -> None:
+        """sd:13125: a remote nobody could ask is not a no; merge asks again."""
+        unasked = sd_lib.RemoteAnswer(False, False, "the remote did not say who you are")
+        with patch_family(sd_lane, "default_ownership", lambda root: unasked):
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_the_ownership_question_is_put_about_origin(self) -> None:
+        """Review of sd:14073. `gh` filled the repository placeholder from `GH_REPO` or another remote, so a
+        `--manual` entry on a repository this account alone owns refused on another repository's rights."""
+        with self.asked_gh(ambient=("operator-two",)):
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def manual_refused_for(self, **asked: tuple[str, ...]) -> str:
+        """The ownership refusal of `enqueue --manual` under `asked_gh(**asked)`, which queued nothing."""
+        with self.asked_gh(**asked), self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual((caught.exception.code, self.entries()), ("ownership_refused", []))
+        return str(caught.exception)
+
+    def test_origins_no_refuses_whatever_another_repository_grants(self) -> None:
+        """The same class, the other way: another repository's yes passed an entry origin's merge refuses."""
+        self.assertIn("example/pack lets operator-two push too", self.manual_refused_for(origin=("operator-two",)))
+
+    def test_every_page_of_who_may_push_to_origin_is_read(self) -> None:
+        """The same class: merge reads the whole list, and the question read its first page only."""
+        self.assertIn("example/pack lets operator-two push too", self.manual_refused_for(later=("operator-two",)))
+
+    def test_an_origin_that_is_no_github_repository_puts_no_question(self) -> None:
+        """The same class at its edge: with no GitHub repository to name, `gh` answered for one of its own.
+        No caller gets here, since such an origin has no lane; the question still names nothing but origin."""
+        git(self.feature, "remote", "set-url", "origin", "https://example.test/pack.git")
+        with self.asked_gh(ambient=("operator-two",)):
+            self.assertIsNone(sd_lane.default_ownership(self.feature))
+
+    def test_a_repository_reply_that_is_no_object_is_no_answer(self) -> None:
+        """Review of sd:14073: `gh` answered the repository read with `null` or `[]`; `GitHub.owned`
+        called `.get` on it and the manual enqueue ended in an AttributeError. It is no answer now."""
+        for reply in ("null", "[]"):
+            with self.subTest(reply=reply), self.asked_gh():
+                (self.tmp / "ownership-bin" / "origin").write_text(reply, encoding="utf-8")
+                answer = sd_lane.default_ownership(self.feature)
+                self.assertEqual((answer.full, answer.answered), (False, False))
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+                self.assertEqual((self.entries()[-1]["item"], self.entries()[-1]["status"]), (3, "pending"))
+                sd_lane.cancel(self.repo, 3, self.environ)
+
+    def test_a_written_guest_mode_does_not_answer_for_the_remote(self) -> None:
+        """The same class: a `mode: guest` line put no question at all, and merge's check asks whatever it says."""
+        (self.repo / sd_lib.LOCAL_FILE_NAME).write_text(
+            f"{sd_lib.LOCAL_BLOCK_START}\nmode: guest\n{sd_lib.LOCAL_BLOCK_END}\n", encoding="utf-8")
+        self.assertEqual(sd_lib.written_mode(self.feature), "guest")
+        self.manual_refused_for(origin=("operator-two",))
+
+    def manual_on_a_coowned_repository(self, row_read: sd_lane.LaneError) -> sd_lane.LaneError:
+        """The refusal of `enqueue --manual` where another login may push and the row read raised `row_read`."""
+        others = sd_lib.RemoteAnswer(False, True, "example/pack lets operator-two push too",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+
+        def unread(root: pathlib.Path) -> str:
+            raise row_read
+        with patch_family(sd_lane, "default_ownership", lambda root: others), \
+                patch_family(sd_lane, "default_runner_merge", unread), \
+                self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual(self.entries(), [])
+        return caught.exception
+
+    def test_a_hub_that_did_not_answer_the_row_read_keeps_its_error(self) -> None:
+        """Lane review of sd:14073. The row may say `auto`; a hub fault in its read was dropped, and the
+        enqueue refused as ownership_refused where main reported the hub."""
+        hub = sd_lane.LaneError("the database did not answer: the hub is away", code=sd_lane.HUB_UNAVAILABLE)
+        self.assertIs(self.manual_on_a_coowned_repository(hub), hub)
+
+    def test_a_row_nobody_could_read_is_named_in_the_ownership_refusal(self) -> None:
+        """Lane review of sd:14073, the class: no row, and a read that failed, grant nothing, so the
+        ownership answer refuses; the refusal says why the row did not read as `auto`."""
+        refused = self.manual_on_a_coowned_repository(
+            sd_lane.LaneError("the database did not answer: disk I/O error", code="runner_merge_unknown"))
+        self.assertEqual(refused.code, "ownership_refused")
+        self.assertIn("the database did not answer: disk I/O error", str(refused))
 
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
@@ -1123,6 +1294,34 @@ class Enqueue(Lane):
         self.requeue_claimed(queue, claimed, "put_back")
         self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (a, None), (c, None)])
 
+    def test_a_hotfix_moved_down_while_the_entry_ran_stays_behind_it(self) -> None:
+        """sd:14050: A was moved ahead of hot B and runs; D is marked Hot meanwhile, and the operator moves B down,
+        below D. The move recorded B as set ahead of A, so the requeue gave [D, B, A, C]: a move down promoted B.
+        A keeps its move ahead of B and goes behind D alone: [D, A, B, C]. A move to the top taken back by a
+        move down ends the same way."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            for moves in (("down",), ("down", "top", "down")):
+                self.cancel_all()  # a failed subtest leaves its entries
+                with self.subTest(how=how, moves=moves):
+                    queue, claimed, items = self.hot_ran_ahead(how, f"d{len(moves)}")
+                    a, b, c, d = items
+                    for where in moves:
+                        sd_lane.move(self.repo, b, where, self.environ)
+                    self.assertEqual(self.pending(), [(d, "hot"), (b, "hot"), (c, None)])
+                    self.requeue_claimed(queue, claimed, how)
+                    self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+
+    def test_a_hotfix_marked_while_the_entry_ran_then_moved_down_keeps_the_operators_order(self) -> None:
+        """sd:14050: D was marked Hot while A ran, so it goes ahead of A whatever its move. Moved to the top and
+        back down behind B, it stays behind B: [B, D, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "k")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, d, "down", self.environ)
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (a, None), (c, None)])
+
     def test_a_requeue_marked_hot_while_it_ran_keeps_the_operators_order(self) -> None:
         """Review of sd:13593 (requeue with a mark change): A marked Hot while it ran goes behind the leading
         hot entries in the order the operator set: [B, D, A, C]."""
@@ -1384,12 +1583,9 @@ class RoundCap(Lane):
         self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
 
 
-class FailureTableAfterBlocking(Lane):
-    """sd:12832. From an item's 2nd blocking review round, build and lane together, enqueue refuses a body with
-    no failure table; a later round that blocks again is the class pass's to answer, with its table."""
-
-    TABLE = ("## Failure table\n\n```\n| step | state moved | failure | recovery | test |\n"
-             "| --- | --- | --- | --- | --- |\n| enqueue | none | refused | add the table | test_x |\n```\n")
+class NoFailureTableAfterBlocking(Lane):
+    """sd:14520, operator ruling (fleet sd:14514): the failure-table refusal from an item's 2nd blocking
+    review round (sd:12832) is gone; enqueue and retry queue a body with no table."""
 
     def lane_rounds(self, *statuses: str) -> None:
         """Item 7's ship receipt with one lane pass per status, each with its report."""
@@ -1403,44 +1599,8 @@ class FailureTableAfterBlocking(Lane):
         finally:
             connection.close()
 
-    def test_two_blocking_rounds_refuse_a_body_with_no_table_and_push_nothing(self) -> None:
+    def test_two_blocking_rounds_queue_a_body_with_no_table(self) -> None:
         self.lane_rounds("blocking", "blocking")
-        with self.assertRaises(sd_lane.LaneError) as caught:
-            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
-        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
-        self.assertIn("2 blocking review rounds", str(caught.exception))
-        self.assertEqual(self.entries(), [])
-        self.assertEqual(git(self.repo, "ls-remote", "origin", "feature"), "")
-        self.body.write_text("## Summary\n\nFix.\n\n" + self.TABLE, encoding="utf-8")
-        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
-                                               claim="deliver")["status"], "pending")
-
-    def test_retry_of_an_entry_past_two_blocking_rounds_refuses_its_table_free_body(self) -> None:
-        """Review of sd:12832: retry republishes the stored body; the second blocking lane round asks for the
-        table there too, and the old entry stays failed."""
-        self.answers[(7, "prepare")] = {"ok": False, "phase": "reviewed", "error": "blocking findings",
-                                        "workflow": {"blocker": {"code": "review_blocking"}}}
-        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
-        sd_lane.run_lane(self.repo, self.environ, self.ship)
-        self.lane_rounds("blocking", "blocking")
-        with self.assertRaises(sd_lane.LaneError) as caught:
-            sd_lane.retry(self.repo, 7, self.environ)
-        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
-        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
-
-    def test_the_build_reads_the_refusal_code_the_lane_writes(self) -> None:
-        from sd_db import build_run
-        self.assertEqual(build_run.UNTABLED, sd_lane.UNTABLED)
-
-    def test_prose_naming_the_columns_is_no_table(self) -> None:
-        self.lane_rounds("blocking", "blocking")
-        self.body.write_text("Step, state moved, failure, recovery, test: none apply.\n", encoding="utf-8")
-        with self.assertRaises(sd_lane.LaneError) as caught:
-            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
-        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
-
-    def test_one_blocking_round_and_clean_ones_queue_with_no_table(self) -> None:
-        self.lane_rounds("blocking", "clean", "advisory")
         self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
                                                claim="deliver")["status"], "pending")
 
@@ -1595,7 +1755,24 @@ class CircuitBreaker(Lane):
         [entry] = [row for row in self.entries() if row["status"] == "pending"]
         self.assertEqual((entry.get("held"), entry.get("breaker"), sd_lane.breaker_holds(entry)), (True, None, None))
         self.assertEqual(entry["released_trip"]["round"], 6)  # the trip it ended stays on record
+        # sd:14254: with its span, which Metrics counts apart from lane wait.
+        trip = entry["released_trip"]
+        self.assertTrue(trip["tripped_at"] and trip["released_at"] and trip["tripped_at"] <= trip["released_at"], trip)
+        self.assertNotIn("tripped_at", entry)
         self.assertTrue(sd_lane.still_runs(entry, None))
+
+    def test_a_release_reattaches_the_build_run_its_trip_ended_in_its_write(self) -> None:
+        """sd:14558: the trip ended the item's build run `lane_failed`, released, and no tick reads a released run,
+        so a merge after the release got no health check. The release reopens that run in its own write."""
+        from sd_db import build
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        seen: list[tuple[str, str, bool]] = []
+        with mock.patch.object(build, "reattach", side_effect=lambda connection, entry: seen.append(
+                (entry["status"], entry["id"], connection.in_transaction))):
+            sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        [released] = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual(seen, [("pending", released["id"], True)])
 
     def test_a_held_entrys_branch_refuses_new_work_naming_the_way_out(self) -> None:
         """Lead review of pack sd:13602: a split that reuses the held entry's branch was refused with a watch,
@@ -1829,6 +2006,66 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "merged"])
 
+    def test_a_retry_that_inherits_manual_authority_asks_who_owns_the_repository(self) -> None:
+        """sd:14073. A retry without --manual kept the last entry's manual grant and skipped the
+        ownership question enqueue --manual asks, so its merge refused only after a full prepare."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        others = sd_lib.RemoteAnswer(False, True, "operator-two may push to example/pack",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        with patch_family(sd_lane, "default_ownership", lambda root: others):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
+    def test_a_retry_puts_the_ownership_question_about_origin(self) -> None:
+        """Review of sd:14073. A retry that kept its manual grant refused on the rights of the repository
+        `gh` filled the placeholder with, where this account alone owns origin."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        with self.asked_gh(ambient=("operator-two",)):
+            retried = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((retried["authority"], [row["status"] for row in self.entries()]),
+                         ("manual", ["failed", "pending"]))
+        sd_lane.cancel(self.repo, 1, self.environ)
+        with self.asked_gh(origin=("operator-two",)), self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 1, self.environ, expected_head=self.entries()[-1]["expected_head"])
+        self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertIn("example/pack lets operator-two push too", str(caught.exception))
+
+    def test_a_retry_whose_repository_reply_is_no_object_is_no_answer(self) -> None:
+        """Review of sd:14073: a retry that kept its manual grant met a repository reply of `null`, and
+        `GitHub.owned` raised AttributeError; merge asks again, so the retry queues."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        with self.asked_gh():
+            (self.tmp / "ownership-bin" / "origin").write_text("null", encoding="utf-8")
+            retried = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((retried["authority"], [row["status"] for row in self.entries()]),
+                         ("manual", ["failed", "pending"]))
+
+    def test_a_retry_keeps_the_hub_error_its_row_read_met(self) -> None:
+        """Lane review of sd:14073. A hub fault in the row read was dropped, so a retry that kept its
+        manual grant refused as ownership_refused on a repository whose row may say `auto`."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        others = sd_lib.RemoteAnswer(False, True, "example/pack lets operator-two push too",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+
+        def unread(root: pathlib.Path) -> str:
+            raise sd_lane.LaneError("the database did not answer: the hub is away", code=sd_lane.HUB_UNAVAILABLE)
+        with patch_family(sd_lane, "default_ownership", lambda root: others), \
+                patch_family(sd_lane, "default_runner_merge", unread), \
+                self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.HUB_UNAVAILABLE)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
     def test_retry_manual_approves_an_entry_that_stopped_prepared(self) -> None:
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
         sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -1898,8 +2135,10 @@ class Runner(Lane):
         caught_up = sd_lane.caught_up
 
         def another_run_ends_first(worktree: pathlib.Path, expected: str) -> str:
+            # A queue read leaves an ended entry's body out (sd:14319); an enqueue gives the new entry its own.
             sd_lane.update(self.store(), lambda entries: entries.append(
-                {**entries[0], "id": "later", "position": 2, "expected_head": moved}))
+                {**entries[0], "id": "later", "position": 2, "expected_head": moved,
+                 "body": self.body.read_text(encoding="utf-8")}))
             return caught_up(worktree, expected)
         with patch_family(sd_lane, "caught_up", another_run_ends_first):
             with self.assertRaises(sd_lane.LaneError) as refused:
@@ -6254,6 +6493,49 @@ class HubReads(SharedQueue):
         self.assertTrue(writer.in_transaction, "a hub read waited until the writer rolled back")
 
 
+class EndedBodies(SharedQueue):
+    """sd:14319: a queue read left every ended entry's pull-request text in the database, 11 MB of it."""
+
+    def ended(self, text: str) -> None:
+        """Item 1 enqueued with body `text`, run until it stops prepared: an end `retry` takes."""
+        self.body.write_text(text, encoding="utf-8")
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
+
+    def test_the_enqueue_read_under_the_lock_leaves_out_ended_bodies(self) -> None:
+        self.ended("Item: sd:1\n" + "ended words\n" * 20000)
+        import sd_db.workflow as workflow
+        real, reads = workflow.lane_stored, []
+
+        def measured(connection: Any, repository: str, *rest: Any) -> list[dict]:
+            rows = real(connection, repository, *rest)
+            reads.append((connection.in_transaction, len(json.dumps(rows))))
+            return rows
+        tree = self.worktree("topic")
+        self.body.write_text("Item: sd:2\n", encoding="utf-8")
+        with mock.patch.object(workflow, "lane_stored", measured):
+            sd_lane.enqueue_entry(tree, 2, "fix: two", self.body, self.environ, claim="deliver")
+        locked = [size for held, size in reads if held]
+        self.assertTrue(locked, "no queue read ran in the enqueue's write transaction")
+        self.assertLess(max(locked), 10000, "the enqueue read an ended entry's body under the lock")
+        prepared, pending = self.entries()
+        self.assertEqual(("body" in prepared, pending["body"]), (False, "Item: sd:2\n"))
+
+    def test_a_retry_takes_the_ended_entrys_body(self) -> None:
+        text = "Item: sd:1\n\nWords é <b>of</b> the entry.\n"
+        self.ended(text)
+        self.assertEqual(sd_lane.retry(self.repo, 1, self.environ, manual=True)["body"], text)
+        self.assertEqual(self.entries()[-1]["body"], text)
+
+    def test_a_change_to_an_ended_entry_keeps_its_body(self) -> None:
+        self.ended("Item: sd:1\nkept\n")
+        sd_lane.update(self.store(), lambda rows: [row.update(note="seen") for row in rows
+                                                   if row.get("status") == "prepared"])
+        key, last = self.rows()[-1]
+        self.assertEqual((last.get("note"), last.get("body")), ("seen", "Item: sd:1\nkept\n"))
+
+
 class EnqueuePrechecks(SharedQueue):
     """sd:5989. Enqueue refuses, in seconds, what the lane would skip or fail before its review.
 
@@ -7757,25 +8039,6 @@ class CitedCloses(SharedQueue):
             self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
         self.assertEqual(refused.exception.code, "teammate_held")
         self.assertIn(f"sd:{a} is held by teammate run {run['id']}", str(refused.exception))
-        self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
-
-    def test_a_cited_close_past_two_blocking_rounds_needs_a_failure_table(self) -> None:
-        """Review of sd:12832: a cited close is delivered too, so its blocking rounds ask for the table; the
-        cited set is known only before the push, and nothing is pushed or queued."""
-        import sd_db
-        from sd_db import ship
-        a = self.open[0]
-        connection = sd_db.connect(home=self.tmp)
-        try:
-            ship.save(connection, "ship:example/pack:old:cited", 0, {"item": a, "passes": [
-                {"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
-        finally:
-            connection.close()
-        before = len(self.entries())
-        with self.assertRaises(sd_lane.LaneError) as refused:
-            self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
-        self.assertEqual(refused.exception.code, sd_lane.UNTABLED)
-        self.assertIn(f"sd:{a} has had 2 blocking review rounds", str(refused.exception))
         self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
 
     def test_a_merge_whose_delivery_is_pending_notes_no_close_by_citation(self) -> None:
@@ -10591,7 +10854,7 @@ class ClaimAndLease(SharedQueue):
             answer = sd_lane.run_lane(self.repo, self.environ, prepare_then_upgrade)
         self.assertEqual(clock.sleep.call_count, 0)
         self.assertIn("BuildMismatch", answer["stopped"])
-        self.assertIn("repo-sync.sh", answer["stopped"])
+        self.assertIn("`repo-sync follow`", answer["stopped"])
         with open(self.store().lock_file, "a", encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free for `follow`
         self.assertEqual((self.entries()[0]["status"], self.entries()[0]["step"]), ("running", "prepare"))
@@ -12547,6 +12810,70 @@ class CancelMerged(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def item_at(self, status: str, fields: dict | None = None) -> None:
+        """Item 1's row at `status`, with `fields` as its JSON fields."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, fields, created_at, updated_at) "
+                               "VALUES (1, 'task', 'one', ?, ?, '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')",
+                               (status, json.dumps(fields or {})))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def lane_rows(self) -> tuple[list[int], list[int]]:
+        """Item ids Landing now lists, and the ids of the Queues panel's lane rows."""
+        import sd_db
+        from sd_db import today
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return ([entry["id"] for entry in today.landing(connection)["entries"]],
+                    [row["id"] for row in today.queues(connection) if row["queue"] == "lane"])
+        finally:
+            connection.close()
+
+    def test_a_set_aside_items_prepared_entry_is_cancelled_and_leaves_landing(self) -> None:
+        """sd:14539: a parked or cancelled item's stale prepared entry, with no merge proof, is cancelled;
+        Landing now and Queues drop it, and the branch on origin stays for a later retry."""
+        cancelled = {"completion": {"outcome": "cancelled", "item": 1, "reason": "not needed"}}
+        for status, fields, word in (("parked", None, "parked"), ("done", cancelled, "cancelled")):
+            with self.subTest(status=word):
+                self.setUp()
+                head = self.prepared()
+                self.item_at(status, fields)
+                # A done item's prepared entry already leaves Landing; a parked one's lists until the cancel.
+                self.assertEqual(self.lane_rows(), ([], []) if status == "done" else ([1], [1]))
+                self.git_verbs.clear()
+                row = sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual((row["status"], [each["status"] for each in self.entries()]),
+                                 ("cancelled", ["cancelled"]))
+                self.assertIn(f"sd:1 is {word}", row["reason"])
+                self.assertEqual(self.lane_rows(), ([], []))
+                self.assertEqual((self.remote_tip("topic-1"), "push" in self.git_verbs), (head, False))
+
+    def test_an_open_items_prepared_entry_without_proof_still_refuses(self) -> None:
+        """sd:14539: only parking or a cancel sets the entry aside; an in_progress or done item refuses."""
+        self.prepared()
+        for status in ("in_progress", "blocked", "done"):
+            with self.subTest(status=status):
+                self.item_at(status, {"completion": {"outcome": "delivered"}} if status == "done" else None)
+                before = self.rows()
+                with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                    sd_lane.cancel(self.repo, 1, self.environ)
+                self.assertEqual(self.rows(), before)
+
+    def test_a_parked_items_cancelled_entry_is_queued_again_by_a_manual_retry(self) -> None:
+        """sd:14539: the cancel keeps the branch, so `lane retry --manual` at the head queues the work again."""
+        head = self.prepared()
+        self.item_at("parked")
+        sd_lane.cancel(self.repo, 1, self.environ)
+        self.item_at("in_progress")  # unparked
+        retried = sd_lane.retry(self.repo, 1, self.environ, manual=True, expected_head=head)
+        self.assertEqual((retried["status"], retried["expected_head"], retried["authority"]),
+                         ("pending", head, "manual"))
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "pending"])
+
     def github(self, answer: Any) -> Any:
         """GitHub answering every pull-request read with `answer`, an exception raising."""
         import sd_ship_remote
@@ -12814,6 +13141,27 @@ class CancelEnded(SharedQueue):
 
 
 class HubDown(SharedQueue):
+    def setUp(self) -> None:
+        self.authority = sd_lane.default_runner_merge  # the real reader, before the suite replaces it
+        super().setUp()
+
+    def test_a_manual_enqueue_on_a_coowned_repository_refuses_hub_unavailable_too(self) -> None:
+        """Lane review of sd:14073. With the database down nobody read the row, which may say `auto`; the
+        ownership question came before the queue read and refused the enqueue as ownership_refused."""
+        tree, _ = self.committed("topic", "work")
+        others = sd_lib.RemoteAnswer(False, True, "example/pack lets operator-two push too",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        before = self.rows()
+        self.git_verbs.clear()
+        with patch_family(sd_lane, "default_ownership", lambda root: others), \
+                patch_family(sd_lane, "default_runner_merge", self.authority), \
+                mock.patch.dict(os.environ, self.environ), \
+                mock.patch("sd_db.database.connect", side_effect=OSError(61, "Connection refused")), \
+                self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(tree, 2, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.HUB_UNAVAILABLE, caught.exception)
+        self.assertEqual((self.rows(), "push" in self.git_verbs), (before, False))
+
     def test_every_verb_refuses_hub_unavailable_and_writes_nothing(self) -> None:
         """Failure table, hub down: an unreachable hub refuses each lane verb with `hub_unavailable`."""
         import argparse
@@ -13247,7 +13595,7 @@ class Watch(Lane):
         self.assertEqual((held, pauses), ([], [1]))
         self.assertEqual(len(self.said), 2, self.said)
         self.assertIn("BuildMismatch", self.said[0])
-        self.assertIn("repo-sync.sh follow", self.said[0])
+        self.assertIn("`repo-sync follow`", self.said[0])
         self.assertIn("1111bbbb", self.said[1])
         # The command it became, parsed as `sd-ship` parses it, in the folder its `-C` names.
         args = sd_ship_cli.parser().parse_args(again[1:])
@@ -13475,6 +13823,238 @@ class HostedOrder(Lane):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
 
+    def test_a_skipped_lane_does_not_make_a_hosted_runner_yield(self) -> None:
+        """sd:14109. The hosted tick never starts a `--skip` lane: its own job does, whatever room a hosted
+        runner holds. A runner that yielded to it ended after one entry, tick after tick, for nothing."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_hosted(self.environ, self.ship, skip=[later])
+        [pack] = [row for row in answer["lanes"] if row["path"] == str(self.repo)]
+        self.assertEqual((self.merged_items(), pack.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_skip_that_cannot_be_read_stops_the_run_before_any_claim(self) -> None:
+        """sd:14109: a `--skip` whose `~name` is no account raises where it is resolved. That is before the
+        runner lock and the first claim, not between two entries, so every entry stays pending."""
+        self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        with self.assertRaises(RuntimeError):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[pathlib.Path("~no-such-account-14109/zeta")])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def linked(self, checkout: pathlib.Path, name: str) -> pathlib.Path:
+        """A linked worktree of `checkout`, which shares its lane: `lane_dir` and the queue key on the main one."""
+        git(checkout, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "a")
+        path = self.tmp / name
+        git(checkout, "worktree", "add", "-q", "-b", name, str(path))
+        return path
+
+    def test_a_runner_whose_skip_names_its_lane_by_a_linked_worktree_refuses(self) -> None:
+        """sd:14109 lane review: a linked worktree is the same lane as its main checkout, so a run from
+        either, whose `--skip` names the other, runs the lane its own job runs. It refuses before the lock."""
+        self.three_entries()
+        for root, named in ((self.repo, self.feature), (self.feature, self.repo)):
+            with self.subTest(root=root, skip=named), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                sd_lane.run_lane(root, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_lane_skipped_by_a_linked_worktree_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109 lane review: `--skip` naming a worktree of a hosted lane leaves that lane to its own job,
+        so a runner yields to it no more than to one named by its main checkout."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[self.linked(later, "zeta-wt")])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_leaves_a_lane_its_skip_names_by_a_linked_worktree(self) -> None:
+        """sd:14109 lane review: the tick matched `--skip` by path, so a worktree's path started the lane, and
+        its runner, told the same skip, refused it each tick. The tick leaves the lane to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.linked(later, "zeta-wt")])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+        self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
+
+    def subfolder(self, checkout: pathlib.Path) -> pathlib.Path:
+        """A folder inside `checkout`: `--skip .` run from there names it, not the checkout's root."""
+        path = checkout / "src"
+        path.mkdir(exist_ok=True)
+        return path
+
+    def test_a_runner_whose_skip_names_its_lane_by_a_subfolder_refuses(self) -> None:
+        """sd:14109 lane review: `sd-ship -C /repo/src lane run --skip .` runs the lane at `/repo`, its
+        root, while `--skip` named `/repo/src`. A path inside a checkout names its lane. It refuses."""
+        self.three_entries()
+        for named in (self.subfolder(self.repo), self.subfolder(self.feature)):
+            with self.subTest(skip=named), self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_lane_skipped_by_a_subfolder_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109 lane review: `--skip` naming a folder inside a hosted lane leaves it to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[self.subfolder(later)])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_leaves_a_lane_its_skip_names_by_a_subfolder(self) -> None:
+        """sd:14109 lane review: the tick leaves a lane named by a folder inside it to its own job."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.subfolder(later)])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+        self.assertEqual([row for row in answer["lanes"] if row.get("code") == "skip_unknown"], [])
+
+    @contextlib.contextmanager
+    def git_silent(self, path: pathlib.Path, how: str) -> Iterator[None]:
+        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None."""
+        silent = path.resolve()
+        real_root, real_dirs = sd_lib.repo_root, sd_lib.git_dirs
+
+        def repo_root(start: Any = None) -> Any:
+            if how == "repo_root" and pathlib.Path(start).resolve() == silent:
+                raise sd_lib.GitUnavailable(f"git rev-parse --show-toplevel did not finish within 3s in {start}")
+            return real_root(start)
+
+        def git_dirs(root: Any) -> Any:
+            return None if how == "git_dirs" and pathlib.Path(root).resolve() == silent else real_dirs(root)
+        with mock.patch.object(sd_lib, "repo_root", repo_root), mock.patch.object(sd_lib, "git_dirs", git_dirs):
+            yield
+
+    def silent_skips(self, checkout: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+        """Each way git's silence once left a `--skip` naming nothing: a timed-out `repo_root` kept a folder
+        inside the checkout, and a `git_dirs` with no answer kept a linked worktree, not the main checkout."""
+        return [("repo_root", self.subfolder(checkout)), ("git_dirs", self.linked(checkout, f"{checkout.name}-wt"))]
+
+    def test_a_runner_whose_skip_git_cannot_read_refuses_before_any_claim(self) -> None:
+        """sd:14109 lane review: `sd-ship -C /repo/src lane run --skip .` under load. The skip's git lookup
+        timed out, the lookup kept `/repo/src`, the run missed its own lane, claimed and merged. A skip git
+        cannot read may name this lane: the run refuses before the lock, and every entry stays pending."""
+        self.three_entries()
+        for how, named in self.silent_skips(self.repo):
+            with self.subTest(how=how), self.git_silent(named, how), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
+                sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_hosted_run_whose_skip_git_cannot_read_starts_no_lane(self) -> None:
+        """sd:14109 lane review: the tick resolves its skips once; one git cannot read named no lane, so
+        the tick started the lane its own job runs. It refuses before any lane starts; the next tick retries."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        for how, named in self.silent_skips(later):
+            with self.subTest(how=how), self.git_silent(named, how), patch_family(sd_lane, "run_lane", recorded), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
+                sd_lane.run_hosted(self.environ, self.ship, skip=[named])
+        self.assertEqual(order, [])
+
+    def test_a_hosted_lane_git_cannot_read_is_neither_started_nor_waited_for(self) -> None:
+        """sd:14109 lane review: with skips set, a hosted lane whose own checkout git cannot read may be one
+        of them. The tick leaves it out with a row, the next tick retries, and a runner does not yield to it."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        skipped = self.tmp / "skipped-14109"
+        skipped.mkdir()
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with self.git_silent(later, "repo_root"), patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[skipped])
+        self.assertEqual(order, [self.repo])
+        [row] = [row for row in answer["lanes"] if row["path"] == str(later)]
+        self.assertEqual(row["code"], "lane_unknown")
+        self.assertIn("git gave no answer", row["skipped"])
+        self.three_entries()
+        with self.git_silent(later, "repo_root"):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[skipped])
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_hosted_run_names_the_lanes_it_skips_to_each_runner(self) -> None:
+        """sd:14109: a runner is its own process, so the tick's `--skip` reaches it on its command line."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        started: list[tuple[pathlib.Path, dict]] = []
+
+        def recorded(checkout: pathlib.Path, budget: float, **named: Any) -> sd_lane.StartedLane:
+            started.append((checkout, named))
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        args = mock.Mock(lane_command="run", hosted=True, skip=[later])
+        with mock.patch.dict(os.environ, self.environ), patch_family(sd_lane, "child_lane", recorded), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sd_lane.lane_main(args), 0)
+        self.assertEqual(started, [(self.repo, {"skip": [later]})])
+
+    def running_in(self, later: pathlib.Path, host: str, pid: int) -> None:
+        """An entry of `later`'s lane running under a holder on `host` with `pid`, beside its pending ones."""
+        sd_lane.add_entry(sd_lane.queue_for(later, self.environ),
+                          {"id": "e80", "item": 80, "status": "running", "step": "prepare",
+                           "enqueued_at": "2026-12-13T19:00:00Z", "holder": {"host": host, "pid": pid, "token": "t"}})
+
+    def test_a_lane_held_on_another_machine_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109. `claim_entry` refuses while an entry runs under a holder on another machine, which only
+        that machine settles. The lane's runner lock is free here, and its next run claims nothing."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.running_in(later, "build-2", 1)
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_lane_held_by_a_pid_that_lives_here_does_not_make_a_runner_yield(self) -> None:
+        """sd:14109: `reclaim_dead` leaves a holder here whose pid lives, a reused pid among them, so the
+        claim refuses as it does for a holder elsewhere."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.running_in(later, sd_lane.this_host(), os.getpid())
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_lane_whose_dead_holder_its_next_run_settles_makes_a_runner_yield(self) -> None:
+        """sd:14109 control: a holder here whose pid is gone is reclaimed by the lane's next run
+        (`reclaim_dead`), which then claims, so the lane waits and the runner yields to it."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        self.running_in(later, sd_lane.this_host(), ended.pid)
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.merged_items(), [1])
+        self.assertTrue(answer["stopped"].startswith(f"yielded: {later} waits"), answer["stopped"])
+
+    def test_a_holder_of_any_shape_is_a_doubt_unless_its_pid_here_is_gone(self) -> None:
+        """sd:14109: a runner now reads other lanes' holders between its entries (`dead_here`, which
+        `reclaim_dead` settles by). A holder that is no mapping, or a pid no kernel call takes, is a doubt:
+        the entry stays running, and nothing raises."""
+        host = sd_lane.this_host()
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        pids = (None, "12", "", 0, -1, True, 2 ** 31, 2 ** 63, -2 ** 63, 10 ** 30, float("inf"), float("nan"),
+                5e-324, [ended.pid], {"pid": ended.pid}, os.getpid())
+        for holder in (None, "text", 7, [], [{"host": host}], {}, {"host": host}, {"host": "build-2", "pid": ended.pid},
+                       {"host": [host], "pid": ended.pid}, *({"host": host, "pid": pid} for pid in pids)):
+            with self.subTest(holder=holder):
+                row = {"id": "e1", "item": 1, "status": "running", "holder": holder}
+                self.assertEqual((sd_lane.reclaim_dead([row]), row["status"]), ([], "running"))
+        row = {"id": "e1", "item": 1, "status": "running", "step": "prepare", "expected_head": "a" * 40,
+               "holder": {"host": host, "pid": ended.pid, "token": "t"}}
+        self.assertEqual(([settled["item"] for settled in sd_lane.reclaim_dead([row])], row["status"]), ([1], "pending"))
+
     def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
         """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
         and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
@@ -13537,17 +14117,48 @@ class HostedOrder(Lane):
             sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
         self.assertEqual([path.resolve() for path in settled], [self.repo.resolve()])
 
-    def test_skip_without_hosted_runs_no_lane(self) -> None:
-        """pack sd:9668 review: `lane run -C X --skip Y` ran as if the flag were absent."""
+    def test_a_plain_run_reads_skip_as_the_lanes_it_yields_to_never(self) -> None:
+        """pack sd:9668 review: `lane run -C X --skip Y` ran as if the flag were absent, so it refused.
+        sd:14109: the runner now reads it, as the lanes the hosted tick that started it leaves alone."""
         import argparse  # noqa: PLC0415
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        skips: list[object] = []
+
+        def recorded(root: pathlib.Path, environ: dict, **named: Any) -> dict:
+            skips.append(named.get("skip"))
+            return {"ran": []}
         with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
-                patch_family(sd_lane, "run_lane", side_effect=AssertionError("ran a lane")), \
+                patch_family(sd_lane, "run_lane", recorded), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
+            code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(later)]))
+        self.assertEqual((code, skips), (0, [[later]]), said.getvalue())
+
+    def test_a_plain_run_that_skips_its_own_lane_claims_nothing(self) -> None:
+        """sd:14109 lane review: `lane run -C X --skip X` names X's lane as one its own job runs, yet the
+        run reached its first claim and merged it. It refuses with exit 3, and every entry stays pending."""
+        import argparse  # noqa: PLC0415
+        parser = argparse.ArgumentParser()
+        sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
+        self.three_entries()
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
             code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(self.repo)]))
-        self.assertNotEqual(code, 0)
-        self.assertIn("--skip needs --hosted", said.getvalue())
+        self.assertEqual((code, [row["status"] for row in self.entries()]), (3, ["pending"] * 3), said.getvalue())
+        self.assertIn("--skip names this lane", said.getvalue())
+
+    def test_a_runner_whose_skip_names_its_own_checkout_refuses_before_any_claim(self) -> None:
+        """sd:14109 lane review: `run_lane` is the one place every run reaches, plain, inline or a hosted
+        child. Its own checkout among its skips, by any path that resolves to it, refuses before the lock."""
+        self.three_entries()
+        alias = self.repo.parent / "alias-14109"
+        alias.symlink_to(self.repo)
+        with contextlib.chdir(self.repo.parent):
+            for named in (self.repo, alias, pathlib.Path(self.repo.name), self.repo / "."):
+                with self.subTest(skip=named), self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+                    sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
 
     def test_a_build_mismatch_skips_the_tick_and_exits_0(self) -> None:
         """sd:6425. Between a hub refresh and the satellite's follow, the repo-table read met a
@@ -14113,6 +14724,16 @@ class HostedParallel(Lane):
             broken = sd_lane.child_lane(self.zeta, 0, argv=[sys.executable, "-c", "print('half')"])
             broken.process.wait(60)
         self.assertIn("exited 0 without an answer: half", broken.answer()["error"])
+
+    def test_a_worker_child_is_told_the_skipped_lanes_by_absolute_path(self) -> None:
+        """sd:14109: the child runs `sd-ship -C <checkout>`, so a relative `--skip` would name another
+        folder there; the tick resolves it first, and a plain `lane run` takes the flag."""
+        with mock.patch.dict(os.environ, self.environ), contextlib.chdir(self.repo.parent):
+            child = sd_lane.child_lane(self.zeta, 0, skip=[pathlib.Path(self.repo.name)])
+            child.process.wait(120)
+            row = child.answer()
+        self.assertEqual(child.process.args[-2:], ["--skip", str(self.repo.resolve())])
+        self.assertEqual((row["ran"], "budget" in row["stopped"]), ([], True), row)
 
 
 class Bounds(unittest.TestCase):
