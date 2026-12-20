@@ -13131,6 +13131,47 @@ class CancelEnded(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def bundle_failed_then_owner_merged(self) -> None:
+        """Item 1's bundle entry, closing item 2, failed twice on topic-1; then item 1 merged alone on topic-3."""
+        tree, _ = self.committed("topic-1", "work")
+        for index in range(2):
+            sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+            sd_lane.update(self.store(), lambda rows, index=index: rows[-1].update(
+                status="failed", reason=f"failed {index}", finished_at="2026-10-22T00:00:00Z"))
+        sd_lane.enqueue_entry(self.committed("topic-3", "alone")[0], 1, "fix: one", self.body, self.environ,
+                              claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="merged"))
+
+    def held(self, item: int) -> bool:
+        import sd_db
+        from sd_db import build_queue
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return build_queue.held_elsewhere(connection, item, "topic-9")
+        finally:
+            connection.close()
+
+    def test_a_close_cancels_the_failed_bundle_entries_that_hold_it(self) -> None:
+        """sd:14949. Item 2 rode only in item 1's `closes`: neither cancel matched, and the failures held its
+        work for good, so a bundle drop of it refused. Cancelling item 2 ends them, the owner's merge kept."""
+        self.bundle_failed_then_owner_merged()
+        self.assertTrue(self.held(2))
+        cancelled = sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "cancelled", "merged"])
+        self.assertIn("for sd:2; it was failed: failed 1", cancelled["reason"])
+        self.assertFalse(self.held(2))
+
+    def test_a_close_leaves_a_failure_its_owner_still_reads(self) -> None:
+        """sd:14949. Item 1's newest entry is the failure: its own Fix or Retry reads it, so cancelling item 2
+        refuses and names the cancel of item 1 instead."""
+        tree, _ = self.committed("topic-1", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="red"))
+        before = self.rows()
+        with self.assertRaisesRegex(sd_lane.LaneError, r"sd:1's newest entry.*lane cancel 1"):
+            sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual(self.rows(), before)
+
     def test_a_bound_cancel_of_a_failed_entry_is_refused(self) -> None:
         """`--expected-claim` names a running claim; a failed entry has none, so it refuses as before (sd:3330)."""
         self.ended("failed")

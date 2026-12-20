@@ -124,6 +124,26 @@ def check_claim(running: dict[str, Any] | None, item: int, expected: str | None)
                         code=STALE_CLAIM)
 
 
+def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int]) -> list[dict[str, Any]]:
+    """The failed or skipped entries `lane cancel` of `item` ends: its own (`stale_lane_ended`), else, read the same
+    way, the ones that name it a close, which held its work and refused its bundle drop for good (sd:14949). Those
+    refuse while their own item's newest entry is that failure: that item's Fix or Retry still reads it."""
+    from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415 - `update` required sd_db
+
+    ended = stale_lane_ended(entries, item, order)
+    if ended:
+        return ended
+    rode = {id(row): row for row in entries if item in lane_delivered(row)}
+    # Each read as `item`'s own, so the one rule judges them; `ref` maps a copy back to its stored row.
+    copies = [{**row, "item": item, "ref": ref} for ref, row in rode.items()]
+    ended = [rode[copy["ref"]] for copy in stale_lane_ended(copies, item, order)]
+    for owner in dict.fromkeys(row.get("item") for row in ended):
+        if {id(row) for row in stale_lane_ended(entries, owner, order)} & set(map(id, ended)):
+            raise LaneError(f"sd:{owner}'s newest entry is the failure that holds sd:{item}; "
+                            f"end it with `sd-ship lane cancel {owner}`")
+    return ended
+
+
 def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
            expected_revision: str | None = None, expected_claim: str | None = None) -> dict[str, Any]:
     """Cancel a pending entry, or release a running one (D3 of sd:3174) by the reclaim rule (`reclaim`).
@@ -142,7 +162,9 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     entry on another branch, stays prepared (sd:12793). An item whose
     newest entry failed or was skipped has those entries cancelled
     (`reads.stale_lane_ended`, pack sd:5838): its work landed in another item's bundle,
-    and Landing showed it for ever. A parked or cancelled item's prepared
+    and Landing showed it for ever. With none of its own, the failed
+    entries that name it a close go, unless their own item's newest entry
+    is that failure (sd:14949). A parked or cancelled item's prepared
     entry needs no proof (sd:14539): setting the item aside says the work
     waits. Its branch and pull request stay, so `lane retry --manual`
     queues it again.
@@ -186,12 +208,11 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                            reason=f"cancelled by the operator on {this_host()}; it was tripped: "
                                   f"{(tripped.get('breaker') or {}).get('held') or 'by the lane circuit breaker'}")
             return tripped
-        from sd_db.reads import stale_lane_ended  # noqa: PLC0415 - `update` required sd_db
-
-        ended = stale_lane_ended(entries, item, order)
+        ended = ended_entries(entries, item, order)
         for row in ended:
+            mine = "" if row.get("item") == item else f" for sd:{item}"
             row.update(status="cancelled", finished_at=stamp_now(),
-                       reason=f"cancelled by the operator on {this_host()}; it was {row.get('status')}: "
+                       reason=f"cancelled by the operator on {this_host()}{mine}; it was {row.get('status')}: "
                               f"{row.get('reason') or 'no reason kept'}")
         if ended:
             return ended[0]
