@@ -711,12 +711,19 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     def stacked(self) -> tuple[str, str] | None:
         """sd:14233: `(base, url)` of the open pull request whose head this branch holds and that targets a
         branch other than `default_base`: a builder reset the branch onto a stacked pull request. None before
-        the worktree exists, off GitHub, or when no such pull request is open. A head the default base holds
-        too is no stack. A failed read raises `Unread`, never a guessed base; the base is fetched once found.
+        the worktree exists, off GitHub, when no origin branch but the default base is under the head (no gh
+        call then), or when no such pull request is open. A head the default base holds too is no stack. A
+        failed read raises `Unread`, never a guessed base; the base is fetched once found.
         """
         if not self.work.is_dir():
             return None
         default = self.default_base()
+        # Local refs first: with no origin branch under the head that the default base lacks (the run's own
+        # branch aside) nothing stacks, and a GitHub outage must not stop the build.
+        under = _read([*self.tools.git, "-C", str(self.work), "for-each-ref", "--format=%(refname)", "--merged",
+                       "HEAD", "--no-merged", default, "refs/remotes/origin/"], env=self.env).split()
+        if not [ref for ref in under if ref != f"refs/remotes/origin/{self.row['branch']}"]:
+            return None
         if self.open_pulls is None:
             repository = self.github()
             # shortcut: the first 100 open pull requests only; page when a repository keeps more open.

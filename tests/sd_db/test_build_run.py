@@ -930,6 +930,15 @@ class Stacked(Case):
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
 
+    def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
+        """A failed GitHub read stops only a build some origin branch under the head may stack on."""
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+
 
 class Supervise(Case):
     def test_the_copied_fixture_pushes_to_its_own_origin(self):
@@ -7508,7 +7517,7 @@ class ItemCap(Case):
         self.plan(claude=["rule_apart"], sd_review=["clean"])
         ended = self.supervisor().run()
         self.assertNotIn("did not read", self.latest()["detail"] or "")
-        self.assertEqual(ended["step"], "enqueued", ended)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
 
     def test_a_hung_archive_mount_does_not_stall_the_round_file_read(self):
         """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the
@@ -8513,7 +8522,7 @@ class Unmanaged(Case):
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         ended = self.supervisor(checks=lambda work: [PASS]).run()
-        self.assertEqual(ended["step"], "enqueued", ended)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
         own = self.pulls()[-1]["url"]
         self.assertNotEqual(own, fork)
         self.assertEqual(self.contribution(self.items[0]).get("pull_url"), own)
@@ -8731,16 +8740,14 @@ class Unmanaged(Case):
         for lint in lints:
             self.assertIn("--body-only", lint["argv"])
 
-    def test_a_managed_run_calls_gh_only_for_its_stack_and_never_its_checks(self):
-        """A managed run's one gh call is the read of the open pull requests its branch may stack on (sd:14233)."""
+    def test_a_managed_run_never_calls_gh_or_its_checks(self):
+        """No origin branch but the default base sits under the head: no stack, no gh read (sd:14233)."""
         self.db.execute("UPDATE repo SET managed = 1")
         self.press()
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         self.assertEqual(self.supervisor(checks=lambda work: [CHECK]).run()["step"], "enqueued")
-        self.assertEqual({tuple(call["argv"][:2]) + ("--head" in call["argv"],) for call in self.calls("gh")},
-                         {("pr", "list", False)})
-        self.assertEqual((self.calls("gate"), self.calls("guard")), ([], []))
+        self.assertEqual((self.calls("gh"), self.calls("gate"), self.calls("guard")), ([], [], []))
         self.assertIsNone(build.run(self.db, self.bundle["id"])["detail"])
         self.assertTrue(all("--body-only" not in call["argv"] for call in self.calls("sd-docs-lint")))
 
