@@ -1559,7 +1559,7 @@ class ThePhases(Fixture):
         row = found["rows"][0]
         self.assertEqual([i["item"] for i in row["items"]], [self.lead, self.member])
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
-                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1.5})
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "tripped": 0, "prepare": 30, "post": 1.5})
         self.assertEqual((row["gated"] / 60, row["total"] / 60, row["prepares"]), (4, 96.5, 2))
         self.assertNotIn("gate", row)  # the gate's own time is not on record: this is whole lane rounds
         self.assertEqual(row["rounds"], {"runs": 1, "blocking": 1, "clean": 1, "lane": 0})
@@ -1588,7 +1588,7 @@ class ThePhases(Fixture):
         row = found["rows"][0]
         self.assertEqual(row["landed"], "2026-09-06T09:36:00Z")
         self.assertEqual({k: None if v is None else v / 60 for k, v in row["phases"].items()},
-                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1})
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "tripped": 0, "prepare": 30, "post": 1})
 
     def associate_only(self, key="e2"):
         """An earlier pull request of the item, merged with `--associate-only`: it records, and delivers nothing."""
@@ -1747,7 +1747,7 @@ class ThePhases(Fixture):
         self.assertEqual((len(found["rows"]), found["unbuilt"]), (1, 0))
         row = found["rows"][0]
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
-                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "prepare": 30, "post": 1.5})
+                         {"queue": 2, "build": 10, "review": 48, "wait": 5, "tripped": 0, "prepare": 30, "post": 1.5})
         self.assertEqual((row["lead"], row["gated"] / 60, row["prepares"]), (self.lead, 4, 2))
 
     def test_a_cancelled_siblings_lane_round_is_not_the_bundles(self):
@@ -1845,6 +1845,23 @@ class ThePhases(Fixture):
         self.entry("e2", self.lead, rows, enqueued="2026-09-06T09:00:00Z", finished="2026-09-06T09:36:00Z",
                    closes=[self.member])
         self.connection.commit()
+
+    def test_a_tripped_entry_counts_its_trip_apart_from_lane_wait(self):
+        """sd:14254: the breaker held the entry 09:01 to its release at 09:03; that is no wait for the lane, so
+        lane wait keeps 3 of its 5 minutes and the trip reads 2. An entry never tripped reads 0."""
+        trip = {"released_trip": {"round": 6, "tripped_at": "2026-09-06T09:01:00Z", "released_at": "2026-09-06T09:03:00Z"}}
+        self.stored()
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None),
+                      ("2026-09-06T09:05:00+00:00", "running", "prepare", trip),
+                      ("2026-09-06T09:25:00+00:00", "running", "train", trip),
+                      ("2026-09-06T09:36:00+00:00", "merged", "train", trip)])
+        row = self.read()["rows"][0]
+        self.assertEqual({k: row["phases"][k] / 60 for k in ("wait", "tripped", "prepare")},
+                         {"wait": 3, "tripped": 2, "prepare": 20})
+        self.connection.execute("DELETE FROM state WHERE key = 'lane:v1:example/phased:e2'")
+        self.trained([("2026-09-06T09:00:00+00:00", "pending", None), ("2026-09-06T09:05:00+00:00", "running", "prepare"),
+                      ("2026-09-06T09:25:00+00:00", "running", "train"), ("2026-09-06T09:36:00+00:00", "merged", "train")])
+        self.assertEqual(self.read()["rows"][0]["phases"]["tripped"], 0)
 
     def test_a_train_lead_prepares_to_its_train_and_posts_from_it(self):
         """sd:11164: the lead merged at `step: train`, which its train landed. Its prepare ends at that row,
@@ -2055,7 +2072,7 @@ class ThePhases(Fixture):
         self.rebuilt(noted=True)
         row = self.read()["rows"][0]
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
-                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "tripped": 0, "prepare": 30, "post": 1.5})
         self.assertEqual((row["gated"] / 60, row["total"] / 60), (4, 97.5))
 
     def test_queue_notes_written_before_051_read_as_queue_notes(self):
@@ -2064,7 +2081,7 @@ class ThePhases(Fixture):
         self.rebuilt(noted=True, was="assign" "ment ")
         row = self.read()["rows"][0]
         self.assertEqual({k: v / 60 for k, v in row["phases"].items()},
-                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "prepare": 30, "post": 1.5})
+                         {"queue": 3 + 5, "build": 10 + 10, "review": 28 + 5, "wait": 5, "tripped": 0, "prepare": 30, "post": 1.5})
 
     def test_a_resumed_run_with_no_queue_note_waits_from_the_last_runs_release(self):
         self.stored()

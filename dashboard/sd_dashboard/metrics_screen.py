@@ -790,7 +790,7 @@ def bill_split(connection, *, month: str) -> dict | None:
 
 
 #: The phases of a delivered bundle, in order (sd:11155): `review` holds `gate`, the lane prepares that failed in it.
-PHASES = ("queue", "build", "review", "wait", "prepare", "post")
+PHASES = ("queue", "build", "review", "wait", "tripped", "prepare", "post")
 
 #: The windows the phases view reads: today since local midnight, or the last 7 or 30 local days.
 PHASE_WINDOWS = {"today": 1, "7d": 7, "30d": 30}
@@ -1097,15 +1097,15 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
             # slot wait, a hub fault, a retryable refusal) ran no failed gate (review of build/sd-2429).
             gated += sum(max(0.0, min(stopped, enqueued) - max(began, report)) for began, stopped in earlier[-1:]
                         if began is not None and stopped is not None)
+    tripped = _span(*(_seconds(trip.get(edge)) for edge in ("tripped_at", "released_at"))) if merged and isinstance(trip := entries[merged].get("released_trip"), dict) else 0.0 if merged else None  # the breaker's hold, no lane wait (sd:14254); shortcut: the last trip only
     phases = {"queue": _total(_span(queued, created) for queued, created, _ in built),
               "build": _total(_span(created, ended) for _, created, ended in built),
               # Review and fix: from each run's end to the next run's queue, the last to the merged entry's enqueue.
               "review": _total(_span(built[k][2], built[k + 1][0] if k + 1 < len(built) else enqueued)
                                for k in range(len(built))),
-              # Lane wait: from the enqueue to the last prepare's end, less the prepares, so a wait for a
-              # second claim counts too (review of build/sd-2429).
-              "wait": _span(prepared, _span(enqueued, whole[-1][1] if complete else None)),
-              "prepare": prepared,
+              # Lane wait: from the enqueue to the last prepare's end, less the prepares and the trip (a second claim's wait counts, build/sd-2429).
+              "wait": _span(tripped or 0.0, _span(prepared, _span(enqueued, whole[-1][1] if complete else None))),
+              "tripped": tripped, "prepare": prepared,
               "post": _span(whole[-1][1] if complete else None, landed_at)}
     review = phases["review"]
     titles = reads.items_by_ids(connection, items)
