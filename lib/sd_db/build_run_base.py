@@ -207,6 +207,13 @@ and its `test` to the argv of a test for it that runs and passes at that head, o
 `python3 -c` script: a failing one reproduces the finding, so fix it instead (sd:10893). Then record it with the same command plus `--dispositions-file /dev/stdin`, the filled JSON on stdin.
 """
 
+#: What a ruling marked `carried` rules (ruling #138947 on sd:13852): the answer to a whole bundle's question,
+#: which each of its items carries into the build that holds it next (`build.carried_rulings`).
+CARRIED = """A carried ruling answered the question of a bundle an item of this build rode in before. The run asked it
+on that bundle's lead for every item of it, so part of it may rule another item's work: carry out only what
+rules the work of this build's items, and leave the rest to the build that holds that work.
+"""
+
 # Operator ruling, fleet sd:14514: a fix covers the reported instance; the class pass is gone.
 FIX = """The review of branch {branch} found these blockers. Fix each one, the instance reported, fail-first
 as a new commit in {worktree}, its item's `Closes: sd:N` trailer on it. Then update the body at {body}.

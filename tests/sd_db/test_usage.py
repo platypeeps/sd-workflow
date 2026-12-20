@@ -245,7 +245,7 @@ class TheRead(UsageCase):
 
     def test_a_run_on_no_provider_and_no_bill_is_not_marginal(self):
         """sd:12595 review: a Claude run written with no provider and no bill (an unreadable registry,
-        `build_run.Supervisor.cost`) after migration 064 is of unknown basis: it stays on no bill,
+        `build_run.Supervisor.cost`) after migration 065 is of unknown basis: it stays on no bill,
         in `spent`, and is not claimed as marginal spend."""
         self.month()
         row = writes.record_cost(self.db, source="run", role="author", usd=0.42)

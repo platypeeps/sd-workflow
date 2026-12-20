@@ -69,6 +69,20 @@ from .writes import add_note, create_item, record_state, reopen_note
 #: `file_past_cap` files these, and any other trigger, or none, still blocks (sd:14520).
 FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
 
+#: The one form a FILE ruling's reason names the item the lead filed for it in: it starts `filed as sd:N`.
+CITED = re.compile(r"filed as sd:(\d{1,18})\b")
+
+
+def cited_item(db: sqlite3.Connection, reason: str, delivered: Collection[int] = ()) -> int | None:
+    """The item `reason` cites as the blocker's filing, else None (sd:14780). Only a reason that starts
+    `filed as sd:N`, N open and not in `delivered` (it closes with the build), cites: any other wording,
+    a negated or past mention included, files a follow-up (lead 2026-12-19, round 9)."""
+    match = CITED.match(reason)
+    if match and int(match[1]) not in delivered and db.execute(
+            "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
+        return int(match[1])
+    return None
+
 
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
@@ -272,7 +286,7 @@ class ReviewSteps:
                             if number not in lead or lead[number][0] != ruling)
         if differs:
             return {}, f"rule blocker(s) {differs} differently from the lead's answer"
-        return {number: (ruling, " ".join(lead[number][1].split())[:REASON_MAX])
+        return {number: (ruling, " ".join(lead[number][1].split()))
                 for number, (ruling, _reason) in found.items()}, ""
 
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
@@ -762,7 +776,7 @@ class ReviewSteps:
         """The rulings file as {blocker number: (ruling, reason)} and what did not read, "" for nothing.
 
         External input: a row counts only as an object with an int `blocker` in 1..count, a known `ruling` and a
-        `reason` that is text; the reason is folded to one line and cut. Two rulings for one blocker rule
+        `reason` that is text; the reason is folded to one line, and `rule` cuts it once it read its cite. Two rulings for one blocker rule
         neither: no order says which the builder meant. `capped`: the round copies a round-cap answer, which
         has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read; its reasons are the answer's
         (`cap_ruled`), so a row needs none."""
@@ -779,7 +793,7 @@ class ReviewSteps:
         for row in rows:
             number, ruling, reason = (row.get(key) for key in ("blocker", "ruling", "reason")) if isinstance(
                 row, dict) else (None, None, None)
-            reason = " ".join(reason.split())[:REASON_MAX] if isinstance(reason, str) else ""
+            reason = " ".join(reason.split()) if isinstance(reason, str) else ""
             if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS
                     or (ruling == "ask" if capped else not reason)):
                 bad += 1
@@ -857,7 +871,7 @@ class ReviewSteps:
             self.once(f"ruling:{head}:{number}", functools.partial(
                 self.rule, number, row, ruling, reason, head, repository, changed,
                 None if moved is None else moved.keys(), None if words is None else words[1], reached))
-        asked = [(blockers[number - 1], reason) for number, (ruling, reason) in sorted(found.items()) if ruling == "ask"]
+        asked = [(blockers[number - 1], reason[:REASON_MAX]) for number, (ruling, reason) in sorted(found.items()) if ruling == "ask"]
         if asked:
             # Kept beside the body until the run ends: a replay of this end reads the same rulings.
             # One line: a summary's own newline or `Option:` line must not reshape the question.
@@ -1061,8 +1075,14 @@ class ReviewSteps:
             if self.db.execute("SELECT 1 FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
                                (self.lead, len(mark), mark)).fetchone():
                 return
-            filed = None
-            if follow_up:
+            # A reason that starts `filed as sd:N` is that filing: a second is a duplicate (sd:14780).
+            filed = cited_item(self.db, reason, {self.lead, *self.others}) if follow_up else None
+            reason = reason[:REASON_MAX]  # after the cite: a cut can end inside it, as another item (sd:14822)
+            if filed:
+                add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round ruled this review "
+                                                    f"blocker filed here ({reason}{lapsed}): "
+                                                    f"{self.summary([row], None)}")
+            elif follow_up:
                 filed = create_item(self.db, kind="task", repo=self.row["repo"], title=(
                     f"Review follow-up from build {self.row['branch']}: {row.get('path')}:{row.get('line')} "
                     f"{row.get('summary') or ''}")[:200])

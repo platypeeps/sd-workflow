@@ -1,4 +1,4 @@
-"""Migration 064 (sd:12595): the run cost rows that name no provider and no bill go on the anthropic bill.
+"""Migration 065 (sd:12595): the run cost rows that name no provider and no bill go on the anthropic bill.
 
 Ruling #132825: every such row is subscription list price. `old_shapes.counts`
 is the dry run: it counts the rows before and reads 0 after. No row is added
@@ -15,9 +15,9 @@ from sd_db import old_shapes
 from sd_db import schema as schema_module
 from sd_db.migrate import migrate
 
-VERSION = 64
+VERSION = 65
 STAMP = "2026-11-01T00:00:00+00:00"
-SHAPE = "cost run row with no provider or bill (sd:12595, 064)"
+SHAPE = "cost run row with no provider or bill (sd:12595, 065)"
 
 
 class Backfill(unittest.TestCase):
@@ -64,12 +64,12 @@ class Backfill(unittest.TestCase):
         self.assertEqual([tuple(row) for row in self.db.execute(
             "SELECT * FROM cost WHERE id IN (?, ?, ?) ORDER BY id", self.kept)], before)
         once = list(self.db.iterdump())
-        self.db.executescript((schema_module.SCHEMA_DIR / "064_cost_backfill_anthropic.sql").read_text())
+        self.db.executescript((schema_module.SCHEMA_DIR / "065_cost_backfill_anthropic.sql").read_text())
         self.assertEqual(list(self.db.iterdump()), once)
 
     def test_the_documented_reverse_takes_no_bill_away(self):
         # Review of sd:12595 (round cap, ruling #142758): `build_run.attribution` names the bill and no
-        # provider when the provider row is gone, and the reverse took that row's bill away too. 064
+        # provider when the provider row is gone, and the reverse took that row's bill away too. 065
         # records no row it tagged, so the reverse untags none: each is list price (ruling #132825).
         named = self.db.execute("INSERT INTO cost (timestamp, provider, bill, role, usd, source) "
                                 "VALUES (?, NULL, 'anthropic', 'author', 4.0, 'run')", (STAMP,)).lastrowid
@@ -83,7 +83,7 @@ class Backfill(unittest.TestCase):
                                 "VALUES (?, NULL, 'anthropic', 'author', 5.0, 'run')", (STAMP,)).lastrowid
         self.db.commit()
         migrated = [tuple(row) for row in self.db.execute("SELECT * FROM cost ORDER BY id")]
-        text = (schema_module.SCHEMA_DIR / "064_cost_backfill_anthropic.sql").read_text()
+        text = (schema_module.SCHEMA_DIR / "065_cost_backfill_anthropic.sql").read_text()
         self.db.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], VERSION - 1)
         self.assertEqual([tuple(row) for row in self.db.execute("SELECT * FROM cost ORDER BY id")], migrated)

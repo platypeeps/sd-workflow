@@ -46,7 +46,7 @@ def _load_status():
     file is cheaper than two test files sharing one module object, and this
     file is meant to be readable without the other one.
     """
-    path = REPO_ROOT / "bin" / "sd-status"
+    path = REPO_ROOT / "lib" / "sd_pack" / "sd_status_cli.py"
     loader = importlib.machinery.SourceFileLoader("sd_status_shared_tree", str(path))
     spec = importlib.util.spec_from_file_location("sd_status_shared_tree", str(path), loader=loader)
     assert spec is not None

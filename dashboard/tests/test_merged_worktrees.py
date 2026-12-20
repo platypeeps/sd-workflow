@@ -364,6 +364,26 @@ class TheWrite(Merged):
         self.assertTrue(held.is_dir())
         self.assertNotEqual(git("ls-remote", str(self.origin), "refs/heads/feat/held"), "")
 
+    def test_the_pruning_sessions_own_hold_keeps_nothing(self):
+        """sd:14659: a session read a merged tree by path, then ran `sd builds prune`; its own hold kept the tree.
+        Excluded, it holds nothing; another live session's hold still keeps its tree."""
+        mine, theirs = self.tree("mine"), self.tree("theirs")
+        sessions.beat(self.connection, "session-own", machine=this_host(), cwd=None,
+                      found=sessions.worktrees([str(mine), str(theirs)]))
+        sessions.beat(self.connection, "session-other", machine=this_host(), cwd=None,
+                      found=sessions.worktrees([str(theirs)]))
+        own = ("session-own",)
+        found = health_collectors.merged_worktrees(Walk(30, "test"), [str(self.alpha)],
+                                                   health_collectors.merged_heads(self.connection, exclude=own))
+        from sd_dashboard import health_cleanup
+        answer = health_cleanup.remove_merged_worktrees(self.connection, found["revision"], [str(self.alpha)],
+                                                        exclude=own)
+        self.assertEqual(answer["done"], ["origin/feat/mine", str(mine)])
+        self.assertEqual([entry["name"] for entry in answer["refused"]], [str(theirs)])
+        self.assertIn("session-", answer["refused"][0]["why"])
+        self.assertNotIn("session-own", answer["refused"][0]["why"])
+        self.assertTrue(theirs.is_dir())
+
     def test_a_revision_from_another_row_or_a_tree_moved_since_the_read_is_stale(self):
         one = self.tree("one")
         row = self.row()
