@@ -658,6 +658,57 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("Exit 1 means no hit", section)
         self.assertIn("exits above 1, is no answer", section)
 
+    def test_an_incidental_text_match_binds_no_ruling(self):
+        """Lane review of sd:14455: the lookups match on shared words, so a ruling on an unrelated
+        question, on an item whose title only holds the term, came back as a binding ruling. A hit
+        is a candidate; it binds only through its answers link or an explicit `sd:<n>` cite."""
+        section = self.filing()
+        self.assertIn("These hits are candidates, never rulings by themselves", section)
+        self.assertIn("A candidate binds the finding only when one of these holds:", section)
+        self.assertIn("through its `Ruling on note #<id>` link, a question that asks about the change", section)
+        self.assertIn("cites the item the finding names, as `sd:<n>`", section)
+        self.assertIn("Drop every other candidate: it enters no `Rulings read` list", section)
+        self.assertNotIn("treat it as a ruling", section)
+        term = "cap at 4 builders"
+
+        def note(item: int, args: str, body: str) -> int:
+            done = self.shell(f"sd task note {item} {args} --json --body='{body}'")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)["notes"][-1]["id"]
+
+        def item(title: str) -> int:
+            done = self.shell(f"sd task add '{title}' --priority 3 --no-repo --json")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)["item"]["id"]
+
+        caps = item("Builder caps")
+        on_point = note(caps, f"--kind decision --answers {note(caps, '--kind question', f'Keep the {term}?')}",
+                        "keep")
+        copy = item(f"Help copy names the {term}")
+        incidental = note(copy, f"--kind decision --answers "
+                                f"{note(copy, '--kind question', 'Use sentence case in Help headings?')}", "yes")
+        finding_item = item("Raise the builder cap")
+        lane = item(f"Lane notes on the {term}")
+        cites = note(lane, "--kind decision", f"sd:{finding_item} stays as filed")
+        # The prescribed lookups return all three: a shared word reaches each.
+        [grep] = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep=")]
+        [show] = [c for c in prescribed_commands(section) if c.startswith("sd task show")]
+        notes: dict[int, dict] = {}
+        for read in (grep, grep.replace(" --json", " --parked --json")):
+            done = self.shell(read, value=term)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            for row in json.loads(done.stdout):
+                notes.update({n["id"]: n for n in json.loads(self.shell(show.replace("<id>", str(row["id"]))).stdout)["notes"]})
+        candidates = {i for i, n in notes.items() if n["kind"] == "decision"}
+        self.assertEqual(candidates, {on_point, incidental, cites})
+
+        def binds(body: str) -> bool:
+            linked = re.match(r"Ruling on note #(\d+)", body)
+            asked = linked is not None and term in notes[int(linked.group(1))]["body"]
+            return asked or f"sd:{finding_item}" in body
+
+        self.assertEqual({i for i in candidates if binds(notes[i]["body"])}, {on_point, cites})
+
 
 class ReviewRoundFixes(unittest.TestCase):
     def test_a_plain_trigger_reaches_a_skill_the_model_may_load(self):

@@ -92,17 +92,26 @@ Why: unchecked, one grill proposed a refusal that already existed and reversed o
 Its terms are its subject, each file it names, and each name its fix adds or removes: a command, a flag, a config key, a refusal text.
 
 1. Rulings: for each term, run `sd store items --grep='<term>' --json`, and again with `--parked`, which the plain read leaves out.
-   For each row, run `sd task show <id> --json` and keep every note on it whose `kind` is decision, with its `id` and `timestamp`, not only the notes its `matches` names.
-   A ruling's body may hold only the answer, as `Ruling on note #<id>: keep`: its question, title or body holds the term, so read it with the question it names.
+   For each row, run `sd task show <id> --json` and read every note on it whose `kind` is decision, with its `id` and `timestamp`, not only the notes its `matches` names.
+   A ruling's body may hold only the answer, as `Ruling on note #<id>: keep`: read it with the question it names.
 2. Mechanisms: for each term and each managed repository, run `git -C '<path>' grep -n -I -F -e '<term>' origin/HEAD --`.
-   Exit 1 means no hit. A hit in CLAUDE.md, AGENTS.md or `.claude/rules/` is a repository rule: treat it as a ruling, cited by its path.
+   Exit 1 means no hit. A hit in CLAUDE.md, AGENTS.md or `.claude/rules/` is a repository rule line, cited by its path and line.
+
+These hits are candidates, never rulings by themselves: a word a hit shares with the finding binds nothing.
+A candidate binds the finding only when one of these holds:
+
+- A decision note answers, through its `Ruling on note #<id>` link, a question that asks about the change the finding proposes.
+- A decision note or a rule line cites the item the finding names, as `sd:<n>`, or the finding's fix edits or deletes that rule line.
+
+Why: a shared word on an item title, on the ruling of an unrelated question or on a rule that only mentions it read as a ruling the operator never made.
+Drop every other candidate: it enters no `Rulings read` list and blocks no recommendation.
 
 Then, for each finding:
 
 - Its fix already exists in the code: drop the finding, or reword it to the gap the code leaves, naming the file that holds the mechanism.
-- Its change reverses a ruling: cite the ruling as `#<id>` with its date, and recommend keeping it.
+- Its change reverses a binding ruling: cite the ruling as `#<id>` with its date, or a rule line by its path, and recommend keeping it.
   Recommend the reversal only when a commit or note dated inside the window shows new evidence against the ruling, and name that evidence in the line.
-- End its line with `Rulings read: #<id>, #<id>` or `Rulings read: none found`, so its question names each ruling it read.
+- End its line with `Rulings read: #<id>, #<id>` or `Rulings read: none found`, naming only binding rulings, so its question names each one that binds it.
 - A lookup that fails, or exits above 1, is no answer: end the line `Rulings read: lookup failed`, and recommend no change.
 
 With no finding, file nothing and stop.
