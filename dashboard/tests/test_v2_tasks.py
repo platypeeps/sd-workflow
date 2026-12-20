@@ -2457,6 +2457,20 @@ shellRun(cmd('note.answer'), C.get('note:{note["id"]}')); await flush();""", ans
         self.assertEqual(out["R"]["cli"], f"sd task contribution ack --note {note['id']}")
         self.assertEqual(out["posts"], [[f"/api/notes/{note['id']}/answer", {"revision": row["revision"]}, 64]])
 
+    def test_an_acknowledgement_elsewhere_drops_the_cached_acknowledge(self):
+        """sd:14501: an ack from the CLI or the Contributions page closes no note, so the item's revision stays and the
+        cached Details kept Acknowledge, whose write then refused. A reread reads a followup's Details again."""
+        plan, ask = self.ids["plan"], self.ids["ask"]
+        note = self.details[str(plan)]["notes"][0]
+        note.update(answerable=True, resolved="2026-09-09T00:00:00+00:00")
+        out = self.run_page(f"""open({plan}); await flush(); R.before = cmd('note.answer').when(C.get('note:{note["id"]}'));
+DETAILS[{plan}] = JSON.parse(JSON.stringify(DETAILS[{plan}])); DETAILS[{plan}].notes[0].answerable = false;
+ELS.main.listeners.change.forEach(f => f({{ target: {{ dataset: {{ edit: 'p', key: '{ask}' }}, value: '1' }} }}));
+await flush(); await flush(); R.after = cmd('note.answer').when(C.get('note:{note["id"]}')); R.html = ELS.details.html;""", self.ECHO)
+        self.assertEqual(out["R"]["before"], True)
+        self.assertEqual(out["R"]["after"], "no contribution request of this note is on you")
+        self.assertNotIn(">Acknowledge<", out["R"]["html"])
+
     def test_a_done_refused_on_open_followups_shows_each_and_done_resolve_all(self):
         """sd:10429: the refusal names each followup; Details list each with Resolve, and Done, resolve all closes both."""
         plan = self.ids["plan"]

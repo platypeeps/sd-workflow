@@ -675,6 +675,26 @@ class SubjectTests(ReviewFixture):
             sd_review.resolve_subject(root, "planning", "2026-01-01-other")
         self.assertIn("2026-01-01-thing", str(caught.exception))
 
+    def test_a_parked_item_is_named_with_its_status(self) -> None:
+        """sd:14036: planning review of a parked item said "no planning or in_progress work item",
+        naming neither the item nor its status."""
+        root = self.make_repo()
+        self.item(root, "2026-01-01-held", "planning", "topic")
+        sd_db = sd_review.sd_lib.import_sd_db().module
+        connection = sd_db.connect(home=self.row_home)
+        try:
+            (row,) = connection.execute("SELECT id FROM item").fetchall()
+            sd_db.writes.park(connection, row[0], who="operator")
+            connection.commit()
+        finally:
+            connection.close()
+        self.checkout(root, "topic")
+        for named in (None, "2026-01-01-held"):
+            with self.assertRaises(sd_review.UsageError) as caught:
+                sd_review.resolve_subject(root, "planning", named)
+            self.assertIn("2026-01-01-held", str(caught.exception))
+            self.assertIn("is parked", str(caught.exception))
+
     def test_item_outside_planning_scope_is_a_usage_error(self) -> None:
         root = self.make_repo()
         with self.assertRaises(sd_review.UsageError):
