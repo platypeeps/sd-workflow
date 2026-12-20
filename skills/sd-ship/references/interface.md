@@ -26,6 +26,7 @@ Never allocate another review ID to reset spent passes or discard history.
   Without `--title` or a stored title, a one-commit branch uses its subject; a longer branch is refused.
   Without `--body-file`, an open PR's live body is the description, found by branch when no receipt names one; reprepare preserves the delivery claim.
   Only an open PR binds: a merged or closed one that used the branch name is ignored, and prepare opens a new PR.
+  Prepare refuses `pull_base_differs` before it pushes when an open PR from the branch, a draft too, targets another base: retarget it or close it.
   The sd-workflow checkout's `WORKFLOW.md`, section **The path for a change**, lists the body lines sd-ship owns.
 - `sd-ship body --item ID [--body-file FILE] [--pr N]` prints the body prepare would publish and its body lint.
   With `--pr N` and without `--body-file`, it lints that pull request's live body.
