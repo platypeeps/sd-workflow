@@ -45,8 +45,10 @@ def gate_post(args: argparse.Namespace) -> int:
 
     With `--slot-timeout`, a wait for a gate slot that outlasts it exits
     `sd_gate_slots.RUN_NO_SLOT` (75), as `sd gate run --max-wait` does: no
-    check ran, nothing is posted, no JSON is printed. A slot once held is
-    never taken back, so the check that holds one runs to its end (pack sd:13837).
+    check ran past a precheck, which runs before the wait; nothing is posted,
+    no JSON is printed. A slot once held is never taken back, so the check
+    that holds one runs to its end (pack sd:13837). Without the flag the wait
+    ends at `sd_lib.GATE_SLOT_SECONDS` and the gate posts `failure`.
     """
     import sd_local_gate  # the GitHub client and the gate load only for this verb
     from sd_ship_remote import Refusal as ShipRefusal

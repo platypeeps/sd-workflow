@@ -590,6 +590,28 @@ def shots(entry: dict, lane: Path) -> dict:
     return found
 
 
+def _first_line(value, cap: int) -> str | None:
+    """`value`'s first line, stripped and cut at `cap`; None when it is no text or holds none."""
+    return ((value.strip().splitlines() or [""])[0].strip()[:cap] or None) if isinstance(value, str) else None
+
+
+def _early(gate: dict) -> dict:
+    """sd:13935, sd:13979. The lane's early review of a waiting entry's predicted landing, a turn before
+    prepare, as its speculation recorded it: the verdict, and its blocker count or why it gave none.
+
+    The queue file is read as written, so each field is checked first: a review of another shape is no
+    verdict, a count that is no whole number above 0 is no count, and a reason is one bounded line.
+    """
+    found = gate.get("review")
+    review: dict = found if isinstance(found, dict) else {}
+    status = _first_line(review.get("status"), 40)
+    if status is None:
+        return {"review": None, "review_summary": None}
+    count = review.get("blockers")
+    return {"review": status, "review_summary": f"{count} blocker{'' if count == 1 else 's'}"
+            if type(count) is int and count > 0 else _first_line(review.get("reason"), 300)}
+
+
 #: The lane rows that carry the Hotfix control: an entry waiting, running or blocked, which an enqueue or a retry
 #: places, and the prepare reads.
 HOTFIX_STATES = ("next", "tripped", "merging", "blocked")
@@ -636,9 +658,7 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                               "head": str(entry.get("expected_head") or "")[:12],
                               "expected_head": str(entry.get("expected_head") or ""),
                               "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
-                              # sd:13935: the lane's early review of the predicted landing, a turn before prepare.
-                              "review": str((gate.get("review") or {}).get("status") or "") or None
-                              if isinstance(gate.get("review"), dict) else None})
+                              **_early(gate)})
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
