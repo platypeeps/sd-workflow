@@ -78,5 +78,5 @@ def refuse_unowned_manual(root: pathlib.Path) -> None:
         return
     raise LaneError(f"--manual merges only where this account alone owns the repository, and {answer.reason}; "
                     "the runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
-                    "was queued or pushed. Set repo.runner_merge to auto with `sd-db repo runner-merge <path> "
+                    "was queued or pushed. Set repo.runner_merge to auto with `sd db repo runner-merge <path> "
                     f"auto` if the other pushers are expected, or merge by hand.{unread}", code="ownership_refused")
