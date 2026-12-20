@@ -1,6 +1,6 @@
 """Build lane verbs: Queue again, the lane's holds, enqueued, merged and failed, Fix and take over.
 
-Part of `build`, split by verb (pack sd:11310); it imports `build_base` and `build_queue`.
+Part of `build`, split by verb (pack sd:11310); it imports `build_base`, `build_asked` and `build_queue`.
 `queue_again` sits here, not in `build_queue`: it reads `lane_fix`.
 """
 
@@ -13,6 +13,7 @@ from collections.abc import Collection
 from typing import Any
 
 from . import paths, reads, writes
+from .build_asked import bundle_asked
 from .build_base import (
     _REPO,
     _SAME,
@@ -979,11 +980,13 @@ def _waiting(connection, members: list[dict], behind: Collection[dict] = ()) -> 
     bundle sent back while a dependency is open (review of pack sd:9570). `behind`, the members the send-back
     leaves out (`_sendable`): a pause it cannot lift on one of them (`held`: a park by hand, an opening day)
     holds the send-back too, as `_free` refuses one, since it would leave cancelled under that pause and Unpark
-    brings no member back (sd:11402, sd:11275)."""
+    brings no member back (sd:11402, sd:11275). A member's bundle question holds it as the claim of the sent-back
+    bundle reads it (`bundle_asked`), before the lane entry is handed back (sd:14811)."""
     riding = riders(connection, [member["item"] for member in members])
     return "; ".join([
         *(f"item {member['item']} {why}" for member in members
-          if (why := paused(connection, member["item"], riding=riding))),
+          if (why := paused(connection, member["item"], riding=riding)
+              or bundle_asked(connection, member["item"]))),
         *(f"item {member['item']} {why}" for member in behind if (why := held(
             connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))])
 
