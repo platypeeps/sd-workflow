@@ -952,7 +952,8 @@ def main(argv=None) -> int:
         readonly = (args.command in ("observe", "verify-review")
                     or (args.command == "adjudicate" and not sd_ship_dispositions.records(args)))
         # A write a locked database refused is sent again, not a failed lane entry (sd:6855).
-        connection = Patient(connect(database, write=not readonly))
+        # A read-only verb asks for the build check: a refusal hands over the gate (sd:13608).
+        connection = Patient(connect(database, write=not readonly, check_build=True))
         try:
             result = run_verb(root, connection, database, args, ship, readonly, unmanaged)
         finally:

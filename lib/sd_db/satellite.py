@@ -130,7 +130,10 @@ def run(host: str, port: int, *, apply: bool = False, home: Path | str | None = 
     try:
         current = hub.read(home) if named == wanted else None
         token = current.token if current is not None and current.token_file is not None else ""
-        session = remote.connect(host, port, None, token=token, write=False,
+        # A read session that asks for the build check: the check reports
+        # the build, and a write session raised SchemaTooOld on a hub
+        # awaiting migration (sd:13608, ruling #137012).
+        session = remote.connect(host, port, None, token=token, write=False, check_build=True,
                                  timeout=hub.CONNECT_TIMEOUT, answer_timeout=hub.ANSWER_TIMEOUT,
                                  address=address)
     except remote.BuildMismatch as mismatch:
