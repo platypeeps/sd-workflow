@@ -74,6 +74,7 @@ from pathlib import Path
 
 from sd_db import checkouts, paths, reads, repos
 from sd_db.config import system_checkout
+from sd_db.teammate import CLOSED
 
 from . import documents
 
@@ -724,10 +725,6 @@ def plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
-#: An item in one of these states no longer holds its repository (`teammate.CLOSED`).
-CLOSED_ITEM = ("done", "cancelled")
-
-
 #: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
 PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
 
@@ -757,7 +754,7 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
     rows = []
     for key in gone:
         items = checkouts.items_of(connection, key)
-        open_ = [row["id"] for row in items if row["status"] not in CLOSED_ITEM]
+        open_ = [row["id"] for row in items if row["status"] not in CLOSED]
         prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
                  + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])
         row = {"id": f"missing:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",

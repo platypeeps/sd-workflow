@@ -826,6 +826,7 @@ def _plan_repo(connection, path, *, with_items, home):
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")
                  for (key,) in _votes(connection, "SELECT key FROM vote WHERE repo=? ORDER BY key", (path,))]
     from .checkouts import items_of
+    from .teammate import CLOSED
 
     found = items_of(connection, path)
     items = [ident for ident, _ in found]
@@ -833,7 +834,7 @@ def _plan_repo(connection, path, *, with_items, home):
     # sd:13614: an open item still needs its repo, so even --with-items keeps it.
     refusals += [_refusal("P3", "item", ident, f"item {ident} is {status} and names repo {_quoted(path)}; "
                                                f"close it or move it to another repo first")
-                 for ident, status in found if with_items and status not in ("done", "cancelled")]
+                 for ident, status in found if with_items and status not in CLOSED]
     if items and not with_items:
         refusals += [_refusal("P3", "item", ident, f"item {ident} names repo {_quoted(path)}; pass --with-items")
                      for ident in items]
