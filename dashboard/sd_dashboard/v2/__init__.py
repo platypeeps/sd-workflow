@@ -58,6 +58,8 @@ TYPES = {
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",
     ".svg": "image/svg+xml; charset=utf-8",
+    # A plugin's static page, an Archify diagram, answers under the documents policy (sd:14980).
+    ".html": "text/html; charset=utf-8",
 }
 
 

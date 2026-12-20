@@ -213,13 +213,10 @@ def _days_between(earlier: str | None, later: str) -> int | None:
 #: never moved, the row's own creation. Requirement 5 wants "days-since-ready"
 #: and requirement 5's age histogram wants "days in their current status";
 #: both are this column against the clock.
-_STATUS_SINCE = """
-    COALESCE(
-        (SELECT MAX(note.timestamp) FROM note
-          WHERE note.item = item.id AND note.kind = 'status_change'),
-        item.created_at
-    )
-"""
+#: SQL true for a status note that is a move: a new reason on a blocked item is none (sd:13971).
+MOVED = "note.body NOT GLOB 'blocked -> blocked by *'"
+_STATUS_SINCE = f"""COALESCE((SELECT MAX(note.timestamp) FROM note WHERE note.item = item.id
+    AND note.kind = 'status_change' AND {MOVED}), item.created_at)"""
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
@@ -2061,13 +2058,13 @@ def items_created_since(connection: sqlite3.Connection, since: str) -> list[dict
 
 
 def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
-    """Every question and decision note of each item that has one from `since` on, older ones too, by item then id:
-    `id`, `item`, `timestamp`, `kind`, `body`, `session` (operator attention, sd:11193)."""
+    """Every question, decision and `On note #` comment of each item with a question or decision from `since` on,
+    by item then id: `id`, `item`, `timestamp`, `kind`, `body`, `session`, `harness_session` (sd:11193, sd:14378)."""
     return connection.execute(
-        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session, note.harness_session FROM note "
         "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
-        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
-        (since,)).fetchall()
+        "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') "
+        "OR (note.kind = 'comment' AND note.body LIKE 'On note #%') ORDER BY note.item, note.id", (since,)).fetchall()
 
 
 __all__ += ["asks_and_rulings", "body_text", "items_created_since"]

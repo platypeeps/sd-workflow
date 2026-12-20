@@ -1401,14 +1401,14 @@ FILE_CEILING = 1_500
 OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_578,
     "bin/sd_install.py": 2_861,
-    "dashboard/sd_dashboard/health_screen.py": 1_600,
+    "dashboard/sd_dashboard/health_screen.py": 1_592,
     "dashboard/sd_dashboard/server.py": 1_887,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,
     "lib/sd_db/build_claim.py": 1_563,
     "lib/sd_db/contributions.py": 1_829,
     "lib/sd_db/protection.py": 2_224,
-    "lib/sd_db/reads.py": 2_652,
+    "lib/sd_db/reads.py": 2_649,
     "lib/sd_db/repos.py": 1_673,
     "lib/sd_db/workflow.py": 1_907,
     "lib/sd_db/writes.py": 1_890,
@@ -1421,7 +1421,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_pack/sd_ship_review.py": 2_917,
     "lib/sd_pack/sd_skill_intake.py": 1_775,
     "lib/sd_pack/sd_status_cli.py": 3_857,
-    "lib/sd_pack/sd_work.py": 2_093,
+    "lib/sd_pack/sd_work.py": 2_083,
 }
 
 
@@ -1609,7 +1609,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1398,  # measured; lower it with the count
+    ("dashboard",): 1269,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"

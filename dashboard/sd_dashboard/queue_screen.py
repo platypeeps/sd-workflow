@@ -785,9 +785,17 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
         approved = reads.approved_pull_urls(connection)
     except READ_FAILURES as error:
         return {"rows": [], "error": f"pull-request waits were not read: {type(error).__name__}: {error}"}
+    current = [wait for wait in waits if (wait["open"] or wait["stale"]) and wait["status"] != "done"]
+    # sd:14806: a lane row whose item, or one it closes, waits on another pull request stands on a replaced
+    # draft; its `pull` names none, so Today folds no rider by it. The wait left out here is the current one.
+    held: dict[object, set[str]] = {}
+    for wait in current:
+        held.setdefault(wait["item"], set()).add(str(wait["url"]).lower())
+    for row in (row for lane in lanes for row in lane["rows"] if row.get("pull")):
+        if any(held.get(item, set()) - {str(row["pull"]).lower()} for item in (row.get("item"), *row.get("closes", ()))):
+            row["pull"] = ""
     return {"rows": [{**{key: wait[key] for key in PR_FIELDS}, "approved": str(wait["url"]).lower() in approved}
-                     for wait in waits
-                     if (wait["open"] or wait["stale"]) and wait["status"] != "done" and wait["item"] not in laned]
+                     for wait in current if wait["item"] not in laned]
                     + [{**{key: wait[key] for key in PR_FIELDS}, "repo": keys.get(str(wait["repo"]).lower(), wait["repo"]),
                         "slug": wait["repo"], "approved": str(wait["url"]).lower() in approved} for wait in loose],
             "error": f"pull-request waits skipped {'; '.join(skipped)}" if skipped else ""}

@@ -334,6 +334,22 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(listed[moved]["status_reason"], "Parked: waits on example.test")
         self.assertIsNone(listed[plain]["status_reason"], "an opening note names no reason")
 
+    def test_a_new_reason_on_a_blocked_item_is_recorded_once(self):
+        """sd:13971: `blocked` again with a new --reason wrote nothing and said nothing; the reason now
+        lands as the item's status reason, and the same command run twice writes it once."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Held", "--json").stdout)["item"]["id"]
+        self.call("task", "status", item, "blocked", "--reason", "first: held")
+        for _ in range(2):
+            self.call("task", "status", item, "blocked", "--reason", "second: waits on example.test")
+        listed = {row["id"]: row for row in json.loads(self.call("store", "items", "--json").stdout)}
+        self.assertEqual(listed[item]["status_reason"], "second: waits on example.test")
+        notes = json.loads(self.call("task", "show", item, "--json").stdout)["notes"]
+        self.assertEqual(sum("second: waits" in note["body"] for note in notes), 1)
+        self.call("task", "status", item, "blocked")
+        listed = {row["id"]: row for row in json.loads(self.call("store", "items", "--json").stdout)}
+        self.assertEqual(listed[item]["status_reason"], "second: waits on example.test",
+                         "a bare repeat leaves the reason")
+
     def test_task_show_reads_what_store_item_reads(self):
         """sd:1112. `sd task show` is a read alias; `sd store item` stays canonical.
 
@@ -2245,6 +2261,36 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         work = lines[lines.index("Work (2)") + 3:]
         self.assertEqual([line.split()[0] for line in work], [f"#{later}", f"#{late}"])
         self.assertTrue(all(" late " in line for line in work), work)
+
+    def test_today_snooze_holds_a_today_row_by_its_id_and_clear_shows_it_again(self):
+        """sd:14782: `/api/snooze` refuses without a browser session, so a session could not clear a fixed row.
+        `sd today snooze` reads the row's `seen` from Today itself, as the page would post it."""
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        self.addCleanup(sys.path.remove, str(ROOT / "dashboard"))
+        from sd_dashboard import now_screen, snooze
+
+        late = self.task("Late one", "--due", "2020-01-02")
+        held = json.loads(self.call("today", "snooze", f"item:{late}", "--until", "2d", "--json").stdout)
+        self.assertEqual(held["key"], f"today:item:{late}")
+        now = sd_db.writes.now()
+        with database(sd_db.default_path(self.home)) as connection:
+            (row,) = [row for row in now_screen.work_rows(connection, now) if row["id"] == f"item:{late}"]
+            self.assertEqual(sd_db.writes.snoozed(connection, now=now),
+                             {f"today:item:{late}": {"until": held["until"], "seen": snooze.fingerprint(row)}})
+
+        refused = self.call("today", "snooze", "item:999999", "--until", "1d", code=1).stderr
+        self.assertIn("sd: item:999999 is not a Today row now; its kind's rows: ", refused)
+        for until in ("next tuesday", "40d", "0d", "2020-01-01T00:00:00+00:00"):
+            with self.subTest(until):
+                self.call("today", "snooze", f"item:{late}", "--until", until, code=1)
+
+        self.assertEqual(self.call("today", "snooze", f"item:{late}", "--clear").stdout.strip(),
+                         f"today:item:{late} shows again")
+        with database(sd_db.default_path(self.home)) as connection:
+            self.assertEqual(sd_db.writes.snoozed(connection, now=sd_db.writes.now()), {})
+        self.assertIn(f"item:{late} is not snoozed",
+                      self.call("today", "snooze", f"item:{late}", "--clear", code=1).stderr)
+        self.call("today", "snooze", f"item:{late}", code=2)
 
     _checkout = TaskCLI._checkout
 

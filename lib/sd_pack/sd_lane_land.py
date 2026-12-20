@@ -915,6 +915,16 @@ def host_check(queue: Queue) -> Callable[[Any], None]:
     return on_lane_host
 
 
+def dead_here(row: dict[str, Any], host: str) -> bool:
+    """Whether the `running` `row`'s holder is on `host` and its pid is gone: the entry `reclaim_dead` settles.
+
+    Any other running entry stays, and `claim_entry` refuses beside it (`older_waiting`, sd:14109). A holder
+    that is no mapping is a doubt, as a pid that cannot be read is (`runner_alive`).
+    """
+    holder = row.get("holder")
+    return isinstance(holder, dict) and holder.get("host") == host and not runner_alive(holder.get("pid"))
+
+
 def reclaim_dead(entries: list[dict[str, Any]], stops: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Settle each `running` entry whose holder on this machine died (sd:2821, sd:3282), by `reclaim`.
 
@@ -931,8 +941,7 @@ def reclaim_dead(entries: list[dict[str, Any]], stops: dict[str, Any] | None = N
     def settled(row: dict[str, Any]) -> dict[str, Any]:
         record = stops.get(str(row["holder"].get("token")))
         return resume_stopped(row, record) if record is not None else reclaim(row)
-    return [settled(row) for row in entries if row.get("status") == "running"
-            and (row.get("holder") or {}).get("host") == host and not runner_alive(row["holder"].get("pid"))]
+    return [settled(row) for row in entries if row.get("status") == "running" and dead_here(row, host)]
 
 
 def settled_outcome(row: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
