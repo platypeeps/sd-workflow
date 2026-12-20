@@ -1067,8 +1067,10 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
             if held:
                 raise LaneError(f"sd:{item} is already held by the lane circuit breaker")
             breaker = tripped.pop("breaker", None)
-            tripped.pop("tripped_at", None)
-            tripped.update(status="pending", released_trip=breaker if isinstance(breaker, dict) else {})
+            # The trip's span stays on record: Metrics counts it apart from lane wait (sd:14254).
+            tripped.update(status="pending", released_trip={**(breaker if isinstance(breaker, dict) else {}),
+                                                            "tripped_at": tripped.pop("tripped_at", None),
+                                                            "released_at": stamp_now()})
             require_sd_db()
             from sd_db.build import reattach  # noqa: PLC0415
             from sd_db.workflow import place_marked  # noqa: PLC0415
@@ -1156,7 +1158,7 @@ def ended_kind(queue: Queue) -> str:
 
     try:
         database = hub_database(queue.environ)
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
         try:
             host = sd_lib.lane_host(connection, queue.repository)[0]
         finally:
@@ -1176,7 +1178,7 @@ def runner_alive(pid: Any) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:  # EPERM: a process holds the pid
+    except (OSError, OverflowError):  # EPERM: a process holds the pid; one past the kernel's range is a doubt
         return True
     return True
 

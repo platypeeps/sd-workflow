@@ -330,7 +330,8 @@ def on_hub(queue: Queue, work: Callable[[Any], Any], *, write: bool = True) -> A
     from sd_db.database import connect, transaction  # noqa: PLC0415
     from sd_db.errors import SdDbError  # noqa: PLC0415
     try:
-        connection = connect(hub_database(queue.environ), write=write)
+        # Every lane read asks for the build check: its caller acts on a refusal, or writes next (sd:13608).
+        connection = connect(hub_database(queue.environ), write=write, check_build=True)
         try:
             if write:
                 with transaction(connection):

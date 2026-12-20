@@ -547,7 +547,7 @@ class TheWriter(RowCase):
         patched = mock.patch.dict(os.environ, {"HOME": str(self.home)})
         patched.start()
         self.addCleanup(patched.stop)
-        module = load("sd_note", "sd-note")
+        module = load("sd_note", "sd_note_cli.py")
         code = module.main(argv, out, err, cwd=str(self.root))
         return code, out.getvalue(), err.getvalue()
 
@@ -635,7 +635,7 @@ class TheLister(RowCase):
 
     def note(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        module = load("sd_note", "sd-note")
+        module = load("sd_note", "sd_note_cli.py")
         code = module.main(argv, out, err, cwd=str(self.root))
         return code, out.getvalue(), err.getvalue()
 

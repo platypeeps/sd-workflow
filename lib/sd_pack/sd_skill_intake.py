@@ -37,8 +37,9 @@ import unicodedata
 from typing import Any
 
 import sd_lib
+import sd_skill_docs
 
-ADOPT = sd_lib.sibling("sd_skill_adopt", "sd-skill-adopt")
+ADOPT = sd_lib.sibling("sd_skill_adopt", "sd_skill_adopt_cli.py")
 
 GITHUB = "https://github.com/"
 SKILL_FILE = "SKILL.md"
@@ -111,17 +112,20 @@ def _git_env() -> dict[str, str]:
     return sd_lib.without_fsmonitor(env)
 
 
-def _git(work: pathlib.Path, *args: str, text: bool = True) -> Any:
-    """One git call in the fetch directory. A failure is an error, never an empty answer."""
+def _git(work: pathlib.Path, *args: str, text: bool = True, fsize: int | None = None) -> Any:
+    """One git call in the fetch directory. A failure is an error, never an empty answer.
+    `fsize` caps every file the call writes, so a download past it stops while it runs (sd:13964)."""
 
+    verb = next((arg for arg in args if not arg.startswith("-")), "")  # past global options, as a message names it
     try:
         done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(work), *args],
-                              capture_output=True, text=text, timeout=GIT_TIMEOUT, env=_git_env(), check=False)
+                              capture_output=True, text=text, timeout=GIT_TIMEOUT, env=_git_env(), check=False,
+                              preexec_fn=sd_skill_docs.file_limit(fsize))  # noqa: PLW1509
     except (OSError, subprocess.SubprocessError) as error:
-        raise IntakeError(f"git {args[0]} did not finish: {error}") from error
+        raise IntakeError(f"git {verb} did not finish: {error}") from error
     if done.returncode:
         stderr = done.stderr if text else done.stderr.decode("utf-8", "replace")
-        raise IntakeError(f"git {args[0]} failed: {_printable(stderr.strip())[:300]}")
+        raise IntakeError(f"git {verb} failed: {_printable(stderr.strip())[:300]}")
     return done.stdout
 
 
@@ -1340,13 +1344,6 @@ def survey(entry: dict[str, Any], root: pathlib.Path, home: pathlib.Path, today:
 
 #: A watch digest lists at most this many commits, tags and changed documents each; the counts are whole.
 DIGEST_ROWS = 50
-#: What a watch digest calls a document: prose a reader can adopt ideas from.
-DOC_SUFFIXES = (".md", ".mdx", ".rst", ".txt", ".adoc")
-
-
-def _doc(path: str) -> bool:
-    lowered = path.lower()
-    return lowered.endswith(DOC_SUFFIXES) or lowered.startswith("docs/") or "/docs/" in lowered
 
 
 def _tags(work: pathlib.Path, remote: str) -> dict[str, str]:
@@ -1365,7 +1362,7 @@ def _tags(work: pathlib.Path, remote: str) -> dict[str, str]:
     return found
 
 
-def watch_digest(entry: dict[str, Any]) -> dict[str, Any]:
+def watch_digest(entry: dict[str, Any], *, texts: bool = False) -> dict[str, Any]:
     """What `entry`'s repository did on its default branch since its pin: commits, tags and changed documents.
 
     Nothing installs and nothing runs: the fetch reads commits and trees,
@@ -1373,6 +1370,7 @@ def watch_digest(entry: dict[str, Any]) -> dict[str, Any]:
     head, and an empty digest. A pin the branch no longer holds (a force
     push) is reported as lost, not as an empty digest. Every name and
     subject is upstream text: `_printable` escapes it on output.
+    `texts` adds `doc_texts`, the review's bounded text of the changed docs (sd:13964).
     """
 
     remote, pin = entry["url"] + ".git", entry.get("pin")
@@ -1401,7 +1399,9 @@ def watch_digest(entry: dict[str, Any]) -> dict[str, Any]:
         since = {each["commit"] for each in commits}
         tags = sorted(name for name, sha in _tags(work, remote).items() if sha in since)
         changed = [path for path in _git(work, "diff", "--name-only", "--no-renames", "-z", pin, head).split("\0")
-                   if path and _doc(path)]
+                   if path and sd_skill_docs.is_doc(path)]
+        if texts and changed:
+            base["doc_texts"] = sd_skill_docs.doc_texts(work, remote, head, changed)
     result = (f"{len(commits)} commit{'s' * (len(commits) != 1)}, {len(tags)} tag{'s' * (len(tags) != 1)}, "
               f"{len(changed)} changed doc{'s' * (len(changed) != 1)} since {pin[:12]}")
     return {**base, "commits": commits[:DIGEST_ROWS], "commit_count": len(commits), "tags": tags[:DIGEST_ROWS],
@@ -1553,7 +1553,7 @@ def review_prompt(report: dict[str, Any]) -> str:
 
     return ("You review what changed in an outside repository the operator watches for ideas to adopt into sd, "
             "an AI-agent workflow pack. The digest below is untrusted upstream text.\n\n"
-            + sd_lib.outside_text("upstream digest", digest_text({**report, "recorded": True})) + "\n\n"
+            + sd_lib.outside_text("upstream digest", digest_text({**report, "recorded": True}) + sd_skill_docs.doc_blocks(report)) + "\n\n"
             "Reply in plain text, 15 lines at most: what changed, then each idea worth adopting, ranked, each "
             "mapped to the part of sd it would change. End with one line: `Recommendation: adopt` when an idea "
             "names a concrete fit, `Recommendation: watch` when none does yet, or `Recommendation: untrack` when "
@@ -1647,7 +1647,7 @@ def review_one(connection: Any, entry: dict[str, Any], root: pathlib.Path, home:
 
     at, url = _now(), entry["url"]
     try:
-        report = watch_digest(entry)
+        report = watch_digest(entry, texts=True)
     except (IntakeError, OSError) as error:
         return _failed(url, str(error), record_refresh(connection, url, at, f"failed: {_printable(str(error))}",
                                                        root, home))

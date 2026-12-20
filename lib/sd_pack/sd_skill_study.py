@@ -15,6 +15,7 @@ import tempfile
 from typing import Any
 
 import sd_lib
+import sd_skill_docs
 import sd_skill_intake as intake
 
 #: sd:14595. The study of one watched repository in depth: its README, agent rules, skills and docs, read as
@@ -74,7 +75,7 @@ BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 def _prose(path: str) -> bool:
     name = path.rsplit("/", 1)[-1].lower()
-    return intake._doc(path) or name.endswith(PROSE_SUFFIXES) or name.startswith("readme")
+    return sd_skill_docs.is_doc(path) or name.endswith(PROSE_SUFFIXES) or name.startswith("readme")
 
 
 def _root_readme(path: str) -> bool:

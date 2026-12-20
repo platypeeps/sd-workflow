@@ -57,10 +57,11 @@ def registry(config: dict[str, object]) -> list[str]:
 PREFIXES_KEY = "plugin_prefixes"
 
 
-#: Prefix -> key -> the root of the registration that wrote that `config.<prefix>` key, or "" for one no
-#: registration on record wrote (lane review of sd:12211). A key no entry names was written while
+#: Prefix -> key -> the registered root that wrote that `config.<prefix>` key, or "" for an unowned one: a key
+#: `add` found, or one a removed root left (lane review of sd:12211). A key no entry names was written while
 #: the prefix's current registration held it: `add` names every key it finds, so a key outlives no
-#: registration unnamed. `remove` deletes only the keys its own root wrote.
+#: registration unnamed. `remove` deletes only the keys its own root wrote since its `add`, and a removed
+#: root owns nothing (`disown`): a path is all the record knows of a plugin (sd:13217).
 OWNERS_KEY = "plugin_setting_owners"
 
 
@@ -81,6 +82,17 @@ def set_owners(config: dict[str, object], prefix: str, owners: dict[str, str]) -
         config[OWNERS_KEY] = rest
     else:
         config.pop(OWNERS_KEY, None)
+
+
+def disown(config: dict[str, object], root: str) -> None:
+    """Every OWNERS_KEY entry that names `root` becomes unowned, under each prefix: a root that is not
+    registered owns nothing. The same plugin added there again and another plugin at its path read alike,
+    so neither's remove deletes a key an earlier registration left; `sd config unset` does (sd:13217)."""
+    held = config.get(OWNERS_KEY)
+    for prefix in sorted(held) if isinstance(held, dict) else ():
+        owners = setting_owners(config, prefix)
+        if root in owners.values():
+            set_owners(config, prefix, {k: "" if v == root else v for k, v in owners.items()})
 
 
 def recorded_prefixes(config: dict[str, object]) -> dict[str, str]:
@@ -247,7 +259,9 @@ def add(args: argparse.Namespace) -> int:
 
     config["plugins"] = sorted({*roots, plugin_root})
     config[PREFIXES_KEY] = {**recorded_prefixes(config), plugin_root: prefix}
-    # A key already filed under the prefix was written by an earlier registration: this one does not own it.
+    # A key already filed under the prefix was written by an earlier registration: this one does not own it,
+    # and a record that names this root is an earlier registration's too, as the root was not registered.
+    disown(config, plugin_root)
     owners = setting_owners(config, prefix)
     set_owners(config, prefix, {**{k: "" for k in settings(config, prefix)}, **owners})
     write_config(config, config_path)
@@ -983,7 +997,7 @@ def removable_settings(entry: dict[str, object], entries: list[dict[str, object]
         if f"{prefix}.{key}" in CORE_SETTINGS:
             continue
         if owners.get(key, root) != root:
-            print(f"sd: remove keeps {prefix}.{key}: another registration wrote it; "
+            print(f"sd: remove keeps {prefix}.{key}: this registration did not write it; "
                   f"`sd config unset {prefix}.{key}` deletes it", file=sys.stderr)
             continue
         filed[key] = value
@@ -1010,15 +1024,15 @@ def asked(question: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
-def handed_on(config: dict[str, object], root: str, prefix: str, filed: dict[str, object], *,
-              delete: bool) -> None:
-    """Deleted keys leave the owner record; kept ones stay `root`'s, so only its own later `add` deletes them."""
+def handed_on(config: dict[str, object], prefix: str, filed: dict[str, object], *, delete: bool) -> None:
+    """Deleted keys leave the owner record; kept ones are unowned from here on, so no later remove deletes
+    them (sd:13217, ruling #138199)."""
 
     owners = setting_owners(config, prefix)
     if delete:
         set_owners(config, prefix, {k: v for k, v in owners.items() if k not in filed})
     else:
-        set_owners(config, prefix, {**owners, **dict.fromkeys(filed, root)})
+        set_owners(config, prefix, {**owners, **dict.fromkeys(filed, "")})
 
 
 def dropped(config: dict[str, object], root: str, owned: str | None, filed: dict[str, object], *,
@@ -1032,7 +1046,9 @@ def dropped(config: dict[str, object], root: str, owned: str | None, filed: dict
     else:
         config.pop(PREFIXES_KEY, None)
     if owned:
-        handed_on(config, root, owned, filed, delete=delete)
+        handed_on(config, owned, filed, delete=delete)
+    # Whichever way the remove kept a key (a core key, a prefix it could not name), `root` owns it no more.
+    disown(config, root)
     held = config.get(SETTINGS_KEY)
     if delete and filed and owned and isinstance(held, dict) and isinstance(held.get(owned), dict):
         kept = {k: v for k, v in held[owned].items() if k not in filed}
@@ -1051,7 +1067,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
     workflow database's rows stay (review of sd:12211): they are the fleet's,
     and a registration is one machine's. No record says which other machines
     register the plugin, so a remove here cannot know it is the last one; it
-    names each row and `sd config unset`, which deletes one while a machine
+    names each row and `sd config unset --shared`, which deletes one while a machine
     still registers the plugin.
     """
 
@@ -1079,16 +1095,18 @@ def removed_settings(root: str, prefix: object, *, count: int, delete: bool, own
     if count and delete:
         print(f"deleted {count} settings for {prefix}")
     elif count:
-        print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {shlex.quote(str(root))}`; "
-              f"to delete them, add it again and run `sd plugin remove {prefix}` at a terminal")
+        print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {shlex.quote(str(root))}`, "
+              f"and no later remove deletes them; to delete one, add it again and run "
+              f"`sd config unset {prefix}.<key>`")
     rows = shared_rows(str(prefix)) if owned else []
     if isinstance(rows, str):
         print(f"could not list the shared settings for {prefix} in the workflow database ({rows}); any there "
-              f"stay. To delete one, run on a machine that registers {prefix}: `sd config unset {prefix}.<key>`")
+              f"stay. To delete one, run on a machine that registers {prefix}: "
+              f"`sd config unset --shared {prefix}.<key>`")
     elif rows:
         print(f"kept {len(rows)} shared settings for {prefix} in the workflow database: another machine may "
               f"register {prefix} and read them. To delete them, run on a machine that registers {prefix}: "
-              + "; ".join(f"`sd config unset {key}`" for key in rows))
+              + "; ".join(f"`sd config unset --shared {key}`" for key in rows))
 
 
 # Plugin settings live under one machine-config key, namespaced by prefix,
