@@ -160,3 +160,32 @@ class TheFingerprint(unittest.TestCase):
         shown, hidden = self.held(page, seen, seen)
         self.assertEqual(shown, [])
         self.assertEqual((hidden[0]["until"], len(hidden[0]["seen"])), (UNTIL, 16))
+
+
+class TheRowsSeen(unittest.TestCase):
+    """`sd today snooze` (sd:14782): a row's `seen` read from a Today document, wherever `split` put the row."""
+
+    DOCUMENT = {"rows": [{"id": "job:nightly:1", "seen": "aaaa"}],
+                "needs": [{"id": "group:flaky", "members": [{"id": "flaky:alpha:0123", "seen": "bbbb"},
+                                                            {"id": "flaky:beta:4567", "seen": "cccc"}]}],
+                "snoozed": [{"id": "item:7", "seen": "dddd", "until": "forever"}],
+                "work": [{"id": "job:nightly:1", "seen": "aaaa"}]}
+
+    def test_a_row_shown_grouped_or_snoozed_answers_its_seen(self):
+        for row, seen in (("job:nightly:1", "aaaa"), ("flaky:beta:4567", "cccc"), ("item:7", "dddd")):
+            with self.subTest(row):
+                self.assertEqual(snooze.seen_in(self.DOCUMENT, row), seen)
+
+    def test_an_id_no_row_has_names_the_rows_of_its_kind_and_a_prefix_is_no_match(self):
+        with self.assertRaisesRegex(ValueError, r"^flaky:alpha is not a Today row now; its kind's rows: "
+                                                r"flaky:alpha:0123, flaky:beta:4567$"):
+            snooze.seen_in(self.DOCUMENT, "flaky:alpha")
+        with self.assertRaisesRegex(ValueError, r"^group:flaky is not a Today row now$"):
+            snooze.seen_in(self.DOCUMENT, "group:flaky")  # a group carries no seen: its members snooze
+        with self.assertRaisesRegex(ValueError, "not a Today row"):
+            snooze.seen_in(self.DOCUMENT, "job:nightly:1\n")
+
+    def test_one_id_reading_two_ways_is_refused(self):
+        document = {**self.DOCUMENT, "work": [{"id": "job:nightly:1", "seen": "ffff"}]}
+        with self.assertRaisesRegex(ValueError, "2 Today rows have the id job:nightly:1"):
+            snooze.seen_in(document, "job:nightly:1")

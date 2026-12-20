@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,33 @@ class ThePluginPages(BrowserSession):
         status, _, body = self.request("/ui/ex/ex.js")
         self.assertEqual((status, body), (200, "window.ex = 1;\n"))
         self.assertEqual(v2.SECTIONS["Example"], "/ex")
+
+    def test_a_plugin_read_answers_in_process_without_a_session(self):
+        """sd:14782: `/api/<plugin>` refuses without a browser session; `plugins.read` runs the page's read itself."""
+        self.assertEqual(self.request("/api/ex/x")[0], 403, "the server still wants a session")
+        self.assertEqual(plugins.read(self.connection, "/api/ex/x", now="2026-09-06T12:00:00Z"), (200, {"hello": "ex"}))
+        for target, why in (("/api/ex/x?a=1", "Example does not accept query parameters"),
+                            ("/api/now", "no plugin page reads /api/now"),
+                            ("/api/tasks", "no plugin page reads /api/tasks"),
+                            ("/api/bad/x", "no plugin page reads /api/bad/x: a page module did not import"),
+                            ("/ex", "is not an /api/ path"), ("//example.test/api/ex/x", "is not an /api/ path"),
+                            ("/api/ex/x#top", "is not an /api/ path")):
+            with self.subTest(target), self.assertRaisesRegex(ValueError, re.escape(why)):
+                plugins.read(self.connection, target, now="2026-09-06T12:00:00Z")
+
+    def test_sd_plugin_api_prints_a_plugin_read_as_json(self):
+        """sd:14782: the CLI path a session uses, against the plugins `sd plugin add` registered here."""
+        import sd_db
+
+        sd_db.initialise(home=Path(os.environ["HOME"]))
+        sd = pack_library().parent / "bin" / "sd"
+        done = subprocess.run([sys.executable, str(sd), "plugin", "api", "/api/ex/x"], capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual((done.returncode, json.loads(done.stdout or "null")), (0, {"hello": "ex"}), done.stderr)
+        done = subprocess.run([sys.executable, str(sd), "plugin", "api", "/api/tasks"], capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("sd: no plugin page reads /api/tasks", done.stderr)
 
     def test_sections_js_names_each_plugin_page_for_the_rail_and_no_core_page(self):
         """sd:12383: the rail and the palette are built from shell.js's GROUPS, which had no plugin entry, so a plugin

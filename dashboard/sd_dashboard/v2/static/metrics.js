@@ -377,7 +377,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   function asks() {
     const A = DOC?.asks;
     if (!A || A.error) { $('ask-line').textContent = `Operator attention not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('ask-body'), html``); return; }
-    const wait = A.answered ? `, answered in a median ${hours(A.hours)}` : ', none answered yet';
+    // sd:14378: the median per answerer, those with an answer only.
+    const who = Object.entries({ dashboard: 'on Decide', session: 'by you in a session', agent: 'by an agent' })
+      .filter(([k]) => A.by?.[k]?.answered).map(([k, label]) => `${label} ${hours(A.by[k].hours)}`).join(', ');
+    const wait = A.answered ? `, answered in a median ${hours(A.hours)}${who ? ` (${who})` : ''}` : ', none answered yet';
     const reversed = A.rulings ? `; ${pct(A.share)} of ${plural(A.rulings, 'lead ruling')} reversed` : '; no lead ruling';
     $('ask-line').textContent = `${plural(A.questions, 'question')} to you in ${A.days} days${A.questions ? wait : ''}${reversed}.`;
     put($('ask-body'), html`${A.per_day.map(d => html`<tr><td class="what">${d.day}</td><td class="num">${String(d.questions)}</td><td class="num">${hours(d.hours)}</td><td class="num hide-sm">${String(d.rulings)}</td><td class="num hide-sm">${String(d.reversed)}</td></tr>`)}`);
