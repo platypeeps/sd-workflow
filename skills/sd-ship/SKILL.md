@@ -15,6 +15,7 @@ Take committed work from a verified branch to a merged pull request. The CLI and
 - `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout
 - `skills/sd-ship/references/delivery.md` in the sd-workflow checkout
 - `skills/sd-ship/references/interface.md` in the sd-workflow checkout
+- `skills/sd-ship/references/lane-rules.md` in the sd-workflow checkout: before you pick, build, review, enqueue or merge lane work
 - `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout: on `/sd-ship open-prs` or "check open PRs" routed from sd-next
 - `skills/sd-ship/references/post-merge-closeout.md` in the sd-workflow checkout
 - `skills/sd-ship/references/recovery.md` in the sd-workflow checkout
