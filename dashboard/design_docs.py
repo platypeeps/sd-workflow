@@ -1206,6 +1206,7 @@ def hashes(root: Path | None = None) -> int:
 
     # Read at call time, from the module that sends the policy, so a test that
     # stands in for the pin and the pin itself are the same object.
+    from sd_dashboard.documents import DIAGRAM_BUILDS as builds
     from sd_dashboard.documents import DIAGRAM_SCRIPTS as pinned
 
     out_dir = repo_root(root) / PUBLISHED
@@ -1236,13 +1237,15 @@ def hashes(root: Path | None = None) -> int:
     if not seen:
         problems.append("no page carries an inline script")
     problems += [f"{d} is on {len(seen[d])}/{len(pages)} pages" for d in sorted(set(seen) - shared)]
-    problems += [f"{d} is pinned and on no page" for d in sorted(set(pinned) - set(seen))]
+    # sd:14980 review: a pin of another build is on no page by design; the pages must carry one whole build.
+    if not any(set(seen) == set(build) for build in builds):
+        problems += [f"{d} is pinned and on no page" for d in sorted(set(pinned) - set(seen))]
     problems += [f"{d} is on every page and not pinned" for d in sorted(shared - set(pinned))]
     for why in problems:
         print(f"  STALE    {why}", file=sys.stderr)
     if problems and seen and set(seen) == shared:
-        print("  the set is consistent: move sd_dashboard/documents.py DIAGRAM_SCRIPTS "
-              "to the digests above", file=sys.stderr)
+        print("  the set is consistent: add the digests above as a build to sd_dashboard/documents.py "
+              "DIAGRAM_BUILDS, which DIAGRAM_SCRIPTS reads", file=sys.stderr)
     return 1 if problems else 0
 
 
