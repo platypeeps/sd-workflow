@@ -142,9 +142,9 @@ def document(*, now: str) -> dict:
 
 
 def _unset_hint(name: str) -> str:
-    """A plain unset deletes this machine's line first and leaves the shared row shown here (sd:13217)."""
+    """One scoped command per store: a plain unset with no line here clears the shared row (sd:13217)."""
     return (f"{name} takes a value; unset the shared row with sd config unset --shared {name}; "
-            f"sd config unset {name} removes this machine's line.")
+            f"sd config unset --local {name} removes this machine's line.")
 
 
 def request(payload) -> object:

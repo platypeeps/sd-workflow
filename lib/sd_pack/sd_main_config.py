@@ -174,7 +174,7 @@ def config_unset(args: argparse.Namespace) -> int:
     mine = dict(settings(config, prefix))
     # This machine's line goes first, the shared row only once none is left: a remove names this command for
     # the line it kept, and one run cleared another machine's row and kept the line (lane review of sd:13217).
-    if is_fleet(prefix, key) and key not in mine:
+    if not args.local and is_fleet(prefix, key) and key not in mine:
         # A cleared row, so a file value the row hid cannot come back (sd:3989).
         if sourced_value(prefix, key)[0] in (None, ""):
             raise Refusal(f"{args.key} is not set")
@@ -183,7 +183,7 @@ def config_unset(args: argparse.Namespace) -> int:
             print(f"unset {args.key} (workflow database)")
             return 0
     if key not in mine:
-        raise Refusal(f"{args.key} is not set")
+        raise Refusal(f"{args.key} is not set" + (" in this machine's config" if args.local else ""))
     # Read the row before the line goes: a failed read after it left a retry that cleared the row (sd:13217).
     shared = is_fleet(prefix, key) and sourced_value(prefix, key)[0] not in (None, "")
     mine.pop(key)

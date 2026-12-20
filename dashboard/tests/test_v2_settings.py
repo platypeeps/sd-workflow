@@ -118,15 +118,16 @@ class TheRegistration(Registers, unittest.TestCase):
 
 
 class TheUnsetHint(unittest.TestCase):
-    """A plain `sd config unset` deletes this machine's line first and leaves the shared row the page shows (sd:13217):
-    an empty value names `--shared` for the row, and the plain unset for the line."""
+    """An empty value names `--shared` for the row the page shows and `--local` for this machine's line (sd:13217):
+    a plain unset with no line here cleared the shared row, so the hint named a local removal that was not one."""
 
-    def test_an_empty_value_names_the_shared_unset_and_the_line_unset(self):
+    def test_an_empty_value_names_the_shared_unset_and_the_local_unset(self):
         for ask, key in ((settings_screen.request, "sd.copilot_review"), (settings_screen.request_plugin, "pp.folder")):
             with self.assertRaises(ValueError) as said:
                 ask({"key": key.removeprefix("sd."), "value": " "} if key.startswith("sd.") else {"key": key, "value": ""})
             self.assertIn(f"sd config unset --shared {key}", str(said.exception))
-            self.assertIn(f"sd config unset {key} removes this machine's line", str(said.exception))
+            self.assertIn(f"sd config unset --local {key} removes this machine's line", str(said.exception))
+            self.assertNotIn(f"sd config unset {key}", str(said.exception))
 
 
 class TheFleetRead(unittest.TestCase):

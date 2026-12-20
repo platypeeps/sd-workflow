@@ -1350,6 +1350,24 @@ class PluginSettingRowTests(PluginFixture):
         self.assertNotIn("config", self.config())
         self.assertEqual(self.row(), "row")
 
+    def test_unset_local_deletes_the_line_alone_and_leaves_the_row(self) -> None:
+        """Lane review of sd:13217: the dashboard named `sd config unset <key>` for this machine's line; with no
+        line it cleared the shared row. `--local`, the command it names now, never touches the row."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        done = self.run_sd("config", "unset", "--local", "pp.google_account")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.row(), "row")
+        again = self.run_sd("config", "unset", "--local", "pp.google_account")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertIn("not set in this machine's config", again.stderr)
+        self.assertEqual(self.row(), "row")
+        both = self.run_sd("config", "unset", "--local", "--shared", "pp.google_account")
+        self.assertNotEqual(both.returncode, 0, both.stdout)
+        self.assertEqual(self.row(), "row")
+
     def test_unset_shared_deletes_the_row_alone_and_refuses_what_no_row_holds(self) -> None:
         """Lane review of sd:13217: `--shared` names the row's store, so the line this machine holds stays."""
         self.configured()
