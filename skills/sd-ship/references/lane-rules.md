@@ -6,12 +6,12 @@ The rules for picking, building, reviewing, enqueueing and merging lane work.
 ## Merge and branches
 
 - Merge permission is `repo.runner_merge` in `sd db repo list`, never prose; set it with `sd db repo runner-merge <path> manual|auto`.
-- Merge only through `sd-ship prepare` then `sd-ship merge`; say which PR merged and at which commit.
+- Merge only through `sd-ship prepare` then `sd-ship merge`; the review lane and required CI are part of those gates; say which PR merged and at which commit.
 - A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or an urgent item (`sd task edit N --urgent`); priority grants no branch.
 - A non-urgent item touching a file a lane branch changes waits for the next bundle.
 - `sd builds beat --start` refuses a second open branch for a repo unless `--reason state-move|in-lane|urgent` names one; `urgent` takes an urgent item first, then only items of its area.
 - Actions CI is off (billing); never re-enable it. `repo.ci` in `sd db repo list` names the repos using it.
-- Land Dependabot PRs through `sd-ship` (who, why, revert: `~/repos/system/docs/local-ci-rollout.md`).
+- Land Dependabot PRs through `sd-ship` (who, why, revert: the system repository's local CI rollout doc).
 
 ## Review findings
 
@@ -27,7 +27,7 @@ The rules for picking, building, reviewing, enqueueing and merging lane work.
 - Keep one background watch on every build you own; on its end, review and enqueue it or rule its blockers.
 - Request Copilot only on a PR the operator names, once, on the final head, never again after a push; a person's review only after each requested review's findings are answered.
 - Count gates with `sd gate status --json`; stop a ship chain by its process group (`kill -- -<pgid>`).
-- Before a builder merges main, stop every queued ship for that item; enqueue only after its final report, once `ListAgents` shows it idle; a builder never pushes to a branch handed to the lane: shared-worktree writes lost commits.
+- Before a builder merges main, stop every queued ship for that item; enqueue only after its final report, once `ListAgents`, where the harness has it, shows it idle; a builder never pushes to a branch handed to the lane: shared-worktree writes lost commits.
 - Run mechanical builder work on Sonnet; design, review fixes and concurrency work on Opus.
 - Run a suite as the gate does, `make test SUITE=<name>` against the pinned pack in `.ci/pack`.
 - Pause a scheduled job, or hold its merge, while an approval it depends on is pending.

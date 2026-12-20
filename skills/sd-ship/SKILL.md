@@ -20,7 +20,6 @@ Before you pick, build, review, enqueue or merge lane work, read `skills/sd-ship
 
 Read `repo.runner_merge` on the repository row (`bin/sd db repo list`, last field) before relying on standing permission.
 `auto` means merge active, in-scope PR work without asking, unless the operator explicitly says wait.
-Merge only through `sd-ship prepare` then `sd-ship merge`; the review lane and required CI are part of those gates.
 `auto` never permits a merge that skips the review lane, such as a raw `gh pr merge` or a web squash.
 When the value is `auto` and the gates pass, merge; do not ask the operator first.
 `manual`, no row, or an unreadable database means ask the operator first.
