@@ -33,7 +33,7 @@
 - Home, at `/home` from the home plugin: the house tiles, the property Map and the Koi pond.
 - HOA, at `/hoa` from the hoa plugin: the HOA assets and items, with Overview, Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
-- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
+- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
 - [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
@@ -618,8 +618,9 @@ After the switch:
 - Protection for such a repository should require `sd/local-gate`; `sd ci local` sets that.
   A merge path of the repository's own (a Dependabot merge, a script that merges) gets no status from `sd-ship merge`.
   Have it run `sd gate post --head SHA` first, or its required check never reports.
-  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, runs no check and posts no status.
-  A slot once held is never taken back, so a running check ends on its own; with no flag the wait is as long as it takes.
+  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, and posts no status.
+  A precheck runs before the wait, so it may have run and passed by then; no other check ran.
+  A slot once held is never taken back, so a running check ends on its own; with no flag the wait ends after 14400 seconds and the gate posts `failure`.
   After a switch, grep the repository for such automation, such as a script that polls check runs.
   `sd-status` reports it as the one produced context, so a required workflow context shows as not produced.
 - Under a declared gap, a head that already carries a failed check run still refuses: a workflow that ran before the switch, or a billing-blocked one.
