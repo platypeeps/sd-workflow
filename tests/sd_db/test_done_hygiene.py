@@ -16,10 +16,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from sd_db import old_shapes, reporting
+from sd_db import contributions, old_shapes, reporting
 from sd_db import schema as schema_module
 from sd_db.database import connect
-from sd_db.hygiene import UNKEPT, WAITS_READ
+from sd_db.hygiene import JOB_SESSIONS, RUN_NOTE, UNKEPT, WAITS_READ
 from sd_db.migrate import initialise, migrate
 from sd_db.workflow import LANE_SESSION, capture_task, change_status, edit_item
 from sd_db.writes import add_note, set_item_fields, transition
@@ -28,6 +28,16 @@ STAMP = "2026-12-01T00:00:00+00:00"
 NOW = datetime(2026, 12, 10, 13, 0, tzinfo=UTC)
 VERSION = 64
 QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
+#: A harness session id, as `sd task note` records one an agent writes (sd:6023).
+HARNESS = "0f3c2a1e-5b6d-4c7e-8f90-a1b2c3d4e5f6"
+#: Ruling on note #146811: who wrote an open action, by its `(session, harness_session)`. A close resolves
+#: a session's or a job's; the operator's (the dashboard, a login name, anything else) stays owed.
+RUN_WRITTEN = ((None, None), (LANE_SESSION, None), ("cron", None), ("contribution-observer", None),
+               (HARNESS, None), (HARNESS + ":builder", None), ("operator", HARNESS))
+OPERATOR_WRITTEN = (("operator", None), ("dashboard", None), ("caf\u00e9\n<b>", None), ("", None),
+                    (HARNESS.upper(), None), (HARNESS.replace("-", ""), None), (HARNESS + "x", None),
+                    (HARNESS + ":", None), (HARNESS[:-1] + "g", None), ("sd-lane-x", None), ("cron ", None),
+                    ("x" * 4096, None))
 #: Review of sd:13586: what a done item's stored `fields` may hold, `ID` standing for its open action's id.
 #: The kept record reads when `fields` is NULL, empty, or an object whose `kept_followups` is absent or a list
 #: of integers (`hygiene.UNKEPT`). READS names no kept followup, so the action is resolved; KEPT keeps it; UNREAD
@@ -97,7 +107,7 @@ class ADoneMove(Case):
 
     def test_a_done_move_resolves_each_unkept_action_and_keeps_the_rest(self):
         item = self.task()
-        person = add_note(self.db, item, "action", "Run the probe again", session="operator")
+        person = add_note(self.db, item, "action", "Run the probe again", session=HARNESS)
         kept = add_note(self.db, item, "action", "Owed after the close", session="operator")
         post = add_note(self.db, item, "action", "Post-merge: make post-merge failed\nMerged at " + "a" * 40,
                         session=LANE_SESSION)
@@ -113,13 +123,31 @@ class ADoneMove(Case):
         for shape in (*READS, *KEPT, *UNREAD):
             with self.subTest(fields=shape if len(str(shape)) < 80 else "deep"):
                 item = self.task()
-                note = add_note(self.db, item, "action", "Run the probe again", session="operator")
+                note = add_note(self.db, item, "action", "Run the probe again", session=HARNESS)
                 self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (stored(shape, note), item))
                 self.db.commit()
                 transition(self.db, item, "done", who="build")
                 self.assertEqual(note in self.open_notes(item), shape not in READS)
                 held = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0]
                 self.assertEqual(held, stored(shape, note))
+
+    def test_a_done_move_resolves_only_the_actions_a_session_or_job_wrote(self):
+        # Ruling on note #146811: a merge's close resolved the operator's own followup, which nobody had
+        # addressed, and a reopen did not bring it back.
+        item = self.task()
+        notes = {(session, harness): add_note(self.db, item, "action", "Send the summary after merge",
+                                              session=session, harness_session=harness)
+                 for session, harness in (*RUN_WRITTEN, *OPERATOR_WRITTEN)}
+        transition(self.db, item, "done", who="build", reason="its draft pull request merged")
+        still = {who for who, note in notes.items() if note in self.open_notes(item)}
+        self.assertEqual(still, set(OPERATOR_WRITTEN))
+        transition(self.db, item, "in_progress", who="operator")
+        self.assertEqual({who for who, note in notes.items() if note in self.open_notes(item)},
+                         set(OPERATOR_WRITTEN))
+
+    def test_the_job_sessions_are_the_names_the_jobs_write(self):
+        # A job renamed in its module and not here would read as the operator: its followups would stay.
+        self.assertEqual(JOB_SESSIONS, (LANE_SESSION, reporting.INGEST_SESSION, contributions.OBSERVER))
 
     def test_a_done_move_clears_its_id_from_each_open_items_waits(self):
         first, other, waiting, both, closed = (self.task(f"t{n}") for n in range(5))
@@ -318,7 +346,8 @@ class Migration063(Case):
         notes = {}
         for name, item, kind, body, session in (
                 ("stranded", "done", "action", "Lane merged in prepare at abc", LANE_SESSION),
-                ("person", "done", "action", "Operator followup: \u00e9\u2603\nline two", "operator"),
+                ("person", "done", "action", "Operator followup: \u00e9\u2603\nline two", HARNESS),
+                ("owed", "done", "action", "Send the summary after merge", "operator"),
                 ("post", "done", "action", "Post-merge: make post-merge failed", LANE_SESSION),
                 ("question", "done", "question", QUESTION, "operator"),
                 ("kept", "kept_on", "action", "Owed", "operator"),
@@ -332,7 +361,7 @@ class Migration063(Case):
         # note dates, are owed: 64 leaves them open.
         for name, item in (("late", "done"), ("undated", "undated")):
             notes[name] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
-                                      (items[item], STAMP, "action", "Send the summary", "operator")).lastrowid
+                                      (items[item], STAMP, "action", "Send the summary", HARNESS)).lastrowid
         for item, fields in (("kept_on", {"kept_followups": [notes["kept"]]}),
                              ("waiting", {"blocked_by": [items["done"]]}),
                              ("both", {"area": "home", "blocked_by": [items["kept_on"], items["open"]]})):
@@ -361,7 +390,7 @@ class Migration063(Case):
         self.assertEqual(self.rows(), rows)
         still = {name for name, note in self.notes.items() if self.db.execute(
             "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
-        self.assertEqual(still, {"post", "question", "kept", "open", "late", "undated"})
+        self.assertEqual(still, {"post", "question", "kept", "open", "late", "undated", "owed"})
         self.assertEqual((self.waits(self.items["waiting"]), self.waits(self.items["both"]),
                           self.waits(self.items["odd"])), (None, [self.items["open"]], "x"))
         # Each waiting item keeps the waits 64 cleared, so a reopen restores them.
@@ -385,8 +414,8 @@ class Migration063(Case):
                                          "VALUES ('task', 'shaped', ?, ?, ?)", (status, STAMP, STAMP)).lastrowid
                              for status in ("done", "planning"))
             actions[shape] = raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
-                                         "VALUES (?, ?, 'action', 'Run the probe again', 'operator')",
-                                         (done, STAMP)).lastrowid
+                                         "VALUES (?, ?, 'action', 'Run the probe again', ?)",
+                                         (done, STAMP, HARNESS)).lastrowid
             raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
                         "VALUES (?, ?, 'status_change', 'planning -> done by operator', 'operator')", (done, STAMP))
             fields[done] = fields[waiting] = stored(shape, actions[shape])
@@ -424,6 +453,38 @@ class Migration063(Case):
         count = next(query for name, _, query in old_shapes.SHAPES if "action" in name and "sd:13586" in name)
         self.assertIn(flat(UNKEPT), flat(script))
         self.assertIn(flat(UNKEPT), flat(count))
+
+    def test_63_resolves_only_the_actions_a_session_or_job_wrote(self):
+        # Ruling on note #146811: 64 resolved the operator's own owed followup on a done item.
+        self.migrate_through(VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        done = raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                           "VALUES ('task', 'shaped', 'done', ?, ?)", (STAMP, STAMP)).lastrowid
+        notes = {who: raw.execute("INSERT INTO note (item, timestamp, kind, body, session, harness_session) "
+                                  "VALUES (?, ?, 'action', 'Send the summary after merge', ?, ?)",
+                                  (done, STAMP, *who)).lastrowid for who in (*RUN_WRITTEN, *OPERATOR_WRITTEN)}
+        raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
+                    "VALUES (?, ?, 'status_change', 'planning -> done by build', NULL)", (done, STAMP))
+        raw.commit()
+        raw.close()
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        count = next(name for name in self.left() if "action" in name)
+        self.assertEqual(self.left()[count], len(RUN_WRITTEN))  # the dry run counts the same rows
+        self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
+        still = {who for who, note in notes.items() if self.db.execute(
+            "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
+        self.assertEqual(still, set(OPERATOR_WRITTEN))
+
+    def test_63_and_the_dry_run_read_the_writer_with_the_rule_a_done_move_reads(self):
+        def flat(text):
+            return " ".join(text.split())
+
+        script = (Path(schema_module.__file__).parent / "schema" / "064_done_hygiene.sql").read_text()
+        count = next(query for name, _, query in old_shapes.SHAPES if "action" in name and "sd:13586" in name)
+        self.assertIn(flat(RUN_NOTE), flat(script))
+        self.assertIn(flat(RUN_NOTE), flat(count))
 
     def test_63_rewrites_no_wait_list_that_does_not_read(self):
         # Review of sd:13586 (round cap): with items 1 and 2 done, 63 turned [2, true] into [1] (SQLite reads

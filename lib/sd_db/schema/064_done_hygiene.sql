@@ -36,10 +36,19 @@
 --  The kept followups read when `fields` is NULL, empty, or an object
 --  whose `kept_followups` is absent or a list of integers. Any other
 --  value says nothing of what a close kept, so its notes stay open. The
---  CASE is `reads.UNKEPT`, the text a done move and the dry run read.
+--  CASE is `hygiene.UNKEPT`, the text a done move and the dry run read.
+--  Only a note a session or job wrote is resolved: the operator's own
+--  stays owed (ruling on note #146811). A build writes no session, an
+--  agent its harness id (`H`: lowercase hex) or `harness_session`, a job
+--  its name; the dashboard and a login name are the operator's. The
+--  test is `hygiene.RUN_NOTE`.
 UPDATE note
 SET resolved_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
 WHERE kind = 'action' AND resolved_at IS NULL
+    AND (note.session IS NULL OR note.harness_session IS NOT NULL
+    OR note.session IN ('sd-lane', 'cron', 'contribution-observer')
+    OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH', 'H', '[0-9a-f]')
+    OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH:?*', 'H', '[0-9a-f]'))
     AND NOT (session IS 'sd-lane' AND substr(body, 1, 12) = 'Post-merge: ')
     AND note.id < (SELECT MAX(moved.id) FROM note AS moved
                    WHERE moved.item = note.item AND moved.kind = 'status_change')

@@ -16,7 +16,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .hygiene import UNKEPT, WAITS_READ
+from .hygiene import RUN_NOTE, UNKEPT, WAITS_READ
 
 #: The newest row of each ship receipt key, the one `ship.read` takes.
 _NEWEST_RECEIPT = (
@@ -37,11 +37,11 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
        " AND json_type(receipt.body, '$.closing') IS NULL AND json_type(receipt.body, '$.pending.closing') IS NULL"),
     ("cost reservation with no call id", "rewritten",
      "SELECT COUNT(*) FROM cost WHERE call_id IS NULL AND source IN ('reserved', 'sending')"),
-    ("open action note on a done item no close kept (sd:13586, 064)", "rewritten",
+    ("open action note a run wrote on a done item no close kept (sd:13586, 064)", "rewritten",
      "SELECT COUNT(*) FROM note JOIN item ON item.id = note.item WHERE note.kind = 'action'"
      " AND note.resolved_at IS NULL AND item.status = 'done'"
      " AND NOT (note.session IS 'sd-lane' AND substr(note.body, 1, 12) = 'Post-merge: ')"
-     f" AND {UNKEPT}"
+     f" AND {UNKEPT} AND {RUN_NOTE}"
      " AND note.id < (SELECT MAX(moved.id) FROM note AS moved WHERE moved.item = note.item"
      " AND moved.kind = 'status_change')"),
     ("open item waiting on a done item (sd:13586, 064)", "rewritten",

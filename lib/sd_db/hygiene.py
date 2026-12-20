@@ -30,6 +30,20 @@ UNKEPT = f"""CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
     ELSE NOT EXISTS (SELECT 1 FROM json_each(item.fields, '$.{KEPT_FOLLOWUPS}') AS kept
                      WHERE kept.type != 'integer' OR kept.value = note.id) END"""
 
+#: The sessions of the jobs that write action notes: the lane (`workflow.LANE_SESSION`), the report ingest
+#: (`reporting.INGEST_SESSION`) and the contribution observer (`contributions.OBSERVER`); a test holds them equal.
+JOB_SESSIONS = ("sd-lane", "cron", "contribution-observer")
+
+#: SQL, over `note`: a session or a job wrote the action, so a done move may resolve it (ruling on note #146811).
+#: A build records no session; an agent records its harness id, alone, with `:agent`, or as `harness_session`;
+#: a job records its name. A harness id is lowercase hex, 8-4-4-4-12 (`H`). Anything else, the dashboard or a
+#: login name, is the operator's: it stays owed until someone answers it. Names match whole. One text for the
+#: move, migration 064 and its dry run.
+RUN_NOTE = f"""(note.session IS NULL OR note.harness_session IS NOT NULL
+    OR note.session IN ({", ".join(f"'{name}'" for name in JOB_SESSIONS)})
+    OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH', 'H', '[0-9a-f]')
+    OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH:?*', 'H', '[0-9a-f]'))"""
+
 #: SQL: an `item` row whose waits read, `fields.blocked_by` and `fields.cleared_waits` each absent or a list of
 #: item ids, so a done move or a reopen may rewrite them (review of sd:13586). Any other value is a wait a build
 #: reads as unknown (`workflow.item_blocked_by`); a rewrite could turn it into one that reads and release the
@@ -69,9 +83,11 @@ def moved_waits(connection: sqlite3.Connection, item: int, current: str, target:
 def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     """What a move of `item` to done leaves behind, settled; a comment line, "" for nothing (sd:13586).
 
-    Each open action note no close kept (`fields.kept_followups`, sd:9869) is
-    resolved: a done item's unkept followup is listed nowhere, so it was owed
-    to nobody. The lane's `Post-merge: ` followup stays (`lane_post_merge`,
+    Each open action note a session or job wrote (`RUN_NOTE`) and no close
+    kept (`fields.kept_followups`, sd:9869) is resolved: a done item's
+    unkept followup is listed nowhere, so it was owed to nobody. The
+    operator's own stays: it is owed until someone answers it (ruling on
+    note #146811). The lane's `Post-merge: ` followup stays (`lane_post_merge`,
     sd:10407), as does every question (pack sd:6329); an item whose kept
     followups do not read resolves none (`UNKEPT`, the rule migration
     064 and its dry run share). The item's id leaves every open item's
@@ -88,7 +104,8 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
 
     for note in connection.execute(
             "SELECT note.id, note.kind, note.body, note.session FROM note JOIN item ON item.id = note.item "
-            f"WHERE note.item = ? AND note.kind = 'action' AND note.resolved_at IS NULL AND {UNKEPT}",
+            f"WHERE note.item = ? AND note.kind = 'action' AND note.resolved_at IS NULL AND {UNKEPT} "
+            f"AND {RUN_NOTE}",
             (item,)).fetchall():
         if not lane_post_merge(note):
             connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (stamp, note["id"]))
