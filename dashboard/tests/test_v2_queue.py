@@ -199,14 +199,27 @@ class TheRows(Lane, ScreenCase):
     def doc(self):
         return queue_screen.document(self.connection, now=NOW)
 
-    def test_a_tripped_entry_is_a_held_next_row_naming_its_hold(self):
+    def test_a_tripped_entry_is_a_held_tripped_row_naming_its_hold(self):
         """Lane review of pack sd:13602: the breaker's trip has its own status, so the page must still show it
-        where the operator can release it: a held next row naming the hold, with no move to make."""
+        where the operator can release it: a held row naming the hold, with no move to make. sd:14254: in its
+        own state, not `next`, which Now read as "next, position None" and Today counted as landing."""
         reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
         self.list(self.entries() + [{"item": 21, "title": "Tripped", "status": "tripped", "expected_head": "d" * 40,
                                      "breaker": {"round": 6, "held": reason}}])
         row = next(row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 21)
-        self.assertEqual((row["state"], row["held"], row["tripped"]), ("next", True, reason))
+        self.assertEqual((row["state"], row["position"], row["held"], row["tripped"]), ("tripped", None, True, reason))
+
+    def test_a_tripped_entry_is_counted_apart_and_needs_you(self):
+        """sd:14254: Today's lamps count a tripped entry apart from next, and Needs you lists it to release."""
+        self.list(self.entries() + [self.TRIP])
+        doc = self.doc()
+        nexts = sum(row["state"] == "next" for row in doc["lanes"][0]["rows"])
+        summary = now_screen.lane_summary(doc)
+        self.assertEqual((summary["next"], summary["tripped"]), (nexts, 1))
+        (need,) = [row for row in now_screen.lane_rows(doc["lanes"]) if row["item"] == 21]
+        self.assertEqual((need["kind"], need["tripped"], need["expected_head"]),
+                         ("lane", "held by the lane circuit breaker at round 6", "a" * 40))
+        self.assertIn("tripped", need["what"])
 
     TRIP = {"item": 21, "title": "Tripped", "status": "tripped", "id": "e6", "expected_head": "a" * 40,
             "breaker": {"round": 6, "held": "held by the lane circuit breaker at round 6"}}
@@ -215,7 +228,7 @@ class TheRows(Lane, ScreenCase):
         """Lead review advisory of pack sd:13602: a tripped row counted in the positions, so each pending row
         after it showed a place one too far. It has none; the pending rows keep 1 and 2."""
         self.list([self.TRIP] + self.entries())
-        rows = [row for row in self.doc()["lanes"][0]["rows"] if row["state"] == "next"]
+        rows = [row for row in self.doc()["lanes"][0]["rows"] if row["state"] in ("next", "tripped")]
         self.assertEqual([(row["item"], row["position"]) for row in rows], [(21, None), (9, 1), (12, 2)])
 
     def test_the_revision_names_each_tripped_entry_by_id_and_head(self):

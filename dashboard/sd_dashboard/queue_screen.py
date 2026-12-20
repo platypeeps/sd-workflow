@@ -614,7 +614,7 @@ def _early(gate: dict) -> dict:
 
 #: The lane rows that carry the Hotfix control: an entry waiting, running or blocked, which an enqueue or a retry
 #: places, and the prepare reads.
-HOTFIX_STATES = ("next", "merging", "blocked")
+HOTFIX_STATES = ("next", "tripped", "merging", "blocked")
 
 
 def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozenset | set = frozenset(),
@@ -650,11 +650,13 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
             gate = entry.get("speculation") or {}
             # A tripped entry shows held, with Release, which makes it pending once (pack sd:13602).
             tripped = reads.breaker_hold(entry)
-            # A tripped entry has no place in the pending order: it takes none, and moves none (pack sd:13602).
-            following.append({**base, "state": "next",
+            # A tripped entry has no place in the pending order: it takes none, and moves none (pack sd:13602);
+            # its own state, so no reader counts it as next or landing (sd:14254).
+            following.append({**base, "state": "tripped" if tripped else "next",
                               "position": None if tripped else sum(not row["tripped"] for row in following) + 1,
                               "held": bool(entry.get("held") or tripped), "tripped": tripped,
                               "head": str(entry.get("expected_head") or "")[:12],
+                              "expected_head": str(entry.get("expected_head") or ""),
                               "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
                               **_early(gate)})
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
@@ -752,7 +754,7 @@ def _blocked(connection, row: dict) -> dict:
 #: pull request waits on a person's review, so its row shows the wait beside its Approve. A landed row is the lane's
 #: last word until the next sync notes the merge (sd:7863): a just-merged item read "blocked: PR". A cancelled entry
 #: left its pull request open, so its wait still shows.
-LANED = ("merging", "next", "blocked", "landed")
+LANED = ("merging", "next", "tripped", "blocked", "landed")
 #: What the page reads of each pull-request wait (`contributions.pr_waits`).
 PR_FIELDS = ("item", "title", "repo", "url", "lane", "on", "since", "waited", "approximate", "draft", "stale")
 
@@ -793,7 +795,7 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
 
 
 #: The lane row states whose entry is current: its pull request is the one its item's work is on.
-PULLED = ("merging", "next", "blocked")
+PULLED = ("merging", "next", "tripped", "blocked")
 
 
 def entry_pulls(connection, repo: str, entries: list[dict], shown: list[dict]) -> None:

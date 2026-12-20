@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import sys
 
 import sd_gate_slots
@@ -85,6 +86,8 @@ def gate_check(args: argparse.Namespace) -> int:
     database = args.database
     if database is None and (library := sd_lib.import_sd_db().module) is not None:
         database = library.default_path(os.environ.get("HOME"))
+    if database is not None:
+        build_first(database)
     try:
         result = sd_gate_run.check_in_worktree(root, head, base=sd_gate_run.base_ref(args.base), database=database,
                                                slot_timeout=sd_lib.GATE_SLOT_SECONDS)  # sd:2607
@@ -96,6 +99,26 @@ def gate_check(args: argparse.Namespace) -> int:
     if isinstance(scope, dict) and scope.get("mode") == "full":
         print(f"sd gate check: check scope not narrowed: {scope.get('reason')}", file=sys.stderr)
     return 0 if result.get("status") == "success" else 1
+
+
+def build_first(database: pathlib.Path) -> None:
+    """Meet the hub's build refusal before `sd gate check` does any work, and follow none after (review of build/sd-3780).
+
+    A satellite a build behind reads on the relaxed handshake (sd:13608), so its gate ran every check and met
+    the refusal at its receipt write, where `sd`'s follow ran the whole gate again and left its worktree.
+    A strict read here meets it first, in this verb alone: no other gate runs under a follow. The follow
+    re-runs the verb before any check, or the refusal ends it in one line, as every refusal of `sd` does.
+    Past the read the follow is off: a hub that moves builds while the checks run refuses the receipt,
+    and the pass stands without one (`receipt_error`), not after a second run.
+    """
+    import sd_gate_receipts  # noqa: PLC0415 -- the gate loads only for this verb
+    refused = sd_gate_receipts.build_refusal(database)
+    if refused:
+        raise Refusal(f"the hub refuses this build, so no check ran: {refused}")
+    sd_lib.on_mismatch = None
+    if sd_lib.import_sd_db().module is not None:
+        from sd_db import hub  # noqa: PLC0415 -- the copy the gateway imported
+        hub.on_mismatch = None
 
 
 def repo_detect(args: argparse.Namespace) -> int:

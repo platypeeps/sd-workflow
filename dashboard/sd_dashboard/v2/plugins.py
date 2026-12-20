@@ -262,18 +262,33 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
     return tuple(pages), assets, html, loaded, skipped
 
 
+def plugin_kinds(entries: list[dict]) -> dict[str, str]:
+    """Each kind a readable plugin declares, to its checkout (its root outside git): `places.placed_repo` reads it
+    (sd:13827). A kind two plugins declare is the first's."""
+    found: dict[str, str] = {}
+    for entry in entries:
+        kinds, where = entry.get("kinds"), entry.get("checkout") or entry.get("root")
+        if isinstance(kinds, list) and isinstance(where, str) and where:
+            for kind in kinds:
+                if isinstance(kind, str):
+                    found.setdefault(kind, where)
+    return found
+
+
 def install(entries: list[dict] | None = None) -> None:
     """Read the plugins and add their pages to the running registry; a list that was not read is one skipped row."""
-    from .. import v2
+    from .. import places, v2
 
     LOADED.clear()
     SKIPPED.clear()
+    places.PLUGIN_KINDS.clear()
     try:
         entries = listed() if entries is None else entries
     except ValueError as error:
         SKIPPED.append({"prefix": "", "root": "", "why": str(error)})
         v2.extend((), {}, {})
         return
+    places.PLUGIN_KINDS.update(plugin_kinds(entries))
     # Core alone: a second install must not find the plugins the first one added.
     core_assets = {name: kind for name, kind in v2.ASSETS.items() if name not in v2.PLUGIN_ASSETS}
     pages, assets, html, loaded, skipped = load(entries, v2.CORE, v2.TYPES, core_assets)

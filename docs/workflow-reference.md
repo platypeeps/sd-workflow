@@ -429,11 +429,11 @@ Gates and reviews:
   each step, the state it moved, the failure, the recovery and the test.
   A parser, a journal, or event and protocol matching needs one too: a parser without one took nine rounds.
   A build refuses to start review on a branch whose `docs/work` design.md lacks one, in it or the body.
-- **The first blocking round starts a class pass**: the fix of round 1 already covers every instance.
-  Name the class, list every instance from the code rather than the findings, add each to the failure table,
-  and fix each row that lacks a recovery or a test, fail-first. Record the trigger in `sd task note`. Split the pull request if the table shows it does too much.
-  A class pass fixes the class within the change's own scope; a new reader, audit or entry kind becomes its own item:
-  a round that added an entry kind with three readers blocked on one of them the next round.
+- **A fix covers the blocker reported, and an item ships at round 3** (operator ruling, fleet sd:14514).
+  Round 3, builder and lane rounds together, is the ruling round: a data-loss, secret-leak or normal-path
+  blocker gets one fix, fail-first; every other blocker is filed as a follow-up item.
+  Past round 3 a build files each blocker whose review trigger names no data-loss, secret-leak or
+  trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
 - **A cleared review's gate that failed only in unittest tests reruns those tests once, alone**.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.
@@ -455,6 +455,7 @@ The merge lane:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
 - **`lane cancel <item>` clears a prepared entry merged by hand**, once a `merged` ship receipt of the item holds its head.
   It also clears the item's newest failed or skipped entries, back to its last merged or prepared one: their work landed in another bundle.
+  A parked or cancelled item's prepared entry clears without that receipt; its branch stays, so `lane retry --manual` queues it again.
 - **Keep one `sd-ship lane watch --item A --item B ...` naming every item the lead has pending in that lane.**
   It also waits on each item's queued or running build, and ends on one that blocks, naming its result: one watch covers a build and its lane entry.
   It prints each item's line as it ends, and the first end that is not a merge ends the watch: handle it,
@@ -702,7 +703,7 @@ The reserved `sd` namespace declares these settings:
   a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
-  all-mechanical bundle. It grants nothing.
+  all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.
 - `sd.lane_parallel`: how many lanes run at once on this machine, 1 to 8, counting runners an earlier hosted
   run started, since a runner outlives the run that started it. Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and

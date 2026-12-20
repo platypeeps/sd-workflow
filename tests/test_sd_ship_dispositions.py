@@ -120,6 +120,34 @@ class DispositionTests(unittest.TestCase):
         forged = dict(proposal, findings=[dict(proposal["findings"][0], lead=True)])
         self.rejected_proposal(forged)
 
+    def test_one_build_ruling_clears_one_blocker_of_its_claim(self):
+        """sd:14839: two blocking findings with one claim (path, line, summary, evidence) but distinct
+        instances are two blockers; one build ruling answered one of them. Prepare read the rulings as a set
+        of claims, so the one ruling cleared both. Two rulings of one run clear both; a retry run ruling the
+        same blocker again is still one ruling."""
+        from sd_db.writes import record_state
+        where = {"repository": "fixture/repo", "branch": "build/fixture", "head": "a" * 40}
+        blocker = {"path": "src.py", "line": 1, "summary": "fixture finding", "evidence": "python3 src.py",
+                   "disposition": "blocking", "instances": ["src.py:1"]}
+        findings = [blocker, dict(blocker, instances=["other.py:4"])]
+
+        def rule(run, number):
+            record_state(self.connection, "checkpoint",
+                         key=f"ship-adjudication:build-run:{run}:ruling:{where['head']}:{number}",
+                         body={"decision": "accepted", "proposal": {"bindings": where, "findings": [{
+                             "raw_finding": {name: blocker[name] for name in ("path", "line", "summary", "evidence")},
+                             "response_disposition": "rebutted", "ruled": True, "reason": "no failing input"}]}})
+
+        rule("run1", 1)
+        self.assertFalse(sd_ship_dispositions.build_ruled(self.connection, where, findings),
+                         "one ruling cleared a distinct, unruled blocker")
+        rule("run2", 1)
+        self.assertFalse(sd_ship_dispositions.build_ruled(self.connection, where, findings),
+                         "a retry's ruling of the same blocker counted twice")
+        self.assertTrue(sd_ship_dispositions.build_ruled(self.connection, where, findings[:1]))
+        rule("run1", 2)
+        self.assertTrue(sd_ship_dispositions.build_ruled(self.connection, where, findings))
+
     def test_a_lead_review_is_answered_past_an_incomplete_ship_pass_and_parked(self):
         """sd:10926 ruling round. A prepare that failed with no valid receipt keeps its reserved pass at the
         head: it is no review, so the lead's still answers. sd:12825: a park records there too, by template
@@ -1294,6 +1322,35 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(row["response_disposition"], "rebutted")
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
+
+    def repeated_at_the_rejected_head(self, instance, evidence):
+        """sd:14424, dropped by operator ruling 2026-12-18: the fixture's blocker rejected at its head, then a
+        policy move reviews that head again and the reader repeats the finding with `instance` and `evidence`.
+        A same-head carry let a changed repro take the old rebuttal, since sd-review respells instances and
+        older reports kept evidence stripped; with no carry there, the repeat blocks and records nothing."""
+        self.blocked()
+        self.accepted()
+        operation = self.operation()
+        operation.state["binding"] = "the review declaration changed on the default branch"
+        policy = operation.state["binding_manifest"]["policy"]
+        policy[next(iter(policy))] = "policy before"
+        operation.save()
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace('src.py:1"', instance + '"')
+                            .replace("python3 src.py: Traceback", evidence))
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding") as caught:
+            self.prepare("--catch-up")
+        self.assertNotIn("carried", str(caught.exception))
+        self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
+                         "a repeat at the rejected head recorded a ruling")
+
+    def test_an_exact_repeat_at_the_rejected_head_blocks(self):
+        """An older report stored '    print(1)' stripped; a fresh unindented 'print(1)' then reads as the
+        same text though it is another repro, so even an exact repeat takes no rebuttal at that head."""
+        self.repeated_at_the_rejected_head("src.py:1", "python3 src.py: Traceback")
+
+    def test_a_respelled_instance_at_the_rejected_head_blocks(self):
+        self.repeated_at_the_rejected_head("src.py:1 ", "python3 src.py: Traceback")
 
     def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
         """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its

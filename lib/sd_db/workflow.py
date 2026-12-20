@@ -21,6 +21,7 @@ from . import paths, repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
+from .lane_rows import LANE_PREFIX, lane_enqueue_order, lane_store, lane_stored
 from .reads import KEPT_FOLLOWUPS, done_delivered_at, item_by_id, item_notes
 from .recurrence import (
     ANCHORS,
@@ -209,35 +210,8 @@ HOTFIX_PASSED = "hotfix_passed"
 #: The ids of the entries running when an operator moved this hot entry (`sd_lane.move`), whenever it was marked:
 #: a requeued one goes behind it and moves no entry past it, so the latest move holds. A hot entry placed while
 #: it ran that no move touched moves to just ahead of it instead, as its placement would have had it waited
-#: (sd:13593). A new placement of the entry (`place_hot`) drops the ids running then.
+#: (sd:13593). A new placement (`place_hot`) drops the ids running then; a move down, those not passed (sd:14050).
 HOTFIX_MOVED = "hotfix_moved"
-#: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
-LANE_PREFIX = "lane:v1:"
-
-
-def lane_stored(connection: sqlite3.Connection, repository: str) -> list[dict[str, Any]]:
-    """The latest row of each of `repository`'s lane entry keys, in queue order (`sd_lane.stored`)."""
-    prefix = f"{LANE_PREFIX}{repository}:"
-    rows = connection.execute(
-        "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
-        "AND key >= ? AND key < ? GROUP BY key)", (prefix, prefix[:-1] + ";")).fetchall()
-    return sorted((json.loads(row["body"]) for row in rows), key=lambda row: (row.get("position") or 0, row["id"]))
-
-
-def lane_store(connection: sqlite3.Connection, repository: str, entry: dict[str, Any]) -> None:
-    """A new row of a lane entry under its key (`sd_lane.store`)."""
-    from .writes import now  # noqa: PLC0415
-
-    connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                       (f"{LANE_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
-
-
-def lane_enqueue_order(connection: sqlite3.Connection, repository: str) -> dict[str, int]:
-    """Each lane entry id's first row id: the order the hub took the entries in (`sd_lane.enqueue_order`)."""
-    prefix = f"{LANE_PREFIX}{repository}:"
-    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
-        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
-        (prefix, prefix[:-1] + ";")).fetchall()}
 
 
 def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], entry: dict[str, Any],

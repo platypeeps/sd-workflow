@@ -8,7 +8,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import server
@@ -138,10 +137,45 @@ class BrowserActions(BrowserSession):
             self.assertEqual(status, 200)
             self.assertEqual(reads.item_by_id(self.connection, item)["status"], "done")
             self.assertNotIn(item, [row["id"] for row in reads.today_items(self.connection, now=self.now)])
-            status, _, body = self.request(f"/item/{item}")
+            status, _, body = self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})
             self.assertEqual(status, 200)
-            self.assertIn("Discuss the <strong>results</strong>", body)
-            self.assertIn("Resolved", body)
+            details = json.loads(body)
+            self.assertEqual(details["item"]["status"], "done")
+            self.assertEqual([bool(one["resolved"]) for one in details["notes"] if one["id"] == note], [True])
+
+    def test_the_note_routes_take_and_resolve_every_kind_a_person_writes(self):
+        # sd:13654: Details' Add note and Resolve post these two routes for each kind the v1 item page's forms
+        # took. An open action holds Done until it is resolved; no other kind does. A question needs its
+        # `Option:` lines, one per line, so the form is a textarea. A resolve sent again with the first
+        # revision is refused as stale, so a replay closes nothing more.
+        status, _, state = self.post("/api/items", {"title": "Hold the review"})
+        item = state["item"]["id"]
+        for kind in workflow.NOTE_KINDS:
+            with self.subTest(kind=kind):
+                text = f"A <b>{kind}</b> ünïcode?\nOption: Rows (Recommended)\nOption: Files"
+                status, _, state = self.post(f"/api/items/{item}/notes", {
+                    "revision": state["revision"], "body": text, "kind": kind})
+                self.assertEqual((status, state["note"]["kind"], state["note"]["body"], state["note"]["resolved_at"]),
+                                 (200, kind, text, None))
+                note, held = state["note"]["id"], state["revision"]
+                status, _, moved = self.post(f"/api/items/{item}/status", {"revision": held, "status": "done"})
+                self.assertEqual(status == 400 and "has open actions" in moved["error"], kind == "action", moved)
+                if status == 200:
+                    status, _, moved = self.post(f"/api/items/{item}/status", {"revision": moved["revision"], "status": "ready"})
+                    self.assertEqual(status, 200, moved)
+                    held = moved["revision"]
+                status, _, state = self.post(f"/api/notes/{note}/resolve", {"revision": held})
+                self.assertEqual(status, 200, state)
+                self.assertTrue(state["note"]["resolved_at"])
+                status, _, again = self.post(f"/api/notes/{note}/resolve", {"revision": held})
+                self.assertEqual(status, 409, again)
+        for kind, body, why in (("question", "Which store?", writes.QUESTION_SHAPE),
+                                ("status_change", "x", "note kind must be one of comment, action, question, decision, proposal"),
+                                ("comment", " \n ", "body must not be blank")):
+            with self.subTest(refused=kind):
+                status, _, refused = self.post(f"/api/items/{item}/notes", {"revision": state["revision"], "body": body, "kind": kind})
+                self.assertEqual((status, refused["error"]), (400, why))
+        self.assertEqual(workflow.item_state(self.connection, item)["revision"], state["revision"], "a refused note wrote")
 
     def test_the_undo_of_a_reopen_returns_a_converted_rows_delivery(self):
         # sd:13589 review: Undo of done -> planning posts the reopen's mark back,
@@ -301,19 +335,17 @@ class BrowserActions(BrowserSession):
         with self.assertRaises(ValueError):
             server.build(self.path, port=0, host="0.0.0.0")
 
-    def test_control_forms_have_revisions_and_user_text_is_escaped(self):
+    def test_the_item_page_holds_no_stored_text_and_sets_a_private_session(self):
+        # The v2 item page is a static file its script fills from /api/tasks/<id> (sd:13654): no stored text reaches it.
         state = workflow.capture_task(self.connection, title="<script>bad</script>", body="<img onerror=bad>", who="operator")
         item = state["item"]["id"]
-        status, headers, body = self.request(f"/item/{item}")
+        status, headers, body = self.request(f"/items/{item}")
         self.assertEqual(status, 200)
-        self.assertIn(f'name="revision" value="{state["revision"]}"', body)
         self.assertNotIn("<script>bad", body)
         self.assertNotIn("<img onerror", body)
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertIn("SameSite=Strict", headers["Set-Cookie"])
         self.assertEqual(headers["Cache-Control"], "no-store")
-        self.assertIn('<label for="field-priority">Priority</label>', body)
-        self.assertIn('<select name="priority" id="field-priority">', body)
         identifiers = re.findall(r'\bid="([^"]+)"', body)
         self.assertEqual(len(identifiers), len(set(identifiers)))
 
@@ -356,10 +388,9 @@ class BrowserActions(BrowserSession):
         item = state["item"]["id"]
         set_item_fields(self.connection, item, source="github", external_id="javascript:bad()")
         upsert_shadow(self.connection, tracker="github", url="javascript:bad()", state="open")
-        body = self.request(f"/item/{item}")[2]
-        self.assertIn("External context", body)
-        self.assertIn("Last successful sync", body)
-        self.assertNotIn('href="javascript:', body)
+        external = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])["external"]
+        self.assertEqual((external["tracker"], external["state"]), ("github", "open"))
+        self.assertIn("last_success_at", external["freshness"])
         state = workflow.item_state(self.connection, item)
         status, _, state = self.post(f"/api/items/{item}/status", {
             "revision": state["revision"], "status": "done"})
@@ -371,9 +402,6 @@ class BrowserActions(BrowserSession):
         upsert_repo(self.connection, "/repos/system")
         item = self.item("Original", repo="/repos/system", priority=0)
         state = workflow.item_state(self.connection, item)
-        body = self.request(f"/item/{item}")[2]
-        self.assertIn('value="0" selected>0 · Existing priority', body)
-        self.assertIn("data-changed-fields", body)
         status, _, state = self.post(f"/api/items/{item}", {
             "revision": state["revision"], "title": "Changed title"})
         self.assertEqual(status, 200)
@@ -381,7 +409,7 @@ class BrowserActions(BrowserSession):
 
 
 class Unparking(BrowserSession):
-    """sd:3007: the item page unparks an item the nightly prune parked, under its revision."""
+    """sd:3007: an item the nightly prune parked unparks under its revision."""
 
     def parked(self, **columns):
         item = self.item("Old idea", priority=4, **columns)
@@ -389,31 +417,27 @@ class Unparking(BrowserSession):
         self.connection.commit()
         return workflow.item_state(self.connection, item)
 
-    def unpark_form(self, item):
-        _, _, page = self.request(f"/item/{item}")
-        return re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*data-cli="sd task edit {item} --unpark"[^>]*>(.*?)</form>',
-                         page, re.S)
+    def details(self, item):
+        status, _, body = self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
 
-    def test_a_parked_item_offers_unpark_with_its_revision(self):
+    def test_a_parked_item_reads_parked_with_its_revision(self):
+        # The v2 Details offers Unpark on a row that reads parked (task-details.js, item.unpark).
         for kind in ("task", "idea"):
             with self.subTest(kind=kind):
                 state = self.parked(kind=kind)
-                form = self.unpark_form(state["item"]["id"])
-                self.assertIsNotNone(form, "no Unpark form on the parked item's page")
-                self.assertIn('<input type="hidden" name="parked" value="false">', form.group(1))
-                self.assertIn(f'name="revision" value="{state["revision"]}"', form.group(1))
-        self.assertIsNone(self.unpark_form(self.item("Open", kind="task")))
+                details = self.details(state["item"]["id"])
+                self.assertEqual(details["item"]["status"], "parked")
+                self.assertEqual(details["revision"], state["revision"])
 
     def test_an_empty_piece_is_still_a_writing_piece(self):
         """pack sd:9324: `writing.list_pieces` reads `piece IS NOT NULL`; an idea whose piece is '' is a writing
-        piece, so its page shows the writing controls and no plain Unpark, and the edit that Unpark posts refuses:
-        it would revive the piece without moving its file."""
+        piece, so the edit that Unpark posts refuses: it would revive the piece without moving its file."""
         upsert_repo(self.connection, "/repos/system")
         item = self.parked(kind="idea", repo="/repos/system")["item"]["id"]
         self.connection.execute("UPDATE item SET piece = '', stage = 'drafting' WHERE id = ?", (item,))
         self.connection.commit()
-        self.assertIsNone(self.unpark_form(item))
-        self.assertIn("Writing progress", self.request(f"/item/{item}")[2])
         status, _, _ = self.post(f"/api/items/{item}", {
             "revision": workflow.item_state(self.connection, item)["revision"], "parked": False})
         self.assertNotEqual(status, 200)
@@ -421,17 +445,13 @@ class Unparking(BrowserSession):
 
     def test_a_repo_less_empty_piece_still_opens_its_page(self):
         """Bundle review round 2: since sd:9324 an idea whose piece is '' reaches `writing.piece_state`, whose repo
-        lookup raised before its own error handler, so the page answered 500."""
+        lookup raised before its own error handler, so the page answered 500. The v2 Details read must answer too."""
         for piece in ("", "2026/loose"):
             with self.subTest(piece=piece):
                 item = self.item("Loose idea", kind="idea")
                 self.connection.execute("UPDATE item SET piece = ?, stage = 'drafting' WHERE id = ?", (piece, item))
                 self.connection.commit()
-                status, _, page = self.request(f"/item/{item}")
-                self.assertEqual(status, 200)
-                self.assertIn("Writing progress", page)
-                self.assertIn("this piece names no repository", page)
-                self.assertIn("has no registered repository, so it cannot move", page)
+                self.assertEqual(self.details(item)["item"]["id"], item)
 
     def test_the_post_unparks_and_a_stale_revision_writes_nothing(self):
         state = self.parked(kind="task")
@@ -446,11 +466,6 @@ class Unparking(BrowserSession):
         self.assertEqual(status, 200)
         self.assertNotEqual(workflow.item_state(self.connection, item)["item"]["status"], "parked")
         self.assertIn(item, [row["id"] for row in reads.backlog_items(self.connection, now="2026-10-09T12:00:00Z")])
-
-    def test_the_form_script_sends_parked_as_a_boolean(self):
-        """sd:11275: the Unpark form's hidden `parked` is the text "false"; the edit route takes a boolean."""
-        script = (Path(server.__file__).parent / "static" / "dashboard.js").read_text(encoding="utf-8")
-        self.assertIn('if (values.parked !== undefined) { values.parked = values.parked === "true"; }', script)
 
 
 class TheWaitBudget(BrowserSession):
@@ -541,4 +556,11 @@ class AnswerRoute(BrowserSession):
         self.assertEqual(status, 200, answered)
         self.assertEqual(answered["item"]["id"], item)
         self.assertEqual(contributions.snapshot(self.connection, key)["attention"], [])
+
+    def test_a_note_id_past_the_sqlite_range_answers_not_found(self):
+        # The route's digit pattern took any length; SQLite holds 64-bit ids, so a longer one names no note.
+        for number in ("9223372036854775808", "1" + "0" * 40):
+            with self.subTest(number=number):
+                status, _, answered = self.post(f"/api/notes/{number}/answer", {"revision": "a" * 64})
+                self.assertEqual(status, 404, answered)
 

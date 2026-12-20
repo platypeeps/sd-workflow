@@ -32,7 +32,6 @@ from sd_lane_base import (
     STALE_REVISION,
     TRAIN_SENT,
     UNRULED,
-    UNTABLED,
     LaneError,
     Queue,
     add_entry,
@@ -54,6 +53,7 @@ from sd_lane_base import (
     this_host,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
+from sd_lane_owners import refuse_teammate, refuse_unowned_manual
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -102,6 +102,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     queue = queue_for(worktree, environ)
     # Read first: a hub that does not answer, or an item already queued, refuses before anything is pushed.
     queued = read_queue(queue)
+    if manual:  # after that read: a database that is down says so, whoever owns the repository (sd:14073)
+        refuse_unowned_manual(worktree)
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
     refuse_live(queued, item, branch, closes)
     body = body_file.read_text(encoding="utf-8")
@@ -151,8 +153,6 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
-        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
-        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -330,16 +330,6 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
 
 
-def refuse_untabled(connection: Any, items: Any, body: str) -> None:
-    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
-    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
-    require_sd_db()
-    from sd_db import build_run  # noqa: PLC0415
-    refused = build_run.untabled_rounds(connection, items, body)
-    if refused:
-        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
-
-
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
     """The head `item`'s newest ship receipt on `branch` last reviewed (`head` when none says), and whether an
     accepted adjudication binds that review: its head and its passes, as `sd-ship adjudicate` binds them, so
@@ -385,21 +375,6 @@ def refuse_ran(entries: list[dict[str, Any]], item: int, head: str) -> None:
                 and row.get("code") not in ("no_body", "no_branch")):
             raise LaneError(f"sd:{item} at {head} already ran in this lane: an earlier version's queue ended it "
                             f"{row.get('status')}; `sd-ship lane retry {item}` runs it again")
-
-
-def refuse_teammate(connection: Any, entry: dict[str, Any]) -> None:
-    """Refuse an entry delivering an item an open teammate run holds (`sd_ship_body.refuse_teammate_held`, pack sd:7221):
-    the claimed item, each `--item` and each cited close; `sd-ship merge` checks the set again before it publishes.
-    The set is `reads.lane_delivered`, which `teammate.start` reads the other way round (pack sd:7288)."""
-    import sd_ship_body  # noqa: PLC0415
-    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
-    from sd_db.reads import lane_delivered  # noqa: PLC0415
-    from sd_ship_remote import Refusal  # noqa: PLC0415
-    try:
-        sd_ship_body.refuse_teammate_held(connection, lane_delivered(entry))
-    except Refusal as error:
-        raise LaneError(f"{error}; {error.workflow['next_action']} Nothing was queued.",
-                        code=error.workflow["blocker"]["code"]) from None
 
 
 def forwarded_to(connection: Any, queue: Queue) -> str | None:
@@ -1558,7 +1533,7 @@ def newest_entry(connection: Any, repository: str, item: int | None,
     sits above older finished ones.
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("item") == item
+    return max((row for row in stored(connection, repository, item) if row.get("item") == item
                 and row.get("status") not in skip),
                key=lambda row: order.get(row["id"], 0), default=None)
 #: A cancel or hold refused for a pending member the running lead's train is merging (review of sd:9923).
