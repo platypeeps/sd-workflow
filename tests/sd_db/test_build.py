@@ -3392,6 +3392,19 @@ class Reap(Case):
         self.parked_after(*rounds, before=before, replayed=replayed)
         self.assertTrue(build.retry(self.db, self.bundle["build"], who="operator")["queued"])
 
+    def test_a_repeat_round_still_frees_the_member_the_lead_waits_on(self):
+        """Review of build/sd-4553: a lead that waits on its member does not rerun its rounds on a Retry; the
+        member leaves to build fresh (sd:10022). The repeat guard refused that too, so the dependency never
+        built. It refuses only a Retry that would run the lead's rounds again."""
+        from sd_db.workflow import edit_item
+
+        head = "a" * 40
+        self.parked_after((head, "- a.py:2 pin check"), (head, "- a.py:2 pin check"))
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        queued = build.retry(self.db, self.bundle["build"], who="operator")
+        self.assertEqual([entry["item"] for entry in queued["queued"]], [self.items[1]])
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]), "blocked")
+
     def test_a_plain_retry_goes_when_the_fix_round_moved_the_head(self):
         self.assert_retried(("a" * 40, "- a.py:2 pin check"), ("b" * 40, "- a.py:2 pin check"))
 

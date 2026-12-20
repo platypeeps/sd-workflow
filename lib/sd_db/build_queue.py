@@ -501,13 +501,6 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                      "it never ran since its bundle drop; Retry it whole"}
         if not state["allowed"]:
             raise BuildRefused(f"Retry refused: {state['reason']}")
-        # A run parked at the round cap whose fix round left head and blockers as they were: a plain Retry runs the
-        # same rounds again. Send to builder carries the ruling that changes them (sd:15115).
-        if last and not finding and parked_finding(last.get("detail")) and (
-                head := repeated_round(connection, last, current["item"])):
-            raise BuildRefused(f"Retry refused: its last two review rounds left the same blockers at head "
-                               f"{head[:12]}, so a Retry repeats them; Send to builder with a ruling on each, "
-                               "or cancel it")
         ran = last["id"] if last else resumes[0] if resumes else ""
         ran_row = run(connection, ran) if ran else None
         since = ran_row["asked_since"] if ran_row else None  # its questions, not older ones (sd:10819)
@@ -598,6 +591,14 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             fresh = queue(connection, free, who=who) if free else []
             return {"run": ran, "queued": [{"id": row["id"], "item": row["item"], "status": row["status"]}
                                                  for row in fresh]}
+        # A run parked at the round cap whose fix round left head and blockers as they were: a plain Retry runs the
+        # same rounds again. Send to builder carries the ruling that changes them (sd:15115). Read past `ahead`:
+        # a lead that waits on its members reruns nothing, and they build fresh (review of build/sd-4553).
+        if last and not finding and parked_finding(last.get("detail")) and (
+                head := repeated_round(connection, last, current["item"])):
+            raise BuildRefused(f"Retry refused: its last two review rounds left the same blockers at head "
+                               f"{head[:12]}, so a Retry repeats them; Send to builder with a ruling on each, "
+                               "or cancel it")
         # A member whose question still waits on the operator leaves this Retry, parked, as `behind` does: its
         # builder would only skip it again (sd:10819). The lead stays: its worktree holds the bundle's work, so
         # its own question refuses the Retry, which wrote nothing yet (sd:11146).
