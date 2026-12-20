@@ -257,6 +257,19 @@ class Standard(unittest.TestCase):
         self.github = FakeGitHub(model(fail={"GET /rules/branches/main": (502, "Bad Gateway")}))
         self.assertEqual(self.merge_step().state, "unknown")
 
+    def test_an_incomplete_ruleset_declares_nothing(self) -> None:
+        """Review of sd:15103: a ruleset answer with no enforcement read as no rule, so D5 declared squash
+        where the ruleset allows only rebase."""
+        self.owners = ("someone-else",)
+        self.github = FakeGitHub(model(rulesets={"7": {
+            "id": 7, "name": "guard", "target": "branch", "source_type": "Repository", "bypass_actors": [],
+            "rules": [{"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}}]}}))
+        step = self.merge_step()
+        self.assertEqual(step.state, "unknown")
+        self.assertIn("enforcement", step.detail)
+        code, out = self.run_verb(apply=True)
+        self.assertNotIn("merge_method", self.policy())
+
     # --- Dependabot alerts: off is a kept choice (sd:5611) --------------------
 
     def test_alerts_off_read_as_a_kept_choice_and_are_never_turned_on(self) -> None:
@@ -556,3 +569,35 @@ class GithubMethod(unittest.TestCase):
         for metadata, read, want in cases:
             with self.subTest(metadata=metadata, read=read["error"]):
                 self.assertEqual(sd_protection.github_method(metadata, read), want)
+
+    def test_an_incomplete_ruleset_answer_picks_nothing(self) -> None:
+        """Review of sd:15103: a partial answer read as "every method allowed", and that answer was
+        declared for good. A rule with no ruleset id, a ruleset with no known enforcement, and a
+        pull_request rule whose method list is not a list of names are each an incomplete answer."""
+        import sd_protection
+
+        every = dict.fromkeys(sd_protection.ALLOW_FIELD.values(), True)
+        rebase_only = {"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}}
+        active = {"id": 1, "enforcement": "active", "bypass_actors": []}
+        cases = {
+            "no ruleset id": ([dict(rebase_only)], {}),
+            "ruleset id a string": ([dict(rebase_only, ruleset_id="1")], {}),
+            "rule not an object": ([dict(rebase_only, ruleset_id=1), "pull_request"], {1: active}),
+            "no enforcement": ([dict(rebase_only, ruleset_id=1)], {1: {"id": 1}}),
+            "unknown enforcement": ([dict(rebase_only, ruleset_id=1)], {1: {"id": 1, "enforcement": "on"}}),
+            "methods not a list": ([{"type": "pull_request", "ruleset_id": 1,
+                                     "parameters": {"allowed_merge_methods": "rebase"}}], {1: active}),
+            "methods not names": ([{"type": "pull_request", "ruleset_id": 1,
+                                    "parameters": {"allowed_merge_methods": [None]}}], {1: active}),
+            "parameters not an object": ([{"type": "pull_request", "ruleset_id": 1, "parameters": []}],
+                                         {1: active}),
+        }
+        for name, (rules, rulesets) in cases.items():
+            with self.subTest(name):
+                read = {"rules": rules, "rulesets": rulesets, "error": ""}
+                self.assertIsNone(sd_protection.github_method(every, read))
+                self.assertTrue(sd_protection.ruleset_gap(read))
+        complete = {"rules": [dict(rebase_only, ruleset_id=1)], "rulesets": {1: active}, "error": ""}
+        self.assertEqual((sd_protection.github_method(every, complete), sd_protection.ruleset_gap(complete)),
+                         ("rebase", ""))
+

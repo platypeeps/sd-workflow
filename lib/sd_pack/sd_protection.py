@@ -509,14 +509,43 @@ def landing_rules(rules: list, rulesets: dict[int, dict]) -> tuple[list[str] | N
 ALLOW_FIELD = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
 
 
+#: The `enforcement` values a ruleset answers with; any other, or none, is an answer not read.
+ENFORCEMENTS = ("active", "evaluate", "disabled")
+
+
+def ruleset_gap(read: dict[str, Any]) -> str:
+    """What `read` (`read_rulesets`' answer) leaves unknown about the base's rules, "" for nothing.
+
+    The gate reads a rule it cannot place as not enforced; a declaration lasts, so here each such rule
+    is a gap (review of sd:15103): a rule that is no object or cites no ruleset id, a ruleset with no
+    known `enforcement`, and a `pull_request` rule whose parameters or method list are of another shape.
+    """
+    if read.get("error"):
+        return str(read["error"])
+    for rule in read.get("rules") or []:
+        if not isinstance(rule, dict) or not isinstance(rule.get("ruleset_id"), int):
+            return f"a rule names no ruleset: {rule!r}"[:200]
+        ruleset = (read.get("rulesets") or {}).get(rule["ruleset_id"])
+        if not isinstance(ruleset, dict) or ruleset.get("enforcement") not in ENFORCEMENTS:
+            return f"ruleset {rule['ruleset_id']} answered no known enforcement"
+        parameters = rule.get("parameters", {})
+        methods = parameters.get("allowed_merge_methods") if isinstance(parameters, dict) else None
+        if rule.get("type") == "pull_request" and (not isinstance(parameters, dict) or (
+                "allowed_merge_methods" in parameters
+                and not (isinstance(methods, list) and all(isinstance(name, str) for name in methods)))):
+            return f"ruleset {rule['ruleset_id']}'s pull_request rule names its merge methods in another shape"
+    return ""
+
+
 def github_method(metadata: Any, read: dict[str, Any]) -> str | None:
     """The merge method GitHub lands on the base branch, for a policy that declares none (sd:15103).
 
     Of squash, rebase and merge, the first the repository settings (`metadata`) enable, `True` only,
     and the base's active rulesets (`read`, `read_rulesets`' answer) allow; linear history leaves out
-    merge. None when the rulesets did not read or no method fits: the caller declares nothing.
+    merge. None when the rulesets did not read whole (`ruleset_gap`) or no method fits: the caller
+    declares nothing.
     """
-    if not isinstance(metadata, dict) or read.get("error"):
+    if not isinstance(metadata, dict) or ruleset_gap(read):
         return None
     methods, linear = landing_rules(read["rules"], read["rulesets"])
     return next((name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True

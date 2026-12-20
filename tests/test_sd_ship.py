@@ -2833,6 +2833,18 @@ roles:
             self.prepare()
         self.assertEqual(declarations(self.connection, str(self.operator))["policy"]["merge_method"], "merge")
 
+    def test_prepare_declares_nothing_from_an_incomplete_ruleset(self):
+        """Review of sd:15103: a ruleset that answered without its enforcement read as no rule, so
+        prepare declared squash for good where the ruleset allows only rebase."""
+        self.double.rules = [{"type": "pull_request", "ruleset_id": 42,
+                              "parameters": {"allowed_merge_methods": ["rebase"]}}]
+        self.double.rulesets = {42: {"id": 42, "name": "main", "bypass_actors": []}}
+        stderr = io.StringIO()
+        with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(stderr):
+            self.prepare()
+        self.assertNotIn("merge_method", declarations(self.connection, str(self.operator)).get("policy") or {})
+        self.assertIn("enforcement", stderr.getvalue())
+
     def test_prepare_keeps_a_declared_method(self):
         """sd:15103. A method the policy names is never replaced by GitHub's answer."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})
