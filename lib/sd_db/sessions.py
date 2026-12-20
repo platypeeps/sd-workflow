@@ -41,7 +41,7 @@ MAX_DEPTH = 64
 BUILD_BRANCH = re.compile(r"build/sd-(\d{1,9})", re.ASCII)
 BRANCH_ITEM = re.compile(r"(?:^|[-_/])(?:sd-?|b)?(\d{1,9})(?=$|[-_/])", re.ASCII)
 #: An explicit item token, `sd-14233` or `sd14233`: it wins over a later number (`sd-14233-retry-2`, pack sd:15116).
-SD_ITEM = re.compile(r"(?:^|[-_/])sd-?(\d{1,9})(?=$|[-_/])", re.ASCII)
+EXPLICIT_ITEM = re.compile(r"(?:^|[-_/])sd-?(\d{1,9})(?=$|[-_/])", re.ASCII)
 #: An absolute or home path in a shell command, for one the shell lexer cannot read (an unclosed quote).
 COMMAND_PATH = re.compile(r"""(?:^|(?<=[\s'"=:(]))(~?/[^\s'";|&()<>`$]+)""")
 #: The paths one command adds, and the words and characters of it read: a hook pays this on each tool call.
@@ -111,7 +111,7 @@ def item_of(branch: str, connection=None) -> int | None:
         row = connection.execute("SELECT item FROM build WHERE id = ?",
                                  (int(build[1]),)).fetchone() if connection is not None else None
         return row[0] if row else None
-    explicit = SD_ITEM.search(branch or "")
+    explicit = EXPLICIT_ITEM.search(branch or "")
     if explicit:
         return int(explicit[1])
     found = BRANCH_ITEM.findall(branch or "")
