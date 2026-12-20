@@ -82,7 +82,6 @@ def checkout_readings(connection: sqlite3.Connection, now: str
     """
     from .usage import newest_heartbeats
 
-    when = _when
     read_at: dict[str, str] = {}
     listed: dict[str, list[str]] = {}
     unread: dict[str, str] = {}
@@ -96,7 +95,7 @@ def checkout_readings(connection: sqlite3.Connection, now: str
         read_at[host] = stamp
         try:
             interval = int(reading.get("interval_seconds") or READING_SECONDS)
-            age = (when(now) - when(stamp)).total_seconds()
+            age = (_when(now) - _when(stamp)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             unread[host] = f"{host}'s machine reading of {stamp} has no readable time"
             continue
