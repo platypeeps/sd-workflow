@@ -365,8 +365,9 @@ def store_add(args: argparse.Namespace) -> int:
     # Every declared field, as `add` writes every key of a note; an empty one is `None`, as `key:` reads.
     held = {field: values.get(field) for field in fields if field != "status"}
     with db_store(name) as (records, rules, connection):
+        # The plugin's checkout, so the row is not Unassociated on Today (sd:15029).
         row = records.add_row(connection, rules, title=args.title, who=STORE_WHO,
-                              fields=held, body=body, stage=stage)
+                              fields=held, body=body, stage=stage, repo=str(root))
     print(f"added item {row['id']} at {row['path']}")
     return 0
 
@@ -435,7 +436,7 @@ def store_import(args: argparse.Namespace) -> int:
     before any write, naming it. The new rows are one transaction: all of them or none. A first stage
     `human-only` reserves for a person refuses the import, as it refuses `store add` (sd:11908)."""
 
-    kind, _, name, _ = resolve_kind(args.kind)
+    kind, _, name, checkout = resolve_kind(args.kind)
     root = pathlib.Path(args.dir)
     if not root.is_dir():
         raise Refusal(f"{args.dir} is not a directory")
@@ -464,8 +465,8 @@ def store_import(args: argparse.Namespace) -> int:
             raise Refusal("nothing imported: " + "; ".join(problems))
         if fresh and "status" in store_fields(kind):  # a new row starts where `store add` would (sd:11908)
             refuse_human_only(kind, str(kind["initial-status"]), DB_HUMAN)
-        made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title])
-                for title in fresh]
+        made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title],
+                                repo=str(checkout)) for title in fresh]
     for row in made:
         print(f"added item {row['id']} at {row['path']}")
     for title in same:

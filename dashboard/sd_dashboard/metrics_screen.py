@@ -76,7 +76,7 @@ from sd_db import build, provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
-from . import pack_module
+from . import pack_module, waste_screen
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 from .usage_screen import by_model
@@ -1493,8 +1493,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
-        "repeats": _guard(lambda: repeat_blockers(connection, now=now)),
-        "merges": _guard(lambda: person_merged(connection, now=now)),
+        "repeats": _guard(lambda: repeat_blockers(connection, now=now)), "merges": _guard(lambda: person_merged(connection, now=now)),
+        "waste": _guard(lambda: waste_screen.waste(connection, now=now)),  # sd:12594, in its own module (sd:13625)
         "phases": _guard(lambda: phases(connection, now=now, window=window)),
         **ranged,
     }

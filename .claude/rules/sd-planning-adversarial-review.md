@@ -2,7 +2,7 @@
 paths:
   - "docs/work/**"
   - "WORKFLOW.md"
-  - "docs/workflow-reference.md"
+  - "dashboard/sd_dashboard/v2/help.md"
 ---
 
 # SD planning adversarial review

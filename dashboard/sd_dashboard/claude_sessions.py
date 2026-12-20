@@ -46,9 +46,10 @@ from pathlib import Path
 
 from sd_db import reads
 from sd_db.errors import SdDbError
+from sd_db.sessions import item_of
 
 from . import fix_session
-from .active_sessions import BRANCH_ITEM, Unread, _item_id, _reason, elapsed
+from .active_sessions import Unread, _item_id, _reason, elapsed
 
 __all__ = ["builders", "document", "end", "list_agents", "list_processes", "read_work"]
 
@@ -276,7 +277,8 @@ def _descendants(rows: list[tuple[int, int, str]], pid: int) -> list[tuple[int, 
     return out
 
 
-def _session(raw: dict, *, root: Path, clock: float, procs, procs_error: str, trees, trees_error: str, work) -> dict:
+def _session(raw: dict, *, root: Path, clock: float, procs, procs_error: str, trees, trees_error: str, work,
+             connection) -> dict:
     session = str(raw.get("sessionId") or "")
     pid = raw.get("pid") if type(raw.get("pid")) is int else None
     cwd = raw.get("cwd") if isinstance(raw.get("cwd"), str) else ""
@@ -341,9 +343,8 @@ def _session(raw: dict, *, root: Path, clock: float, procs, procs_error: str, tr
         unknown.append(f"its builders' worktrees were not read: {trees_error}")
     tied = set()
     for tree in trees:
-        found = BRANCH_ITEM.search(tree["branch"])
-        if found and _item_id(found[1]) in items:
-            tied.add(_item_id(found[1]))
+        if tree["item"] in items:
+            tied.add(tree["item"])
             if tree["path"] not in paths:
                 paths.append(tree["path"])
     # A builder's worktree is found by the item its branch names; one not found was not read. `document` releases an
@@ -364,8 +365,10 @@ def _session(raw: dict, *, root: Path, clock: float, procs, procs_error: str, tr
             continue
         checkouts.append({"path": path, "branch": state["branch"], "dirty": state["dirty"], "unpushed": state["unpushed"]})
         if path == cwd:
-            found = BRANCH_ITEM.search(state["branch"])
-            task(_item_id(found[1]) if found else None, f"branch {state['branch']}")
+            try:
+                task(_item_id(item_of(state["branch"], connection)), f"branch {state['branch']}")
+            except UNREAD as failure:
+                unknown.append(f"the item of branch {state['branch']} was not read: {_reason(failure)}")
         held = [f"{count} {words}{'' if count == 1 else 's'}"
                 for count, words in ((state["dirty"], "uncommitted file"), (state["unpushed"], "unpushed commit")) if count]
         if held:
@@ -454,12 +457,15 @@ def document(connection, *, now: str, fleet=None, agents=None, processes=None, w
         rows = fleet("sessions").get("worktrees")
         if not isinstance(rows, list):
             raise Unread("fleet collector returned no worktrees")
-        trees = [tree for tree in rows if isinstance(tree, dict) and tree.get("live") is True
+        # `build/sd-<n>` names build n, so its item is that build row's (pack sd:15116).
+        trees = [tree | {"item": _item_id(item_of(tree["branch"], connection))} for tree in rows
+                 if isinstance(tree, dict) and tree.get("live") is True
                  and isinstance(tree.get("path"), str) and isinstance(tree.get("branch"), str)]
     except UNREAD as failure:
         sources["worktrees"] = _reason(failure)
     sessions = [_session(raw, root=root, clock=clock, procs=procs, procs_error=sources["processes"], trees=trees,
-                         trees_error=sources["worktrees"], work=work or read_work) for raw in listed]
+                         trees_error=sources["worktrees"], work=work or read_work, connection=connection)
+                for raw in listed]
     numbers = sorted({task["item"] for row in sessions for task in row["tasks"]})
     # A builder whose item names no live worktree: done (its work landed) releases it; anything else is unread.
     pending = {row["id"]: row.pop("unmatched") for row in sessions}

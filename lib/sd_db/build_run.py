@@ -134,7 +134,7 @@ from .build_run_fix import FixSteps
 from .build_run_heart import Heart, diagnose_signals, last_tool_call, process_tree, say
 from .build_run_judge import ASIDE as ASIDE
 from .build_run_judge import RATE_LIMIT_MARKERS as RATE_LIMIT_MARKERS
-from .build_run_judge import Unread, _read, judge
+from .build_run_judge import READ_SECONDS, Unread, _read, judge
 from .build_run_judge import changed_lines as changed_lines
 from .build_run_judge import defined_names as defined_names
 from .build_run_judge import function_words as function_words
@@ -222,6 +222,9 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         self.log = self.logs / f"{ident}.jsonl"
         self.reviewed: str | None = None
         self.blockers: list[dict] = []
+        # `stacked`'s read of the open pull requests and the bases it fetched, once a run (sd:14233).
+        self.open_pulls: list[dict] | None = None
+        self.stack_fetched: set[str] = set()
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
         self.own_env = dict(self.env)  # what each spawn's `threads` caps from
@@ -700,7 +703,67 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
 
     def base(self) -> str:
-        """`origin/<branch>` the build starts from and opens its pull request onto: the row's `policy.base`,
+        """`origin/<branch>` the review, checks and brief measure the branch from: a stacked pull request's base
+        (`stacked`, sd:14233), else `default_base`."""
+        stacked = self.stacked()
+        return f"origin/{stacked[0]}" if stacked else self.default_base()
+
+    def stacked(self) -> tuple[str, str] | None:
+        """sd:14233: `(base, url)` of the open pull request whose head this branch holds and that targets a
+        branch other than `default_base`: a builder reset the branch onto a stacked pull request. None before
+        the worktree exists, off GitHub, when no origin branch but the default base is under the head (no gh
+        call then), or when no such pull request is open. A head the default base holds too is no stack. A
+        failed read raises `Unread`, never a guessed base; the base is fetched once found.
+        """
+        if not (self.work / ".git").exists():  # a folder git has not made a worktree yet holds no refs to read
+            return None
+        default = self.default_base()
+        # Local refs first: with no origin branch under the head that the default base lacks (the run's own
+        # branch aside) nothing stacks, and a GitHub outage must not stop the build.
+        under = _read([*self.tools.git, "-C", str(self.work), "for-each-ref", "--format=%(refname)", "--merged",
+                       "HEAD", "--no-merged", default, "refs/remotes/origin/"], env=self.env).split()
+        if not [ref for ref in under if ref != f"refs/remotes/origin/{self.row['branch']}"]:
+            return None
+        if self.open_pulls is None:
+            repository = self.github()
+            # shortcut: the first 100 open pull requests only; page when a repository keeps more open.
+            listed = _read([*self.tools.gh, "pr", "list", "--repo", repository, "--state", "open", "--json",
+                            "url,baseRefName,headRefOid", "--limit", "100"], env=self.env) if repository else "[]"
+            try:
+                rows = json.loads(listed)
+            except ValueError:
+                raise Unread("gh pr list answered no JSON") from None
+            if not isinstance(rows, list) or not all(
+                    isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key]
+                                                  for key in ("url", "baseRefName", "headRefOid")) for row in rows):
+                raise Unread("gh pr list gave no pull requests with a url, base and head")
+            self.open_pulls = [row for row in rows if f"origin/{row['baseRefName']}" != default]
+        held = [row for row in self.open_pulls
+                if self.ancestor(row["headRefOid"], "HEAD") and not self.ancestor(row["headRefOid"], default)]
+        if not held:
+            return None
+        nearest = min(held, key=lambda row: int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
+                                                       f"{row['headRefOid']}..HEAD"], env=self.env)))
+        base = nearest["baseRefName"]
+        if base not in self.stack_fetched:
+            _read([*self.tools.git, "-C", str(self.work), "check-ref-format", "--branch", base], env=self.env)
+            _read([*self.tools.git, "-C", str(self.work), "fetch", "-q", "--no-tags", "origin",
+                   f"+refs/heads/{base}:refs/remotes/origin/{base}"], env=self.env)
+            self.stack_fetched.add(base)
+        return base, nearest["url"]
+
+    def ancestor(self, commit: str, of: str) -> bool:
+        """Whether `commit` is in `of`'s history; a commit the worktree does not hold is not."""
+        try:
+            done = subprocess.run([*self.tools.git, "-C", str(self.work), "merge-base", "--is-ancestor", commit, of],
+                                  capture_output=True, text=True, timeout=READ_SECONDS, check=False,
+                                  stdin=subprocess.DEVNULL, env=self.env)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Unread(f"git merge-base gave no answer: {error}") from None
+        return done.returncode == 0
+
+    def default_base(self) -> str:
+        """`origin/<branch>` the build starts from and the lane merges into: the row's `policy.base`,
         else `origin/HEAD` (sd:12894). A hub fault reading the row raises, never a guessed base."""
         declared = policy_base(repos.declarations(self.db, self.row["repo"]))
         if declared:

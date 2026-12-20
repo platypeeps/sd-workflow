@@ -13451,9 +13451,9 @@ class Watch(Lane):
 
     def test_the_workflow_restarts_a_watch_without_its_failed_item(self) -> None:
         """Lead review of sd:11184: a failed entry ends a watch at its first read, the test above, so a restart
-        that names it again never polls the others. The workflow reference drops it until it is queued again."""
-        text = (REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
-        bullet = text.split("- **Keep one `sd-ship lane watch", 1)[1].split("\n- **", 1)[0]
+        that names it again never polls the others. Help drops it until it is queued again."""
+        text = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
+        bullet = text.split("- Keep one `sd-ship lane watch", 1)[1].split("\n- ", 1)[0]
         self.assertIn("naming every item the lead has pending in that lane", bullet)
         self.assertIn("restart it naming the items still pending", bullet)
         self.assertIn("name the failed item again once it is queued again", bullet)
@@ -13462,8 +13462,8 @@ class Watch(Lane):
     def test_the_workflow_states_the_watch_exits_the_lane_rules_state(self) -> None:
         """sd:14963: a watch prints no `ok: true` on any exit, so "restart after any exit whose output lacks
         `ok: true`" meant every exit; and `--mine` exits 1 again at once on a prior failure."""
-        text = (REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
-        bullet = text.split("- **Keep one `sd-ship lane watch", 1)[1].split("\n- **", 1)[0]
+        text = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
+        bullet = text.split("- Keep one `sd-ship lane watch", 1)[1].split("\n- ", 1)[0]
         self.assertNotIn("lacks `ok: true`", bullet)
         for exit_line in ("exits 0 once every item merged", "1 at the first end that is not a delivered merge",
                           "3 with `ok: false`", "exits 1 again at once"):

@@ -53,6 +53,7 @@ from typing import Any, Iterable
 
 from .database import transaction
 from .reads import DOCUMENT_TYPE, document_view
+from .repos import row_for
 from .sources import MigrationRefused
 from .sources.vault import DUE, NOT_FIELDS, SOURCE, plugin_entries
 from .workflow import MissingItem, WorkflowError, _checked_state, _text, item_state
@@ -197,11 +198,14 @@ def _read(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: str,
-            fields: dict[str, Any] | None = None, body: str = "", stage: str | None = None) -> dict[str, Any]:
+            fields: dict[str, Any] | None = None, body: str = "", stage: str | None = None,
+            repo: str | None = None) -> dict[str, Any]:
     """A new base row at path `<kind>/<title>.md`, at the kind's initial stage unless `stage` is given.
 
     `stage` other than the initial one must be a move the graph allows from
     it. Every floored field must be given. The body is stored as given.
+    `repo` files the row under that checkout when it is a registered repository, as `sd store` gives
+    it the plugin's (sd:15029); an unregistered one leaves the row with none, as before.
     """
     who = _text(who, "who")
     _refuse_removed_driver(rules)
@@ -223,7 +227,9 @@ def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: st
     with transaction(connection):
         _refuse_taken(connection, path)
         _refuse_duplicate(connection, rules, values, skip=None)
-        item = create_item(connection, kind="idea", title=title, status=rules.stages[stage],
+        owner = row_for(connection, repo) if repo else None
+        repo = str(owner["path"]) if owner is not None else None
+        item = create_item(connection, kind="idea", title=title, status=rules.stages[stage], repo=repo,
                            source=SOURCE, external_id=identity, path=path, stage=stage,
                            fields={**values, "kind": rules.kind}, body={"markdown": body}, session=who,
                            due=dates.get("due"), created_at=dates.get("created_at"))

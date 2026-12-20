@@ -92,7 +92,9 @@ FAKE = textwrap.dedent('''
     queue = json.loads(plan.read_text()) if plan.exists() else []
     # `gh repo view` (the visibility read) takes no plan: plans/visibility.txt answers it.
     viewing = role == "gh" and sys.argv[1:3] == ["repo", "view"]
-    mode = queue.pop(0) if queue and not viewing else "default"
+    # `gh pr list` with no `--head` (the stacked read, sd:14233) takes no plan either.
+    listing = role == "gh" and sys.argv[1:3] == ["pr", "list"] and "--head" not in sys.argv
+    mode = queue.pop(0) if queue and not viewing and not listing else "default"
     plan.write_text(json.dumps(queue))
     if viewing:  # `gh repo view R --json isPrivate`: public unless plans/visibility.txt says otherwise
         said = (plans / "visibility.txt").read_text().strip() if (plans / "visibility.txt").exists() else "public"
@@ -200,6 +202,8 @@ FAKE = textwrap.dedent('''
             db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'decision', ?)",
                        (rule["item"], datetime.now(UTC).isoformat(timespec="seconds"), rule["body"]))
             db.commit()
+        if mode == "stack":  # sd:14233: the builder resets its branch onto a pull request's head first
+            git("reset", "-q", "--hard", (plans / "stack.txt").read_text().strip())
         # A function per round: a change outside any function holds every later blocker (sd:9769).
         added = f"def {mode}(): pass\\n"
         # `rule_apart`: a ruling round whose fix commits to a file no blocker names (sd:10286)
@@ -471,6 +475,10 @@ FAKE = textwrap.dedent('''
         argv = sys.argv[1:]
         def opt(name):
             return argv[argv.index(name) + 1]
+        if listing:
+            print(json.dumps([{"url": row["url"], "baseRefName": row["base"], "headRefOid": row["sha"]}
+                              for row in pulls if row["state"] == "open" and row.get("sha")]))
+            sys.exit(0)
         if argv[:2] == ["pr", "list"]:
             # As GitHub answers: `--head` matches the name in forks too; the head is the branch's tip now.
             def tip(name):
@@ -711,11 +719,11 @@ class Case(unittest.TestCase):
         self.plans.mkdir()
         tools = self.root / "tools"
         tools.mkdir()
-        for role in ("claude", "sd-review", "sd-ship", "sd-docs-lint"):
+        for role in ("claude", "sd-review", "sd-ship", "sd-docs-lint", "gh"):
             (tools / f"{role}.py").write_text(FAKE, encoding="utf-8")
         self.tools = build_run.Tools(**{name: [sys.executable, str(tools / f"{role}.py")] for name, role in
                                         (("claude", "claude"), ("review", "sd-review"), ("ship", "sd-ship"),
-                                         ("lint", "sd-docs-lint"))})
+                                         ("lint", "sd-docs-lint"), ("gh", "gh"))})
         self.env = {**os.environ, "FAKE_PLANS": str(self.plans), "FAKE_DB": str(self.database),
                     "FAKE_BIN": str(BIN)}
         self.logs = self.root / "bulk"
@@ -895,6 +903,41 @@ class Judge(unittest.TestCase):
         found = [ast.literal_eval(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
                  and any(isinstance(target, ast.Name) and target.id == "RATE_LIMIT_MARKERS" for target in node.targets)]
         self.assertEqual([build_run.RATE_LIMIT_MARKERS], found)
+
+
+class Stacked(Case):
+    """sd:14233: a branch reset onto a pull request stacked on a feature branch is measured from that branch."""
+
+    def test_a_stacked_branch_reviews_from_its_pull_requests_base_and_blocks_before_the_lane(self):
+        tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
+        feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
+        topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
+        support.git(self.repo, "push", "-q", "origin", f"{feature}:refs/heads/feature/x", f"{topic}:refs/heads/topic")
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": "https://github.com/fixture/repo/pull/7", "head": "topic", "base": "feature/x", "state": "open",
+             "sha": topic},
+            {"url": "https://github.com/fixture/repo/pull/8", "head": "other", "base": "release", "state": "open",
+             "sha": support.git(self.repo, "rev-parse", "origin/main")}]))  # main holds its head: no stack
+        (self.plans / "stack.txt").write_text(topic)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("stacked on feature/x: land by hand", ended["blocked"])
+        self.assertIn("https://github.com/fixture/repo/pull/7", ended["blocked"])
+        [review] = self.calls("sd-review")
+        self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
+        self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
+
+    def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
+        """A failed GitHub read stops only a build some origin branch under the head may stack on."""
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
 
 
 class Supervise(Case):
@@ -3328,6 +3371,40 @@ class Supervise(Case):
         ended = self.supervisor(checks=lambda work: []).run()
         self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
         self.assertIn("sd gate check gave no result", ended["why"])
+
+    def gate_check_says(self, report: dict, summary: str):
+        """A managed gate whose `sd gate check` waited out a busy slot on stderr, then printed `report`."""
+        waits = "".join(f"still waiting for a gate slot after {n * 60}s: 2 of 2 in use; slot 1 held by tests "
+                        f"(pid {n}) in example.test/worktree\n" for n in range(1, 40))
+        said = json.dumps({"exit_code": 1, "status": "failure", "summary": summary, "report": report})
+        tools = self.root / "tools"
+        (tools / "check.py").write_text(f"import sys\nsys.stderr.write({waits!r})\nprint({said!r})\nsys.exit(1)\n",
+                                        encoding="utf-8")
+        check = [sys.executable, str(tools / "check.py")]
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")], check=check)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1", "fix"], sd_review=["blocking", "offdelta", "clean"])
+        return self.supervisor(checks=lambda work: []).run()
+
+    def test_a_failed_gate_s_finding_is_its_summary_not_its_slot_wait(self):
+        """sd:15028: the gate waited 391 s for a busy slot, then a test failed; the finding kept the last 1500
+        characters of stdout and stderr, which were the slot-wait lines, so the lead ruled a real failure gate
+        contention. The finding is the gate's own summary."""
+        failed = "sd-check fail (precheck pass, check fail: shard tests.test_example: 1s exit=1)"
+        self.gate_check_says({"status": "fail", "gate_slot": {"timed_out": False, "waited_seconds": 391.0}}, failed)
+        fix = self.calls("claude")[2]["argv"]
+        prompt = fix[fix.index("-p") + 1]
+        self.assertIn(failed, prompt)
+        self.assertNotIn("still waiting for a gate slot", prompt)
+
+    def test_a_gate_that_ran_out_its_slot_wait_is_no_fix_round(self):
+        """sd:15028: a gate that found no free slot in its bound ran no check: unknown, never a code blocker."""
+        ended = self.gate_check_says({"status": "fail", "gate_slot": {"timed_out": True}},
+                                     "sd-check fail: no gate slot came free")
+        self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
+        self.assertIn("no gate slot", ended["why"])
 
     def test_a_filed_follow_up_is_a_rebuttal_the_lane_review_honours(self):
         """Review of sd:9769: the lane reviews the branch again; the same finding must not block it there."""
@@ -5870,6 +5947,11 @@ class Supervise(Case):
             self.assertNotIn("Refs: sd:N", brief)
         self.assertIn("its item's `Closes: sd:N` trailer on it", " ".join(build_run.FIX.split()))
 
+    def test_the_brief_says_prepare_refuses_a_commit_naming_no_item(self):
+        """sd:14753: `sd-ship prepare` refuses a commit below the tip that names no item, as a rebase lands it
+        as it is; the brief says why each commit carries its trailer, so a lead need not squash after review."""
+        self.assertIn("refuses a commit below the tip that names no item", " ".join(build_run.BRIEF.split()))
+
     def test_the_brief_runs_make_precheck_before_the_report(self):
         """sd:12840: the lane failed on precheck tests and the mypy ratchet a builder never ran; the brief
         has each builder run `make precheck`, which runs `make lint`, before its report."""
@@ -7474,7 +7556,7 @@ class ItemCap(Case):
         self.plan(claude=["rule_apart"], sd_review=["clean"])
         ended = self.supervisor().run()
         self.assertNotIn("did not read", self.latest()["detail"] or "")
-        self.assertEqual(ended["step"], "enqueued", ended)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
 
     def test_a_hung_archive_mount_does_not_stall_the_round_file_read(self):
         """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the
@@ -8427,7 +8509,7 @@ class Unmanaged(Case):
         ended = self.supervisor(checks=lambda work: [PASS]).run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("git push", ended["blocked"])
-        self.assertEqual(([c for c in self.calls("gh") if c["argv"][0] == "pr"], self.pulls()), ([], []))
+        self.assertEqual(([c for c in self.calls("gh") if "--head" in c["argv"]], self.pulls()), ([], []))
 
     def test_a_refused_create_blocks(self):
         self.press()
@@ -8479,7 +8561,7 @@ class Unmanaged(Case):
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         ended = self.supervisor(checks=lambda work: [PASS]).run()
-        self.assertEqual(ended["step"], "enqueued", ended)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
         own = self.pulls()[-1]["url"]
         self.assertNotEqual(own, fork)
         self.assertEqual(self.contribution(self.items[0]).get("pull_url"), own)
@@ -8698,6 +8780,7 @@ class Unmanaged(Case):
             self.assertIn("--body-only", lint["argv"])
 
     def test_a_managed_run_never_calls_gh_or_its_checks(self):
+        """No origin branch but the default base sits under the head: no stack, no gh read (sd:14233)."""
         self.db.execute("UPDATE repo SET managed = 1")
         self.press()
         self.write_pr()

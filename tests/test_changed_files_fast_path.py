@@ -64,8 +64,8 @@ def load_selector() -> types.ModuleType:
 ALWAYS_RUN_NAMES = (
     "test_governed_pathspec", "test_live_docs_cite_no_items",
     "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
-    "test_retired", "test_sd_db_import_gateway", "test_verb_inventory",
-    "test_workflow_policy",
+    "test_retired", "test_sd_db_import_gateway", "test_sd_env_names",
+    "test_verb_inventory", "test_workflow_policy",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a
@@ -724,6 +724,24 @@ class TheLibrarySelection(TreeCase):
                 selection, reason = self.selector.select(self.root, [path])
                 self.assertIsNone(selection, reason)
                 self.assertEqual(reason, f"no test module names {path}")
+
+    def test_a_data_file_is_no_module_an_open_ended_load_reaches(self) -> None:
+        """sd:13612: `import_module(f"sd_dashboard.{name}")` reached Help's `help.md`, so a Help edit
+        selected 406 of 425 modules. An import loads no `.md`; the tests naming the file select it."""
+        (self.root / "dashboard/app").mkdir()
+        (self.root / "dashboard/app/__init__.py").write_text("")
+        (self.root / "dashboard/app/page.py").write_text("VALUE = 1\n")
+        (self.root / "dashboard/app/page.md").write_text("# Page\n")
+        (self.root / "dashboard/load.py").write_text(
+            'import importlib\n\ndef load(name):\n    return importlib.import_module(f"app.{name}")\n')
+        (self.root / "tests/test_load.py").write_text('MODULE = "load"\n' + FIXTURE_TEST)
+        (self.root / "tests/test_page.py").write_text('PAGE = "dashboard/app/page.md"\nMODULE = "page"\n'
+                                                      + FIXTURE_TEST)
+
+        self.assertIn("tests.test_load", self.select("dashboard/app/page.py") or [])
+        selection = self.select("dashboard/app/page.md") or []
+        self.assertIn("tests.test_page", selection)
+        self.assertNotIn("tests.test_load", selection)
 
     def test_a_package_file_selects_by_the_package_name(self) -> None:
         """`__main__` is in every `if __name__ == "__main__"`: as a name,

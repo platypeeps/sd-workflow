@@ -163,7 +163,8 @@ Rules:
   target, else `make lint`; precheck runs `make lint`, the mypy ratchet included. Fix each failure it
   names: the review's gate runs it at your head and sends a failure back as a blocker (sd:12840).
 {rules}- End the commit that delivers a whole item with a `Closes: sd:N` trailer: an item no trailer names
-  stays open and is not delivered. Add no attribution lines.
+  stays open and is not delivered, and `sd-ship prepare` refuses a commit below the tip that names no
+  item, as a rebase lands it as it is (sd:14753). Add no attribution lines.
 - Give each later fix-up of a delivered item that item's `Closes: sd:N` trailer again: a bundle drop
   reads whose a commit is from that trailer alone, and refuses a commit that cites no item (sd:10319).
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
