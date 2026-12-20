@@ -707,7 +707,7 @@ class NoItemContracts(unittest.TestCase):
         before = self.snapshot()
         opened = []
 
-        def readonly(database, *, write=True):
+        def readonly(database, *, write=True, check_build=False):
             self.assertEqual(pathlib.Path(database), self.database)
             self.assertIs(write, False, "read-only commands must not request a writable connection")
             opened.append(database)
@@ -806,7 +806,7 @@ class NoItemContracts(unittest.TestCase):
             def __getattr__(self, name):
                 return getattr(self.connection, name)
 
-        def failing(database, *, write=True):
+        def failing(database, *, write=True, check_build=False):
             return FailingQueries(connect(database, write=write))
 
         with patch("sd_db.database.connect", side_effect=failing):

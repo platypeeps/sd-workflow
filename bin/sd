@@ -10,6 +10,14 @@ from __future__ import annotations
 import pathlib
 import sys
 
+# `sd status` and `sd pr-state` read only, the pack's own folders included:
+# set before the first import, so neither leaves a `__pycache__` (sd:13597).
+# The verb is the first word, or the one after a leading `-C DIR` or `-CDIR`.
+_words = sys.argv[1:]
+_words = _words[2:] if _words[:1] == ["-C"] else _words[1:] if _words[:1] and _words[0].startswith("-C") else _words
+if _words[:1] in (["status"], ["pr-state"]):
+    sys.dont_write_bytecode = True
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 # The helper modules, beside bin/ since sd:11310.
 sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))

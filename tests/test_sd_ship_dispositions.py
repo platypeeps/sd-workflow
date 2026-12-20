@@ -120,6 +120,34 @@ class DispositionTests(unittest.TestCase):
         forged = dict(proposal, findings=[dict(proposal["findings"][0], lead=True)])
         self.rejected_proposal(forged)
 
+    def test_one_build_ruling_clears_one_blocker_of_its_claim(self):
+        """sd:14839: two blocking findings with one claim (path, line, summary, evidence) but distinct
+        instances are two blockers; one build ruling answered one of them. Prepare read the rulings as a set
+        of claims, so the one ruling cleared both. Two rulings of one run clear both; a retry run ruling the
+        same blocker again is still one ruling."""
+        from sd_db.writes import record_state
+        where = {"repository": "fixture/repo", "branch": "build/fixture", "head": "a" * 40}
+        blocker = {"path": "src.py", "line": 1, "summary": "fixture finding", "evidence": "python3 src.py",
+                   "disposition": "blocking", "instances": ["src.py:1"]}
+        findings = [blocker, dict(blocker, instances=["other.py:4"])]
+
+        def rule(run, number):
+            record_state(self.connection, "checkpoint",
+                         key=f"ship-adjudication:build-run:{run}:ruling:{where['head']}:{number}",
+                         body={"decision": "accepted", "proposal": {"bindings": where, "findings": [{
+                             "raw_finding": {name: blocker[name] for name in ("path", "line", "summary", "evidence")},
+                             "response_disposition": "rebutted", "ruled": True, "reason": "no failing input"}]}})
+
+        rule("run1", 1)
+        self.assertFalse(sd_ship_dispositions.build_ruled(self.connection, where, findings),
+                         "one ruling cleared a distinct, unruled blocker")
+        rule("run2", 1)
+        self.assertFalse(sd_ship_dispositions.build_ruled(self.connection, where, findings),
+                         "a retry's ruling of the same blocker counted twice")
+        self.assertTrue(sd_ship_dispositions.build_ruled(self.connection, where, findings[:1]))
+        rule("run1", 2)
+        self.assertTrue(sd_ship_dispositions.build_ruled(self.connection, where, findings))
+
     def test_a_lead_review_is_answered_past_an_incomplete_ship_pass_and_parked(self):
         """sd:10926 ruling round. A prepare that failed with no valid receipt keeps its reserved pass at the
         head: it is no review, so the lead's still answers. sd:12825: a park records there too, by template

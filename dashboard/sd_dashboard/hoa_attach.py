@@ -265,7 +265,7 @@ def listing(connection, parameters: dict, site: Site | None = None):
 
 
 def _fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=research_slides.SLIDES_TIMEOUT) as answer:  # noqa: S310 - checked host
+    with urllib.request.urlopen(url, timeout=research_slides.SLIDES_TIMEOUT) as answer:  # noqa: S310 - checked host  # nosec B310
         data = answer.read(PICTURE_BYTES + 1)
     if len(data) > PICTURE_BYTES:
         raise LookupError(f"the picture is over {PICTURE_BYTES // (1024 * 1024)} MB")
