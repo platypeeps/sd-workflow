@@ -202,7 +202,7 @@ class Changed(Served):
         super().setUp()
         self.v2 = self.root / "repo" / "v2"
         (self.v2 / "static").mkdir(parents=True)
-        for name in ("home.html", "tasks.html", "static/tokens.css"):
+        for name in ("today.html", "tasks.html", "static/tokens.css"):
             (self.v2 / name).write_text("old\n")
         self.git("init", "-q")
         self.git("add", ".")
@@ -219,11 +219,11 @@ class Changed(Served):
         (self.v2 / name).write_text("new\n")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qam", "change")
 
-    def test_a_change_to_home_html_draws_home_in_every_variant(self) -> None:
-        self.commit("home.html")
+    def test_a_change_to_today_html_draws_today_in_every_variant(self) -> None:
+        self.commit("today.html")
         code, out, err = self.run_main("--changed", self.base)
         self.assertEqual((code, err), (0, ""))
-        self.assertIn(str(self.out / "home-light-1440.png"), out.splitlines())
+        self.assertIn(str(self.out / "today-light-1440.png"), out.splitlines())
         self.assertEqual(len(out.splitlines()), 4)
 
     def test_a_branch_that_changes_no_page_draws_nothing(self) -> None:
@@ -231,10 +231,10 @@ class Changed(Served):
         self.assertEqual((code, out, err), (0, "", ""))
         self.assertFalse(self.out.exists())
 
-    def test_files_map_to_their_pages_and_a_shared_file_to_home(self) -> None:
-        self.assertEqual(shots.pages_for(["tasks.html", "static/metrics.css", "static/home-kiosk.js", "pages/home.py"]),
-                         ["/home", "/metrics", "/tasks"])
-        self.assertEqual(shots.pages_for(["static/tokens.css"]), ["/home"])
+    def test_files_map_to_their_pages_and_a_shared_file_to_today(self) -> None:
+        self.assertEqual(shots.pages_for(["tasks.html", "static/metrics.css", "static/today.js", "pages/today.py"]),
+                         ["/metrics", "/tasks", "/today"])
+        self.assertEqual(shots.pages_for(["static/tokens.css"]), ["/today"])
         self.assertEqual(shots.pages_for(["health.html", "static/places.js"]), ["/health", "/places"])
 
 

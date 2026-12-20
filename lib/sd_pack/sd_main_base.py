@@ -35,7 +35,8 @@ KIND_REQUIRED = ("fields", "initial-status")
 # settings namespace a plugin prefix fits whose keys no fixed list names; hoa and home are in CORE_SETTINGS.
 RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep"})
 #: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
-#: never deletes them. The HOA and Home pages are core until sd:11260; build.* is the build runner's.
+#: never deletes them. The hoa.* and home.* rows the HOA and Home pages read stay kept after those
+#: pages left the core (sd:11260); build.* is the build runner's.
 CORE_SETTINGS = frozenset({"hoa.water_system_folder", "hoa.light_system_folder", "hoa.google_account",
                            "home.drive_folder", "home.google_account", "build.auto_pickup", "build.paused_repos"})
 PREFIX_PATTERN = re.compile(r"^[a-z]{2,5}$")
