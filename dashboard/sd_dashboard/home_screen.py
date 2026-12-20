@@ -115,7 +115,7 @@ SERVICES = {
 #: Seconds for each socket step of one service call: Home Assistant answers once the service has run, and a lock takes a while.
 SERVICE_TIMEOUT = 10.0
 
-#: The item each service call's journal note goes on: the Home page's (sd:2117), which `v2/pages/home.py` names too.
+#: The item each service call's journal note goes on: the Home page's (sd:2117), which the home plugin's page names too.
 JOURNAL_ITEM = 2117
 
 #: The most bytes of a refusal's body read for Home Assistant's reason, and the most characters of it shown.
