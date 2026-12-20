@@ -57,8 +57,12 @@ Provenance names the same repository, with the commits that added it.
   frontmatter runs the `sd-builder-guard` hook by name, before Bash and at
   Stop, through the link below.
 - `~/.local/bin/sd` and `~/.local/bin/sd-*` — one symlink per executable in
-  `bin/`, so the commands resolve from any directory; `--bin-dir DIR` puts them
-  elsewhere. The installer never edits `PATH`: `--user` warns when the link
+  `bin/` but the internal hooks below, which settings.json runs by their
+  checkout path, so the commands resolve from any directory; `--bin-dir DIR`
+  puts them elsewhere. `sd note`, `sd rules`, `sd size-report`,
+  `sd pr-state`, `sd skill-adopt` and `sd status` are `sd` verbs; their old
+  `sd-*` names are shims that run them. The installer never edits `PATH`:
+  `--user` warns when the link
   directory is not on it, and `--status` says how many commands resolve.
 - seven hook entries in `~/.claude/settings.json` — `SessionStart` for
   `sd-handoff-restore` (`startup`, `clear`) and `sd-session-trail`

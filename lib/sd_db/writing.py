@@ -308,7 +308,7 @@ def _draft(text: str) -> str | None:
 
 def _prose_digest(prose: str) -> str:
     """The draft digest: whitespace-normalized, so only a prose change moves it."""
-    return hashlib.sha1(" ".join(prose.split()).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(" ".join(prose.split()).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _snapshot(row) -> dict:
@@ -1120,7 +1120,7 @@ def _sentences(prose: str) -> list[str]:
 
 
 def _sentence_hash(sentence: str) -> str:
-    return hashlib.sha1(sentence.encode("utf-8")).hexdigest()[:8]
+    return hashlib.sha1(sentence.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
 
 
 def reviewed_record(prose: str) -> str:

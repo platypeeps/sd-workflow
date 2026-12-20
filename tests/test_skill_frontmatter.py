@@ -311,6 +311,9 @@ class DocumentedFlagTests(unittest.TestCase):
             if path.parent.name not in EXPECTED:
                 continue
             tool = REPO_ROOT / "bin" / path.parent.name
+            # A command folded into `sd` keeps its code in lib/sd_pack (sd:13597).
+            folded = REPO_ROOT / "lib" / "sd_pack" / f"{path.parent.name.replace('-', '_')}_cli.py"
+            tool = folded if folded.is_file() else tool
             if tool.is_file():
                 found.append((path.parent.name, path, tool))
         return found

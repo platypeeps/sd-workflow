@@ -1158,7 +1158,7 @@ def ended_kind(queue: Queue) -> str:
 
     try:
         database = hub_database(queue.environ)
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
         try:
             host = sd_lib.lane_host(connection, queue.repository)[0]
         finally:

@@ -3445,6 +3445,19 @@ class LinkEdgeCaseTests(InstallerHarness):
         self.assertIn("is outside --home", output)
         self.assertEqual(sorted(outside.iterdir()), [])
 
+    def test_the_internal_hooks_get_no_link(self):
+        """sd:13597: a hook runs by its checkout path from settings.json, so no hook is linked onto PATH."""
+        common = self.home / "bin" / "common"
+        rc, _output = self.run_cli("--user", "--bin-dir", str(common))
+        self.assertEqual(rc, 0)
+        hooks = {Path(command).name for command, _event, _matchers in sd_install.HOOK_SPECS}
+        self.assertEqual(hooks, {"sd-handoff-restore", "sd-session-trail", "sd-skill-use",
+                                 "sd-issue-guard", "sd-session-beat"})
+        linked = {entry.name for entry in common.iterdir()}
+        self.assertEqual(linked & hooks, set())
+        self.assertIn("sd", linked)
+        self.assertIn("sd-builder-guard", linked, "an agent's frontmatter runs it by name")
+
     def test_a_bin_dir_inside_the_home_takes_the_links(self):
         """`--bin-dir ~/bin/common` is what a machine whose PATH lacks `~/.local/bin` passes."""
         common = self.home / "bin" / "common"
