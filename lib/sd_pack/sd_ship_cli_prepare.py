@@ -57,11 +57,12 @@ class PrepareSteps(ShipState):
 
         A rebase prepare amends the tip with its trailers; one that stopped before the push left the
         checkout there, and the next prepare's lease refused the pushed head as one it never held. Only
-        the head prepare wrote moves: a commit made on top of it stays. A reset that fails is named, and
-        the stop that got here is the one raised.
+        the head prepare wrote moves: a commit made on top of it stays, and so does a head a review pass
+        read, whose findings are ruled and fixed there (`lease` knows the head it replaced). A reset that
+        fails is named, and the stop that got here is the one raised.
         """
         rewrite, self.unpushed_rewrite = self.unpushed_rewrite, None
-        if rewrite is None:
+        if rewrite is None or any(entry.get("head") == rewrite[1] for entry in self.state.get("passes") or []):
             return
         try:
             if git(self.root, "rev-parse", "HEAD") == rewrite[1]:

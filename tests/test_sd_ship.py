@@ -2260,18 +2260,44 @@ roles:
         _git(self.root, "add", name)
 
     def test_a_rebase_prepare_that_fails_after_its_rewrite_puts_the_branch_back(self):
-        """sd:14929. Prepare amended the tip with its trailers, then stopped before the push: the checkout
-        stayed at the amended head, so the next prepare's lease refused the pushed head as never held."""
+        """sd:14929. Prepare amended the tip with its trailers, then stopped before any review pass read
+        it: the checkout stayed at the amended head, so the next prepare's lease refused the pushed head."""
         self.rebase_branch()
         _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
         queued = _git(self.root, "rev-parse", "HEAD")
-        with patch.object(ship.Ship, "check_review", side_effect=ship.Refusal("fixture: review stopped")):
+        with patch.object(ship.Ship, "review", side_effect=ship.Refusal("fixture: review stopped")):
             with self.assertRaisesRegex(ship.Refusal, "fixture: review stopped"):
                 self.delivering()
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
         self.delivering()
         self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+
+    def test_a_rebase_prepare_keeps_the_head_a_blocked_review_read(self):
+        """sd:14929 review. A review that blocks was read at the rewritten head: the branch stays there,
+        so the findings are ruled and fixed on that head, and the next prepare pushes the fix."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        queued = _git(self.root, "rev-parse", "HEAD")
+        provider = self.programs / "review-fixture"
+        clean = provider.read_text()
+        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
+            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+            "family": "correctness", "summary": "value is wrong",
+            "evidence": "python3 src.py: Traceback",
+        }]}}
+        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
+        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
+            self.delivering()
+        reviewed = self.operation().state["passes"][-1]["head"]
+        self.assertNotEqual(reviewed, queued)
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), reviewed)
+        provider.write_text(clean)
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.delivering()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+        self.assertIn("fix: the finding", _git(self.root, "log", "--format=%s", "-3"))
 
     def test_a_rebase_prepare_keeps_a_commit_made_after_its_rewrite(self):
         """sd:14929. The put-back moves only the head prepare wrote; a commit on top of it stays."""

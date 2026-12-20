@@ -586,6 +586,10 @@ class MergeSteps(ShipState):
         reviews = [self.state] + list(self.state.get("superseded_reviews") or [])
         known = {head, before, str(self.state.get("head") or "")} | {
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
+        # The branch's reflog holds each head it was at: the one a kept rewrite replaced too (sd:14929 review).
+        if remote and remote not in known:
+            held = sd_lib.git_output(["reflog", "show", "--format=%H", f"refs/heads/{self.branch}", "--"], self.root)
+            known |= set((held or "").split())
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
             where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
