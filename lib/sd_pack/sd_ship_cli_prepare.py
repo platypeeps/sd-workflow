@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import sd_lib
+import sd_protection
 import sd_ship_body
 from sd_ship_cli_base import (
     PULL_HEAD_ATTEMPTS,
@@ -150,6 +151,7 @@ class PrepareSteps(ShipState):
             raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
         merges_here = self.merges_here()
         if merges_here:  # before review, not at merge, and before a catch-up commits (sd:12251)
+            self.declare_github_method(metadata, base)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -462,6 +464,28 @@ class PrepareSteps(ShipState):
         if lowered is not None:
             self.note_demotion(lowered)
         return mode
+
+    def declare_github_method(self, metadata: dict, base: str) -> None:
+        """Declare the method GitHub lands on `base` when the policy, and its owner's preset, name none
+        (sd:15103): squash was assumed, and a rebase-only repository refused every prepare. A rules read
+        that fails, no method that fits, or a write the row refuses declares nothing and says so on
+        stderr; the checks after it then refuse as before."""
+        if (self.declared_policy() or {}).get("merge_method"):
+            return
+        try:
+            read = self.api.rulesets_observed(base)
+        except Refusal as refused:  # a request that never answered is unread, as `refuse_unlandable` reads it
+            read = {"error": str(refused)}
+        method = sd_protection.github_method(metadata, read)
+        if method is None:
+            print(f"sd-ship: the policy declares no merge_method and GitHub's answer for {base} names none "
+                  f"to declare{': ' + read['error'] if read.get('error') else ''}", file=sys.stderr)
+            return
+        try:
+            path = sd_lib.registered_base(self.root, sd_lib.import_sd_db().module, self.connection)
+            sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").declare_merge_method(self.connection, path, method)
+        except Exception as error:  # noqa: BLE001 - the row's refusal is named; the method checks still run
+            print(f"sd-ship: merge_method {method} was not declared: {error}", file=sys.stderr)
 
     def merges_here(self) -> bool:
         """Whether this account merges in the repository, so the policy's merge method must be one GitHub

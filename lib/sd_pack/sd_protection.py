@@ -505,6 +505,24 @@ def landing_rules(rules: list, rulesets: dict[int, dict]) -> tuple[list[str] | N
     return methods, any(rule.get("type") == "required_linear_history" for rule in active)
 
 
+#: Each merge method's repository setting, in the order a method is picked when GitHub allows several.
+ALLOW_FIELD = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+
+
+def github_method(metadata: Any, read: dict[str, Any]) -> str | None:
+    """The merge method GitHub lands on the base branch, for a policy that declares none (sd:15103).
+
+    Of squash, rebase and merge, the first the repository settings (`metadata`) enable, `True` only,
+    and the base's active rulesets (`read`, `read_rulesets`' answer) allow; linear history leaves out
+    merge. None when the rulesets did not read or no method fits: the caller declares nothing.
+    """
+    if not isinstance(metadata, dict) or read.get("error"):
+        return None
+    methods, linear = landing_rules(read["rules"], read["rulesets"])
+    return next((name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True
+                 and (methods is None or name in methods) and not (linear and name == "merge")), None)
+
+
 def _merge_methods(parameter_sets: list[dict[str, Any]]) -> list[str] | None:
     """The merge methods every `pull_request` rule that names any allows (sd:1379).
 

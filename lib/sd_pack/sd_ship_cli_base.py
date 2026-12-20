@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 
 import sd_lane
 import sd_lib
+import sd_protection
 
 # sd:2998's steering rule is `sd_review_lenses`'s, so the research lens reads the same one (sd:13401).
 from sd_review_lenses import AGENT_INSTRUCTION_NAMES as AGENT_INSTRUCTION_NAMES
@@ -529,7 +530,7 @@ def merge_allowed(base: str, protection: dict, method: str = "squash") -> None:
 
 
 #: The repository field that says GitHub allows each merge method.
-ALLOW_FIELD = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+ALLOW_FIELD = sd_protection.ALLOW_FIELD
 #: The trailers sd-ship writes into a rebase tip, taken out again when a later prepare writes them anew.
 SHIP_TRAILERS = (sd_lib.ITEM_TRAILER, sd_lib.DELIVERS_TRAILER, sd_lib.REVIEWED_BASE_TRAILER)
 #: The trailers that close an item; a rebase lands a branch commit's own as `Refs:` (sd:6790).
