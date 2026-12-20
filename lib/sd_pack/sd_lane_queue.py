@@ -128,7 +128,8 @@ def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int
     """The failed or skipped entries `lane cancel` of `item` ends: its own (`stale_lane_ended`), else, read the same
     way, the ones that name it a close, which held its work and refused its bundle drop for good (sd:14949). Those
     refuse while their own item's newest entry is that failure: that item's Fix or Retry still reads it."""
-    from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415 - `update` required sd_db
+    sd_lib.import_sd_db()  # `update` already required it; the call puts the checkout's `lib/` first
+    from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415
 
     ended = stale_lane_ended(entries, item, order)
     if ended:
