@@ -450,6 +450,39 @@ class TheRows(Lane, ScreenCase):
         # sd:13935: the lane's early review verdict, a turn before prepare; none before one ran.
         self.assertEqual((first["review"], second["review"]), ("blocking", None))
 
+    def early(self, review):
+        """The `review` and `review_summary` of a pending row whose speculation recorded `review` (sd:13979)."""
+        self.list([{"item": 9, "title": "Waiting", "status": "pending", "expected_head": "b" * 40,
+                    "speculation": {"status": "success", "summary": "sd-check pass", "review": review}}])
+        [row] = [row for row in self.doc()["lanes"][0]["rows"] if row["state"] == "next"]
+        return row["review"], row["review_summary"]
+
+    def test_a_next_row_says_what_its_early_review_found_or_why_it_gave_no_verdict(self):
+        """sd:13979. The row carried the verdict's one word; the blocker count and the reason of a review
+        that gave no verdict stayed in the queue file."""
+        self.assertEqual(self.early({"status": "blocking", "blockers": 2, "head": "b" * 40}), ("blocking", "2 blockers"))
+        self.assertEqual(self.early({"status": "blocking", "blockers": 1}), ("blocking", "1 blocker"))
+        self.assertEqual(self.early({"status": "clean", "blockers": 0, "head": "b" * 40}), ("clean", None))
+        self.assertEqual(self.early({"status": "skipped", "reason": "the review fell short of its policy"}),
+                         ("skipped", "the review fell short of its policy"))
+
+    def test_an_early_review_of_another_shape_is_shown_as_read_never_guessed(self):
+        """What the queue file holds is checked before it is shown: a count that is no whole number is no
+        count, a reason is one bounded line, and a review that is no object is no verdict."""
+        for count in (True, -1, "2", 1.5, None, [2], float("inf"), 10 ** 30):
+            with self.subTest(count=count):
+                self.assertEqual(self.early({"status": "blocking", "blockers": count})[1],
+                                 f"{10 ** 30} blockers" if count == 10 ** 30 else None)
+        self.assertEqual(self.early({"status": "error", "reason": "  first line\nsecond <b>line</b>\n"}),
+                         ("error", "first line"))
+        self.assertEqual(self.early({"status": "error", "reason": "é" * 900}), ("error", "é" * 300))
+        self.assertEqual(self.early({"status": "error", "reason": {"not": "text"}}), ("error", None))
+        self.assertEqual(self.early({"status": ["blocking"]}), (None, None))
+        shapes: tuple[object, ...] = (None, "blocking", ["blocking"], 3, {})
+        for review in shapes:
+            with self.subTest(review=review):
+                self.assertEqual(self.early(review), (None, None))
+
     def test_a_live_or_blocked_row_carries_its_items_hotfix_mark_and_revision(self):
         """The Hotfix control on a lane row marks the entry's item, a bundle's lead: the row carries its mark, the
         revision the edit route checks and the bundle's items, lead first; an ended row carries none."""
@@ -598,6 +631,28 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual((states[landed], states[cancelled]), ("landed", "cancelled"))
         self.assertEqual([row["item"] for row in doc["prs"]["rows"]], [cancelled],
                          "a cancelled entry hid the open pull request's wait")
+
+    def test_a_lane_row_on_a_replaced_pull_request_folds_no_rider(self):
+        """sd:14806 (sd:14254 note #135767): a lead's failed lane entry on a replaced draft stands, so its open
+        wait on the new pull request is left out of `prs`; Today then folded the old draft's riders under the
+        lead by the entry's `pull`. A lane row whose item, or an item it closes, waits on another pull request
+        names none, so every rider keeps its row; one on the wait's own pull request keeps it."""
+        from sd_db import build
+
+        lead, url = self.pr_item(961, ("2026-09-06T10:00:00Z", "awaiting_them"))
+        bundle = {"item": 13, "title": "Bundle", "status": "failed", "step": "prepare", "reason": "gate failed",
+                  "expected_head": "c" * 40, "finished_at": "2026-09-06T10:30:00Z", "branch": "build/bundle",
+                  "closes": [lead]}
+        own = {**bundle, "item": lead, "title": "Lead", "branch": "build/lead", "closes": []}
+        for entry in (own, bundle):
+            for pull, kept in (("https://github.com/example/system/pull/960", ""), (url, url)):
+                with self.subTest(item=entry["item"], pull=pull), \
+                        mock.patch.object(build, "pull_url", return_value=pull):
+                    self.list([entry])
+                    doc = self.doc()
+                    row = next(r for r in doc["lanes"][0]["rows"] if r.get("item") == entry["item"])
+                    self.assertEqual((row["state"], row["pull"]), ("blocked", kept))
+                    self.assertEqual(doc["prs"]["rows"], [], "the lane row stands for the lead")
 
     def test_a_malformed_item_is_said_and_the_other_pr_rows_still_show(self):
         # sd:7863 (note 46123): pr_waits read every item strictly, so one malformed item emptied the PR rows.
@@ -2286,6 +2341,28 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(reason, line)
         self.assertNotIn("skipped until released", line)
         self.assertIn("tripped, no place", line)
+
+    def next_line(self, item):
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=suggested,ended")
+        return out["R"]["html"].split(f'aria-label="Order of sd:{item}"')[0].rsplit("<tr", 1)[1]
+
+    def test_a_next_row_shows_its_early_review_verdict(self):
+        """sd:13979. sd:13935 records the lane's early review of a waiting entry's landing and the read
+        carries it; the row's line showed the gate alone."""
+        self.list([{**entry, "speculation": {"status": "success", "summary": "sd-check pass", "review": {
+            "status": "blocking", "blockers": 2, "head": "b" * 40}}} if entry["status"] == "pending" and entry["item"] == 9
+            else entry for entry in self.entries()])
+        self.assertIn("gate <b>success</b> (sd-check pass) · early review <b>blocking</b> (2 blockers) · head", self.next_line(9))
+        # An entry no early review read says nothing of one: no verdict is no "clean".
+        self.assertNotIn("early review", self.next_line(12))
+
+    def test_an_early_review_that_gave_no_verdict_says_why_as_text(self):
+        reason = "the review <b>fell</b> short of its policy"
+        self.list([{**entry, "speculation": {"status": "success", "summary": "sd-check pass", "review": {
+            "status": "skipped", "reason": reason}}} if entry["status"] == "pending" and entry["item"] == 9
+            else entry for entry in self.entries()])
+        line = self.next_line(9)
+        self.assertIn("early review <b>skipped</b> (the review &lt;b&gt;fell&lt;/b&gt; short of its policy)", line)
 
     def test_a_tripped_row_leaves_the_last_pending_rows_down_off(self):
         """Lead review advisory of pack sd:13602: the tripped row counted as a next row, so the last pending

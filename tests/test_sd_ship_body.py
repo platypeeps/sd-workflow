@@ -323,6 +323,16 @@ class CitedIdTests(unittest.TestCase):
         real = "fix: x\n\nWords.\n\nCloses: sd:42\nCo-Authored-By: a\n  b <b@example.test>\nRefs: sd:7\n"
         self.assertEqual(sd_ship_body.cited_ids("", [("a" * 40, real)]), (42,))
 
+    def test_a_closes_trailer_under_a_cherry_pick_line_cites(self) -> None:
+        """sd:14990: `git cherry-pick -x` appends its line to the trailer block, which git still reads as
+        trailers; the lane entry dropped the item that block closed."""
+        picked = f"fix: x\n\nWords.\n\nCloses: sd:42\n(cherry picked from commit {'a' * 40})\n"
+        self.assertEqual(sd_ship_body.cited_ids("", [("b" * 40, picked)]), (42,))
+        alone = f"fix: x\n\nWords.\n\nCloses: sd:42\n\n(cherry picked from commit {'a' * 40})\n"
+        self.assertEqual(sd_ship_body.cited_ids("", [("b" * 40, alone)]), ())  # git reads the last block only
+        prose = "fix: x\n\nWords.\n\nCloses: sd:42\n(cherry picked, by hand)\n"
+        self.assertEqual(sd_ship_body.cited_ids("", [("b" * 40, prose)]), ())
+
     def test_a_commit_the_branch_reverts_cites_nothing(self) -> None:
         """Lane review of sd:5999, round 2: the revert undoes the work, so its commit closes nothing."""
         done, undone, again = "a" * 40, "b" * 40, "c" * 40

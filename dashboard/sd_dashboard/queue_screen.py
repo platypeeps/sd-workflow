@@ -590,6 +590,28 @@ def shots(entry: dict, lane: Path) -> dict:
     return found
 
 
+def _first_line(value, cap: int) -> str | None:
+    """`value`'s first line, stripped and cut at `cap`; None when it is no text or holds none."""
+    return ((value.strip().splitlines() or [""])[0].strip()[:cap] or None) if isinstance(value, str) else None
+
+
+def _early(gate: dict) -> dict:
+    """sd:13935, sd:13979. The lane's early review of a waiting entry's predicted landing, a turn before
+    prepare, as its speculation recorded it: the verdict, and its blocker count or why it gave none.
+
+    The queue file is read as written, so each field is checked first: a review of another shape is no
+    verdict, a count that is no whole number above 0 is no count, and a reason is one bounded line.
+    """
+    found = gate.get("review")
+    review: dict = found if isinstance(found, dict) else {}
+    status = _first_line(review.get("status"), 40)
+    if status is None:
+        return {"review": None, "review_summary": None}
+    count = review.get("blockers")
+    return {"review": status, "review_summary": f"{count} blocker{'' if count == 1 else 's'}"
+            if type(count) is int and count > 0 else _first_line(review.get("reason"), 300)}
+
+
 #: The lane rows that carry the Hotfix control: an entry waiting, running or blocked, which an enqueue or a retry
 #: places, and the prepare reads.
 HOTFIX_STATES = ("next", "tripped", "merging", "blocked")
@@ -636,9 +658,7 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                               "head": str(entry.get("expected_head") or "")[:12],
                               "expected_head": str(entry.get("expected_head") or ""),
                               "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
-                              # sd:13935: the lane's early review of the predicted landing, a turn before prepare.
-                              "review": str((gate.get("review") or {}).get("status") or "") or None
-                              if isinstance(gate.get("review"), dict) else None})
+                              **_early(gate)})
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
@@ -765,9 +785,17 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
         approved = reads.approved_pull_urls(connection)
     except READ_FAILURES as error:
         return {"rows": [], "error": f"pull-request waits were not read: {type(error).__name__}: {error}"}
+    current = [wait for wait in waits if (wait["open"] or wait["stale"]) and wait["status"] != "done"]
+    # sd:14806: a lane row whose item, or one it closes, waits on another pull request stands on a replaced
+    # draft; its `pull` names none, so Today folds no rider by it. The wait left out here is the current one.
+    held: dict[object, set[str]] = {}
+    for wait in current:
+        held.setdefault(wait["item"], set()).add(str(wait["url"]).lower())
+    for row in (row for lane in lanes for row in lane["rows"] if row.get("pull")):
+        if any(held.get(item, set()) - {str(row["pull"]).lower()} for item in (row.get("item"), *row.get("closes", ()))):
+            row["pull"] = ""
     return {"rows": [{**{key: wait[key] for key in PR_FIELDS}, "approved": str(wait["url"]).lower() in approved}
-                     for wait in waits
-                     if (wait["open"] or wait["stale"]) and wait["status"] != "done" and wait["item"] not in laned]
+                     for wait in current if wait["item"] not in laned]
                     + [{**{key: wait[key] for key in PR_FIELDS}, "repo": keys.get(str(wait["repo"]).lower(), wait["repo"]),
                         "slug": wait["repo"], "approved": str(wait["url"]).lower() in approved} for wait in loose],
             "error": f"pull-request waits skipped {'; '.join(skipped)}" if skipped else ""}

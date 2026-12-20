@@ -51,7 +51,7 @@ from sd_db.database import schema_version
 from sd_db.errors import SdDbError
 from sd_db.schema import SCHEMA_VERSION
 
-from . import auth, caching, runtime
+from . import auth, caching, documents, runtime
 from .markup import escape
 
 __all__ = ["CSP", "Dashboard", "SECURITY_HEADERS", "build", "capture_followup", "main", "route"]
@@ -1594,8 +1594,8 @@ class Dashboard(BaseHTTPRequestHandler):
         found = asset(name)
         if found is None:
             return self._page(404, "No such file.")
-        body, kind = found
-        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True)
+        body, kind = found  # a static page, such as a plugin's diagram, answers under a document's policy (sd:14980)
+        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True, policy=documents.POLICY if kind.startswith("text/html") else None)
 
     def _static(self, name: str, query: str = "") -> None:
         if name not in STATIC_FILES:

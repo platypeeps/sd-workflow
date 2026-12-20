@@ -168,8 +168,9 @@ After the switch:
 - Protection for such a repository should require `sd/local-gate`; `sd ci local` sets that.
   A merge path of the repository's own (a Dependabot merge, a script that merges) gets no status from `sd-ship merge`.
   Have it run `sd gate post --head SHA` first, or its required check never reports.
-  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, runs no check and posts no status.
-  A slot once held is never taken back, so a running check ends on its own; with no flag the wait is as long as it takes.
+  `--slot-timeout SECONDS` bounds its wait for a gate slot (whole seconds, 1 to 14400): past it the verb exits 75, as `sd gate run --max-wait` does, and posts no status.
+  A precheck runs before the wait, so it may have run and passed by then; no other check ran.
+  A slot once held is never taken back, so a running check ends on its own; with no flag the wait ends after 14400 seconds and the gate posts `failure`.
   After a switch, grep the repository for such automation, such as a script that polls check runs.
   `sd-status` reports it as the one produced context, so a required workflow context shows as not produced.
 - Under a declared gap, a head that already carries a failed check run still refuses: a workflow that ran before the switch, or a billing-blocked one.
@@ -462,8 +463,11 @@ The merge lane:
   A failed entry ends a watch at its first read, so a watch that names it never polls the others.
   `sd-ship lane watch --mine` follows every item this session built or enqueued in the repository, new ones too, each to its newest entry whoever retried it, so an enqueue needs no restart;
   it too ends on its first end that is not a merge, but an operator's cancel and an item done by hand finish an item without a failure.
-  Restart it after each enqueue, after an sd outage and after any exit whose output lacks `ok: true`:
-  a bare `lane watch` never exits, and a hub build mismatch ends a watch with `ok: false` (`hub_unavailable`).
+  A watch exits 0 once every item merged, 1 at the first end that is not a delivered merge,
+  and 3 with `ok: false` when the hub refuses it (`hub_unavailable`: a hub build mismatch); a bare `lane watch` never exits.
+  Restart it after each enqueue, after an sd outage and after an `ok: false` exit.
+  `--mine` reports what ended before it started, so after a failure it exits 1 again at once
+  until the failed item is queued again, cancelled or done: watch with `--item` until then.
 - **Wait on builds with `sd builds watch ID ...` or `--item N`, not a poll script.**
   It prints each state change and ends once each build ended, with each one's state, worktree and report as JSON.
 - **Stop an item's queued ship before its builder merges main.** Run `sd-ship lane cancel <item>`: the ship merges in the same worktree, and its abort can discard the builder's merge.
