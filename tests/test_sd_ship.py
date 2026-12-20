@@ -2299,6 +2299,36 @@ roles:
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
         self.assertIn("fix: the finding", _git(self.root, "log", "--format=%s", "-3"))
 
+    def test_a_rebase_push_refuses_a_remote_head_the_branch_only_passed_through(self):
+        """sd:14929 review. The branch's reflog names every head it was at, another writer's commit it
+        pulled and then left too; the lease took any of them, and the push dropped that commit."""
+        self.rebase_branch()
+        mine = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "fetch", "-q", "origin", "topic")
+        _git(self.root, "reset", "-q", "--hard", theirs)
+        _git(self.root, "reset", "-q", "--hard", mine)
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held") as caught:
+            self.delivering()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "head_moved")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
+
+    def test_the_recorded_rewrites_read_only_pairs_of_two_named_heads(self):
+        """sd:14929 review. A receipt is stored text: any other shape names no head the lease may take."""
+        import sd_ship_cli_merge
+        read = sd_ship_cli_merge.rewrites_of
+        for stored in (None, "", 0, [], {"replaced": "aa"}, {"replaced": [["a"], ["a", "b", "c"], ["a", ""],
+                       ["a", None], [1, 2], ("a", "b"), {"a": "b"}, ["\n", ""], ["a", "a"]]},
+                       {"from": "a", "commit": "a"}, {"from": float("inf"), "commit": "b"}, {"from": "a"}):
+            with self.subTest(stored=stored):
+                self.assertEqual(read(stored), [])
+        self.assertEqual(read({"replaced": [["a", "b"], ["a", "b"]], "from": "b", "commit": "c"}),
+                         [["a", "b"], ["b", "c"]])
+        many = {"replaced": [[f"h{n}", f"r{n}"] for n in range(500)], "from": "x", "commit": "y"}
+        self.assertEqual(len(read(many)), sd_ship_cli_merge.REWRITES_KEPT)
+        self.assertEqual(read(many)[-1], ["x", "y"])
+
     def test_a_rebase_prepare_keeps_a_commit_made_after_its_rewrite(self):
         """sd:14929. The put-back moves only the head prepare wrote; a commit on top of it stays."""
         self.rebase_branch()
