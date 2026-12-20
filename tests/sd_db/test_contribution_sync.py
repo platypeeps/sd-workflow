@@ -35,7 +35,7 @@ from .test_contribution_github import (
 def setUpModule():
     # A configured fleet: these budgets are counted to the request, and the
     # sweep reads the token's login only when no owner is set anywhere.
-    owners = patch.object(protection, "BASELINE_OWNERS", frozenset({"example"}))
+    owners = patch.object(protection, "baseline_owners", return_value=(frozenset({"example"}), ""))
     owners.start()
     unittest.addModuleCleanup(owners.stop)
 
@@ -444,7 +444,7 @@ class ContributionSync(SyncCase):
         upsert_repo(self.db, str(Path(self.temp.name) / "fleet"), remote="git@github.com:example/fleet.git")
         upsert_repo(self.db, str(Path(self.temp.name) / "local"), remote="/srv/git/local.git")
         self.manage()
-        self.assertEqual(protection.reserve(self.db), 7)
+        self.assertEqual(protection.reserve(self.db), 8)
         self.api.rows["repos/example/fleet"] = {"default_branch": "main", "permissions": {"admin": True}, "private": True}
         self.api.rows[protection.alert_path("example", "fleet", "dependabot")] = []
         self.api.rows["repos/example/fleet/branches/main/protection"] = Response(404, {}, "")
@@ -452,7 +452,7 @@ class ContributionSync(SyncCase):
         urls = self.clone_pull(range(7, 10))
         # 30 requests: the search spends 4 and the identity 1, two pulls 16,
         # and 9 are left -- enough for a third pull on its own, not with the
-        # seven protection requests reserved behind it. The pull waits;
+        # eight protection requests reserved behind it. The pull waits;
         # protection is read.
         result = self.run_sync(urls, max_requests=30)
         self.assertTrue(result.ok, result.reason)

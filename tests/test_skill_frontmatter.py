@@ -431,8 +431,8 @@ class RunsAsColumn(unittest.TestCase):
     SENTENCE = re.compile(r"^There are ([a-z]+) named surfaces", re.M)
 
     def stated_total(self) -> int:
-        """The number of commands the pack reference states in prose (sd:11290)."""
-        readme = (REPO_ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8")
+        """The number of commands Help states in prose (sd:11290)."""
+        readme = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         m = self.SENTENCE.search(readme)
         self.assertIsNotNone(m, "README no longer states how many named surfaces there are")
         word = m.group(1).capitalize()

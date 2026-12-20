@@ -193,6 +193,11 @@ class LaneSteps:
         if not delivered:
             return self.finish("blocked", "the branch delivers no item: no commit has a `Closes: sd:N` trailer "
                                           "for one of the run's items")
+        stacked = None if unmanaged else self.stacked()
+        if stacked:  # the lane merges only into the default base (sd:14233)
+            return self.finish("blocked", f"stacked on {stacked[0]}: land by hand; {self.row['branch']} holds the "
+                                          f"head of {stacked[1]}, and the lane merges only into "
+                                          f"{self.default_base().removeprefix('origin/')}")
         if not unmanaged:
             entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
                                branchless=build.lane_failed_start(self.db, self.row["build"]) is None)

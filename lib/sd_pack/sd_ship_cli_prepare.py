@@ -106,7 +106,28 @@ class PrepareSteps(ShipState):
                           code="train_landed", boundary="runtime", state="retryable_failure",
                           next_action="Run the command again; it reconciles once GitHub shows the merge.")
 
+    def merge_not_landed(self) -> None:
+        """sd:14616. A lone merge sent from `merge_dispatch` that GitHub refused with a 4xx (`merge_refused`),
+        and the pull request still reads open and unmerged. The receipt goes back to `ci_passed`, the phase
+        before the send, so this prepare runs in full and the next merge sends again; else no command left
+        the phase. A lost or 5xx answer may hide a landed merge a stale read still shows open, so it
+        reconciles instead. A train member's merge is
+        the train's (`train_landed`), and a read that fails raises, as reconcile's would. Only from the
+        record's own branch: a no-item record validates from the default branch once its branch is gone
+        (`reconciles_from_default`), and a full prepare there would publish that branch's head."""
+        reference = self.state.get("pull_request")
+        if self.state.get("phase") != "merge_dispatch" or self.state.get("train_commit") or not isinstance(reference, dict) \
+                or not self.state.get("merge_refused") or self.checkout_branch != self.branch:
+            return
+        pull = self.api.pull(reference["number"])
+        if pull.get("merged") is not False or pull.get("state") != "open":
+            return
+        self.save(phase="ci_passed", merge_refused=None)
+        print(f"sd-ship: the merge sent for #{reference['number']} did not land: GitHub reads it open and "
+              "unmerged, so the receipt leaves merge_dispatch and prepares again (sd:14616)", file=sys.stderr)
+
     def prepare_head(self) -> dict:
+        self.merge_not_landed()
         if self.state.get("phase") in ("merged", "merge_dispatch"):
             if self.args.deliver and not self.state.get("deliver"):
                 # A merge prepared associate-only carries `Item:` and no
