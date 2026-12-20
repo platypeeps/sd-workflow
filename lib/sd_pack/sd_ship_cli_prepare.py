@@ -281,8 +281,8 @@ class PrepareSteps(ShipState):
         # a draft too, is refused before the push, never doubled (sd:14917).
         elsewhere = [pull for pull in matching("open", None) if pull.get("base", {}).get("ref") != base]
         if elsewhere:
-            named = ", ".join(f"#{pull.get('number')} targets {pull.get('base', {}).get('ref')}" for pull in elsewhere)
-            raise Refusal(f"an open pull request from {self.branch} {named}, not {base}; nothing was pushed",
+            others = ", ".join(f"#{pull.get('number')} targets {pull.get('base', {}).get('ref')}" for pull in elsewhere)
+            raise Refusal(f"an open pull request from {self.branch} {others}, not {base}; nothing was pushed",
                           code="pull_base_differs", boundary="input", state="operator_decision",
                           next_action=f"Retarget it to {base} on GitHub, or close it, then run prepare again.")
         lease = self.lease(head, pushed_from) if rebase else []
