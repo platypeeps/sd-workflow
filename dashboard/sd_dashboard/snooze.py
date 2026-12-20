@@ -25,6 +25,9 @@ it still reads the same: a changed or worsened problem shows again.
   or null to show the row again, and `seen` is the row's own, as the page read it.
   `sd_db.writes.snooze` writes it through `record_state` and judges the time.
   The row need not be listed now: a key no row has hides nothing.
+- `seen_in` is `sd today snooze`'s read (sd:14782): the `seen` of the Today
+  row with that exact id, from a Today document read now, so a session
+  snoozes what the page would show without a browser.
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ import sqlite3
 from sd_db import writes
 from sd_db.errors import SdDbError
 
-__all__ = ["PAGES", "fingerprint", "held", "key", "request", "split"]
+__all__ = ["PAGES", "fingerprint", "held", "key", "request", "seen_in", "split"]
 
 PAGES = ("today", "health")
 
@@ -71,6 +74,31 @@ def split(page: str, rows: list[dict], snoozes: dict[str, dict[str, str]]) -> tu
         else:
             shown.append(row)
     return shown, hidden
+
+
+def seen_in(document, row: str) -> str:
+    """The `seen` of the row whose id is `row`, wherever `split` put it in `document`: shown, snoozed or in a group.
+
+    `ValueError` when no row has that id, naming the rows of its kind, or when two read differently.
+    """
+    found: dict[str, set[str]] = {}
+    stack = [document]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            if isinstance(value.get("id"), str) and isinstance(value.get("seen"), str):
+                found.setdefault(value["id"], set()).add(value["seen"])
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    seen = found.get(row, set())
+    if len(seen) > 1:
+        raise ValueError(f"{len(seen)} Today rows have the id {row}, each reading differently")
+    if not seen:
+        kind = row.split(":", 1)[0] + ":"
+        alike = sorted(name for name in found if name.startswith(kind))
+        raise ValueError(f"{row} is not a Today row now" + (f"; its kind's rows: {', '.join(alike[:10])}" if alike else ""))
+    return seen.pop()
 
 
 def request(payload: dict):

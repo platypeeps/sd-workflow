@@ -2246,6 +2246,36 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in work], [f"#{later}", f"#{late}"])
         self.assertTrue(all(" late " in line for line in work), work)
 
+    def test_today_snooze_holds_a_today_row_by_its_id_and_clear_shows_it_again(self):
+        """sd:14782: `/api/snooze` refuses without a browser session, so a session could not clear a fixed row.
+        `sd today snooze` reads the row's `seen` from Today itself, as the page would post it."""
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        self.addCleanup(sys.path.remove, str(ROOT / "dashboard"))
+        from sd_dashboard import now_screen, snooze
+
+        late = self.task("Late one", "--due", "2020-01-02")
+        held = json.loads(self.call("today", "snooze", f"item:{late}", "--until", "2d", "--json").stdout)
+        self.assertEqual(held["key"], f"today:item:{late}")
+        now = sd_db.writes.now()
+        with database(sd_db.default_path(self.home)) as connection:
+            (row,) = [row for row in now_screen.work_rows(connection, now) if row["id"] == f"item:{late}"]
+            self.assertEqual(sd_db.writes.snoozed(connection, now=now),
+                             {f"today:item:{late}": {"until": held["until"], "seen": snooze.fingerprint(row)}})
+
+        refused = self.call("today", "snooze", "item:999999", "--until", "1d", code=1).stderr
+        self.assertIn("sd: item:999999 is not a Today row now; its kind's rows: ", refused)
+        for until in ("next tuesday", "40d", "0d", "2020-01-01T00:00:00+00:00"):
+            with self.subTest(until):
+                self.call("today", "snooze", f"item:{late}", "--until", until, code=1)
+
+        self.assertEqual(self.call("today", "snooze", f"item:{late}", "--clear").stdout.strip(),
+                         f"today:item:{late} shows again")
+        with database(sd_db.default_path(self.home)) as connection:
+            self.assertEqual(sd_db.writes.snoozed(connection, now=sd_db.writes.now()), {})
+        self.assertIn(f"item:{late} is not snoozed",
+                      self.call("today", "snooze", f"item:{late}", "--clear", code=1).stderr)
+        self.call("today", "snooze", f"item:{late}", code=2)
+
     _checkout = TaskCLI._checkout
 
     def test_today_here_keeps_this_repo_its_companions_and_their_open_issues(self):

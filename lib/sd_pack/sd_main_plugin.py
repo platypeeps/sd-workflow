@@ -353,6 +353,43 @@ def described(roots: list[str]) -> list[dict[str, object]]:
     return [entries[index] for index in range(len(roots))]
 
 
+def plugin_api(args: argparse.Namespace) -> int:
+    """`sd plugin api PATH` (sd:14782): one plugin page's GET, printed as JSON, without a browser session; hub only.
+
+    The dashboard refuses `/api/<prefix>/...` without a session, so a session could not verify a page's rows. This
+    loads the registered plugins' pages and runs the read on a read-only connection; exit 1 unless it answers 200.
+    """
+    import datetime
+    import importlib
+
+    import sd_handoff_rows
+
+    sd_db = sd_handoff_rows.library()
+    from sd_db.database import refuse_hub_only
+    from sd_db.remote import HubOnly
+
+    dashboard = str(pathlib.Path(__file__).resolve().parents[2] / "dashboard")
+    sys.path.insert(0, dashboard)
+    connection = sd_handoff_rows.connect(sd_db, write=False)
+    try:
+        refuse_hub_only(connection, "sd plugin api")
+        # By name, as `sd_operations` loads the dashboard: it is not on bin/'s lint path.
+        pages = importlib.import_module("sd_dashboard.v2.plugins")
+        pages.install(described(registry(sd_lib.machine_config())))
+        now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        status, document = pages.read(connection, args.path, now=now)
+    except (HubOnly, ValueError, sd_db.SdDbError) as error:
+        raise Refusal(str(error)) from error
+    finally:
+        connection.close()
+        sys.path.remove(dashboard)
+    print(json.dumps(document, ensure_ascii=False))
+    if status != 200:
+        print(f"sd: {args.path} answered {status}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def plugin_list(args: argparse.Namespace) -> int:
     entries = described(registry(sd_lib.machine_config()))
     if args.json:
