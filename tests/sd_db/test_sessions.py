@@ -87,6 +87,12 @@ class Worktrees(Registry):
         gone = self.worktree("pack-build-gone", f"build/sd-{other + lead + 100}")
         self.assertIsNone(sessions.worktrees([str(gone)], self.db)[0]["item"], "no build, no item named")
 
+    def test_an_explicit_sd_number_wins_over_a_later_number(self):
+        """pack sd:15116 review: `sd-14233-retry-2` names item 14233, not 2; a branch with no `sd` keeps its last."""
+        cases = {"sd-14233-retry-2": 14233, "fix/sd-15116-v2": 15116, "review/sd5106-x-7": 5106,
+                 "session-registry-6024": 6024, "b5106-sessions": 5106, "no-number-here": None}
+        self.assertEqual(cases, {branch: sessions.item_of(branch) for branch in cases})
+
     def test_a_main_checkout_or_a_plain_folder_holds_nothing(self):
         (self.root / "plain").mkdir()
         self.assertEqual(sessions.worktrees([str(self.repo), str(self.root / "plain"), "/"]), [])
