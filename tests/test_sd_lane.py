@@ -13131,11 +13131,11 @@ class CancelEnded(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
-    def bundle_failed_then_owner_merged(self) -> None:
-        """Item 1's bundle entry, closing item 2, failed twice on topic-1; then item 1 merged alone on topic-3."""
+    def bundle_failed_then_owner_merged(self, closes: tuple[int, ...] = (2,)) -> None:
+        """Item 1's bundle entry, closing `closes`, failed twice on topic-1; then item 1 merged alone on topic-3."""
         tree, _ = self.committed("topic-1", "work")
         for index in range(2):
-            sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+            sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=closes)
             sd_lane.update(self.store(), lambda rows, index=index: rows[-1].update(
                 status="failed", reason=f"failed {index}", finished_at="2026-10-22T00:00:00Z"))
         sd_lane.enqueue_entry(self.committed("topic-3", "alone")[0], 1, "fix: one", self.body, self.environ,
@@ -13160,6 +13160,41 @@ class CancelEnded(SharedQueue):
         self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "cancelled", "merged"])
         self.assertIn("for sd:2; it was failed: failed 1", cancelled["reason"])
         self.assertFalse(self.held(2))
+
+    def item_row(self, item: int, status: str, fields: dict | None = None) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, fields, created_at, updated_at) "
+                               "VALUES (?, 'task', 'member', ?, ?, '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')",
+                               (item, status, json.dumps(fields or {})))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def test_a_close_leaves_failures_that_hold_another_open_member(self) -> None:
+        """sd:14949 review. The bundle entries close item 3 too: cancelling item 2 would release item 3's
+        work with no word, so it refuses, naming item 3, while item 3 is open or has no row."""
+        self.bundle_failed_then_owner_merged(closes=(2, 3))
+        for status in (None, "in_progress", "blocked"):
+            with self.subTest(status=status):
+                if status:
+                    self.item_row(3, status)
+                before = self.rows()
+                with self.assertRaisesRegex(sd_lane.LaneError, r"hold sd:3's work too"):
+                    sd_lane.cancel(self.repo, 2, self.environ)
+                self.assertEqual(self.rows(), before)
+                self.assertTrue(self.held(3))
+
+    def test_a_close_cancels_failures_whose_other_members_are_done_or_parked(self) -> None:
+        """sd:14949 review: a done or parked member has no work left for the entries to hold."""
+        for status in ("done", "parked"):
+            with self.subTest(status=status):
+                self.setUp()
+                self.bundle_failed_then_owner_merged(closes=(2, 3))
+                self.item_row(3, status)
+                sd_lane.cancel(self.repo, 2, self.environ)
+                self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "cancelled", "merged"])
 
     def test_a_close_leaves_a_failure_its_owner_still_reads(self) -> None:
         """sd:14949. Item 1's newest entry is the failure: its own Fix or Retry reads it, so cancelling item 2

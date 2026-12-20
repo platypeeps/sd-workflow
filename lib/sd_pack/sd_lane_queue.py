@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Collection
 from typing import Any
 
 import sd_lib
@@ -124,10 +125,13 @@ def check_claim(running: dict[str, Any] | None, item: int, expected: str | None)
                         code=STALE_CLAIM)
 
 
-def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int]) -> list[dict[str, Any]]:
+def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int],
+                  free: Collection[int] = ()) -> list[dict[str, Any]]:
     """The failed or skipped entries `lane cancel` of `item` ends: its own (`stale_lane_ended`), else, read the same
     way, the ones that name it a close, which held its work and refused its bundle drop for good (sd:14949). Those
-    refuse while their own item's newest entry is that failure: that item's Fix or Retry still reads it."""
+    refuse while their own item's newest entry is that failure: that item's Fix or Retry still reads it. They refuse
+    too while they hold another member's work, its newest entry among them, unless it is in `free`, the items done
+    or set aside: the cancel would release that work with no word (review of sd:14949)."""
     sd_lib.import_sd_db()  # `update` already required it; the call puts the checkout's `lib/` first
     from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415
 
@@ -142,6 +146,12 @@ def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int
         if {id(row) for row in stale_lane_ended(entries, owner, order)[:1]} & set(map(id, ended)):
             raise LaneError(f"sd:{owner}'s newest entry is the failure that holds sd:{item}; "
                             f"end it with `sd-ship lane cancel {owner}`")
+    for other in dict.fromkeys(one for row in ended for one in lane_delivered(row)):
+        standing = [row for row in entries if row.get("status") != "cancelled" and other in lane_delivered(row)]
+        newest = max(standing, key=lambda row: order.get(row["id"], 0))
+        if other != item and other not in free and any(newest is row for row in ended):
+            raise LaneError(f"these failed entries hold sd:{other}'s work too, and it is open: cancelling them "
+                            f"for sd:{item} would release it; park or cancel sd:{other} first")
     return ended
 
 
@@ -180,10 +190,19 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     aside: list[str] = [""]  # "parked" or "cancelled": the item was set aside (sd:14539)
     closed: dict[str, tuple[str, tuple[str, ...], int, str]] = {}  # entry id -> its branch and heads, the pull, its head
     github_read: list[bool] = [False]
+    free: set[int] = set()  # the items done or set aside, of every entry `item` rode in (sd:14949)
 
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
+        sd_lib.import_sd_db()  # `update` already required it, as in `ended_entries`
+        from sd_db.reads import lane_delivered  # noqa: PLC0415
         order.update(enqueue_order(connection, queue.repository))
+        rode = [one for row in stored(connection, queue.repository) if item in lane_delivered(row)
+                for one in lane_delivered(row) if isinstance(one, int)]
+        free.clear()
+        free.update(found[0] for found in connection.execute(
+            f"SELECT id, status, fields FROM item WHERE id IN ({', '.join('?' * len(rode))})", rode)
+            if found[1] == "done" or item_set_aside((found[1], found[2])))
         if stale_prepared(stored(connection, queue.repository), item):
             receipts[:] = [receipt for receipt in sd_ship_squash.merged_receipts(connection, queue.repository)
                            if receipt.get("item") == item and receipt.get("phase") == "merged"]
@@ -209,7 +228,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                            reason=f"cancelled by the operator on {this_host()}; it was tripped: "
                                   f"{(tripped.get('breaker') or {}).get('held') or 'by the lane circuit breaker'}")
             return tripped
-        ended = ended_entries(entries, item, order)
+        ended = ended_entries(entries, item, order, free)
         for row in ended:
             mine = "" if row.get("item") == item else f" for sd:{item}"
             row.update(status="cancelled", finished_at=stamp_now(),
