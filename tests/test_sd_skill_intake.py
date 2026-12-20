@@ -1487,8 +1487,8 @@ class TheWatch(TrackedCase):
         self.watch()
         real = intake.watch_digest
 
-        def digest_then_untrack(entry: dict) -> dict:
-            report = real(entry)
+        def digest_then_untrack(entry: dict, *, texts: bool = False) -> dict:
+            report = real(entry, texts=texts)
             intake.untrack(self.connection, self.REPO, self.root, self.home)
             return report
 
