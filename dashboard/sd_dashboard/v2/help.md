@@ -1207,6 +1207,8 @@ The merge lane:
   It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
 - Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head, not retry it:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
+- A plain Retry refuses a run parked at the round cap whose last two review rounds left the same blockers at one
+  head: its fix round changed nothing. Send to builder with a ruling on each blocker, or cancel it.
 - `lane cancel <item>` clears a prepared entry merged by hand, once a `merged` ship receipt of the item holds its head.
   It also clears the item's newest failed or skipped entries, back to its last merged or prepared one: their work landed in another bundle.
   A parked or cancelled item's prepared entry clears without that receipt; its branch stays, so `lane retry --manual` queues it again.

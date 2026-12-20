@@ -105,6 +105,25 @@ class Join(ScreenCase):
         self.assertEqual("1d 0h", found["rows"][0]["elapsed"])
         self.assertEqual("sd-ship merge (pid 8)", found["rows"][0]["session"])
 
+    def test_a_build_branch_names_its_build_rows_item_not_the_build_id(self):
+        """pack sd:15116: `build/sd-<n>` names build n; its item is that row's, and one with no row names none."""
+        collided = self.item("an item whose id is the build's", status="in_progress")
+        built = self.item("the build's item")
+        plain = self.item("a plain branch", status="in_progress")
+        orphan = self.item("an item whose id no build holds", status="in_progress")
+        explicit = self.item("an explicit sd number", status="in_progress")
+        self.connection.execute("INSERT INTO build (id, item, role, status) VALUES (?, ?, 'author', 'running')",
+                                (collided, built))
+        self.connection.commit()
+        found = self.read(fleet_doc=sessions([tree(f"{self.wt}/b", f"build/sd-{collided}"),
+                                              tree(f"{self.wt}/p", f"fix-{plain}"),
+                                              tree(f"{self.wt}/o", f"build/sd-{orphan}"),
+                                              tree(f"{self.wt}/e", f"sd-{explicit}-retry-{plain}")]))
+        self.assertEqual("", found["sources"]["fleet"])
+        self.assertEqual({(built, f"branch build/sd-{collided}"), (plain, f"branch fix-{plain}"),
+                          (explicit, f"branch sd-{explicit}-retry-{plain}")},
+                         {(row["item"], row["via"]) for row in found["rows"] if row["kind"] == "worktree"})
+
     def test_a_launch_note_is_a_session_while_herdr_lists_its_pane(self):
         live, ended = self.item("live fix"), self.item("ended fix")
         self.launch(live, "w9:p1", "2026-09-06T11:30:00+00:00")
