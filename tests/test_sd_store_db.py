@@ -28,6 +28,7 @@ from sd_db.writes import (
     resolve_note,
     set_item_fields,
     set_note_body,
+    upsert_repo,
 )
 
 from tests.clean_env import clean_environment
@@ -374,6 +375,19 @@ class TheWrites(DbStoreFixture):
         self.assertNotIn("status", fields)
         self.assertEqual(json.loads(row["body"])["markdown"], "# First tip\n\n## Tip\n\nUse the flag.\n\n## Notes\n")
         self.assertEqual(sorted(self.vault.rglob("*")), [])
+
+    def register_checkout(self) -> str:
+        connection = connect(local_path(self.home))
+        try:
+            return upsert_repo(connection, str(self.tmp / "plugin"))
+        finally:
+            connection.close()
+
+    def test_add_files_the_row_under_the_plugins_checkout(self) -> None:
+        # sd:15029: a repo-less row lands in Today's Unassociated group.
+        self.assertIsNone(self.add("Unfiled tip")["repo"])  # an unregistered checkout files nothing
+        checkout = self.register_checkout()
+        self.assertEqual(self.add()["repo"], checkout)
 
     def test_add_refuses_a_human_only_stage_and_a_protected_field(self) -> None:
         self.refused("store", "add", "pp.tip", "T", "--field", "score=7", "--field", "status=declined",
@@ -744,10 +758,16 @@ class Routines(DbStoreFixture):
 
     def test_import_twice_writes_once(self) -> None:
         root = self.tasks(**{"alpha": PROMPT, "beta-two": "Beta.\n"})
+        connection = connect(local_path(self.home))
+        try:
+            checkout = upsert_repo(connection, str(self.tmp / "plugin"))
+        finally:
+            connection.close()
         self.ok("store", "import", "pp.routine", str(root))
         first = self.state()
         self.assertEqual([row["title"] for row in self.rows()], ["alpha", "beta-two"])
         self.assertEqual(self.body("alpha"), PROMPT)
+        self.assertEqual({row["repo"] for row in self.rows()}, {checkout})  # sd:15029
         self.assertIn("unchanged", self.ok("store", "import", "pp.routine", str(root)).stdout)
         self.assertEqual(self.state(), first)
 

@@ -1790,6 +1790,17 @@ roles:
         self.assertEqual(self.remote.pull(number).state, "OPEN")
         self.assertEqual(merged.state, "MERGED")
 
+    def test_an_open_draft_on_the_branch_is_reused_not_doubled(self):
+        # sd:14917: the item's branch already had an open draft pull request.
+        draft = self.remote.open_pull_request("topic", base="main", title="change", body="")
+        draft.draft = True
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(self.operation().state["pull_request"]["number"], draft.number)
+        self.assertEqual(list(self.remote.pull_requests), [draft.number])
+        self.assertEqual([call for call in self.remote.calls
+                          if call.method == "POST" and call.path.endswith("/pulls")], [])
+
     def test_prepare_hands_the_pull_request_body_to_the_docs_lint(self):
         # Rule 5 only runs with a body. The skill says the PR link is checked
         # locally in step 2, and until this test the call passed no body, so
@@ -2247,6 +2258,103 @@ roles:
         """Stage one new file: a rebase prepare refuses a commit that changes none (sd:14074)."""
         (self.root / name).write_text("tip = 1\n")
         _git(self.root, "add", name)
+
+    def test_a_rebase_prepare_that_fails_after_its_rewrite_puts_the_branch_back(self):
+        """sd:14929. Prepare amended the tip with its trailers, then stopped before any review pass read
+        it: the checkout stayed at the amended head, so the next prepare's lease refused the pushed head."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        queued = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.Ship, "review", side_effect=ship.Refusal("fixture: review stopped")):
+            with self.assertRaisesRegex(ship.Refusal, "fixture: review stopped"):
+                self.delivering()
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+        self.delivering()
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+
+    def test_a_rebase_prepare_keeps_the_head_a_blocked_review_read(self):
+        """sd:14929 review. A review that blocks was read at the rewritten head: the branch stays there,
+        so the findings are ruled and fixed on that head, and the next prepare pushes the fix."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        queued = _git(self.root, "rev-parse", "HEAD")
+        provider = self.programs / "review-fixture"
+        clean = provider.read_text()
+        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
+            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+            "family": "correctness", "summary": "value is wrong",
+            "evidence": "python3 src.py: Traceback",
+        }]}}
+        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
+        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
+            self.delivering()
+        reviewed = self.operation().state["passes"][-1]["head"]
+        self.assertNotEqual(reviewed, queued)
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), reviewed)
+        provider.write_text(clean)
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.delivering()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+        self.assertIn("fix: the finding", _git(self.root, "log", "--format=%s", "-3"))
+
+    def test_a_rebase_push_refuses_a_remote_head_the_branch_only_passed_through(self):
+        """sd:14929 review. The branch's reflog names every head it was at, another writer's commit it
+        pulled and then left too; the lease took any of them, and the push dropped that commit."""
+        self.rebase_branch()
+        mine = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "fetch", "-q", "origin", "topic")
+        _git(self.root, "reset", "-q", "--hard", theirs)
+        _git(self.root, "reset", "-q", "--hard", mine)
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held") as caught:
+            self.delivering()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "head_moved")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
+
+    def test_the_recorded_rewrites_read_only_pairs_of_two_named_heads(self):
+        """sd:14929 review. A receipt is stored text: any other shape names no head the lease may take."""
+        import sd_ship_cli_merge
+        read = sd_ship_cli_merge.rewrites_of
+        for stored in (None, "", 0, [], {"replaced": "aa"}, {"replaced": [["a"], ["a", "b", "c"], ["a", ""],
+                       ["a", None], [1, 2], ("a", "b"), {"a": "b"}, ["\n", ""], ["a", "a"]]},
+                       {"from": "a", "commit": "a"}, {"from": float("inf"), "commit": "b"}, {"from": "a"}):
+            with self.subTest(stored=stored):
+                self.assertEqual(read(stored), [])
+        self.assertEqual(read({"replaced": [["a", "b"], ["a", "b"]], "from": "b", "commit": "c"}),
+                         [["a", "b"], ["b", "c"]])
+        many = {"replaced": [[f"h{n}", f"r{n}"] for n in range(500)], "from": "x", "commit": "y"}
+        self.assertEqual(len(read(many)), sd_ship_cli_merge.REWRITES_KEPT)
+        self.assertEqual(read(many)[-1], ["x", "y"])
+
+    def test_a_rebase_prepare_keeps_a_commit_made_after_its_rewrite(self):
+        """sd:14929. The put-back moves only the head prepare wrote; a commit on top of it stays."""
+        self.rebase_branch()
+
+        def commit_then_stop(operation, *args, **kwargs):
+            self.changed("late.py")
+            _git(self.root, "commit", "-q", "-m", f"fix: late\n\nRefs: sd:{self.item}\nAuthored-with: human")
+            raise ship.Refusal("fixture: review stopped")
+        with patch.object(ship.Ship, "check_review", commit_then_stop):
+            with self.assertRaisesRegex(ship.Refusal, "fixture: review stopped"):
+                self.delivering()
+        self.assertEqual(_git(self.root, "show", "-s", "--format=%s", "HEAD"), "fix: late")
+
+    def test_an_open_pull_request_onto_another_base_is_not_doubled(self):
+        """sd:14917. GitHub opens a second pull request from one branch onto another base, and prepare
+        listed only the base's: an item's open draft onto main got a twin onto the declared base."""
+        _git(self.remote.path, "branch", "nightly", "main")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        draft = self.remote.open_pull_request("topic", base="main", title="change", body="")
+        draft.draft = True
+        before = self.remote.rev_parse("topic")
+        with self.assertRaisesRegex(ship.Refusal, rf"#{draft.number} .*targets main, not nightly") as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pull_base_differs")
+        self.assertEqual(list(self.remote.pull_requests), [draft.number])
+        self.assertEqual(self.remote.rev_parse("topic"), before)
 
     def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
         """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default
