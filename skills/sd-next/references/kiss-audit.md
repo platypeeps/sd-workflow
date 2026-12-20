@@ -104,9 +104,10 @@ A candidate binds the finding only when one of these holds:
 
 - A decision note decides the change the finding proposes: its subject is the mechanism the fix adds, removes or changes, and it states an outcome for it, as `Keep the cap at 4 builders because of memory pressure`.
   This holds for a note recorded with `--kind decision` alone, the way agents record routine rulings, and for one recorded with `--answers`, whose subject is the question its `Ruling on note #<id>` link names.
+- A rule line in a repository's committed CLAUDE.md, AGENTS.md or `.claude/rules/*.md` states policy for the mechanism the finding's fix adds, removes or changes, with or without a cite, as `Run at most 4 code-writing builders per machine`.
 - A decision note or a rule line cites the finding's item as `sd:<n>`, a whole token with no digit after it (`sd:144550` does not cite `sd:14455`), or the finding's fix edits or deletes that rule line.
 
-A decision about something else stays a candidate, even when it shares words with the finding: the term in an item title, in an aside or in the question of another ruling.
+A decision or a rule line about another mechanism stays a candidate, even when it shares words with the finding: the term in an item title, in an aside, in the question of another ruling or in a rule on something else.
 Why: a shared word on an item title, on the ruling of an unrelated question or on a rule that only mentions it read as a ruling the operator never made.
 Drop every other candidate: it enters no `Rulings read` list and blocks no recommendation.
 

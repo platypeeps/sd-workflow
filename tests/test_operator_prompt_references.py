@@ -703,7 +703,9 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("recorded with `--kind decision` alone", section)
         self.assertIn("whose subject is the question its `Ruling on note #<id>` link names", section)
         self.assertIn("a whole token with no digit after it", section)
-        self.assertIn("A decision about something else stays a candidate", section)
+        self.assertIn("A decision or a rule line about another mechanism stays a candidate", section)
+        self.assertIn("states policy for the mechanism the finding's fix adds, removes or changes, with or without a cite",
+                      section)
         self.assertIn("and the item it names, as the term `sd:<n>`", section)
         self.assertIn("Drop every other candidate: it enters no `Rulings read` list", section)
         self.assertNotIn("treat it as a ruling", section)
@@ -768,7 +770,9 @@ class KissAuditRuns(unittest.TestCase):
         repo = self.home / "rules-repo"
         (repo / ".claude" / "rules").mkdir(parents=True)
         (repo / ".claude" / "rules" / "lane.md").write_text(
-            f"Keep the lane serial (fleet sd:{finding_item}).\nRetry twice (sd:{finding_item}0).\n", encoding="utf-8")
+            f"Keep the lane serial (fleet sd:{finding_item}).\nRetry twice (sd:{finding_item}0).\n"
+            f"Keep the {term} per machine: memory pressure.\n"
+            f"Write the Help section on the {term} in sentence case.\n", encoding="utf-8")
         for words in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.test",
                                                        "commit", "-qm", "init"],
                       ["update-ref", "refs/remotes/origin/HEAD", "HEAD"]):
@@ -782,8 +786,15 @@ class KissAuditRuns(unittest.TestCase):
             self.assertIn(done.returncode, (0, 1), done.stderr)
             return done.stdout.splitlines()
 
-        self.assertEqual(rule_hits(term), [])
-        cited = [line for line in rule_hits(f"sd:{finding_item}") if binds(line)]
+        def rule_binds(hit: str) -> bool:
+            return binds(hit.split(":", 3)[3])
+
+        # A rule line on the same mechanism binds with no cite; one on another mechanism that
+        # shares the term stays a candidate.
+        self.assertEqual(len(rule_hits(term)), 2)
+        self.assertEqual([hit for hit in rule_hits(term) if rule_binds(hit)],
+                         [f"origin/HEAD:.claude/rules/lane.md:3:Keep the {term} per machine: memory pressure."])
+        cited = [hit for hit in rule_hits(f"sd:{finding_item}") if rule_binds(hit)]
         self.assertEqual(cited, [f"origin/HEAD:.claude/rules/lane.md:1:Keep the lane serial (fleet sd:{finding_item})."])
 
 
