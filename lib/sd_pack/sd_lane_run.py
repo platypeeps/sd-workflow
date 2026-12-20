@@ -725,8 +725,9 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
         return inline_lane(lambda: run_lane(checkout, environ, ship, gate, note, clock() + budget, skipped))
     # A skipped lane is skipped only where it is hosted: elsewhere it is settled as before, and it keeps
     # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
-    lanes += skip_rows(hosted, others, skipped)
-    order = longest_waiting_first([lane for lane in hosted if not is_skipped(lane[1], skipped)], environ)
+    left = skip_rows(hosted, others, skipped)  # one read per lane: a hosted lane with a row does not start
+    lanes += left
+    order = longest_waiting_first([lane for lane in hosted if lane[0] not in {row["path"] for row in left}], environ)
     lanes += ran_last_tick_last(order, environ)  # before any start: a runner this run starts is never read
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
                           functools.partial(new_work, environ), cap=lane_parallel(environ),
