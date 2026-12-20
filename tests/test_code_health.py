@@ -1402,7 +1402,6 @@ OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_578,
     "bin/sd_install.py": 2_861,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
-    "dashboard/sd_dashboard/server.py": 1_887,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,
     "lib/sd_db/build_claim.py": 1_563,

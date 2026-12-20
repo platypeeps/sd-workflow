@@ -108,7 +108,8 @@ class Criterion7(BrowserSession):
         self.assertEqual(self.row()["status"], "in_progress")
 
     def test_7_17_one_route_writes_a_status(self):
-        source = (HERE / "sd_dashboard" / "server.py").read_text(encoding="utf-8")
+        # The server's route handlers sit in its route tables (sd:13600).
+        source = "".join((HERE / "sd_dashboard" / name).read_text(encoding="utf-8") for name in ("server.py", "routes.py"))
         calls = re.findall(r"workflow\.change_status\(", source)
         self.assertEqual(len(calls), 1, "one route writes a status, and the palette's entry reaches it")
         self.assertRegex(self.refused("done"), r"delivery|merge")
