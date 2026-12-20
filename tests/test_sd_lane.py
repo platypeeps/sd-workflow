@@ -1755,6 +1755,10 @@ class CircuitBreaker(Lane):
         [entry] = [row for row in self.entries() if row["status"] == "pending"]
         self.assertEqual((entry.get("held"), entry.get("breaker"), sd_lane.breaker_holds(entry)), (True, None, None))
         self.assertEqual(entry["released_trip"]["round"], 6)  # the trip it ended stays on record
+        # sd:14254: with its span, which Metrics counts apart from lane wait.
+        trip = entry["released_trip"]
+        self.assertTrue(trip["tripped_at"] and trip["released_at"] and trip["tripped_at"] <= trip["released_at"], trip)
+        self.assertNotIn("tripped_at", entry)
         self.assertTrue(sd_lane.still_runs(entry, None))
 
     def test_a_release_reattaches_the_build_run_its_trip_ended_in_its_write(self) -> None:

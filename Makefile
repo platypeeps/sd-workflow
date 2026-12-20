@@ -245,6 +245,10 @@ ifeq ($(NIGHTLY_FRESH),)
 $(warning lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
 endif
 endif
+# sd:14821. One suite cannot pass `make check`: it skips the full test and coverage gates.
+ifneq ($(and $(filter check,$(MAKECMDGOALS)),$(filter command line,$(origin SUITE))),)
+$(error make check runs every suite: drop SUITE, or run make test SUITE=$(SUITE))
+endif
 ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
 TEST_RUNNER_ENV =
@@ -264,10 +268,14 @@ endif
 SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count 2>/dev/null || echo 1)
 
 # sd:2523. A test review must not wait on this machine's real reviews for a review slot.
+# sd:14781. `make test SUITE=<module>` runs that module alone, as the system
+# repo's does; SUITE counts only from the command line.
 test:
-	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) bash .github/scripts/run-tests.sh
+	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) TEST_SUITE="$(if $(filter command line,$(origin SUITE)),$(SUITE))" bash .github/scripts/run-tests.sh
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
-	@if head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
+	@if head -n 1 unittest-output.log | grep -q '^test selection: suite '; then \
+		printf '%s\n' "One suite ran: coverage combine and the installer gate were not run; make check runs them."; \
+	elif head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
 		if [ "$(GATE_SCOPED)" = 1 ]; then \
 			if [ -z "$$("$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null)" ]; then \
 				printf '%s\n' "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing; run the gate again for the full suite."; \
@@ -378,12 +386,19 @@ precheck: lint audit docs-lint
 # `make audit` reports success having audited nothing. STRICT=1 makes that
 # fatal, matching the node and shellcheck lanes above, so the local gate or a
 # release gate can demand the audit actually ran.
+#
+# sd:13609: bandit covers lib/sd_db and the dashboard package too. B608 is
+# skipped in lib/sd_db alone: its SQL takes values as parameters, and what
+# it interpolates are column and table names from constants.
+BANDIT_PATHS = bin $(LINT_PACK) lib/_build.py dashboard/sd_dashboard
 audit:
 	@if [ -x "$(VENV_BIN)/bandit" ]; then \
-		"$(VENV_BIN)/bandit" -q -r --severity-level medium bin $(LINT_PACK); \
+		"$(VENV_BIN)/bandit" -q -r --severity-level medium $(BANDIT_PATHS) \
+		&& "$(VENV_BIN)/bandit" -q -r --severity-level medium --skip B608 lib/sd_db; \
 	elif command -v bandit >/dev/null 2>&1; then \
 		printf '%s\n' "warning: $(VENV_BIN)/bandit is missing; using an UNPINNED bandit from PATH ($$(bandit --version 2>&1 | head -1 | tr -d '\r')). requirements-security.txt holds the pin; run 'make setup' to match it."; \
-		bandit -q -r --severity-level medium bin $(LINT_PACK); \
+		bandit -q -r --severity-level medium $(BANDIT_PATHS) \
+		&& bandit -q -r --severity-level medium --skip B608 lib/sd_db; \
 	elif [ "$(STRICT)" = "1" ]; then \
 		printf '%s\n' "error: bandit not found and STRICT=1; the Python security audit is required." >&2; \
 		exit 1; \

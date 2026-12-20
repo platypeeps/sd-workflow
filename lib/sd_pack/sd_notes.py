@@ -136,8 +136,3 @@ def add_verbs(verbs: Any) -> None:
     listing = verbs.add_parser("list", help="print every note on one item, oldest first")
     listing.add_argument("item", type=item_id, help=ITEM_HELP)
     listing.set_defaults(handler=cmd_list)
-
-
-def register_note_group(groups: Any) -> None:
-    group = groups.add_parser("note", help="list an item's notes and resolve one")
-    add_verbs(group.add_subparsers(dest="verb", required=True))
