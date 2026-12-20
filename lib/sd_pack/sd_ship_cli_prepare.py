@@ -222,8 +222,7 @@ class PrepareSteps(ShipState):
         pushed_from = head
         if rebase:
             head = self.rebase_branch(base, head)
-            if head != pushed_from:
-                self.unpushed_rewrite = (pushed_from, head)
+            self.unpushed_rewrite = (pushed_from, head)
             self.assert_current_base(base, head)
             if closing is not None and self.publishing:
                 self.save(pending={**self.state["pending"], "closing": {**closing, "head": head}})
