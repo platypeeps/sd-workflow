@@ -79,6 +79,7 @@ import threading as threading
 import time as time
 from collections.abc import Callable as Callable
 from collections.abc import Iterator as Iterator
+from importlib import import_module
 from typing import Any as Any
 
 import sd_ci
@@ -89,7 +90,6 @@ import sd_fleet
 import sd_gate_slots
 import sd_handoff_rows
 import sd_lib
-import sd_notes
 import sd_operations
 import sd_repo_detect as sd_repo_detect
 import sd_repo_policy as sd_repo_policy
@@ -486,6 +486,11 @@ def build_parser() -> argparse.ArgumentParser:
     db = groups.add_parser("db", add_help=False, help="the workflow database's verbs; `sd db help` lists them")
     db.add_argument("argv", nargs=argparse.REMAINDER)
     db.set_defaults(handler=lambda args: sd_db_verbs.dispatch_verb(args.argv))
+    # The folded verbs run ahead of this parser too (sd:13597). `sd --help`
+    # lists only `note`, which it listed before: the help stays within its
+    # line budget (tests/test_bin_help.py); `sd VERB --help` prints each.
+    folded = groups.add_parser("note", add_help=False, help=FOLDED_VERBS["note"][1])
+    folded.add_argument("argv", nargs=argparse.REMAINDER)
 
     sd_work.register(groups, kept)
     sd_writing.register(groups)
@@ -493,7 +498,6 @@ def build_parser() -> argparse.ArgumentParser:
     sd_controls.register(groups)
     sd_fleet.register_fleet(groups)
     sd_ci.register_ci(groups)
-    sd_notes.register_note_group(groups)
     sd_votes.register_votes(groups)
     return parser
 
@@ -538,14 +542,84 @@ def database_verb(directory: str | None, argv: list[str]) -> int:
     return sd_db_verbs.dispatch_verb(argv)
 
 
+#: The verbs that were commands of their own, ahead of the parser as `db` is
+#: (sd:13597): each module's entry parses its own arguments and prints what
+#: the old `bin/sd-<verb>` printed. The old names are shims that run these.
+#: Each import names its module in a literal: the test selector reads no
+#: name held in a variable, and skipped the verbs' tests (lane review of build/sd-3780).
+FOLDED_VERBS = {
+    "note": (
+        lambda: import_module("sd_note_cli").main,
+        "write, list and resolve an item's action notes"),
+    "rules": (
+        lambda: import_module("sd_rules_cli").run_rules_for,
+        "print the live registry rows in scope for a file"),
+    "size-report": (
+        lambda: import_module("sd_size_report_cli").run_size_report,
+        "report the size of bin/ as a trend, never a gate"),
+    "pr-state": (
+        lambda: import_module("sd_pr_state_cli").main,
+        "live pull-request state for this repository; reads only"),
+    "skill-adopt": (
+        lambda: import_module("sd_skill_adopt_cli").main,
+        "adopt an outside skill through screen, lint and provenance"),
+    "status": (
+        lambda: import_module("sd_status_cli").main,
+        "where this repository stands, and the next actions; reads only"),
+}
+
+
+#: The folded verbs that follow the hub's pins and run again on a build
+#: mismatch (sd:4748): `note`, which had the follow as an `sd` group and does
+#: one thing per run. `status` reads the hub once per section and reports a
+#: refused read as a gap, so armed it started one failed follow per read.
+FOLLOWS = frozenset({"note"})
+
+
+def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line: bool = False) -> int:
+    """`sd [-C DIR] VERB ...` for a verb in `FOLDED_VERBS`, run from DIR.
+
+    DIR goes to the verb's own parser as its `-C`, exactly as typed: that
+    parser alone checks it (`sd_lib.enter_directory`: no `..`, `~`
+    expanded, not empty) and enters it, and a second `-C` after the verb
+    meets `sd_lib.DirectoryAction` and is refused. Nothing here rewrites
+    DIR: an absolute form collapsed `..` ahead of that check (review of
+    build/sd-3780, round 3).
+
+    A follow re-runs `sys.argv` from DIR, so the re-run names none, as
+    `main` does for its own verbs. Only a verb `FOLLOWS` names arms the
+    follow; the others stay as their old commands were, with none.
+    """
+    if verb in FOLLOWS:
+        if from_line:
+            # `sd-note -C DIR` arrives as `sd note -C DIR`: the verb's own DIR is dropped too.
+            sys.argv[1:] = [verb, *leading_directory(argv)[1]]
+        sd_lib.on_mismatch = follow_and_rerun
+    if directory is not None:
+        argv = ["-C", directory, *argv]
+    entry, _summary = FOLDED_VERBS[verb]
+    try:
+        return int(entry()(argv))
+    except SystemExit as stop:
+        # A usage error, or `--help`: an exit status, as `main` returns one for its own parser.
+        if stop.code is None or isinstance(stop.code, int):
+            return stop.code or 0
+        print(stop.code, file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     from_line = argv is None
     if argv is None:
+        # A follow re-runs `sys.argv` from DIR: a relative script path would resolve there.
+        sys.argv[0] = os.path.abspath(sys.argv[0])
         argv = sys.argv[1:]
     directory, argv = leading_directory(argv)
     if argv[:1] == ["db"]:
         return database_verb(directory, argv[1:])
+    if argv and argv[0] in FOLDED_VERBS:
+        return folded_verb(directory, argv[0], argv[1:], from_line=from_line)
     try:
         # The shared command parser owns every option, including leading flags.
         args = parser.parse_args(argv)

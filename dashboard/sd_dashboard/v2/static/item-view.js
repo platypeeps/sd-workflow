@@ -15,9 +15,14 @@
   const artifact = a => a.text == null
     ? html`<p class="why">The artifact at <code>${a.path}</code> could not be read from <code>${a.commit}</code>.</p>`
     : html`<p class="why">Read from git: <code>${a.path}</code> at <code>${a.commit}</code>.</p><div class="brief-body">${markdown(a.text)}</div>`;
+  // sd:14818: a writing piece shows its review checks, then its current draft, from one read (tasks_screen._writing).
+  const checks = w => html`<section aria-labelledby="checks-h"><h2 id="checks-h">${w.ok ? 'Review checks pass' : 'Review needs attention'}</h2>
+    <p class="meta">Stage ${w.stage}</p>${w.problems.length ? html`<ul>${w.problems.map(p => html`<li>${p}</li>`)}</ul>` : html`<p class="why">Checks match the current draft.</p>`}</section>`;
+  const draft = w => w.draft == null ? html`<p class="why">The current draft could not be read. See the review checks above.</p>`
+    : html`<div class="brief-body">${markdown(w.draft)}</div>`;
   function article(doc, text = bodyText(doc.item.body), { notes = true } = {}) {
     const itemHref = window.shell.itemHref;
-    return html`<section aria-labelledby="body-h"><h2 id="body-h">${doc.brief ? 'Brief' : doc.artifact ? 'Artifact' : 'Description'}</h2>${doc.artifact ? artifact(doc.artifact)
+    return html`${doc.writing ? checks(doc.writing) : ''}<section aria-labelledby="body-h"><h2 id="body-h">${doc.writing ? 'Draft' : doc.brief ? 'Brief' : doc.artifact ? 'Artifact' : 'Description'}</h2>${doc.writing ? draft(doc.writing) : doc.artifact ? artifact(doc.artifact)
         : text == null ? html`<p class="why">The description does not parse, so it is not shown.</p>`
         : !text ? html`<p class="why">No description.</p>` : doc.brief ? html`<div class="brief-body">${markdown(text)}</div>` : html`<p class="prose">${text}</p>`}${doc.report_truncated === true ? html`<p class="why">Output was truncated. The complete source remains in the log.</p>` : ''}</section>
       ${doc.blocked_by?.length ? html`<section aria-labelledby="wait-h"><h2 id="wait-h">Waits on</h2><ol>${doc.blocked_by.map(b => html`<li><a href="${itemHref(b.id)}">#${b.id} ${b.title ?? 'not in this database'}</a><span class="meta">${b.status || 'status not read'}</span></li>`)}</ol></section>` : ''}
