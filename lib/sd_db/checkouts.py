@@ -27,6 +27,11 @@ def present_here(connection: sqlite3.Connection) -> list[str]:
             if str(row["path"]).startswith(("~", "/")) and Path(os.path.expanduser(row["path"])).is_dir()]
 
 
+def items_of(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
+    """Every item that names repo `key`, as `id` and `status`, oldest first: what a prune of it must account for."""
+    return connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
+
+
 #: How long a machine reading answers when it names no interval: the job's default (`sd services list --record`).
 READING_SECONDS = 3600
 

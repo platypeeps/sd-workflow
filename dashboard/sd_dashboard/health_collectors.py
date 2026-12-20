@@ -756,7 +756,7 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
                  "cli": f"sd services list --record {MACHINE_INTERVAL}"}]
     rows = []
     for key in gone:
-        items = connection.execute("SELECT id, status FROM item WHERE repo = ? ORDER BY id", (key,)).fetchall()
+        items = checkouts.items_of(connection, key)
         open_ = [row["id"] for row in items if row["status"] not in CLOSED_ITEM]
         prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
                  + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])

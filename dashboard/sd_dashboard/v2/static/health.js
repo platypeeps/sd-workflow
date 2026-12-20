@@ -747,7 +747,7 @@ function human(schedule) {
         executes: false, when: o => !!statusHref(o) || 'the reading names no status page', cli: o => `open ${statusHref(o) ? shell.shq(statusHref(o)) : '<url>'}`,
         run: o => { window.open(statusHref(o), '_blank', 'noopener'); return 'Opened in a new tab'; } },
       // sd:13614: the prune is a preview the operator reads first, so the page runs none; an open item withholds it.
-      { id: 'missing checkout.prune', on: 'missing checkout', label: 'Prune registration', does: 'Gives the line that previews removing this repo\'s registration; the preview\'s last line applies it.', key: 'p', icon: 'folder-x', risk: 'safe', executes: false,
+      { id: 'missing checkout.prune', on: 'missing checkout', label: 'Prune registration', does: 'Gives the line that previews removing this repo\'s registration; its last line applies it.', key: 'p', icon: 'folder-x', risk: 'safe', executes: false,
         primary: () => true, when: o => o.disabled || true, cli: o => o.cli, run: copyOnly },
     );
     // Snooze (sd:1896) and Ignore (sd:5470) on every row type; an ok row wants nothing, so it has nothing to snooze.
