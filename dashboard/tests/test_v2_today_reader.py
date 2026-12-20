@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sd_dashboard import now_screen, v2
+from sd_dashboard import now_screen, queue_screen, v2
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document, repo
 from test_today_needs import blocked, lane, work
@@ -296,6 +296,22 @@ decline(cmd('today.lane.approve'), o); await flush(); R.said = (cmd('today.lane.
         out = self.run_page(self.DECLINE + f"decline(cmd('today.lane.retry'), C.get('{self.ENTRY}')); await flush();")
         self.assertEqual(out["confirms"], [])
         self.assertEqual([(path, body["action"]) for path, body, _ in out["posts"]], [("/api/queue/move", "retry")])
+
+    def test_a_tripped_entry_offers_release_and_no_retry(self):
+        """sd:14254: Needs you lists a tripped lane entry; the lane holds it until a split or Release, so Release
+        is its act and Retry and Approve are off. A blocked entry takes no Release."""
+        hold = "held by the lane circuit breaker at round 6"
+        for tripped, release in ((hold, True), (None, False)):
+            with self.subTest(tripped=tripped):
+                self.doc["needs"] = self.needs({**blocked(5780), **({"state": "tripped", "tripped": tripped} if tripped else {})})
+                out = self.run_page(self.DECLINE + f"""const o = C.get('{self.ENTRY}');
+R.release = cmd('today.lane.release').when(o) === true; R.retry = cmd('today.lane.retry').when(o) === true;
+if (R.release) {{ decline(cmd('today.lane.release'), o); await flush(); }}""")
+                self.assertEqual((out["R"]["release"], out["R"]["retry"]), (release, not release))
+                self.assertEqual([body["action"] for _, body, _ in out["posts"]], ["release"] if release else [])
+                for _, body, _ in out["posts"]:
+                    # sd:14779 ruling 1: the server admits head only for retry and approve; a 400 failed every press.
+                    queue_screen.move(body)
 
     def test_retry_on_a_review_blocked_entry_asks_first_until_its_review_holds_dispositions(self):
         """sd:9966 lane review: the page cannot tell whether the default branch moved, so Retry and Approve stay
