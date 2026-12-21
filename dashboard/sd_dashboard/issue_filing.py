@@ -11,7 +11,7 @@ Steps, each one state of the run file `<state>/runs/<id>.json`:
    it). The run file is written `queued`, with the item's text beside it as `<id>.input.md` and what the sanitizer
    must strip (the target, the other registered repositories, the checkout's branch and worktree names, this
    machine's names). This file then runs as the runner, in a session of its own, holding the lock's descriptor.
-2. `run`, the draft: `claude -p` with no tools and no MCP servers (email_draft's `CLAUDE` line, read from the run
+2. `run`, the draft: `claude -p` with no tools and no MCP servers (claude_env's `CLAUDE` line, read from the run
    file) reads `PROMPT` and the item on stdin, bounded by `MODEL_TIMEOUT`; its stderr goes to `<id>.log`. The reply is
    a `Title:` line, a blank line and a body. The drafting run holds no filing tool and no credential use.
 3. `sanitize`, deterministic, after the draft: NFKC, format characters dropped, then every match of the run's own names
@@ -409,7 +409,7 @@ def start(connection, item: int, kind: str, *, expected_revision: str, now: date
     """Step 1: `(202, run)`; `(409, {"error"})` when a run holds the lock or the target is off."""
     from sd_db import paths, workflow
 
-    from .email_draft import CLAUDE
+    from .claude_env import CLAUDE
 
     now = now or _now()
     state = workflow.item_state(connection, item)

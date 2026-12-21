@@ -20,8 +20,8 @@ machine's own time zone, from records the library already keeps:
   shown as text.
 
 The page lists no mail and no runner runs (sd:5289). `workspace`, `_mail_intake`
-and `close_session` stay for Draft email (`email_draft`) and Today's mail read
-(`today_mail`): workspace-mcp at `WORKSPACE_MCP_URL`, as `EMAIL_FROM`, the
+and `close_session` stay for the mail plugin's Draft email and Today's mail read
+(sd:13652): workspace-mcp at `WORKSPACE_MCP_URL`, as `EMAIL_FROM`, the
 account `local-notify` sends from, each exported, else from
 `<config>/notify/.env`.
 
@@ -263,7 +263,7 @@ def workspace(environ=None) -> tuple[str, str, str]:
     """`(url, account, why)`: workspace-mcp's URL and Gmail account, each exported (an empty value too) or from `<config>/notify/.env`.
 
     `why` names the remedies when the account is not set, and is empty when it is. Mail reads with it, and Draft email
-    (sd:3463, `email_draft`) saves with it.
+    (sd:3463, the mail plugin) saves with it.
     """
     environ = os.environ if environ is None else environ
     from sd_db import config as system_tools_config

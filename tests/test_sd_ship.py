@@ -2279,25 +2279,72 @@ roles:
         self.rebase_branch()
         _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
         queued = _git(self.root, "rev-parse", "HEAD")
-        provider = self.programs / "review-fixture"
-        clean = provider.read_text()
-        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
-            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
-            "family": "correctness", "summary": "value is wrong",
-            "evidence": "python3 src.py: Traceback",
-        }]}}
-        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
-        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
-            self.delivering()
+        self.blocked()
         reviewed = self.operation().state["passes"][-1]["head"]
         self.assertNotEqual(reviewed, queued)
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), reviewed)
-        provider.write_text(clean)
         self.changed("fix.py")
         _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
         self.delivering()
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
         self.assertIn("fix: the finding", _git(self.root, "log", "--format=%s", "-3"))
+
+    def blocked(self, *flags):
+        """A rebase prepare whose review blocks, then a fix on the head it read: the branch keeps the rewrite."""
+        provider = self.programs / "review-fixture"
+        clean = provider.read_text()
+        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
+            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+            "family": "correctness", "summary": "value is wrong", "evidence": "python3 src.py: Traceback"}]}}
+        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
+        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
+            self.prepare(*flags)
+        provider.write_text(clean)
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def test_a_rebase_push_replaces_a_pushed_ancestor_of_the_head_a_blocked_review_rewrote(self):
+        """sd:15068. Origin held an earlier commit of the branch; autosquash rewrote it, the review blocked,
+        and the fix sat on the rewrite, so the lease refused origin's own ancestor as never held."""
+        self.rebase_branch()
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        self.assertNotEqual(pushed, _git(self.root, "rev-parse", "HEAD"))
+        self.blocked()
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.assertFalse(ship.sd_ship_squash.reaches(self.root, pushed, "HEAD"))
+        self.delivering()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_rebase_push_follows_two_blocked_rewrites_back_to_the_pushed_head(self):
+        """sd:15069. Two blocked reviews, each fix a `fixup!` the next prepare folds: the first rewrite is in no
+        later history, so the lease must walk the recorded rewrites back, one from the next."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        flags: list[str] = []
+        rewrites = []
+        for value in (3, 4):
+            rewrites.append(self.blocked(*flags))
+            (self.root / "src.py").write_text(f"value = {value}\n")
+            _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
+            flags = ["--restart-review", "a fold rewrote the reviewed head"]
+        self.assertFalse(ship.sd_ship_squash.reaches(self.root, rewrites[0], "HEAD"))
+        self.prepare(*flags)
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_rebase_push_refuses_another_writers_commit_after_a_blocked_rewrite(self):
+        """sd:15068, sd:15069. The walk takes only this branch's own heads: a commit pushed on top of one refuses."""
+        self.rebase_branch()
+        self.blocked()
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "fetch", "-q", "origin", "topic")
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held"):
+            self.prepare()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
 
     def test_a_rebase_push_refuses_a_remote_head_the_branch_only_passed_through(self):
         """sd:14929 review. The branch's reflog names every head it was at, another writer's commit it
@@ -8309,13 +8356,13 @@ roles:
         with lint, contextlib.redirect_stderr(io.StringIO()), contextlib.suppress(ship.Refusal):
             self.prepare("--deliver", "--item", str(kept))
         self.remote.merge(self.operation().state["pull_request"]["number"])
-        read, settle = [], ship.Ship.settle_closes
+        read, settle = [], ship.Ship.pay_closes
 
         def reading(operation, *args, **kwargs):
             read.append(list(operation.co_delivered()))
             return settle(operation, *args, **kwargs)
 
-        with patch.object(ship.Ship, "settle_closes", reading), patch.object(ship.time, "sleep"), \
+        with patch.object(ship.Ship, "pay_closes", reading), patch.object(ship.time, "sleep"), \
                 contextlib.suppress(ship.Refusal):
             self.operation("reconcile").reconcile()
         return read, kept, dropped
@@ -8531,13 +8578,13 @@ roles:
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
-        settle = ship.Ship.settle_closes
+        settle = ship.Ship.pay_closes
 
         def retitled(operation, *args, **kwargs):
             set_item_fields(self.connection, self.item, title="retitled during the merge")
             return settle(operation, *args, **kwargs)
 
-        with patch.object(ship.Ship, "settle_closes", retitled), patch.object(ship.time, "sleep"):
+        with patch.object(ship.Ship, "pay_closes", retitled), patch.object(ship.time, "sleep"):
             with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*merged at.*close it with `sd task status") \
                     as caught:
                 self.merge()
