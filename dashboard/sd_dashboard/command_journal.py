@@ -356,9 +356,7 @@ def _sweep(handle):
 
 def _sweep_handle(answer, record):
     """The sweep's realm, which `/api/tasks/sweep` named and `record` kept as the target."""
-    if not isinstance(answer.get("started"), str) or not isinstance(answer.get("repo"), str):
-        return None
-    return {"started": answer["started"], "repo": answer["repo"], "realm": record.get("target")}
+    return {"started": answer["started"], "realm": record.get("target")} if isinstance(answer.get("started"), str) else None
 
 
 def _experiment(handle):
