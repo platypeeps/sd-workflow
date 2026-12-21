@@ -213,8 +213,11 @@ class ObserveSteps(ShipState):
         # contain the base; a squash parent outside it means the base advanced
         # in between, and the landed tree is a combination nobody reviewed or
         # checked. The merge is a fact to record; delivery is not (sd:1089).
+        # A rebase tip merge gated on the base it landed on is that proof, though its
+        # `Reviewed-base:` names an older one: git readers still hold it, so
+        # `settle_closes` owes them a `Closes:` (sd:13039).
         parent, held = self.landed_hold(commit, tip)
-        if held and not self.args.no_item:
+        if held and not self.args.no_item and not self.landed_as_gated(commit):
             answer = self.hold_at_merge(commit, parent, evidence, tip)
             if answer is not None:
                 return answer
