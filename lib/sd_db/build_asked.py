@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .build_base import DESIGN_KIND, SCOPE, open_question, work_kind
+from .build_base import DESIGN_KIND, SCOPE, open_question, rides, work_kind
 from .needs_sweep import CAP_QUESTION, RULING, cap_waits, standing_ruling
 
 #: An SQL test that a run built row `build`: its own, or its lead's up to the row's `run_count`, which `_open_run`
@@ -31,11 +31,13 @@ def asked(connection, item: int) -> str:
 
 
 def _rides(connection, item: int) -> tuple[list[Any], list[Any]]:
-    """The runs that built `item` (`BUILT`), newest first as `_rode` reads them, and those that delivered it."""
+    """The runs `item` rode in (`rides`), newest first as `_rode` reads them, `built` on each that built it
+    (`BUILT`), and those that delivered it: a Fix ships the branch of a member it left out, so it delivers one
+    it did not build (lane review of build/sd-4582)."""
     rows = connection.execute(
         f"SELECT runner_run.id, runner_run.build, runner_run.run, runner_run.created_at, runner_run.outcome, "
-        f"build.id AS row, build.status, lead.item "
-        f"FROM runner_run JOIN build ON {BUILT} JOIN build AS lead ON lead.id = runner_run.build "
+        f"build.id AS row, build.status, lead.item, {BUILT} AS built "
+        f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
         "WHERE build.item = ? AND build.scope = ? "
         "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
     return rows, [row for row in rows if row["outcome"] == "done" and row["status"] == "done"]
@@ -68,7 +70,7 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     for row in rows:
         if landed and row is landed[0]:
             break
-        if row["build"] != besides and row["row"] not in delivered:
+        if row["built"] and row["build"] != besides and row["row"] not in delivered:
             rode.setdefault(row["id"], row)
     return list(rode.values())
 

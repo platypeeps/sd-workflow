@@ -10764,6 +10764,25 @@ class Tick(Case):
         self.assertEqual([operations.build_end(self.db, row)["report"] for row in (run["build"], member)],
                          ["fixed the lead", "built both"])
 
+    def test_a_partial_fix_that_ships_ends_the_rulings_of_the_member_it_left_out(self):
+        """Lane review of build/sd-4582: a Fix ships the branch of a done member it left out. Read by the runs that
+        built the member alone, that delivery was missed, so the earlier run's ruling rode into its next build."""
+        run = self.enqueued(2)
+        asked = add_note(self.db, self.items[0], "question",
+                         f"Build run {run['id']}: Which shape?\nOption: A (Recommended)\nOption: B")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        self.assertEqual(len(build.carried_rulings(self.db, self.items[1], 0)), 1, "the failed run shipped nothing")
+        writes.transition(self.db, self.items[1], "done", who="operator", reason="closed by hand")
+        self.assertEqual(build.lane_fix(self.db, run["id"], "", who="operator"), [self.items[0]])
+        fixed = build.run(self.db, self.tick()["claimed"][0])
+        build.write(self.db, fixed["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, fixed["id"], None))
+        build.end(self.db, fixed["id"], "done", "merged by fixture")
+        self.assertEqual((build.delivered_since(self.db, self.items[1], run["id"]),
+                          build.carried_rulings(self.db, self.items[1], 0)), (True, []))
+
     def test_a_fresh_rebuild_after_a_partial_fix_starts_at_the_fix_branch(self):
         """Review of build/sd-4582: a Fix left member B out, so its run moved B's count no more; `rides` read
         that count, so B's last build was the run before the Fix, and the Fix's own lane failure then matched no
