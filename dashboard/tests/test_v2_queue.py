@@ -1572,6 +1572,40 @@ class TheMove(Lane, BrowserSession):
             status, _, answer = self.move("requeue", item=1, head="1" * 40)
         self.assertEqual((status, answer), (400, {"error": refusal}))
 
+    def unowned(self):
+        """The pack's own refusal of a manual grant on a repository others may push to, as `sd-ship lane retry`
+        prints it: the code and the text come from `refuse_unowned_manual`, so a renamed code fails here."""
+        checks, lib = queue_screen.pack_module("sd_lane_owners"), queue_screen.pack_module("sd_lib")
+        others = lib.RemoteAnswer(False, True, "operator-two may push to example/pack", lib.COOWNED_QUESTION,
+                                  ("operator-two",))
+        with mock.patch.object(checks, "default_ownership", return_value=others), \
+                mock.patch.object(queue_screen.pack_module("sd_lane_train"), "default_runner_merge",
+                                  return_value="manual"), \
+                self.assertRaises(checks.LaneError) as caught:
+            checks.refuse_unowned_manual(self.checkout)
+        return {"QUEUE_CODE": caught.exception.code}, str(caught.exception).replace('"', "'")
+
+    def test_a_manual_grant_on_a_coowned_repository_is_refused_not_unknown(self):
+        """Review of sd:13125: `lane retry` refuses a manual grant, given or kept, on a repository others may push
+        to before any write (exit 3, `ownership_refused`). Approve, Retry and Re-queue show that refusal; a 502
+        said it was not known whether the item was queued again, when nothing was written."""
+        code, refusal = self.unowned()
+        self.assertEqual(code, {"QUEUE_CODE": "ownership_refused"})
+        for action, item, head in (("approve", 5, "5" * 40), ("retry", 4, "4" * 40), ("requeue", 1, "1" * 40)):
+            with self.subTest(action=action), mock.patch.dict(os.environ, {"QUEUE_REFUSE": refusal, **code}):
+                status, _, answer = self.move(action, item=item, head=head)
+                self.assertEqual((status, answer), (400, {"error": refusal}))
+
+    def test_a_reject_whose_retry_refuses_a_coowned_repository_keeps_its_rebuttal_and_is_not_unknown(self):
+        """Review of sd:13125: Reject and enqueue records its rebuttal, then `lane retry` refuses the entry's kept
+        manual grant; the answer is that refusal with the rebuttal kept, not an unknown outcome."""
+        code, refusal = self.unowned()
+        self.failed()
+        with mock.patch.dict(os.environ, {"QUEUE_RETRY_REFUSE": refusal, **code}):
+            status, _, answer = self.reject()
+        self.assertEqual((status, answer.get("rebutted"), answer.get("outcome")), (400, True, None), answer)
+        self.assertEqual(answer["error"], f"{refusal} {queue_screen.KEPT}")
+
     def test_a_requeue_whose_publish_is_unknown_is_an_unknown_outcome(self):
         # `publish_unknown` also follows a push that may have landed on origin; the page cannot tell which.
         with mock.patch.dict(os.environ, {"QUEUE_REFUSE": "origin did not answer; nothing was queued",

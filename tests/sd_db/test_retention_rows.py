@@ -11,7 +11,7 @@ import uuid
 from datetime import timedelta
 from unittest import mock
 
-from sd_db import retention
+from sd_db import contributions, retention
 from sd_db.testing.wire import hub_only
 from sd_db.writes import create_build, create_item, record_state
 
@@ -266,6 +266,24 @@ class TheEvidenceKept(KeysCase):
         self.assertEqual(self.close(), 0)
         self.assertEqual(self.ids("contribution:github:https://example.test/a/pull/1"), acked)
         self.assertEqual(self.ids("contribution:github:https://example.test/a/pull/2"), dismissed)
+
+    def test_a_failed_observation_of_a_contribution_never_read_stays(self):
+        """sd:14902: no read completed, so no checkpoint names the key; its failed heartbeat is the only trace."""
+        url = "https://github.com/example/a/pull/9"
+        waits = {"kind": "merge", "url": "https://github.com/example/a/pull/10"}
+        item = self.new_item(contribution={"pull_url": url, "depends_on": [waits]})
+        beats = {key: record_state(self.db, "heartbeat", key=f"contribution-observe:{key}",
+                                   body={"ok": False, "reason": "GitHub said 503"}, timestamp=ago(days=60))
+                 for key in (f"github:{url}", f"item:{item}")}
+        unread = record_state(self.db, "heartbeat", key="contribution-observe:issue:https://example.test/a/issues/1",
+                              body="{not json", timestamp=ago(days=60))
+        before = contributions.projection(self.db)
+        self.assertEqual(before[0]["freshness"]["reason"], "GitHub said 503")
+        self.assertEqual(self.close(), 0)
+        self.assertEqual(contributions.projection(self.db), before)
+        for key, beat in beats.items():
+            self.assertEqual(self.ids(f"contribution-observe:{key}"), [beat])
+        self.assertEqual(self.ids("contribution-observe:issue:https://example.test/a/issues/1"), [unread])
 
     def test_a_closed_contribution_an_item_registers_stays(self):
         """Its notifications hold the followups it filed: gone, the next read files them again."""
