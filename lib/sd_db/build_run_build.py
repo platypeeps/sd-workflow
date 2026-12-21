@@ -565,6 +565,7 @@ class BuildSteps:
         Each item of `apart`, a held split's (`held_since`), also reads the question its held bundles, the
         builds it maps to, asked on a lead this build does not hold: those bundles ended for good, so no ruling
         round of theirs runs it (pack sd:14933). Never another bundle's: it ruled other work (review of it).
+        That answer bounds an item only when it names the item's parked blockers (`parked_named`).
         Any other member built apart leaves the answer to its lead's ruling round (sd:13852)."""
         from .needs_sweep import standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
         carried: set[int] = set()
@@ -584,16 +585,36 @@ class BuildSteps:
                     "SELECT build.item FROM runner_run JOIN build ON build.id = runner_run.build "
                     "OR build.parent = runner_run.build WHERE runner_run.id = ?", (asker[1],)))}
                 for member in held.intersection(items):
-                    bounds[member] = max(bounds.get(member, 0), answer)
+                    if row is not lead or self.parked_named(member, row, answer):
+                        bounds[member] = max(bounds.get(member, 0), answer)
                 if self.db.execute("SELECT 1 FROM runner_run WHERE id = ? AND build = ?",
                                    (asker[1], self.row["build"])).fetchone():
                     continue  # this build's own: `cap_answer` makes it the ruling round
-                # A ruling round notes its rulings on its lead, the question's item.
+                # A ruling round notes its rulings on its lead, the question's item. Only a run of the asking build
+                # runs this answer's round (`cap_answer`): another build's ruling there rules its own blockers.
                 if not self.db.execute(
                         "SELECT 1 FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
-                        "LIMIT 1", (row["item"], answer)).fetchone():
+                        "AND substr(body, 11, 32) IN (SELECT id FROM runner_run WHERE build = "
+                        "(SELECT build FROM runner_run WHERE id = ?)) LIMIT 1",
+                        (row["item"], answer, asker[1])).fetchone():
                     carried.add(answer)
         return carried, bounds
+
+    def parked_named(self, item: int, question: Any, answer: int) -> bool:
+        """Whether the round that round-cap `question` asks about names every blocker of the newest note parked on
+        `item` before `answer`, so the answer rules them (lane review of build/sd-4579). Read from that round's
+        `ROUND_BLOCKERS` note, as the question cuts a long line; a blocker worded another way is not named, and
+        the builder checks it against the code."""
+        said, parked = (self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND id < ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
+            (on, before, prefix + "%")).fetchone() for on, before, prefix in (
+                (question["item"], question["id"], build.ROUND_BLOCKERS), (item, answer, build.REVIEWED)))
+        if said is None or parked is None:
+            return False
+        named = "|".join(re.escape(" ".join(line.split())) for line in
+                         f"\n{said['body'][len(build.ROUND_BLOCKERS):]}".split("\n- ")[1:])
+        return re.fullmatch(rf"(?:The last review round left these blockers: )?(?:{named})(?:; (?:{named}))*",
+                            " ".join(parked["body"][len(build.REVIEWED):].split())) is not None
 
     def cap_ruling(self) -> dict | None:
         """The lead's answer to the round cap's question that this run carries out as its ruling round, before
