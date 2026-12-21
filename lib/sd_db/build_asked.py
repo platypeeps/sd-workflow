@@ -24,6 +24,27 @@ def asked(connection, item: int) -> str:
     return f"{waiting}; answer or resolve it, then Build it" if waiting else ""
 
 
+def _rides(connection, item: int) -> tuple[list[Any], list[Any]]:
+    """The runs `item` rode in (`rides`), newest first as `_rode` reads them, and those that delivered it."""
+    rows = connection.execute(
+        f"SELECT runner_run.id, runner_run.build, runner_run.run, runner_run.created_at, runner_run.outcome, "
+        f"build.id AS row, build.status, lead.item "
+        f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
+        "WHERE build.item = ? AND build.scope = ? "
+        "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
+    return rows, [row for row in rows if row["outcome"] == "done" and row["status"] == "done"]
+
+
+def delivered_since(connection, item: int, run: str) -> bool:
+    """Whether a run delivered `item` (`_rode`) at or after run `run`, in `_rode`'s order: what `run` asked
+    ruled work that shipped (sd:14952). A run no row holds counts as before it."""
+    landed = _rides(connection, item)[1]
+    if not landed:
+        return False
+    asked = connection.execute("SELECT created_at, build, run FROM runner_run WHERE id = ?", (run,)).fetchone()
+    return asked is None or tuple(asked) <= (landed[0]["created_at"], landed[0]["build"], landed[0]["run"])
+
+
 def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     """The build runs `item` rode in (`rides`) since the last that delivered it, newest first, each with its
     lead's item; `besides` leaves out the runs of that bundle's build. Every one, not the newest: a later run
@@ -35,12 +56,7 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     its bundle, so a later run of its lead (a Retry of the lead it was delivered beside) rides it too: that
     run's work and question are the lead's, never the delivered row's (blocker 1 of ruling #140985). Every
     delivered row, not the newest: a Retry of an older bundle that delivered it rides it too (sd:14931)."""
-    rows = connection.execute(
-        f"SELECT runner_run.id, runner_run.build, runner_run.outcome, build.id AS row, build.status, lead.item "
-        f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
-        "WHERE build.item = ? AND build.scope = ? "
-        "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
-    landed = [row for row in rows if row["outcome"] == "done" and row["status"] == "done"]
+    rows, landed = _rides(connection, item)
     delivered = {row["row"] for row in landed}
     rode: dict[str, Any] = {}
     for row in rows:

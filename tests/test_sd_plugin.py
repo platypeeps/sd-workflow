@@ -676,6 +676,32 @@ class IssuesAndVendorTests(PluginFixture):
         root = self.kinded("v3", vendor={"up": {"source": "o/up", "path": "../elsewhere"}})
         self.assert_refused(root, "inside the plugin")
 
+    def test_listed_skills_and_agents_register_and_list(self) -> None:
+        """sd:15129: what `sd_install.py --user` copies must exist at `add`, and `list --json` names it."""
+        root = self.plugin("payload", skills=["sd-example"], agents=["sd-example-agent"])
+        self.assert_refused(root, "skills['sd-example']")
+        (root / "skills" / "sd-example").mkdir(parents=True)
+        (root / "skills" / "sd-example" / "SKILL.md").write_text("example\n", encoding="utf-8")
+        self.assert_refused(root, "agents['sd-example-agent']")
+        (root / "agents").mkdir()
+        (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual((entry["skills"], entry["agents"]), (["sd-example"], ["sd-example-agent"]))
+        self.assert_refused(self.plugin("upper", prefix="up", skills=["Sd_x"]), "is not ^[a-z]")
+
+    def test_a_listed_command_must_be_an_executable_inside_the_plugin(self) -> None:
+        """sd:15130: `bin` names what `sd_install.py --user` links onto PATH."""
+        root = self.plugin("kit", bin=["sd-example-kit"])
+        self.assert_refused(root, "bin['sd-example-kit']")
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.assert_refused(root, "is not executable")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual(entry["bin"], ["sd-example-kit"])
+
 
 # `WELL_FORMED_KIND`'s ladder is inbox, approved, declined and published: its
 # `initial-status` plus every word its `transitions` name.
@@ -1613,6 +1639,18 @@ class LifecycleTests(PluginFixture):
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
+
+    def test_a_new_commit_listing_a_skill_it_does_not_ship_puts_the_checkout_back(self) -> None:
+        """Review of build/sd-4598: `update` runs `add`'s checks, `skills`, `agents` and `bin` included."""
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "skills": ["sd-gone"]})
+        self.push("beta lists a skill it does not ship")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("bb: skills['sd-gone'] 'skills/sd-gone/SKILL.md' does not exist", updated.stderr)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
 
     def test_a_re_run_after_a_cut_off_update_validates_and_goes_back(self) -> None:
         self.registered()
