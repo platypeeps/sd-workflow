@@ -10632,6 +10632,26 @@ class Tick(Case):
             build.lane_fix_check(self.db, run["id"])
         self.assertEqual(self.stored("e1")["status"], "failed")
 
+    def test_a_member_left_out_of_a_fix_takes_no_question_from_its_run(self):
+        """sd:14930: Fix sends back only the members still in_progress; one closed by hand stays a done row in
+        the bundle. The Fix's run moved that row's run count, so `rides` read it as a member of the run: its
+        question held the closed member, and its ruling rode into the member's next build's brief."""
+        from sd_db.build_asked import bundle_asked  # noqa: PLC0415
+        run = self.enqueued(2)
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        writes.transition(self.db, self.items[1], "done", who="operator", reason="closed by hand")
+        self.assertEqual(build.lane_fix(self.db, run["id"], "", who="operator"), [self.items[0]])
+        fixed = build.run(self.db, self.tick()["claimed"][0])
+        self.assertEqual((fixed["build"], fixed["run"] > run["run"]), (run["build"], True))
+        asked = add_note(self.db, self.items[0], "question",
+                         f"Build run {fixed['id']}: Which shape?\nOption: A (Recommended)\nOption: B")
+        self.assertIn(f"note #{asked}", bundle_asked(self.db, self.items[0]), "the lead's own run holds it")
+        read: dict[str, object] = {"bundle_asked": bundle_asked(self.db, self.items[1])}
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+        read["carried"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
+        self.assertEqual(read, {"bundle_asked": "", "carried": []})
+
     def test_a_rebuild_names_the_base_that_conflicted(self):
         """pack sd:7008: the finding said origin/main whatever base the lane merged."""
         self.enqueued()
@@ -12113,7 +12133,7 @@ class Drafts(Case):
         lead = build.run(self.db, bundle["id"])["build"]
         fix = build._open_run(self.db, lead, repo=str(self.repo), owner="fixture", step="claimed",
                               model="fixture", work=self.root / "worktrees" / "fix",
-                              stamp="2999-01-01T00:00:00Z")  # the Fix's claim, since ended
+                              stamp="2999-01-01T00:00:00Z", builds=[lead])  # the Fix's claim, since ended
         self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = ? WHERE id = ?", (build.clock(), fix))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (build.clock(), fix))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))  # the lane merged it
@@ -12139,7 +12159,7 @@ class Drafts(Case):
         ended = self.db.execute("SELECT ended FROM build WHERE item = ? AND status = 'blocked'",
                                 (second,)).fetchone()[0]
         fix = build._open_run(self.db, lead, repo=str(self.repo), owner="fixture", step="claimed",
-                              model="fixture", work=self.root / "worktrees" / "fix", stamp=ended)
+                              model="fixture", work=self.root / "worktrees" / "fix", stamp=ended, builds=[lead])
         self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = ? WHERE id = ?", (build.clock(), fix))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (build.clock(), fix))
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))  # the lane merged it
