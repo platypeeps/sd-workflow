@@ -348,6 +348,19 @@ class LandingGate(unittest.TestCase):
         debt = receipts.read(self.connection, receipts.receipt_key(self.remote.slug, "earlier", owed))[1]
         self.assertFalse(debt.get("closing_paid"), "the debt waits for the next landing")
 
+    def test_a_carried_debt_that_moved_repository_makes_the_tip_stale(self):
+        """The tip's `Closes:` names an item this repository no longer holds, so it must not land."""
+        owed = create_item(self.connection, kind="task", title="owed", status="done", repo=str(self.operator))
+        fixture.ShipCase.owe(self, self.remote.slug, owed, "earlier")
+        self.assertIn(f"Closes: sd:{owed}", _git(self.root, "show", "-s", "--format=%B", self.deliver()))
+        identity = receipts.identity
+        moved = patch.object(receipts, "identity", lambda connection, item: {"repo": {"remote": "https://github.com/else/where"}}
+                             if item == owed else identity(connection, item))
+        moved.start()
+        self.addCleanup(moved.stop)
+        self.refused("rebase_tip_stale")
+        self.assertEqual(self.puts(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

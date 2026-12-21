@@ -75,6 +75,7 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
 | Reconcile | receipt | The trees match and the trailer names the old base | Deliver; `closing_owed` pays git later | `test_a_gated_landing_delivers_and_owes_closes` |
 | Reconcile | receipt | The delivery write fails after the landing | No `closing_owed` is saved; the next reconcile delivers, then owes it | `test_a_gated_landing_owes_nothing_until_it_is_delivered` |
 | Merge | none | A debt arose since prepare | The stored set is compared; the debt waits | `test_a_later_debt_keeps_the_tip` |
+| Merge | none | A debt the tip carries moved to another repository | The tip is stale: prepare writes it again | `test_a_carried_debt_that_moved_repository_makes_the_tip_stale` |
 | Bundle drop before prepare | new branch | An item leaves the bundle | Unchanged | `test_dropping_a_member_keeps_the_others_commits_alone_and_builds_it_alone` |
 | Bundle drop after prepare | none | A rewritten commit carries `Refs:`, which names no owner | `drop_sides` refuses, and nothing is lost | `test_a_dropped_item_no_commit_cites_refuses_an_uncited_commit` |
 

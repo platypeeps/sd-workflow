@@ -621,12 +621,13 @@ class MergeSteps(ShipState):
         trailers = self.ship_trailers(reviewed + (f" ~{landed}" if landed > 1 else ""))
         joiner = "\n" if rest and sd_lib.trailer_block(f"{subject}\n\n{rest}") else "\n\n"
         body = (rest + joiner if rest else "") + trailers
+        def debt_repository(item: int) -> str:
+            return slug(self.store.identity(self.connection, item)["repo"]["remote"] or "")
         if closes is None:
-            carried, left = sd_ship_squash.owed_closes(
-                self.connection, self.repository, body,
-                lambda item: slug(self.store.identity(self.connection, item)["repo"]["remote"] or ""))
+            carried, left = sd_ship_squash.owed_closes(self.connection, self.repository, body, debt_repository)
             closes = {"carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
-        body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in closes["carried_closes"])
+        body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in closes["carried_closes"]
+                        if debt_repository(debt["item"]) == self.repository)  # one that moved since makes the tip stale
         subject, body = self.conventional(subject, body, ("-1", tip), tip=tip)
         return f"{subject}\n\n{body}", closes
 
