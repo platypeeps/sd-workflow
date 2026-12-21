@@ -2212,3 +2212,16 @@ class RoundCapSplit(Repo):
         self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
         self.assertEqual(self.statuses(items), ["blocked"] * 3)
         self.unmade(run)
+
+    def test_a_member_with_an_open_question_is_not_split_off(self):
+        """The lane blocker on build/sd-4589: at the cap, a member whose own question waits on the operator
+        stays on the lead; only the other uncapped member builds alone."""
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        own = add_note(self.db, items[1], "question", "which shape?\nOption: A (Recommended)\nOption: B")
+        lead_id = self.next_lead()
+        self.assertEqual(self.split(run, items, [items[0]], asked), [run["id"]])
+        self.assertFalse(self.resolved(own))
+        self.assertEqual(self.latest(items[1])["parent"], lead_id, "it stays with the capped lead")
+        self.assertEqual(self.latest(items[2])["status"], "queued")
+        self.assertIsNone(self.latest(items[2])["parent"], "the other member builds alone")

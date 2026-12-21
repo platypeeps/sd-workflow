@@ -32,6 +32,7 @@ from .build_run_judge import (
     remove_unheld,
 )
 from .database import transaction
+from .needs_sweep import standing_ruling
 from .workflow import WorkflowError
 from .writes import add_note, record_state, resolve_state
 
@@ -613,6 +614,16 @@ def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
         if ran is None or ran["outcome"] != "blocked" or not isinstance(question, int) \
                 or not isinstance(items, list) or not items \
                 or not all(isinstance(item, int) and not isinstance(item, bool) for item in items):
+            continue
+        # A member whose own question waits on the operator stays on the lead: built alone, it would only skip
+        # again, and the queue refuses it, which refused the whole split (lane review of build/sd-4589).
+        # The split's own question passes: the drop resolves it.
+        held = {row["item"] for row in connection.execute(
+            f"SELECT id, item FROM note WHERE kind = 'question' AND resolved_at IS NULL AND id != ? "
+            f"AND item IN ({', '.join('?' for _ in items)})", (question, *items)).fetchall()
+            if standing_ruling(connection, row) is None}
+        items = [item for item in items if item not in held]
+        if not items:
             continue
         on = connection.execute("SELECT item FROM note WHERE id = ?", (question,)).fetchone()
         drop = bundle_drop()
