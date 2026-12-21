@@ -49,6 +49,7 @@ make check
 Run the full command before each push.
 
 `make precheck` runs `lint` and then each always-run test module, in about a minute.
+That set holds the repository-shape tests: vocabulary, file ceilings, skill shape, hub-only marks, suite shape and help text.
 `sd-check` runs it before it waits for a gate slot, and stops there when it fails.
 The output names the failing check: make's `lint` error line, or each failing module.
 

@@ -332,15 +332,16 @@ class BuildSteps:
         builder never ran. A module joins by the marker line the test selector reads, matched whole.
         """
         try:
-            found = sorted(path.stem for path in (self.work / "tests").glob("test_*.py") if any(
+            found = sorted(f"{folder.replace('/', '.')}.{path.stem}" for folder in ("tests", "tests/sd_db")
+                           for path in (self.work / folder).glob("test_*.py") if any(
                 line.rstrip() == ALWAYS_RUN_MARKER for line in path.read_text(encoding="utf-8").splitlines()))
         except (OSError, UnicodeDecodeError):
             return ""
         if not found:
             return ""
-        return ("- Before your report, run the rule tests the lane gate runs on every change, each a few\n"
-                "  seconds (sd:13937): " + " ".join(["python3 -m unittest", *(f"tests.{name}" for name in found)])
-                + "\n")
+        return ("- Before your report, and after each merge of main, run the rule tests the lane gate runs on\n"
+                "  every change, about a minute (sd:13937, sd:15149): "
+                + " ".join(["python3 -m unittest", *found]) + "\n")
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
