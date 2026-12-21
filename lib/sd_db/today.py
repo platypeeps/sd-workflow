@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from . import hub
-from .build import HEALTH, LANE_STEPS, waiting_on
+from .build import HEALTH, IN_LANE, rides, waiting_on
 from .lane_rows import WAITS_ON_PR, waits_on_pr
 from .reads import (
     _STATUS_SINCE,
@@ -578,7 +578,7 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     return {"entries": found, "gate": _gate(gate), "unread": unread}
 
 
-#: The build states the Queues panel lists (pack sd:6946).
+#: The stored build states the Queues panel lists (pack sd:6946), beside the landing ones (`builds`).
 BUILD_STATES = ("queued", "running", "blocked")
 
 
@@ -589,8 +589,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
 
     Ready is each ready item in the backlog's order (priority first) that no
     build holds and a build takes (`RUNNABLE_KINDS`): a followup is the
-    operator's step, which Suggested offers instead (sd:12010). Build is each queued, running or blocked build:
-    `detail` is its newest run's step, or the reason the run ended. Lane is
+    operator's step, which Suggested offers instead (sd:12010). Build is each queued, running, blocked or
+    landing build (`builds`): `detail` is its newest run's step, or the reason the run ended. Lane is
     `landing`'s entries (`lane`, when the caller read it already), with the
     entry's `why`, else the step a stopped entry stopped at, and `place` for a queued one.
     """
@@ -605,9 +605,7 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
              for row in backlog_items(connection, status="ready", now=now)
              if (keep is None or row["repo"] in keep) and row["id"] not in building and not row["scheduled"]
              and row["kind"] in RUNNABLE_KINDS]
-    # A run at a lane step holds no builder slot (sd:8277): it is landing, not running (operator ruling, sd:13980).
-    found += [{"queue": "build", "id": row["item"], "repo": row["repo"], "title": row["title"],
-               "status": "landing" if row["status"] == "running" and row["step"] in LANE_STEPS else row["status"],
+    found += [{"queue": "build", "id": row["item"], "repo": row["repo"], "title": row["title"], "status": row["status"],
                "detail": row["why"] if row["status"] == "blocked" and row["why"] else row["step"] or "-",
                "since": row["since"]} for row in built]
     entries = (lane if lane is not None else landing(connection, repos=keep))["entries"]
@@ -620,33 +618,39 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
 
 
 def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
-    """Each queued, running or blocked build, oldest first: the Queues panel's build rows, and the
+    """Each queued, running, blocked or landing build, oldest first: the Queues panel's build rows, and the
     blocked build rows Queue lists (system sd:8651), from this one read.
 
     Each is `build`, `lead` (its bundle's lead, itself when it leads), `item`, `repo`, `title`, `status`,
     `since`, `step` (its own newest run's), and `why`: for a blocked one the first line of the reason its own newest
     run ended with, else of its own result, which a member with no run of its own, or one never built, carries.
-    A blocked one whose item a live lane entry holds is no row: it is landing (sd:11085).
+    `landing` is a `done` build whose run is open at a lane step, its bundle's run and step for a member: enqueue
+    ends the build, and the run holds no builder slot (sd:8277; operator ruling, sd:13980; sd:15133).
+    A blocked or landing one whose item a live lane entry holds is no row: the lane's row shows it (sd:11085).
     """
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
         SELECT build.id AS build, COALESCE(build.parent, build.id) AS lead,
-               build.item, item.repo, item.title, build.status, build.queued_at AS since,
-               build.result, run.step, run.detail
+               build.item, item.repo, item.title, build.queued_at AS since, build.result, run.detail,
+               CASE WHEN runner_run.id IS NULL THEN build.status ELSE '{LANDING}' END AS status,
+               COALESCE(runner_run.step, run.step) AS step
           FROM build JOIN item ON item.id = build.item
           LEFT JOIN runner_run AS run ON run.id = (SELECT id FROM runner_run
                                                 WHERE runner_run.build = build.id
                                                 ORDER BY run DESC LIMIT 1)
-         WHERE build.scope = 'build' AND build.status IN ({', '.join('?' for _ in BUILD_STATES)})
+          LEFT JOIN runner_run ON build.status = 'done' AND {rides()} AND runner_run.released_at IS NULL AND {IN_LANE}
+         WHERE build.scope = 'build'
+           AND (build.status IN ({', '.join('?' for _ in BUILD_STATES)}) OR runner_run.id IS NOT NULL)
            AND {where}
          ORDER BY build.queued_at, build.id
         """, (*BUILD_STATES, *values)).fetchall()
-    laned = _laned(connection) if any(row["status"] == "blocked" for row in rows) else set()
+    held = ("blocked", LANDING)
+    laned = _laned(connection) if any(row["status"] in held for row in rows) else set()
     return [{"build": row["build"], "lead": row["lead"], "item": row["item"], "repo": row["repo"],
              "title": row["title"], "status": row["status"], "since": row["since"], "step": row["step"],
              "why": _first_line(row["detail"] or row["result"]) if row["status"] == "blocked" else ""}
-            for row in rows if not (row["status"] == "blocked" and row["item"] in laned)]
+            for row in rows if not (row["status"] in held and row["item"] in laned)]
 
 
 #: The state key prefix of a failure already pushed, one `watermark` row per entry or run (pack sd:6946).

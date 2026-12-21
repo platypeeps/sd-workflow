@@ -242,22 +242,35 @@ class TheSections(TodayCase):
         self.assertEqual(today.sections(self.connection, now=NOW)["summary"]["queues"], 5)
 
     def test_a_build_at_a_lane_step_is_landing_not_running(self):
-        """Sd:13980, operator ruling: 18 hub runs read running against sd.machine_cap 4, though only 2 held a
-        builder; the rest sat at lane steps, which hold no slot (sd:8277). Queues lists those as landing."""
-        rows = {}
+        """Sd:13980, operator ruling: a run at a lane step holds no slot (sd:8277), so Queues lists it as landing.
+        Sd:15133: enqueue ends the build `done`, so keyed on `running` no landing build was ever listed."""
+        want = {}
         for step in ("building", "enqueued", "checking", "cleaning"):
-            item = self.item(step.title(), repo=APP, status="in_progress")
-            ident = create_build(self.connection, item=item, role="author", status="running")
-            self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+            lead, member = (self.item(f"{name} {step}", repo=APP, status="in_progress") for name in ("Lead", "Member"))
+            status = "running" if step == "building" else "done"
+            ident = create_build(self.connection, item=lead, role="author", status=status)
+            create_build(self.connection, item=member, role="author", status=status, parent=ident)
+            self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE ? IN (id, parent)", (WHEN, ident))
             self.connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "created_at, updated_at, step) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
-                "?, ?, ?)", (f"run{ident}", ident, APP, f"build/sd-{item}", WHEN, WHEN, step))
-            rows[item] = step
-        found = {row["id"]: (row["status"], row["detail"]) for row in today.queues(self.connection, now=NOW)
-                 if row["queue"] == "build"}
-        self.assertEqual(found, {item: ("running" if step == "building" else "landing", step)
-                                 for item, step in rows.items()})
+                "?, ?, ?)", (f"run{ident}", ident, APP, f"build/sd-{lead}", WHEN, WHEN, step))
+            want[lead] = ("running" if step == "building" else "landing", step)
+            want[member] = ("running", "-") if step == "building" else ("landing", step)
+
+        def found():
+            return {row["id"]: (row["status"], row["detail"]) for row in today.queues(self.connection, now=NOW)
+                    if row["queue"] == "build"}
+
+        self.assertEqual(found(), want)
+        # A live lane entry is the item's own row, so its build is not a second one, as for a blocked build (sd:11085).
+        lead, member = [item for item, (_, step) in want.items() if step == "enqueued"]
+        self.lane("example-owner/app", "e1", item=lead, status="pending", closes=[lead, member])
+        self.assertEqual(found(), {item: row for item, row in want.items() if item not in (lead, member)})
+        # A run that ended at a lane step lands nothing, released yet or not.
+        self.connection.execute("UPDATE runner_run SET outcome = 'blocked' WHERE step = 'checking'")
+        self.connection.execute("UPDATE runner_run SET outcome = 'done', released_at = ? WHERE step = 'cleaning'", (WHEN,))
+        self.assertEqual({step for _, step in found().values()}, {"building", "-"})
 
     def test_a_lane_entry_in_review_names_its_reviewers_in_queues(self):
         """sd:12463: a merge held for approval names the reviewers it waits on, or that none were requested."""
@@ -699,6 +712,20 @@ class TheStrandedItems(TodayCase):
         landing, member = self.stuck("In the lane"), self.stuck("Bundled in the lane")
         self.lane("example-owner/app", "e2", item=landing, status="pending", closes=[member])
         self.assertFalse({building, recent, by_hand, landing, member} & set(self.listed()))
+
+    def test_only_a_build_or_lane_entry_that_carries_the_member_itself_hides_it(self):
+        """Lead ruling on sd:15120: a requeue took one item of a bundle and left two behind, and no build carried
+        them. The bundle's lead moving, in a build or in the lane, hides none it left out."""
+        for lead_build, left_build in (("queued", "blocked"), ("running", "cancelled"), ("done", "done")):
+            with self.subTest(lead=lead_build):
+                lead, carried, left = (self.stuck(f"{name} {lead_build}", build=None)
+                                       for name in ("Lead", "Carried", "Left out"))
+                parent = create_build(self.connection, role="author", status=lead_build, item=lead)
+                for number, status in ((carried, lead_build), (left, left_build)):
+                    create_build(self.connection, role="author", status=status, item=number, parent=parent)
+                if lead_build == "done":
+                    self.lane("example-owner/app", "e3", item=lead, status="pending", closes=[lead, carried])
+                self.assertEqual({lead, carried, left} & set(self.listed()), {left})
 
 
 class TheLanedBlockedBuild(TodayCase):
