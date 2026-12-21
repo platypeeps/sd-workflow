@@ -53,6 +53,26 @@ from sd_ship_remote import (
 from sd_ship_review import dropped_catch_up, is_ancestor
 from sd_ship_workflow import transient_github
 
+#: How many earlier rewrites a receipt's `rebase_tip` keeps: one per prepare that stopped before its push.
+REWRITES_KEPT = 20
+
+
+def rewrites_of(stored: Any) -> list[list[str]]:
+    """Each `[head, rewrite]` a receipt's `rebase_tip` names, oldest first: the heads prepares rewrote (sd:14929).
+
+    Its `replaced` pairs, then its own `from` and `commit`. A pair of any other shape, or of one head
+    twice, is left out; the newest `REWRITES_KEPT` are kept.
+    """
+    if not isinstance(stored, dict):
+        return []
+    earlier = stored.get("replaced")
+    pairs: list[list[str]] = []
+    for pair in [*(earlier if isinstance(earlier, list) else []), [stored.get("from"), stored.get("commit")]]:
+        if (isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) and name for name in pair)
+                and pair[0] != pair[1] and pair not in pairs):
+            pairs.append(pair)
+    return pairs[-REWRITES_KEPT:]
+
 
 class MergeSteps(ShipState):
     """`Ship`'s merge steps: merge and its dispatch, catch-up, the train, rebase and the landing tip, the lease and the holds."""
@@ -264,7 +284,7 @@ class MergeSteps(ShipState):
         # that never happened (sd:1347).
         self.save(phase="merge_dispatch", merge_message=body, row_authorized_merge=self.row_authority, **closes,
                   warnings=self.dispatch_warnings(), merge_invoker=self.invoker(), merge_method=method,
-                  train_commit=None, train_onto=None)  # a lone merge after a train that did not land
+                  train_commit=None, train_onto=None, merge_refused=None)  # after a train that did not land
         # Again after the receipt, whose write can wait on the database lock; a
         # refusal here leaves `merge_dispatch` as a refused merge call does.
         self.still_hosted()
@@ -287,9 +307,13 @@ class MergeSteps(ShipState):
             self.api.api(f"{self.api.prefix}/pulls/{number}/merge", method="PUT",
                          body={"sha": head, "merge_method": method, **message})
         except Refusal as lost:
+            # The lane log keeps why GitHub merged nothing; reconcile's refusal names no cause (sd:14616).
+            print(f"sd-ship: GitHub answered the merge of #{number} at {head[:12]}: {lost}", file=sys.stderr)
             answer = {"ok": False, "error": str(lost), "workflow": lost.workflow}
             if transient_github(answer) and self.api.pull(number).get("merged") is not True:
                 raise lost from None
+            if re.search(r"\(HTTP 4\d\d\)", str(lost)):  # GitHub's word it merged nothing: prepare may reset
+                self.save(merge_refused=head)
 
     def merge_ready(self, observed: dict, head: str, base: str, protection: dict, train: str | None) -> dict:
         """The pull request once ready to land: alone, after its own gate; in a train, open at `head`.
@@ -389,7 +413,8 @@ class MergeSteps(ShipState):
         into theirs: on origin/<base> under --catch-up, else on the base it already holds. Every commit but
         the tip must name an item and pass the commit convention, and each closing trailer a commit wrote
         becomes `Refs:`; the tip's message then gets `Item:`, `Delivers:`, `Reviewed-base: <base> ~N` and
-        the owed `Closes:`. A merge commit whose own edit the replay would drop refuses. The tree never
+        the owed `Closes:`. An empty commit, and a merge commit whose own edit the replay would drop, refuse:
+        GitHub's rebase merge, or the replay, would lose them. The tree never
         changes, and the review and the gate run at the head this returns, which `lease` force-pushes.
         """
         if git(self.root, "status", "--porcelain", "--untracked-files=no"):
@@ -408,6 +433,7 @@ class MergeSteps(ShipState):
                           code="rebase_changes_tree", boundary="input", state="operator_decision",
                           next_action="Move the merge commit's own edit into an ordinary commit, then run "
                                       "prepare again.")
+        self.refuse_empty_commit(onto, head)
         if getattr(self.args, "catch_up", False) and onto != git(self.root, "rev-parse", remote):
             onto = git(self.root, "rev-parse", remote)
             self.rebase_onto(head, onto)
@@ -424,11 +450,40 @@ class MergeSteps(ShipState):
         message, _ = self.compose_tip(original, onto, len(commits), tip)
         if message.strip() != git(self.root, "show", "-s", "--format=%B", tip).strip():
             run(self.root, [*dated(self.root, queued, onto), "git", "commit", "--amend", "--no-verify",
-                            "--allow-empty", "--file=-"], input=message)
+                            "--file=-"], input=message)
         head = current_head(self.root)
         # `from` is the head this prepare rewrote: the lane follows the rewrite by it, not by guessing (sd:10223).
-        self.save(rebase_tip={"commit": head, "message": original, "from": queued}, landed_commits=len(commits))
+        self.save(rebase_tip={"commit": head, "message": original, "from": queued,
+                              "replaced": rewrites_of(stored)}, landed_commits=len(commits))
         return head
+
+    def refuse_empty_commit(self, onto: str, head: str) -> None:
+        """Refuse a commit after `onto` that changes no file; the branch goes back to `head` (sd:14074).
+
+        GitHub's rebase merge drops a commit that was empty to begin with: an empty tip took the
+        `Delivers:` prepare wrote on it along, and any other makes `Reviewed-base: <base> ~N` count one
+        too many. Read once the branch is linear and its `amend!` commits, empty by design, are folded.
+        """
+        before = git(self.root, "rev-parse", f"{onto}^{{tree}}")
+        for line in git(self.root, "log", "--reverse", "--format=%T %s", f"{onto}..HEAD").split("\n"):
+            tree, _, subject = line.partition(" ")
+            if tree == before:
+                git(self.root, "reset", "-q", "--keep", head)
+                # The lease refuses a remote head this checkout never held; else the push names the
+                # head it replaces, never a bare lease that takes whatever was fetched (sd:14074 review).
+                lease = self.lease(head, head)[0]
+                pushed = lease.rpartition(":")[2]
+                push = (f" Then push it with `git push {lease} {self.head_target()} "
+                        f"HEAD:refs/heads/{self.branch}`." if pushed else "")
+                # `--no-keep-empty` alone drops the empty `amend!` rewords too: fold them first.
+                raise Refusal(f"the commit {subject!r} changes no file, and GitHub's rebase merge drops an empty "
+                              "commit with its trailers; the branch is unchanged", code="empty_commit",
+                              boundary="input", state="operator_decision",
+                              next_action=f"Fold the fixups with `GIT_SEQUENCE_EDITOR=true git rebase -i "
+                                          f"--autosquash {onto[:12]}`, then drop what is still empty with "
+                                          f"`GIT_SEQUENCE_EDITOR=true git rebase -i --no-keep-empty "
+                                          f"{onto[:12]}`.{push} Then run prepare again.")
+            before = tree
 
     def rebase_onto(self, head: str, onto: str, *flags: str) -> None:
         """`git rebase` onto `onto`; a conflict aborts, puts the branch back at `head` and refuses."""
@@ -556,6 +611,11 @@ class MergeSteps(ShipState):
         reviews = [self.state] + list(self.state.get("superseded_reviews") or [])
         known = {head, before, str(self.state.get("head") or "")} | {
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
+        # A head a prepare rewrote is in its rewrite, tree for tree: it is this branch's while that rewrite
+        # is in the history pushed from. Never the reflog, which names heads the branch only passed
+        # through, another writer's pulled commit too (sd:14929 review).
+        known |= {was for was, rewrite in rewrites_of(self.state.get("rebase_tip"))
+                  if was == remote and sd_ship_squash.reaches(self.root, rewrite, before)}
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
             where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
@@ -633,6 +693,8 @@ class MergeSteps(ShipState):
         sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
         from sd_db.writes import freeze_window
         window = freeze_window(self.connection, self.repository)
+        if window is not None and window.get("except") is not None and window["except"] == self.args.item:
+            return  # the one item the window lets run (sd:13166)
         if window is not None:
             raise Refusal(f"{self.repository} is frozen until {window['until']}: {window['reason']}",
                           code="freeze_window", state="operator_decision",

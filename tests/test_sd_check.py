@@ -740,5 +740,35 @@ class PurityTests(CheckFixture):
         )
 
 
+class NoScratchLintTests(CheckFixture):
+    """sd:14452. sd-check runs the repository's own entrypoints and nothing beside them: no install of
+    its own and no lint row of its own. A Node repository's lint runs from its own `npm ci`."""
+
+    def test_a_node_repository_with_no_node_modules_gets_no_lint_of_its_own(self) -> None:
+        root = self.make_repo()
+        (root / "package.json").write_text(json.dumps({"devDependencies": {"eslint": "^10.16.0"}}), encoding="utf-8")
+        (root / "Makefile").write_text("check:\n\t@true\n", encoding="utf-8")
+        for args in (("add", "-A"), ("commit", "-q", "-m", "seed\n\nbody"), ("checkout", "-q", "-b", "topic")):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        (tools / "npm").write_text(f'#!/bin/sh\ntouch "{self.tmp}/npm-ran"\n', encoding="utf-8")
+        (tools / "npm").chmod(0o755)
+        here, rendered = os.getcwd(), []
+        self.addCleanup(os.chdir, here)
+        with unittest.mock.patch.object(SD_CHECK_MODULE.sd_lib, "repo_declaration",
+                                        lambda root, kind: {"ci": {"provider": "github"}}
+                                        if kind == "policy" else None), \
+                unittest.mock.patch.dict(os.environ, {"SD_GATE_SLOTS": "0", "SD_LOCAL_GATE": "0",
+                                                      "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}), \
+                unittest.mock.patch.object(SD_CHECK_MODULE, "render", lambda result, stream: rendered.append(result)):
+            code = SD_CHECK_MODULE.main(["-C", str(root), "--base", "main"])
+        [result] = rendered
+        self.assertEqual(([record["name"] for record in result["checks"]], result["warnings"], code),
+                         (list(sd_lib.CHECK_NAMES), [], 0))
+        self.assertFalse((self.tmp / "npm-ran").exists(), "sd-check ran npm itself")
+        self.assertFalse(os.path.lexists(root / "node_modules"))
+
+
 if __name__ == "__main__":
     unittest.main()

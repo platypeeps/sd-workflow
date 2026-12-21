@@ -64,7 +64,7 @@ import sd_registry  # noqa: E402
 
 SKILL = REPO_ROOT / "skills/sd-ship/SKILL.md"
 #: The workflow rules in full; WORKFLOW.md summarizes them (sd:11290).
-WORKFLOW = REPO_ROOT / "docs" / "workflow-reference.md"
+WORKFLOW = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 SKILL_TEXT = SKILL.read_text(encoding="utf-8")
@@ -518,9 +518,9 @@ class TheNeededByTrailer(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.policy = bullet_containing(
-            WORKFLOW.read_text(encoding="utf-8"), "Needed-by:"
-        )
+        # Help's Defaults: the installer section above it names the trailer too.
+        defaults = WORKFLOW.read_text(encoding="utf-8").split("\n## Defaults\n", 1)[1].split("\n## ", 1)[0]
+        self.policy = bullet_containing(defaults, "Needed-by:")
         self.passage = next(
             body for body in steps().values() if "Needed-by:" in body
         )
@@ -673,18 +673,18 @@ class TheReviewedHead(unittest.TestCase):
         self.assertIn(".claude/rules/sd-planning-adversarial-review.md", steps()[2])
 
     def test_each_code_row_states_the_limit_its_runtime_enforces(self) -> None:
-        """sd:10215: one row stated 15 rounds, while a build run parks after
-        3 reviews; a reader took one limit for the other. Each code row's
+        """sd:10215: one row stated 15 rounds, while a build run ships after
+        3 blocking rounds (sd:14520); a reader took one limit for the other. Each code row's
         cap is the number the code that enforces it holds."""
 
         import sd_ship_history
 
         runner = (REPO_ROOT / "lib/sd_db/build_run_base.py").read_text(encoding="utf-8")
-        rounds = int(re.search(r"^REVIEW_ROUNDS = (\d+)$", runner, re.MULTILINE).group(1))
+        rounds = int(re.search(r"^ITEM_ROUNDS = (\d+)$", runner, re.MULTILINE).group(1))
         caps = {line.split("|")[2].strip(): line.rsplit("|", 2)[1].strip()
                 for line in RULE.read_text(encoding="utf-8").splitlines() if line.startswith("| Development | Code")}
         self.assertEqual(caps, {
-            "Code, in a build run": f"{rounds + 1} reviews, then it parks",
+            "Code, in a build run": f"{rounds} blocking rounds, then it ships",
             "Code, before merge": f"{sd_ship_history.AUTOMATIC_CODE_REVIEW_PASSES} `sd-ship` passes",
         })
 

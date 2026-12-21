@@ -53,7 +53,6 @@ POINTER = "sd-rules --for"
 #: on `8548d512` less `NOT_WRITERS`. Sorted, so a diff against the predicate's
 #: answer reads in one order.
 WRITER_SKILLS = (
-    "sd-handoff",
     "sd-humanizer",
 )
 
@@ -157,7 +156,7 @@ These writer skills do not name `{POINTER}` in a sentence that runs it
 before the write (a fenced example does not count): {missing}.
 
 Before the skill writes a file, its setup step runs the verb for that file and
-cites the ids it prints -- the shape `skills/sd-handoff/SKILL.md` uses in its
+cites the ids it prints -- the shape `contrib/sd-handoff/SKILL.md` uses in its
 restore step. If a skill here has stopped writing files, take it out of
 `WRITER_SKILLS`; the derivation test will then say whether the predicate agrees.
 """)

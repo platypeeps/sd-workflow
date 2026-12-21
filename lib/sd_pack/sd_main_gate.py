@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import sys
 
 import sd_gate_slots
@@ -41,6 +42,13 @@ def gate_post(args: argparse.Namespace) -> int:
     own (`sd_local_gate.post_head`). Prints the result as JSON and exits 0
     when it posted `success`, 1 when it posted `failure`; a refusal posts
     nothing, prints no JSON and exits 1.
+
+    With `--slot-timeout`, a wait for a gate slot that outlasts it exits
+    `sd_gate_slots.RUN_NO_SLOT` (75), as `sd gate run --max-wait` does: no
+    check ran past a precheck, which runs before the wait; nothing is posted,
+    no JSON is printed. A slot once held is never taken back, so the check
+    that holds one runs to its end (pack sd:13837). Without the flag the wait
+    ends at `sd_lib.GATE_SLOT_SECONDS` and the gate posts `failure`.
     """
     import sd_local_gate  # the GitHub client and the gate load only for this verb
     from sd_ship_remote import Refusal as ShipRefusal
@@ -48,9 +56,12 @@ def gate_post(args: argparse.Namespace) -> int:
     if root is None:
         raise Refusal("cwd is not inside a Git repository")
     try:
-        result = sd_local_gate.post_head(root, args.head, base=args.base)
+        result = sd_local_gate.post_head(root, args.head, base=args.base, slot_timeout=args.slot_timeout)
     except ShipRefusal as refusal:
         raise Refusal(str(refusal)) from None
+    except sd_local_gate.SlotRanOut as error:
+        print(f"error: {error} (exit {sd_gate_slots.RUN_NO_SLOT})", file=sys.stderr)
+        return sd_gate_slots.RUN_NO_SLOT
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("status") == "success" else 1
 
@@ -75,6 +86,8 @@ def gate_check(args: argparse.Namespace) -> int:
     database = args.database
     if database is None and (library := sd_lib.import_sd_db().module) is not None:
         database = library.default_path(os.environ.get("HOME"))
+    if database is not None:
+        build_first(database)
     try:
         result = sd_gate_run.check_in_worktree(root, head, base=sd_gate_run.base_ref(args.base), database=database,
                                                slot_timeout=sd_lib.GATE_SLOT_SECONDS)  # sd:2607
@@ -86,6 +99,26 @@ def gate_check(args: argparse.Namespace) -> int:
     if isinstance(scope, dict) and scope.get("mode") == "full":
         print(f"sd gate check: check scope not narrowed: {scope.get('reason')}", file=sys.stderr)
     return 0 if result.get("status") == "success" else 1
+
+
+def build_first(database: pathlib.Path) -> None:
+    """Meet the hub's build refusal before `sd gate check` does any work, and follow none after (review of build/sd-3780).
+
+    A satellite a build behind reads on the relaxed handshake (sd:13608), so its gate ran every check and met
+    the refusal at its receipt write, where `sd`'s follow ran the whole gate again and left its worktree.
+    A strict read here meets it first, in this verb alone: no other gate runs under a follow. The follow
+    re-runs the verb before any check, or the refusal ends it in one line, as every refusal of `sd` does.
+    Past the read the follow is off: a hub that moves builds while the checks run refuses the receipt,
+    and the pass stands without one (`receipt_error`), not after a second run.
+    """
+    import sd_gate_receipts  # noqa: PLC0415 -- the gate loads only for this verb
+    refused = sd_gate_receipts.build_refusal(database)
+    if refused:
+        raise Refusal(f"the hub refuses this build, so no check ran: {refused}")
+    sd_lib.on_mismatch = None
+    if sd_lib.import_sd_db().module is not None:
+        from sd_db import hub  # noqa: PLC0415 -- the copy the gateway imported
+        hub.on_mismatch = None
 
 
 def repo_detect(args: argparse.Namespace) -> int:

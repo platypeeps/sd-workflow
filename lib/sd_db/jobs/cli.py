@@ -679,7 +679,7 @@ def command_repo(argv: list[str]) -> int:
     `repo clones <path> <P,Q | none | +P | -P>`, `repo dependabot <path> <yes|no>`,
     `repo github-issues <path> <off|read|ask>`, `repo issues-scope <path> <all|mine>`,
     `repo jira-project <path> <KEY|off>`,
-    `repo declare <path> [KIND [JSON|off]]`, `repo freeze <path> [UNTIL REASON | off]`,
+    `repo declare <path> [KIND [JSON|off]]`, `repo freeze <path> [UNTIL REASON [--except ITEM] | off]`,
     `repo remove <path> ...`.
 
     The `repo` table is what criterion 6 enumerates from, so an empty one
@@ -1050,10 +1050,24 @@ def _repo_declare(connection, rest: list[str]) -> int:
 
 
 def _repo_freeze(connection, rest: list[str]) -> int:
-    """`repo freeze PATH` prints the open window, `PATH UNTIL REASON` sets one, `PATH off` lifts it (sd:6879)."""
+    """`repo freeze PATH` prints the open window, `PATH UNTIL REASON [--except ITEM]` sets one, `PATH off` lifts
+    it (sd:6879). `--except` lets that item's lane entry run alone inside the window (sd:13166)."""
     from ..protection import github_slug
     from ..writes import freeze_window, set_freeze
 
+    excepted = None
+    if "--except" in rest:
+        at = rest.index("--except")
+        word = rest[at + 1] if at + 1 < len(rest) else ""
+        word = word[3:] if word.startswith("sd:") else word
+        # 19 digits hold the largest id a row can; a longer word is no id, and `int` refuses a very long one.
+        if not word.isascii() or not word.isdigit() or len(word) > 19 or not 0 < int(word) <= 2**63 - 1:
+            print("sd-db repo freeze: --except takes one item id, as 123 or sd:123", file=sys.stderr)
+            return 1
+        excepted, rest = int(word), rest[:at] + rest[at + 2:]
+        if len(rest) != 3:
+            print("sd-db repo freeze: --except goes with an end time and a reason", file=sys.stderr)
+            return 1
     if not rest or len(rest) == 2 and rest[1] != "off" or len(rest) > 3:
         print("sd-db repo freeze: needs a path, then nothing, off, or an end time and a reason", file=sys.stderr)
         return 1
@@ -1065,10 +1079,11 @@ def _repo_freeze(connection, rest: list[str]) -> int:
     if len(rest) == 2:
         set_freeze(connection, target, None)
     elif len(rest) == 3:
-        set_freeze(connection, target, rest[1], rest[2])
+        set_freeze(connection, target, rest[1], rest[2], except_item=excepted)
     window = freeze_window(connection, target)
-    print(f"sd-db: {target} frozen until {window['until']}: {window['reason']}" if window else
-          f"sd-db: {target} not frozen")
+    print(f"sd-db: {target} frozen until {window['until']}"
+          + (f" except sd:{window['except']}" if window.get("except") else "") + f": {window['reason']}"
+          if window else f"sd-db: {target} not frozen")
     return 0
 
 

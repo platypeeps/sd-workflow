@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator
@@ -363,8 +365,9 @@ def store_add(args: argparse.Namespace) -> int:
     # Every declared field, as `add` writes every key of a note; an empty one is `None`, as `key:` reads.
     held = {field: values.get(field) for field in fields if field != "status"}
     with db_store(name) as (records, rules, connection):
+        # The plugin's checkout, so the row is not Unassociated on Today (sd:15029).
         row = records.add_row(connection, rules, title=args.title, who=STORE_WHO,
-                              fields=held, body=body, stage=stage)
+                              fields=held, body=body, stage=stage, repo=str(root))
     print(f"added item {row['id']} at {row['path']}")
     return 0
 
@@ -433,7 +436,7 @@ def store_import(args: argparse.Namespace) -> int:
     before any write, naming it. The new rows are one transaction: all of them or none. A first stage
     `human-only` reserves for a person refuses the import, as it refuses `store add` (sd:11908)."""
 
-    kind, _, name, _ = resolve_kind(args.kind)
+    kind, _, name, checkout = resolve_kind(args.kind)
     root = pathlib.Path(args.dir)
     if not root.is_dir():
         raise Refusal(f"{args.dir} is not a directory")
@@ -462,8 +465,8 @@ def store_import(args: argparse.Namespace) -> int:
             raise Refusal("nothing imported: " + "; ".join(problems))
         if fresh and "status" in store_fields(kind):  # a new row starts where `store add` would (sd:11908)
             refuse_human_only(kind, str(kind["initial-status"]), DB_HUMAN)
-        made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title])
-                for title in fresh]
+        made = [records.add_row(connection, rules, title=title, who=STORE_WHO, fields=held, body=found[title],
+                                repo=str(checkout)) for title in fresh]
     for row in made:
         print(f"added item {row['id']} at {row['path']}")
     for title in same:
@@ -502,9 +505,9 @@ def set_request(args: argparse.Namespace,
             raise Refusal(
                 f"the kind declares no section {section!r}"
                 f" (it declares {', '.join(order)})")
-    if not scalars and not filled:
+    if not scalars and not filled and args.body_file is None:
         raise UsageError(
-            "give `FIELD VALUE`, or --field NAME=VALUE, or --section NAME=TEXT")
+            "give `FIELD VALUE`, or --field NAME=VALUE, or --section NAME=TEXT, or --body-file PATH")
 
     for field, value in scalars.items():
         refuse_protected(kind, field, "set")
@@ -543,22 +546,50 @@ def store_set(args: argparse.Namespace) -> int:
             " --field/--field-file, not both")
     if args.field is not None and args.value is None:
         raise UsageError("the positional form is `set KIND TITLE FIELD VALUE`")
+    if args.body_file is not None and args.section:
+        raise UsageError("--body-file is the whole body; give it or --section, not both")
 
     refuse_blank_revision(args)
     kind, _, name, _ = resolve_kind(args.kind)
     scalars, filled, order = set_request(args, kind)
+    if args.approval is not None:
+        return set_approved(args, name, scalars, filled)
     stage = scalars.pop("status", None)
     if stage is not None:
         refuse_human_only(kind, stage, DB_HUMAN)
+    # sd:13710: a whole body (a routine's prompt) replaces the row's, checked as `add` checks it.
+    whole = None if args.body_file is None else sectioned(kind, whole_body(args.body_file))
     with db_store(name) as (records, rules, connection):
         row = records.get_row(connection, kind=name, title=args.title)
-        body = edit_sections(row["body"], filled, order)
+        body = whole if whole is not None else edit_sections(row["body"], filled, order) if filled else None
         done = records.edit_row(connection, row["id"], rules, revision=read_revision(args, row), who=STORE_WHO,
-                                stage=stage, fields=scalars, body=body if filled else None)
+                                stage=stage, fields=scalars, body=body)
     if done["revision"] == row["revision"]:
         print(f"item {row['id']} already holds that")
     else:
-        print(f"set {', '.join([*(['status'] if stage else []), *scalars, *filled])} in item {row['id']}")
+        print(f"set {', '.join([*(['status'] if stage else []), *scalars, *filled, *(['body'] if whole else [])])}"
+              f" in item {row['id']}")
+    return 0
+
+
+def set_approved(args: argparse.Namespace, name: str, scalars: dict[str, str], filled: dict[str, str]) -> int:
+    """`set KIND ID,ID status STAGE --approval Q`: a move the operator approved on the dashboard (sd:14364).
+
+    Every check on the approval is `records.move_approved`'s, in the
+    transaction that moves the rows; here only the command's shape.
+    """
+
+    ids = [part.strip() for part in args.title.split(",")]
+    if not all(re.fullmatch(r"[0-9]{1,18}", part, re.ASCII) for part in ids):
+        raise UsageError("--approval takes item ids for TITLE, as `4591,4592`")
+    if set(scalars) != {"status"} or filled or args.revision is not None:
+        raise UsageError("--approval moves the stage alone: give `status STAGE` and no other field, section or revision")
+    with db_store(name) as (records, rules, connection):
+        from sd_db import sessions  # noqa: PLC0415 - `db_store` put the checkout's lib/ on the path
+        moved = records.move_approved(connection, map(int, ids), rules, approval=args.approval, stage=scalars["status"],
+                                      who=STORE_WHO, session=sessions.harness() or getpass.getuser())
+    for item in dict.fromkeys(map(int, ids)):
+        print(f"set status in item {item}" if item in moved else f"item {item} already holds that")
     return 0
 
 
@@ -742,7 +773,7 @@ def store_get(args: argparse.Namespace) -> int:
 # callers: the dashboard is the operator and may make those moves, and
 # `sd store` is how an agent writes, so they are checked here.
 
-DB_HUMAN = "the operator makes that move on the dashboard"
+DB_HUMAN = "the operator makes that move on the dashboard, or approves a list there for `sd store set --approval`"
 
 
 @contextlib.contextmanager

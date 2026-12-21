@@ -184,8 +184,8 @@ RULES: tuple[Rule, ...] = (
         subject="an item idle in `planning` past the 45-day threshold is "
                 "flagged `idle-planning` at rank 100, and the threshold is "
                 "read from `sd_lib.DEFAULT_DAYS` rather than restated",
-        checker="bin/sd-status::_age_rows",
-        proof="replace the `IDLE_DAYS` comparison in `bin/sd-status` with a "
+        checker="lib/sd_pack/sd_status_cli.py::_age_rows",
+        proof="replace the `IDLE_DAYS` comparison in `lib/sd_pack/sd_status_cli.py` with a "
               "condition that is never true; every dated planning item is "
               "then reported idle whatever its age, and "
               "`test_a_planning_item_past_the_threshold_ages_into_a_finding` "
@@ -212,7 +212,7 @@ RULES: tuple[Rule, ...] = (
         checker=None,
         proof=None,
         scope="code",
-        teaches="skills/sd-handoff/SKILL.md#Lane B is not implemented",
+        teaches="contrib/sd-handoff/SKILL.md#Lane B is not implemented",
         state=REPEALED,
     ),
     #: The other half of the handoff design, narrowed to the lane that exists.
@@ -239,7 +239,7 @@ RULES: tuple[Rule, ...] = (
               "`test_the_hook_table_is_exactly_these_registrations` "
               "goes red",
         scope="code",
-        teaches="skills/sd-handoff/SKILL.md#The restore side",
+        teaches="contrib/sd-handoff/SKILL.md#The restore side",
     ),
     #: The local block reaches the prompt. `R10-D7` is the design's partial
     #: fallback for a provider with no untracked-file import: in the lanes the
@@ -544,12 +544,12 @@ RULES: tuple[Rule, ...] = (
     #:   docstring as the point at which `kinds` was "never enforced". The
     #:   enforcement that docstring says arrived later is the closed kind
     #:   vocabulary, and that is `R11-D14`'s live row above, not this id's.
-    #: - `R11-D15`: the `bin/` cap at 14,000; retired by `R11-D48` on
-    #:   2026-09-11 (`tests/test_loc_caps.py`); cited by the 2026-09-05
+    #: - `R11-D15`: the `bin/` cap at 14,000; retired by the ruling of
+    #:   2026-09-11 (the deleted `tests/test_loc_caps.py`); cited by the 2026-09-05
     #:   item's pages and a `tests/test_sd_review_boundary.py` comment.
     #: - `R11-D17`: the plugin table contract, the loader's markup filter
     #:   and `dashboard/` at 4,000; loader and directory deleted; cited by
-    #:   `tests/test_loc_caps.py`'s history.
+    #:   the deleted `tests/test_loc_caps.py`'s history.
     #: - `R11-D20`: `kind` as a category and one alert per id;
     #:   `dashboard/now.py` deleted; cited by sd:719's own pages.
     #: - `R11-D21`: Queues as a plugin tab and a declared action in the
@@ -563,14 +563,14 @@ RULES: tuple[Rule, ...] = (
     #: - `R11-D24`: the dashboard cap at 4,300 split into a total and a
     #:   code-only ceiling; the three dashboard constants deleted at sd:719
     #:   step 7. Its clause "a cap is never raised in the pull request that
-    #:   busts it" survives as prose in `tests/test_loc_caps.py` and
-    #:   `docs/workflow-control-capacity.md` with no checker; cited there,
-    #:   by the 2026-09-05 item's pages and by sd:719's.
+    #:   busts it" survived as prose in a capacity record, with no checker,
+    #:   until sd:13612 deleted it; cited by the 2026-09-05 item's pages and
+    #:   by sd:719's.
     #: - `R11-D25`: the read-only Queues tab; deleted; cited by the
     #:   2026-09-05 item's prd.
     #: - `R11-D29` and `R11-D30`: the dashboard total re-derived at 4,350
     #:   and `DASHBOARD_CAP` re-derived under `dashboard/`; the constants
-    #:   deleted; cited by `tests/test_loc_caps.py`'s history, the
+    #:   deleted; cited by the deleted `tests/test_loc_caps.py`'s history, the
     #:   2026-09-05 item's prd and sd:719's pages.
     Rule(
         id="R11-D10",

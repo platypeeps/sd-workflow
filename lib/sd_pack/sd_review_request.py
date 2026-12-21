@@ -14,9 +14,11 @@ from typing import Any
 
 
 def review_argv(bin_dir: pathlib.Path, database: pathlib.Path, args: Any, base: str | None,
-                gate_check: str | None = None) -> list[str]:
-    """The sd-review command both stages run: `--explain` first, then the pass."""
+                gate_check: str | None = None, lens: str | None = None) -> list[str]:
+    """The sd-review command both stages run: `--explain` first, then the pass; `lens` a research repo's (sd:13401)."""
     argv = [sys.executable, str(bin_dir / "sd-review"), "--scope", "branch", "--challenge", "--json", "--database", str(database)]
+    if lens:
+        argv += ["--lens", lens]
     requested = getattr(args, "provider", None)
     if requested is not None:
         argv += ["--provider", requested]

@@ -140,6 +140,13 @@ class AdversarialCase(BrowserSession):
         git(self.work, "commit", "-q", "-m", "first")
         self.key = self.repo(str(self.work))
         self.runs = self.state / "system" / "adversarial-gate" / "runs"
+        # sd:13644: the registry beside the case's database names the engines, and the review slots are the case's.
+        self.registry = self.path.parent / "providers.yaml"
+        self.registry.write_text((Path(__file__).resolve().parents[2] / "providers.yaml").read_text())
+        self.slots = root / "review-slots"
+        slots = patch.dict(os.environ, {"SD_REVIEW_SLOTS_DIR": str(self.slots)})
+        slots.start()
+        self.addCleanup(slots.stop)
         # A run still holding the lock when a case ends would hold it into the next case's state folder: release it.
         self.addCleanup(self.release.write_text, "")
 
@@ -491,6 +498,69 @@ class TheTeardown(AdversarialCase):
         self.assertEqual([thread.name for thread in watches if thread.is_alive()], [])
         self.assertTrue(_gone(pid), f"the runner {pid} outlived its case")
         self.assertFalse(Path(self.tmp.name).exists())
+
+
+class SharedReviewCapacity(AdversarialCase):
+    """sd:13644: a dashboard review holds a machine review slot (`sd_review_slots`) and runs only a reader the
+    registry holds as an enabled reviewer that sits out no cooldown."""
+
+    def test_a_run_holds_a_review_slot_until_it_settles(self):
+        import fcntl
+
+        self.mode.write_text("hold")
+        with patch.dict(os.environ, {"SD_REVIEW_SLOTS": "1"}):
+            status, _, run = self.review("task", self.task())
+            self.assertEqual(status, 202, run)
+            self.wait_for_codex()
+            with open(self.slots / "slot.1.lock", "a") as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.release.write_text("")
+            self.assertEqual(self.settled(run["id"])["state"], "done")
+            with open(self.slots / "slot.1.lock", "a") as probe:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_full_review_cap_refuses_and_runs_nothing(self):
+        import fcntl
+
+        self.slots.mkdir()
+        held = open(self.slots / "slot.1.lock", "a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.dict(os.environ, {"SD_REVIEW_SLOTS": "1"}):
+            status, _, refused = self.review("task", self.task())
+        self.assertEqual(status, 409, refused)
+        self.assertIn("review slot", refused["error"])
+        self.assertFalse(self.argv.exists())
+        self.assertEqual(list(self.runs.glob("*.json")) if self.runs.exists() else [], [])
+
+    def test_an_engine_the_registry_does_not_hold_as_a_reviewer_is_refused(self):
+        text = self.registry.read_text().replace("roles: [author, reviewer], reader: codex-json",
+                                                 "roles: [author], reader: codex-json")
+        self.assertIn("roles: [author], reader: codex-json", text)
+        # The order is the file's own line: a copy pinned here stopped matching when a seed left it (sd:13595).
+        order = next(line for line in text.splitlines() if line.startswith("  reviewer: ["))
+        names = [name.strip() for name in order.partition("[")[2].rstrip("]").split(",")]
+        self.assertIn("codex", names)
+        kept = ", ".join(name for name in names if name != "codex")
+        self.registry.write_text(text.replace(order, f"  reviewer: [{kept}]"))
+        status, _, refused = self.review("task", self.task())
+        self.assertEqual(status, 409, refused)
+        self.assertIn("codex", refused["error"])
+        self.assertIn("reviewer", refused["error"])
+        self.assertFalse(self.argv.exists())
+
+    def test_an_engine_sitting_out_its_cooldown_is_refused_naming_when_it_ends(self):
+        from sd_db import reads
+
+        recent = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
+        answers = [("codex", True, recent)] * reads.PROVIDER_STREAK
+        with patch.object(reads, "provider_answers", lambda *_, **__: answers):
+            status, _, refused = self.review("task", self.task())
+        self.assertEqual(status, 409, refused)
+        self.assertIn("codex", refused["error"])
+        self.assertIn("cooldown", refused["error"])
+        self.assertFalse(self.argv.exists())
 
 
 class FailedRuns(AdversarialCase):

@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -188,7 +189,7 @@ class RendererParityTests(InstallerHarness):
         homes = sd_install.platform_homes(self.home, dict(os.environ))
         self.assertEqual(
             {home.key for home in homes},
-            {"claude", "codex", "opencode"},
+            {"claude", "codex"},
         )
         self.install()
         for candidate in (".gemini/skills", ".gemini/config", ".gemini/antigravity-cli"):
@@ -196,19 +197,10 @@ class RendererParityTests(InstallerHarness):
             found = sorted(p.name for p in root.glob("sd-*")) if root.is_dir() else []
             self.assertEqual(found, [], f"sd-* residue under {candidate}")
 
-    def test_flat_platforms_get_no_template_files(self):
-        """OpenCode's loader reads every file in the directory as a command.
-
-        A template rendered beside a skill there would appear as an extra
-        command whose name is a template filename.
-        """
+    def test_opencode_is_not_rendered(self):
+        """sd:13613: OpenCode is no longer a rendered platform; install writes no command there."""
         self.install()
-        commands = self.home / ".config" / "opencode" / "commands"
-        names = sorted(p.name for p in commands.iterdir())
-        self.assertTrue(names)
-        for name in names:
-            self.assertTrue(name.startswith("sd-"), f"{name} is not an sd-* command")
-        self.assertFalse((commands / "templates").exists())
+        self.assertFalse((self.home / ".config" / "opencode" / "commands").exists())
 
 
 class IdempotencyTests(InstallerHarness):
@@ -1018,7 +1010,26 @@ class ConsentPromptTests(InstallerHarness):
         self.run_cli("--repo", str(repo), "--reviewers", "")
         self.assertEqual(self.registry().parse_consent(self.consent_line(repo)), {})
 
+    def test_a_home_with_no_registry_is_offered_the_shipped_entries(self):
+        """sd:15155: the clone's own file answers, and `--repo` copies it nowhere."""
+        repo = self.make_repo("clone-alone")
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertEqual(rc, 0, output)
+        shipped = self.registry().read_file(REPO_ROOT / sd_install.REGISTRY_NAME)
+        self.assertEqual(self.consent_line(repo), str(self.registry().recipient(shipped.providers["codex"])))
+        self.assertFalse((self.home / sd_install.REGISTRY_RELATIVE).exists())
+        self.assertEqual(list(self.home.rglob("sd.db")), [])
+
+    def test_a_broken_machine_registry_refuses_the_named_reviewer(self):
+        """sd:15155: only an absent registry falls back; a typo writes no line."""
+        self.seed_registry("providers: [\n")
+        repo = self.make_repo("broken")
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertEqual(rc, 2, output)
+        self.assertIsNone(self.consent_line(repo))
+
     def test_a_registry_with_nothing_enabled_offers_nothing(self):
+        self.seed_registry(re.sub(r"(roles: \[reviewer\])", r"\1, enabled: false, reason: fixture", REGISTRY_FIXTURE))
         repo = self.make_repo("bare")
         rc, output = self.run_cli("--repo", str(repo))
         self.assertEqual(rc, 0)
@@ -1824,13 +1835,15 @@ class StatusTests(InstallerHarness):
         """sd:3494: the registry is seeded once, so a shipped entry stayed unseen until merged by hand."""
         self.install()
         shipped = (REPO_ROOT / sd_install.REGISTRY_NAME).read_text(encoding="utf-8")
-        # An entry no role list names, so the renamed copy still parses.
+        # One entry renamed, in its definition and in the role lists, so the copy still parses.
         providers = sd_install.sibling("sd_registry").parse(shipped).providers
-        name = sorted(key for key, entry in providers.items() if not entry.ranks)[0]
+        name = sorted(providers)[0]
         target = self.home / sd_install.REGISTRY_RELATIVE
         head, _, tail = shipped.partition("\nproviders:")
-        target.write_text(head + "\nproviders:" + tail.replace(f"\n  {name}:", f"\n  {name}-local:", 1),
-                          encoding="utf-8")
+        entries, _, roles = tail.partition("\nroles:")
+        roles = re.sub(rf"(?<=[\[ ]){re.escape(name)}(?=[,\]])", f"{name}-local", roles)
+        target.write_text(head + "\nproviders:" + entries.replace(f"\n  {name}:", f"\n  {name}-local:", 1)
+                          + "\nroles:" + roles, encoding="utf-8")
         _, output = self.run_cli("--status")
         self.assertIn(f"registry: shipped, not in {target}: {name}; merge by hand, --user never overwrites it",
                       output)
@@ -1851,7 +1864,7 @@ class StatusTests(InstallerHarness):
         (self.home / ".codex" / "skills" / "sd-probe" / "SKILL.md").write_bytes(b"modified render\n")
         baseline = io.StringIO()
         self.assertEqual(sd_install.cmd_status(ctx, baseline), 0)
-        self.assertIn("4 rendered files, 1 missing, 1 modified", baseline.getvalue())
+        self.assertIn("3 rendered files, 1 missing, 1 modified", baseline.getvalue())
         command_report = sd_install.command_report(checkout, ctx.environ)
         for bad in (original.replace(b"name:", b'"name":'), original.replace(b"true", b"invalid")):
             with self.subTest(source=bad):
@@ -3397,8 +3410,8 @@ class LinkTests(InstallerHarness):
         self.assertIn(f"left in place (not our link): {retargeted}", out.getvalue())
         self.assertIn(f"left in place (not our link): {regular}", out.getvalue())
         self.assertIn(f"left in place (malformed link row): {bin_dir / 'sd-ghost'}", out.getvalue())
-        # Three renders (one skill, three platforms) and one link.
-        self.assertIn("removed 4 file(s)", out.getvalue())
+        # Two renders (one skill, two platforms) and one link.
+        self.assertIn("removed 3 file(s)", out.getvalue())
 
     def test_the_link_rule_is_stated_where_the_no_link_rule_was(self):
         """Rule 3: the three documents that said "links no executable" say the new rule.
@@ -3467,6 +3480,19 @@ class LinkEdgeCaseTests(InstallerHarness):
         self.assertEqual(rc, 2)
         self.assertIn("is outside --home", output)
         self.assertEqual(sorted(outside.iterdir()), [])
+
+    def test_the_internal_hooks_get_no_link(self):
+        """sd:13597: a hook runs by its checkout path from settings.json, so no hook is linked onto PATH."""
+        common = self.home / "bin" / "common"
+        rc, _output = self.run_cli("--user", "--bin-dir", str(common))
+        self.assertEqual(rc, 0)
+        hooks = {Path(command).name for command, _event, _matchers in sd_install.HOOK_SPECS}
+        self.assertEqual(hooks, {"sd-handoff-restore", "sd-session-trail", "sd-skill-use",
+                                 "sd-issue-guard", "sd-session-beat"})
+        linked = {entry.name for entry in common.iterdir()}
+        self.assertEqual(linked & hooks, set())
+        self.assertIn("sd", linked)
+        self.assertIn("sd-builder-guard", linked, "an agent's frontmatter runs it by name")
 
     def test_a_bin_dir_inside_the_home_takes_the_links(self):
         """`--bin-dir ~/bin/common` is what a machine whose PATH lacks `~/.local/bin` passes."""
@@ -3735,8 +3761,8 @@ class LinkEdgeCaseTests(InstallerHarness):
             f"left in place (malformed link row): {json.dumps(row, sort_keys=True)}",
             out.getvalue(),
         )
-        # Three renders and the two links; the malformed row is not counted.
-        self.assertIn("removed 5 file(s)", out.getvalue())
+        # Two renders and the two links; the malformed row is not counted.
+        self.assertIn("removed 4 file(s)", out.getvalue())
         self.assertTrue((checkout / "bin" / "sd").is_file())
         self.assertFalse((self.home / ".local" / "bin" / "sd").is_symlink())
 
@@ -4666,6 +4692,116 @@ class InstalledReferencesTests(unittest.TestCase):
             b"the sd-workflow checkout (`/example/pack`) holds them.")
         self.assertEqual(sd_install.localize(b"plain", None), b"plain")
 
+
+class PluginPayloadTests(InstallerHarness):
+    """A registered plugin's manifest `skills` and `agents` install beside the pack's (sd:15129)."""
+
+    def plugin(self, **manifest: object) -> Path:
+        """A plugin with one skill, its companion file and one agent, registered in the scratch home."""
+        root = self.home / "plugin"
+        skill = root / "skills" / "sd-example"
+        (skill / "references").mkdir(parents=True)
+        (skill / sd_install.SKILL_FILE).write_text("---\nname: sd-example\n---\n\nexample\n", encoding="utf-8")
+        (skill / "references" / "notes.md").write_text("notes\n", encoding="utf-8")
+        (root / "agents").mkdir()
+        (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
+        (root / "sd-plugin.json").write_text(
+            json.dumps({"prefix": "example", "interface": 1, **manifest}), encoding="utf-8")
+        config = self.home / ".config" / "sd-ai-command-pack" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"plugins": [str(root)]}), encoding="utf-8")
+        return root
+
+    def test_a_listed_skill_and_agent_install_and_verify(self):
+        checkout = self.committed_checkout()
+        root = self.plugin(skills=["sd-example"], agents=["sd-example-agent"])
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 0, out.getvalue())
+        for home in (".claude", ".codex"):
+            installed = self.home / home / "skills" / "sd-example"
+            self.assertEqual((installed / sd_install.SKILL_FILE).read_bytes(),
+                             (root / "skills" / "sd-example" / sd_install.SKILL_FILE).read_bytes())
+            self.assertEqual((installed / "references" / "notes.md").read_text(encoding="utf-8"), "notes\n")
+        self.assertEqual((self.home / ".claude" / "agents" / "sd-example-agent.md").read_text(encoding="utf-8"),
+                         "agent\n")
+        checks = sd_install.verify_rendered(self.context_for(checkout), self.receipt)
+        self.assertEqual([check for check in checks if check["status"] != "passed"], [])
+
+        # Unregistered, the plugin's files leave with the next install, as a retired pack skill's do.
+        (self.home / ".config" / "sd-ai-command-pack" / "config.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        self.assertFalse((self.home / ".claude" / "skills" / "sd-example").exists())
+        self.assertFalse((self.home / ".claude" / "agents" / "sd-example-agent.md").exists())
+
+    def test_a_skill_named_like_a_pack_skill_refuses_with_both_paths(self):
+        checkout = self.committed_checkout()
+        root = self.plugin(skills=["sd-probe"])
+        (root / "skills" / "sd-probe").mkdir()
+        (root / "skills" / "sd-probe" / sd_install.SKILL_FILE).write_text("plugin\n", encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn(str(checkout / "skills" / "sd-probe" / sd_install.SKILL_FILE), out.getvalue())
+        self.assertIn(str(root / "skills" / "sd-probe" / sd_install.SKILL_FILE), out.getvalue())
+        self.assertFalse((self.home / ".claude" / "skills").exists(), "a refusal renders nothing")
+
+    def test_a_listed_command_links_beside_the_packs_and_verifies(self):
+        """sd:15130: a plugin's `bin` goes on PATH as the pack's commands do."""
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(bin=["sd-example-kit"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        bin_dir = self.home / ".local" / "bin"
+        ctx = sd_install.Context(checkout=checkout, home=self.home,
+                                 environ={**os.environ, "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin"})
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(ctx, out), 0, out.getvalue())
+        self.assertEqual((bin_dir / "sd-example-kit").resolve(), (root / "bin" / "sd-example-kit").resolve())
+        commands, _ = sd_install.verify_commands(ctx, self.receipt)
+        self.assertEqual([row["name"] for row in commands if row["status"] == "passed"], ["sd", "sd-example-kit"])
+        self.assertEqual([row for row in commands if row["status"] != "passed"], [])
+
+    def test_a_command_named_like_a_pack_command_refuses_with_both_paths(self):
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(bin=["sd"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd").chmod(0o755)
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn(f"command 'sd': {checkout / 'bin' / 'sd'} and {root / 'bin' / 'sd'}", out.getvalue())
+        self.assertFalse((self.home / ".local" / "bin").exists(), "a refusal links nothing")
+
+    def test_a_registry_that_does_not_read_refuses(self):
+        checkout = self.checkout_with_commands("sd")
+        self.plugin()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        (self.home / ".config" / "sd-ai-command-pack" / "config.json").write_text('{"plugins": 3}', encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn("error: the plugin registry does not read", out.getvalue())
+        verified = io.StringIO()
+        self.assertEqual(sd_install.cmd_verify(self.context_for(checkout), verified), 1)
+        self.assertIn("source_payload_invalid", verified.getvalue())
+
+    def test_a_plugin_that_stops_reading_refuses_and_keeps_what_it_installed(self):
+        """Review of build/sd-4598: a plugin that does not read this run (a stalled mount, a manifest
+        mid-edit) refuses the install instead of pruning its skills, agents and links."""
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(skills=["sd-example"], agents=["sd-example-agent"], bin=["sd-example-kit"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        receipt = self.receipt
+        (root / "sd-plugin.json").write_text("{", encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn(f"plugin {root}: ", out.getvalue())
+        self.assertTrue((self.home / ".claude" / "skills" / "sd-example" / sd_install.SKILL_FILE).is_file())
+        self.assertTrue((self.home / ".claude" / "agents" / "sd-example-agent.md").is_file())
+        self.assertTrue((self.home / ".local" / "bin" / "sd-example-kit").is_symlink())
+        self.assertEqual(self.receipt, receipt)
 
 if __name__ == "__main__":
     unittest.main()

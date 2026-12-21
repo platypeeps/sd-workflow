@@ -24,8 +24,9 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from sd_dashboard import decisions, v2
-from sd_db import draft, workflow
+from sd_dashboard import decisions, realm_sweep, v2
+from sd_db import draft, records, workflow, writes
+from sd_db.errors import SdDbError
 from sd_db.writes import create_build
 from support import NOW, ScreenCase, before_5648
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
@@ -231,6 +232,157 @@ class TheAnswer(ScreenCase):
         self.assertEqual([row["note"] for row in decisions.document(self.connection)["decisions"]],
                          [self.ids["asked"], self.ids["closed"]])
 
+    CAP = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4), so no fix round "
+           "runs.\n1. a.py:1 one\n2. a.py:2 two\nOption: Fix each blocker in the next build (Recommended)\n"
+           "Option: Reject each blocker and deliver")
+
+    def test_a_round_cap_question_takes_a_mixed_ruling_in_words(self):
+        """Pack sd:13858: Decisions offered a cap question only its two whole-answer buttons, so a mixed ruling
+        needed the CLI. It takes one `N: fix|file|reject - reason` line per blocker in its box (operator ruling,
+        pack sd:13655), refused in any other form with an example, and shows those lines as the placeholder."""
+        note = self.note(self.ids["item"], self.CAP, kind="question")
+        row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == note)
+        self.assertTrue(row["free"])
+        self.assertEqual(row["form"], "1: fix - <reason>\n2: fix - <reason>")
+        revision = workflow.item_state(self.connection, self.ids["item"])["revision"]
+        for words, why in (("1: fix - a", r"blocker\(s\) 2 have no line"),
+                           ("FIX 1; REJECT 2, the pin is checked", r"for example: 1: fix - <reason> / 2: fix")):
+            with self.assertRaisesRegex(workflow.WorkflowError, why):
+                decisions.answer(self.connection, self.ids["item"], note, words, expected_revision=revision,
+                                 who="dashboard")
+        state = decisions.answer(self.connection, self.ids["item"], note, "1: fix - a\n2: reject - the pin is checked",
+                                 expected_revision=revision, who="dashboard")
+        self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: 1: fix - a\n2: reject - the pin is checked")
+        self.assertIsNotNone(self.notes()[note]["resolved_at"])
+
+    def test_a_round_cap_button_writes_one_line_per_blocker(self):
+        """A button answer is in the one form too, so it stands (pack sd:13655)."""
+        note = self.note(self.ids["item"], self.CAP, kind="question")
+        revision = workflow.item_state(self.connection, self.ids["item"])["revision"]
+        state = decisions.answer(self.connection, self.ids["item"], note, "Reject each blocker and deliver",
+                                 expected_revision=revision, who="dashboard")
+        self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: 1: reject - Reject each blocker and "
+                                                  f"deliver\n2: reject - Reject each blocker and deliver")
+
+    def test_a_reopened_round_cap_question_says_why_its_older_answer_rules_nothing(self):
+        """Lead review at bd0266331: a run reopens a cap question whose saved answer does not read (pack
+        sd:13655). Decisions lists it with the reason and the lines to write, and takes the new answer."""
+        from sd_db.writes import reopen_note, resolve_note
+        note = self.note(self.ids["item"], self.CAP, kind="question")
+        ruling = self.note(self.ids["item"], f"Ruling on note #{note}: FIX 1; REJECT 2", kind="decision")
+        resolve_note(self.connection, note)
+        self.assertNotIn(note, [row["note"] for row in decisions.document(self.connection)["decisions"]])
+        reopen_note(self.connection, note)
+        row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == note)
+        self.assertIn(f"its ruling #{ruling} rules nothing: the line 'FIX 1; REJECT 2' is not", row["question"])
+        self.assertIn("for example: 1: fix - <reason> / 2: fix - <reason>", row["question"])
+        decisions.answer(self.connection, self.ids["item"], note, "1: fix - a\n2: reject - b",
+                         expected_revision=row["revision"], who="dashboard")
+        self.assertIsNotNone(self.notes()[note]["resolved_at"])
+
+    def test_a_round_cap_question_on_an_item_its_build_parked_lists_and_takes_an_answer(self):
+        """Pack sd:13655: a blocked build parks its item and Decisions listed no parked item, so a cap question
+        was hidden from the page that rules it (seen live on pack sd:14043). A park by hand still hides it.
+        Sd:14276: a blocked build's park hid the item's other open questions too; they list."""
+        from sd_db import today
+        from sd_db.writes import park
+        built, set_aside, other = (self.item(title, status="blocked") for title in ("Capped", "Set aside", "Other"))
+        asked = self.note(built, self.CAP, kind="question")
+        plain = self.note(other, "Which?\nOption: Yes\nOption: No", kind="question")
+        hidden = [self.note(set_aside, self.CAP, kind="question"),
+                  self.note(set_aside, "Where?\nOption: Here\nOption: There", kind="question")]
+        for item in (built, other):
+            park(self.connection, item, who="build")
+        workflow.edit_item(self.connection, set_aside, {"parked": True}, who="operator",
+                           expected_revision=workflow.item_state(self.connection, set_aside)["revision"])
+        self.assertEqual([workflow.item_state(self.connection, item)["item"]["status"]
+                          for item in (built, set_aside, other)], ["parked"] * 3)
+        rows = {row["note"]: row for row in decisions.document(self.connection)["decisions"]}
+        self.assertIn(asked, rows)
+        self.assertIn(plain, rows, "a blocked build's park hides no question (sd:14276)")
+        self.assertFalse(rows.keys() & set(hidden))
+        counted = {row["note"] for row in today.decisions(self.connection)}
+        self.assertIn(asked, counted, "Today counts what Decisions lists")
+        self.assertIn(plain, counted, "Today lists a blocked build's parked question (sd:14276)")
+        self.assertFalse(counted & set(hidden))
+        state = decisions.answer(self.connection, built, asked, "1: fix - a\n2: reject - b",
+                                 expected_revision=rows[asked]["revision"], who="dashboard")
+        self.assertIsNotNone(next(note for note in state["notes"] if note["id"] == asked)["resolved_at"])
+
+    def test_another_question_with_options_still_takes_only_them(self):
+        row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
+        self.assertFalse(row["free"])
+
+
+class TheSweepWaitAnswer(ScreenCase):
+    """sd:13023 round 8, class: each option the sweep's wait question offers (`realm_sweep.WAIT_QUESTION`) acts on
+    the followup it asks about. `Close it` resolved the question and left the followup open, and the next sweep
+    skips an asked wait, so it never closed. Each test posts the page's body through the handler's `request`."""
+
+    def setUp(self):
+        super().setUp()
+        self.wait = self.item("Reply from the landlord", kind="followup", status="ready",
+                              external_id="personal-sweep:gmail-m1", fields={"owed_by": "others"})
+        self.asked = self.note(self.wait, realm_sweep.WAIT_QUESTION.format(realm="personal"), kind="question")
+
+    def post(self, option, note=None, item=None):
+        item = item or self.wait
+        revision = workflow.item_state(self.connection, item)["revision"]
+        payload = {"item": item, "note": note or self.asked, "revision": revision, "option": option}
+        return decisions.request(payload)(self.connection)
+
+    def status(self, item=None):
+        return workflow.item_state(self.connection, item or self.wait)["item"]["status"]
+
+    def question(self):
+        return next(n for n in workflow.item_state(self.connection, self.wait)["notes"] if n["id"] == self.asked)
+
+    def test_close_it_closes_the_followup_with_a_reason_naming_the_reply(self):
+        state = self.post("Close it (Recommended)")
+        self.assertEqual(self.status(), "done")
+        self.assertIsNotNone(self.question()["resolved_at"])
+        reason = next(n["body"] for n in reversed(workflow.item_state(self.connection, self.wait)["notes"])
+                      if n["kind"] == "status_change")
+        self.assertIn("reply", reason)
+        self.assertIn(f"#{state['ruling']['id']}", reason)
+
+    def test_keep_waiting_records_the_ruling_and_leaves_the_followup_open(self):
+        self.post("Keep waiting")
+        self.assertEqual(self.status(), "ready")
+        self.assertIsNotNone(self.question()["resolved_at"])
+
+    def test_close_it_on_a_question_that_is_not_the_sweeps_closes_nothing(self):
+        other = self.note(self.wait, "Close the landlord thread?\nOption: Close it (Recommended)\nOption: Not yet",
+                          kind="question")
+        self.post("Close it (Recommended)", note=other)
+        self.assertEqual(self.status(), "ready")
+        task = self.item("A task", kind="task", status="ready")
+        asked = self.note(task, realm_sweep.WAIT_QUESTION.format(realm="work"), kind="question")
+        self.post("Close it (Recommended)", note=asked, item=task)
+        self.assertEqual(self.status(task), "ready")
+
+    def test_a_close_the_followup_refuses_writes_nothing(self):
+        self.note(self.wait, "Chase the landlord", kind="action")
+        before = tuple(self.connection.iterdump())
+        with self.assertRaises(SdDbError):
+            self.post("Close it (Recommended)")
+        self.assertEqual(tuple(self.connection.iterdump()), before)
+
+    def test_reversing_close_it_reopens_the_question_and_leaves_the_status(self):
+        # A forced reopen undid a later cancel or park (sd:13023 rounds 9-10): the operator reopens by hand.
+        ruling = self.post("Close it (Recommended)")["ruling"]["id"]
+        revision = workflow.item_state(self.connection, self.wait)["revision"]
+        decisions.reverse(self.connection, self.wait, ruling, expected_revision=revision, who="dashboard")
+        self.assertEqual(self.status(), "done")
+        self.assertIsNone(self.question()["resolved_at"])
+
+    def test_reversing_keep_waiting_leaves_the_status(self):
+        ruling = self.post("Keep waiting")["ruling"]["id"]
+        revision = workflow.item_state(self.connection, self.wait)["revision"]
+        decisions.reverse(self.connection, self.wait, ruling, expected_revision=revision, who="dashboard")
+        self.assertEqual(self.status(), "ready")
+        self.assertIsNone(self.question()["resolved_at"])
+
 
 class TheRulings(ScreenCase):
     """Pack sd:6015: the last week's rulings, one group per session, each with its item, state and question; Reverse
@@ -302,6 +454,46 @@ class TheRulings(ScreenCase):
         state = decisions.reverse(self.connection, self.ids["item"], ruling, expected_revision=revision, who="dashboard")
         self.assertIsNone(next(n for n in state["notes"] if n["id"] == self.ids["asked"])["resolved_at"])
         self.assertIn(self.ids["asked"], [row["note"] for row in decisions.document(self.connection)["decisions"]])
+
+
+class TheApproval(ScreenCase):
+    """`records.move_approved` takes this page's own answer, and not one Reverse took back (pack sd:14364)."""
+
+    RULES = records.Rules(kind="tip", prefix="pp", driver="db", stages={"inbox": "planning", "declined": "done"},
+                          fields=("status",), initial="inbox", transitions=None, human_only={"decline": "declined"},
+                          protected=(), unique=(), floor={})
+
+    def setUp(self):
+        super().setUp()
+        self.host = workflow.capture_task(self.connection, title="Clear the tips", who="agent-1")["item"]["id"]
+        self.row = records.add_row(self.connection, self.RULES, title="Old tip", who="agent-1")["id"]
+        read = workflow.item_state(self.connection, self.row)["revision"]
+        self.asked = writes.add_note(self.connection, self.host, "question", "Decline it?\n"
+                                     f"Move to declined: {self.row}@{read[:16]}\nOption: Approve (Recommended)\nOption: Leave it")
+
+    def move(self):
+        return records.move_approved(self.connection, [self.row], self.RULES, approval=self.asked, stage="declined",
+                                     who="sd store", session="agent-1")
+
+    def answered(self, option="Approve (Recommended)"):
+        revision = workflow.item_state(self.connection, self.host)["revision"]
+        return decisions.request({"item": self.host, "note": self.asked, "option": option,
+                                  "revision": revision})(self.connection)
+
+    def test_the_posted_approval_moves_the_row(self):
+        self.answered()
+        self.assertEqual(self.move(), [self.row])
+        self.assertEqual(records.get_row(self.connection, self.row)["stage"], "declined")
+
+    def test_a_reversed_approval_moves_nothing(self):
+        state = self.answered()
+        decisions.reverse_request({"item": self.host, "note": state["ruling"]["id"], "revision": state["revision"]})(
+            self.connection)
+        with self.assertRaisesRegex(records.RecordRefused, "has no answer"):
+            self.move()
+        workflow.resolve_item_note(self.connection, self.asked, who="agent-1")
+        with self.assertRaisesRegex(records.RecordRefused, "was reversed"):
+            self.move()
 
 
 class TheRoutes(BrowserSession):
@@ -457,6 +649,23 @@ class TheScript(unittest.TestCase):
         self.assertIn('<button type="submit" class="btn sm">Answer</button>', rows)
         self.assertEqual(out["posts"], [["/api/decisions/answer", {"item": 3012, "note": 7, "revision": "a" * 64, "option": "Keep both <b>"}, 64]])
         self.assertIn("Ruled: Keep both &lt;b&gt;", out["R"]["after"])
+
+    def test_a_round_cap_question_draws_its_buttons_and_a_box_for_a_mixed_ruling(self):
+        """Pack sd:13858: a `free` row with options keeps its buttons and adds the answer box; its words post."""
+        doc = json.dumps({"decisions": [decision_row(free=True, form="1: fix - <reason>\n2: fix - <reason>")]})
+        submit = ("const submit = (note, value) => ELS.decisions.listeners.submit[0]({ preventDefault() {}, target: { closest: s => s === 'form.answer'"
+                  " ? { dataset: { note: String(note) }, elements: { answer: { value } } } : null } });\n")
+        out = self.run_page(submit + "R.rows = ELS.decisions.html; submit(7, '1: fix - a\\n2: reject - why'); await flush();",
+                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                                : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
+        rows = out["R"]["rows"]
+        self.assertEqual(rows.count('data-option="'), 2)
+        self.assertEqual(rows.count('<form class="answer" data-note="7"'), 1)
+        # One line per blocker (pack sd:13655): a multi-line box, its placeholder the question's own lines.
+        self.assertIn('<textarea id="answer-7" name="answer"', rows)
+        self.assertIn('rows="2" placeholder="1: fix - &lt;reason&gt;\n2: fix - &lt;reason&gt;"', rows)
+        self.assertEqual(out["posts"], [["/api/decisions/answer", {"item": 3012, "note": 7, "revision": "a" * 64,
+                                                                   "option": "1: fix - a\n2: reject - why"}, 64]])
 
     def test_a_stale_answer_reads_the_list_again_and_says_why(self):
         doc = json.dumps({"decisions": [decision_row()]})

@@ -140,9 +140,6 @@ FINDING_MAX = 4000
 #: group 1 is the blockers.
 REVIEW_PARKED = re.compile(r"\d+ review rounds left blockers: (.+?)(?:; check the group, then requeue or cancel;|$)",
                            re.S)
-#: The Review rounds rule's class pass, the second line of a review-parked run's finding (pack sd:9262).
-REVIEW_CLASS_PASS = ("Class pass: name the class these blockers share, enumerate every instance from the code, not "
-                     "the findings, and fix each fail-first.")
 #: The result a member left out of a subset Retry ends with, after `ALONE` (pack sd:9581).
 LEFT_OUT = "left out of a Retry of build run "
 #: The words of a run's blocked end when its branch held work from before a subset Retry: that bundle is held for
@@ -226,6 +223,8 @@ PAUSED = "build.paused_repos"
 #: Who auto-pickup queues as. Its queue note on the lead's item marks the bundle as auto-pickup's for every run
 #: and retry of it, so the merge gets `checking` and the two-blocked rule counts it (pack sd:6097).
 PICKUP = "auto-pickup"
+#: Who a safety turn-off of auto-pickup writes as (sd:12628): a blocked pair, a failed or unknown health.
+PICKUP_GUARD = "build-runner"
 #: The title prefix of the item a failed health check after an auto-pickup merge files; the push reads it.
 HEALTH = "Auto-pickup off: health failed after the merge of "
 #: A run whose builder hit its account's usage limit (pack sd:9907): no loss and no block. `_settle` queues
@@ -435,6 +434,14 @@ def _holder(connection, lead: int, before: int | None = None):
     return rows.fetchone()
 
 
+def _worked(connection, lead: int):
+    """`_holder` of the bundle `lead` leads, or None when its every run recorded a step before the worktree
+    existed: such a bundle holds no work on any host, so it routes as one that never ran (sd:13965). A run
+    with no step recorded may predate step tracking and counts as holding work, as before."""
+    held = _holder(connection, lead)
+    return None if held is None or held["step"] in _NO_WORK else held
+
+
 def _home(connection, lane: str | None, lead: int | None) -> bool:
     """Whether the bundle `lead` leads, built by the hub under the overload fallback for the satellite lane `lane`,
     goes back to that lane host now (sd:10143): its work's last run reached the lane, which pushed its head
@@ -463,7 +470,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
     lane = lane_of(connection, lane_host)
     if lane is None or lead is None:
         return lane
-    held = _holder(connection, lead)
+    held = _worked(connection, lead)
     if held is None:
         row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
         kept = _kept_host(connection, row) if row is not None else None
@@ -476,7 +483,7 @@ def _route(connection, lane_host: str | None, lead: int | None) -> str | None:
 def _resumes(connection, lane_host: str | None, lead: int) -> bool:
     """Whether the host a claim of the bundle `lead` leads routes to can resume its work: the host that holds it
     (`_ran_on`), or the lane host a pushed fallback bundle goes home to (`_home`)."""
-    return (_ran_on(connection, lead) == _route(connection, lane_host, lead)
+    return (_worked(connection, lead) is None or _ran_on(connection, lead) == _route(connection, lane_host, lead)
             or _home(connection, lane_of(connection, lane_host), lead))
 
 
@@ -820,20 +827,27 @@ def picked(connection, lead: int) -> bool:
         (lead, *worded(f"Build {lead} queued by {PICKUP}", f"Design build {lead} queued by {PICKUP}"))
     ).fetchone() is not None
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
-LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
+LANE_HOLDS = (*reads.LANE_RESERVED, "failed", "skipped")
 
 
 def held_work(connection, item: int) -> str:
     """Why a Build refuses an in_progress item whose own lane entry or open pull request holds its work (sd:11980),
+    or a blocked lead a hand split left (lead review at 35f1fd0c8), named by its status,
     with a step that takes it from there (sd:12759): Fix and the lane's Retry refuse a live entry, so that one is
     let end; a failed or skipped one is theirs; a note takes the finding whatever holds it."""
-    if any(entry.get("status") in reads.LANE_LIVE for _key, _first, entry in reads.item_lane_entries(connection, item)):
+    found = [entry.get("status") for _key, _first, entry in reads.item_lane_entries(connection, item)]
+    if reads.LANE_TRIPPED in found:  # the circuit breaker's: it lands only once released (pack sd:13602)
+        step = ("release its tripped lane entry with `sd-ship lane release`, or cancel it with `sd-ship lane "
+                "cancel` and split the item, or note the finding on it")
+    elif any(status in reads.LANE_LIVE for status in found):
         step = "let its live lane entry end, or note the finding on it"
     elif lane_waits(connection, item):
         step = "Fix or Retry it from the lane, or note the finding on it"
     else:
         step = "note the finding on it"
-    return f"sd:{item} is in_progress and its lane entry or open pull request holds its work; {step}"
+    status = writes.status_under_park(connection.execute("SELECT status, fields FROM item WHERE id = ?",
+                                                         (item,)).fetchone())
+    return f"sd:{item} is {status} and its lane entry or open pull request holds its work; {step}"
 
 
 def _pull_url(connection, item: int) -> str | None:
@@ -857,7 +871,7 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
         lanes = reads.lane_entries_by_item(connection)
     standing = [(first, entry) for _key, first, entry in lanes.get(item, [])
                 if entry.get("status") != "cancelled"]
-    if not standing or any(entry.get("status") in reads.LANE_LIVE for _first, entry in standing):
+    if not standing or any(entry.get("status") in reads.LANE_RESERVED for _first, entry in standing):
         return bool(standing)
     # A newest merge that owes its delivery holds until `sd-ship reconcile` clears it (sd:12572).
     if standing[-1][1].get("status") == "merged" and standing[-1][1].get("delivery_pending"):
@@ -1301,7 +1315,11 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
     the evidence that the builder skipped an item, which delivery and the
     class pass read: `sd note resolve` closes the note, not the skip.
     `pending` asks whether the question still waits on the operator, as the
-    run's wait and the `ASKED` block read: a resolved one waits on no one."""
+    run's wait and the `ASKED` block read: a resolved one waits on no one, a
+    round-cap question too: Decisions and `--answers` take no answer on a
+    resolved note, so holding one held Retry for good (operator ruling, pack
+    sd:13655). The Retry's run reopens one whose answer rules nothing before
+    it builds (`ReviewSteps.cap_unanswered`)."""
     if not items:
         return None
     marks = ", ".join("?" for _ in items)
@@ -1391,7 +1409,7 @@ def _refuse_in_lane(connection, lead: int, leaving: list[dict]) -> None:
                     for name, later, other in reads.item_lane_entries(connection, own)):
                 continue
             ran = branch_run(connection, entry["branch"]) if isinstance(entry.get("branch"), str) else None
-            if entry.get("status") in reads.LANE_LIVE and ran is not None and ran["build"] == lead:
+            if entry.get("status") in reads.LANE_RESERVED and ran is not None and ran["build"] == lead:
                 raise BuildRefused(f"Retry refused: sd:{member['item']} is in the lane ({entry.get('status')} entry "
                                    f"{entry['id']} on {entry['branch']}) and this Retry would leave it out; let "
                                    "that entry end, or retry the bundle with it")
@@ -1416,6 +1434,19 @@ def _leave(connection, members: list[dict], *, who: str, run: str, note: str, pa
         add_note(connection, member["item"], "comment", f"Build {member['id']} {note}")
 
 
+def refuse_paused(connection, ahead: list[dict], *, lead: int) -> None:
+    """Refuse, before any write, while a pause holds one of `ahead` (`held`: a park by hand, an opening day);
+    a run's park is lifted first, as `_leave` lifts it (sd:11275). Every leave of the Retry's ahead path asks
+    it, the parked one too: a pending question sent a paused member there, past this check (sd:13626)."""
+    for member in ahead:
+        unpark(connection, member["item"])
+    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
+        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
+    if holding:
+        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
+        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
+
+
 def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> list[int]:
     """`ahead` leaves its bundle unparked (`_leave`); the items of it free to build now, each that waits on nothing.
     One that waits stays ready, so auto-pickup or a Build takes it once its own dependency is done.
@@ -1425,13 +1456,7 @@ def _free(connection, ahead: list[dict], *, who: str, run: str, lead: int) -> li
     was dropped from it for good (sd:11402). Refused, it stays in the bundle; Unpark, then Retry builds it.
     A run's park is lifted first, as `_leave` lifts it, so only a pause it does not lift refuses (sd:11275); a
     refusal rolls the lift back with the caller's transaction."""
-    for member in ahead:
-        unpark(connection, member["item"])
-    holding = "; ".join(f"sd:{member['item']} ({why})" for member in ahead if (why := held(
-        connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))
-    if holding:
-        # A park's reason names Unpark; a date holds until it opens, which Unpark does not clear (sd:11910).
-        raise BuildRefused(f"its lead sd:{lead} waits on {holding}; Retry once that ends")
+    refuse_paused(connection, ahead, lead=lead)
     _leave(connection, ahead, who=who, run=run, parked=False,
            note=f"left its bundle: its lead sd:{lead} waits on it; it builds on its own")
     return [member["item"] for member in ahead if not paused(connection, member["item"])]
@@ -1481,7 +1506,8 @@ def _lane_holds(connection, branch: str | None) -> str | None:
             entry = json.loads(row["body"])
         except (TypeError, ValueError):
             continue
-        if isinstance(entry, dict) and entry.get("branch") == branch and entry.get("status") in ("pending", "running"):
+        if isinstance(entry, dict) and entry.get("branch") == branch and entry.get("status") in (
+                "pending", "running", reads.LANE_TRIPPED):  # tripped: it may land once released (pack sd:13602)
             return entry["status"]
     return None
 
@@ -1525,6 +1551,9 @@ def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str
     _, key, entry = max(found, key=lambda each: each[0])
     if entry.get("status") in ("pending", "running"):
         raise BuildRefused(f"the lane holds branch {branch} again ({entry['status']}); {actor} waits until it ends")
+    if reads.breaker_hold(entry):  # it lands once released: the lead's way out, not Fix's (pack sd:13602)
+        raise BuildRefused(f"the lane holds branch {branch} again (tripped); {actor} waits until the lead runs "
+                           "`sd-ship lane release` or `sd-ship lane cancel` on it")
     if entry.get("status") not in takes:
         raise BuildRefused(f"branch {branch}'s newest lane entry is {entry.get('status')}; {actor} takes a failed one")
     if entry.get("handed_back"):

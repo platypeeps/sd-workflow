@@ -50,8 +50,9 @@ import base64
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from email.utils import formatdate
 from pathlib import Path
 
 
@@ -100,10 +101,17 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.html")
 #: policy at all. A diagram page whose scripts do not match these two simply
 #: does not run them; it still renders, because the SVG is in the markup.
 #: Re-measure with `dashboard.sh docs --hashes` after upgrading archify.
-DIAGRAM_SCRIPTS = (
-    "sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
-    "sha256-Hf2euWzsppfIgB74TEEv3Gtu0cBIeeq/DW08HLPSEn4=",
+#: Pinned per archify build, its loader and its runtime: two builds stand
+#: while served diagrams carry both, the docs' pages the older and a
+#: plugin's as-deployed page the newer (sd:14980). `--hashes` passes pages
+#: that carry one whole build.
+DIAGRAM_BUILDS = (
+    ("sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
+     "sha256-Hf2euWzsppfIgB74TEEv3Gtu0cBIeeq/DW08HLPSEn4="),
+    ("sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
+     "sha256-Owbh/RlxsQsy7nJtV52x22MhJo8hs8yQjADn4emtKbk="),
 )
+DIAGRAM_SCRIPTS = tuple(dict.fromkeys(digest for build in DIAGRAM_BUILDS for digest in build))
 
 #: The foundation's theme control script (`THEME_JS` in the pack's
 #: `sd_research_tokens.py`), inline in the head of every research and design
@@ -154,6 +162,8 @@ class Root:
     skip: frozenset[str] = frozenset()
     #: Hosts `img|<key>|<host>` lines name, which this root's opted-in pages may load images from.
     images: tuple[str, ...] = ()
+    #: File names a `pin|<key>|<file>|<label>` line pins to Today, which the dashboard alone may frame (sd:14637).
+    pins: frozenset[str] = frozenset()
 
 
 def _label(key: str) -> str:
@@ -265,6 +275,27 @@ class Config:
     labels: dict[str, str]
     files: dict[str, set[str]]
     images: dict[str, list[str]]
+    #: `pin|<key>|<file>|<label>` lines, `(key, file, label)` in file order, the first of a `(key, file)` kept.
+    pins: list[tuple[str, str, str]] = field(default_factory=list)
+
+
+#: The longest label a `pin|` line may give its Today view.
+PIN_LABEL = 60
+
+
+def _pin(parts: list[str]) -> tuple[str, str, str] | None:
+    """A `pin|<key>|<file>|<label>` line's pin, or None for any line that is not exactly one.
+
+    Only an opted-in page may be pinned: a plain document runs no script, so a frame gains nothing over a link.
+    """
+    if len(parts) != 4 or parts[0] != "pin":
+        return None
+    _, key, name, label = parts
+    if not NAME.fullmatch(key + ".html") or not NAME.fullmatch(name) or not name.endswith(APP_SUFFIX):
+        return None
+    if not label or len(label) > PIN_LABEL or not label.isprintable():
+        return None
+    return key, name, label
 
 
 def _configured(config_path: Path | None = None) -> Config:
@@ -273,14 +304,20 @@ def _configured(config_path: Path | None = None) -> Config:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        return Config([], set(), {}, {}, {})
+        return Config([], set(), {}, {}, {}, [])
     found: list[Root] = []
     seen: set[str] = set()
     skipped: set[str] = set()
     labels: dict[str, str] = {}
     files: dict[str, set[str]] = {}
     images: dict[str, list[str]] = {}
+    pins: list[tuple[str, str, str]] = []
     for _, _, parts in pipe_lines(text):
+        if parts[0] == "pin":
+            pin = _pin(parts)
+            if pin and not any(pin[:2] == have[:2] for have in pins):
+                pins.append(pin)
+            continue
         if len(parts) == 2 and parts[0] == "skip" and parts[1]:
             skipped.add(parts[1])
             continue
@@ -302,7 +339,7 @@ def _configured(config_path: Path | None = None) -> Config:
             continue
         seen.add(key)
         found.append(Root(key, label or key, Path(directory).expanduser()))
-    return Config(found, skipped, labels, files, images)
+    return Config(found, skipped, labels, files, images, pins)
 
 
 def roots(config_path: Path | None = None, repo_root: Path | None = None) -> list[Root]:
@@ -324,7 +361,38 @@ def roots(config_path: Path | None = None, repo_root: Path | None = None) -> lis
         keys.add(root.key)
         found.append(root)
     return [Root(root.key, root.label, root.path, frozenset(config.files.get(root.key, ())),
-                 tuple(config.images.get(root.key, ()))) for root in found]
+                 tuple(config.images.get(root.key, ())),
+                 frozenset(name for key, name, _ in config.pins if key == root.key)) for root in found]
+
+
+def pinned(config_path: Path | None = None, repo_root: Path | None = None) -> list[dict]:
+    """Today's pinned views (sd:14637): `{id, label, href}` for each `pin|` line whose document is served now.
+
+    A pin whose root or file is gone, or skipped, is no view. Two pins whose ids slug alike keep the first.
+
+    Every signed-in page's `/ui/sections.js` calls this, so a config or a root it cannot read pins nothing rather
+    than raising: a file that is not UTF-8 (ValueError), a `~user` path with no such user (RuntimeError), a path
+    holding NUL (ValueError), or a disk error (OSError). A whole file that cannot be read pins none; one root, its pin.
+    """
+    unreadable = (OSError, ValueError, RuntimeError)
+    found: list[dict] = []
+    ids: set[str] = set()
+    try:
+        pins = _configured(config_path).pins
+    except unreadable:
+        return []
+    for key, name, label in pins:
+        try:
+            if located(key, name, config_path, repo_root) is None:
+                continue
+        except unreadable:
+            continue
+        ident = "pin-" + re.sub(r"[^a-z0-9]+", "-", f"{key}-{name[:-len(APP_SUFFIX)]}".lower()).strip("-")
+        if ident in ids:
+            continue
+        ids.add(ident)
+        found.append({"id": ident, "label": label, "href": f"/documents/{key}/{name}"})
+    return found
 
 
 def file_labels(config_path: Path | None = None) -> dict[str, str]:
@@ -411,9 +479,34 @@ def resolve(key: str, name: str, config_path: Path | None = None,
 def located(key: str, name: str, config_path: Path | None = None,
             repo_root: Path | None = None) -> tuple[Root, Path] | None:
     """`resolve`, with the root it found: the server reads the root's image hosts."""
-    root = _root(key, config_path, repo_root)
+    try:
+        root = _root(key, config_path, repo_root)
+    except (ValueError, RuntimeError):
+        # sd:14649: a config that is not UTF-8, or a `~user` root with no such user, names no root, as a missing one does.
+        return None
     target = None if root is None or name in root.skip else within(root.path, name)
     return None if target is None else (root, target)
+
+
+def framed(root: Root, name: str) -> bool:
+    """Whether the dashboard may frame this document: a pinned opted-in page, and nothing else (sd:14637).
+
+    The one rule the policy and the server's `X-Frame-Options` both read, so the two never disagree.
+    """
+    return name in root.pins and name.endswith(APP_SUFFIX)
+
+
+def frame_headers(root: Root, name: str, target: Path) -> dict[str, str] | None:
+    """The headers a framed document replaces or adds (sd:14637): `SAMEORIGIN`, and its `Last-Modified` for Today's view.
+
+    None for every other document, which keeps the shared `DENY`.
+    """
+    if not framed(root, name):
+        return None
+    try:
+        return {"X-Frame-Options": "SAMEORIGIN", "Last-Modified": formatdate(target.stat().st_mtime, usegmt=True)}
+    except OSError:
+        return {"X-Frame-Options": "SAMEORIGIN"}
 
 
 def policy(root: Root, name: str, body: bytes) -> str:
@@ -436,12 +529,14 @@ def policy(root: Root, name: str, body: bytes) -> str:
         return POLICY
     digests = sorted({_digest(match[2]) for match in _SCRIPT.finditer(body) if not _SRC.search(match[1])})
     images = ["data:", "blob:", APP_HOST, *(f"https://{host}" for host in root.images)]
+    # A pinned page is framed by Today, and only from the dashboard's own origin (sd:14637).
+    ancestors = "'self'" if framed(root, name) else "'none'"
     return ("sandbox allow-scripts allow-downloads; default-src 'none'; "
             f"script-src {' '.join([APP_HOST, *digests])}; "
             f"style-src 'unsafe-inline' {APP_HOST}; "
             f"img-src {' '.join(images)}; "
             "font-src data:; connect-src 'none'; form-action 'none'; "
-            "frame-ancestors 'none'; base-uri 'none'")
+            f"frame-ancestors {ancestors}; base-uri 'none'")
 
 
 def _digest(script: bytes) -> str:

@@ -9,9 +9,10 @@ the operator's config from `<config>/project-dashboard/` (`<config>` is
 tools of the system checkout, `$SYSTEM_TOOLS_ROOT`, default `~/repos/system`.
 That checkout is optional: [RUNTIME.md](RUNTIME.md) says what shows without it.
 
-**The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today, and keeps
-the server-drawn Item page. The other classic screens and
-the old addresses (`/backlog`, `/queue`, `/operations`, `/review`, `/v2/`), which answer 404. Its production launcher uses the
+**The workflow dashboard** (`sd_dashboard/`) opens on the new design's Today. An
+item's page is `/items/<n>`; `/item/<n>`, the retired server-drawn page, redirects
+there. The classic screens and the old addresses (`/backlog`, `/queue`,
+`/operations`, `/review`, `/v2/`) answer 404. Its production launcher uses the
 command pack's provisioned Python interpreter and the pack checkout's `lib/sd_db`;
 it refuses any other copy of `sd_db` or a mismatched database schema.
 `./dashboard.sh serve` starts it on loopback;
@@ -19,7 +20,7 @@ it refuses any other copy of `sd_db` or a mismatched database schema.
 details, priority and due date, change its status, and add or resolve notes.
 The CLI and the page call the same `sd_db.workflow` functions. Saving uses a
 revision checked inside the write transaction: an old tab gets a conflict
-instead of overwriting a newer change. Item forms offer a reload link.
+instead of overwriting a newer change.
 Tasks triages in bulk: pick rows, then set a priority or Close them with one reason (`sd task cancel`).
 Each row is written with its own revision, and the toast names the rows refused as stale and the rows that failed.
 
@@ -44,7 +45,9 @@ that consumers install the package instead of adding this folder to
 above. Everything the dashboard did not write is escaped text and Markdown is
 an allow-listed subset (`markup.py`); behind both, every response carries a
 `Content-Security-Policy` with no inline script and `frame-ancestors 'none'`,
-so no page anywhere may frame the dashboard.
+so no page anywhere may frame the dashboard. One exception: a served
+`*.app.html` that a `pin|` line in `documents.conf` pins to Today carries
+`frame-ancestors 'self'`, so the dashboard alone may frame it, sandboxed.
 
 ## More
 

@@ -174,20 +174,12 @@ class NeverPostsTests(unittest.TestCase):
             # `gh` and posting-fragment assertions above cover the entry point
             # that would have to do the posting.
             "sd_registry",
-            # The Jev shadow triage's entry point. It runs bounded local
-            # commands, so it widens the allow-list by a subprocess and not by
-            # a way out to GitHub; the never-posts assertions below cover it.
-            "sd_jev",
             # Focused local readers; only sd-check explicitly calls receipt writers.
             "sd_check_receipts",
             "sd_review_material",
             "sd_review_readiness",
-            # The `opencode-json` reader (sd:1329): an argv builder, the inline
-            # agent config, and an NDJSON read-back. It spawns nothing itself
-            # and imports only the standard library, so it widens the allow-list
-            # by a reader and not by a way out; the never-posts assertions
-            # below cover it like the rest of the lane.
-            "sd_opencode",
+            # The lenses and readers' prompts, split out of sd_lib (sd:13871).
+            "sd_review_lenses",
             # The installer, imported inside the one dispatch branch. It is in
             # this repository and is itself held to the never-posts assertions
             # below, so it widens the allow-list without widening the boundary.
@@ -774,7 +766,7 @@ class LineBudgetTests(unittest.TestCase):
         # a request to be read that `docs_skip` does not answer. The lens is
         # part of the prompt and of the tier decision, which is review
         # mechanics, so its switch belongs in the lane. The lens text itself
-        # is `sd_lib.REVIEW_LENSES`, shared core, so none of it is spent here.
+        # is `sd_review_lenses.REVIEW_LENSES`, shared core, so none of it is spent here.
         # The branch raised 3645 -> 3648 alongside sd:1602; the merge of
         # sd:1556 on main stacks it on top. Measured, not carried: `sd-review`
         # is 2358 on the merged tree. Shared-core classification and the
@@ -1354,21 +1346,19 @@ class LineBudgetTests(unittest.TestCase):
     # re-derived it at 14,000 and updated `tests/test_loc_caps.py` and
     # `tests/test_verb_inventory.py`, but not this third copy, which sat 6,000
     # lines below the governing number until the next change to `bin/` tripped
-    # it. One cap, one place was the answer then; R11-D48 has since retired the
+    # it. One cap, one place was the answer then; the 2026-09-11 ruling retired the
     # `bin/` ceiling outright, so there is no governing number to drift from and
     # nothing here to re-add. **The lane ceiling above is a different number
-    # with a different record and is NOT retired** -- do not read R11-D48 as
-    # covering it. `test_the_migration_tools_stay_under_theirs` below is still
-    # a duplicate of `test_loc_caps.py`, currently in agreement, which is
-    # exactly the state the bin ceiling was in before it drifted.
+    # with a different record and is NOT retired** -- do not read that ruling as
+    # covering it. `test_the_migration_tools_stay_under_theirs` below is the
+    # one migration ceiling since sd:13587 deleted `test_loc_caps.py`.
     #
     # What replaced the `bin/` ceiling is `tests/test_code_health.py`, and it
     # is deliberately not a number this file could hold a second copy of: its
     # ceilings are per function, so nothing here aggregates to a total that
     # could drift from one. The three line-count ceilings left in the
-    # repository are the lane total above, the migration ceiling checked by
-    # `test_the_migration_tools_stay_under_theirs` below, and the caps
-    # `tests/test_loc_caps.py` still keeps.
+    # repository are the lane total above and the migration ceiling checked by
+    # `test_the_migration_tools_stay_under_theirs` below.
 
     def test_the_shared_core_exemption_names_files_that_exist(self) -> None:
         # The one hand-written name in the lane's derivation. A rename that

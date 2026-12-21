@@ -33,6 +33,8 @@ window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'skills not read' };
 addEventListener('DOMContentLoaded', () => {
   const C = window.shell.commands;
 const shq = window.shell.shq; // every value in a line the operator copies is single-quoted: $(), backticks and ; stay literal (sd:3992)
+// run_actions.ADOPT's words: the Adopt session's prompt (sd:13598 retired the slash skill).
+const adoptPrompt = source => `Adopt the outside skill github.com/${source} with the sd-skill-adopt command; it screens before it writes.`;
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
     const md = d => String(d || '').slice(5, 10);
   const utc = t => t ? String(t).slice(0, 16).replace('T', ' ') + ' UTC' : '—';
@@ -280,7 +282,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
       <div class="cli"><code id="ad-cli"></code><button class="icon-btn" type="button" id="ad-copy" aria-label="Copy the adopt line">${I('copy')}</button></div>`);
     const src = details.querySelector('#ad-src'), out = details.querySelector('#ad-parsed'), cli = details.querySelector('#ad-cli'), copy = details.querySelector('#ad-copy');
     const scope = details.querySelector('#ad-scope'), err = details.querySelector('#ad-err'), line2 = details.querySelector('#ad-intake'), copy2 = details.querySelector('#ad-intake-copy');
-    const upd = () => { const p = parseSource(src.value), line = `claude -p ${shq(`/sd-skill-adopt ${p ? `${p.owner}/${p.repo}${p.path ? '/' + p.path : ''}` : 'SOURCE'}`)}`;
+    const upd = () => { const p = parseSource(src.value), line = `claude -p ${shq(adoptPrompt(p ? `${p.owner}/${p.repo}${p.path ? '/' + p.path : ''}` : 'SOURCE'))}`;
       put(out, html`${p ? html`<span class="chip">repo: ${p.owner}/${p.repo}</span><span class="chip${p.path ? '' : ' miss'}">path: ${p.path || 'repo root'}</span><span class="chip">lands as: contrib/${p.name}</span>${byName[p.name] ? html`<span class="chip miss">name taken: ${p.name} is ${byName[p.name].status}</span>` : ''}` : html``}`);
       cli.textContent = line; copy.dataset.copy = line;
       const intakeLine = `sd skill intake ${GITHUB.test(src.value.trim()) ? shq(src.value.trim()) : 'URL'} --scope ${shq(scope.value)}`;
@@ -685,7 +687,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     run: (o, v) => window.commands.runAction(o, 'skill.run', { skill: o.id, repo: v?.repo || '' }) };
   const ADOPT = { id: 'skill.adopt', on: 'adopt form', label: 'Adopt', does: 'Opens a Claude session that adopts this skill as a pull request you review.', risk: 'confirm', executes: true,
     consequence: o => `This opens a Claude session (herdr workspace skill-adopt) in the pack that adopts ${o.source}. It ends as a pull request you review.`,
-    cli: o => `claude ${shq(`/sd-skill-adopt ${o.source}`)}`, sends: o => `POST /api/actions/run {action: skill.adopt, source: ${o.source}}`,
+    cli: o => `claude ${shq(adoptPrompt(o.source))}`, sends: o => `POST /api/actions/run {action: skill.adopt, source: ${o.source}}`,
     run: o => window.commands.runAction({ ...o, id: 'adopt' }, 'skill.adopt', { source: o.source }) };
   function registerCommands() {
     C.register(

@@ -59,7 +59,7 @@ class TheVerb(UsageCase):
         self.assertEqual([(bill.name, bill.spent, bill.estimated, bill.held, bill.cap) for bill in before.bills],
                          [("capped", 2.0, 2.0, 3.0, 10.0), ("open", 0.5, 0.0, 0.0, None)])
         completed = self.sd_db("usage", "--month", "2026-09")
-        for line in ("usage 2026-09: $5.50 spent, $0.00 held",
+        for line in ("usage 2026-09: $5.50 spent ($5.00 marginal, $0.50 subscription list price), $0.00 held",
                      "capped (company): spent $5.00, estimated $5.00, held $0.00, cap $10.00, room $5.00",
                      "open (subscription): spent $0.50, estimated $0.00, held $0.00, cap —",
                      "capped / kimi / author: 2 call(s), spent $5.00",
@@ -124,7 +124,7 @@ class TheVerb(UsageCase):
 
     def test_a_fresh_store_prints_zeros_and_no_rows(self):
         completed = self.sd_db("usage", "--month", "2026-09")
-        self.assertIn("usage 2026-09: $0.00 spent, $0.00 held", completed.stdout)
+        self.assertIn("usage 2026-09: $0.00 spent ($0.00 marginal, $0.00 subscription list price), $0.00 held", completed.stdout)
         self.assertIn("capped (company): spent $0.00, estimated $0.00, held $0.00, cap $10.00, room $10.00", completed.stdout)
         self.assertIn("bound rows (0)", completed.stdout)
         self.assertNotIn("roles:", completed.stdout)
@@ -230,6 +230,31 @@ class TheRead(UsageCase):
         self.assertIn("usage 2026-09: $9.50 spent", printed)
         self.assertIn("  no bill: spent $4.00", printed)
 
+    def test_the_month_splits_subscription_list_price_from_marginal_spend(self):
+        """sd:12595: a subscription or plan bill's dollars are its list-price equivalent, a fixed cost already
+        paid; the rest is marginal spend. The total stays their sum; `sd usage` and Metrics show both."""
+        self.month()
+        row = writes.record_cost(self.db, source="run", provider="claude", bill=None, role="author", usd=4.0)
+        self.db.execute("UPDATE cost SET timestamp = '2026-09-13T10:00:00+00:00' WHERE id = ?", (row,))
+        self.db.commit()
+        found = usage.read(self.db, month="2026-09")
+        self.assertEqual((found.spent, found.subscription, found.marginal, found.unbilled), (6.5, 0.5, 2.0, 4.0))
+        self.assertEqual((found.document()["subscription"], found.document()["marginal"]), (0.5, 2.0))
+        self.assertIn("usage 2026-09: $6.50 spent ($2.00 marginal, $0.50 subscription list price, "
+                      "$4.00 on no bill), $3.00 held", usage.text(found))
+
+    def test_a_run_on_no_provider_and_no_bill_is_not_marginal(self):
+        """sd:12595 review: a Claude run written with no provider and no bill (an unreadable registry,
+        `build_run.Supervisor.cost`) after migration 065 is of unknown basis: it stays on no bill,
+        in `spent`, and is not claimed as marginal spend."""
+        self.month()
+        row = writes.record_cost(self.db, source="run", role="author", usd=0.42)
+        self.db.execute("UPDATE cost SET timestamp = '2026-09-13T10:00:00+00:00' WHERE id = ?", (row,))
+        self.db.commit()
+        found = usage.read(self.db, month="2026-09")
+        self.assertEqual((found.spent, found.subscription, found.marginal, found.unbilled), (2.92, 0.5, 2.0, 0.42))
+        self.assertEqual(round(found.marginal + found.subscription + (found.unbilled or 0.0), 6), found.spent)
+
     def test_the_projection_is_one_snapshot(self):
         """A `run` row committed by another connection between two of the
         read's SELECTs is in all of the projection or in none of it: the
@@ -261,6 +286,29 @@ class TheRead(UsageCase):
         self.assertFalse(inner.in_transaction)
         # After the read, the row is there for the next one.
         self.assertEqual(reads.usage_month(self.db, month="2026-09").bills[0].spent, 3.0)
+
+
+class TheModelRows(UsageCase):
+    """Not `hub_only`: a plain read of the cost table, which the wire carries."""
+
+    def test_model_rows_sums_the_months_run_rows_per_reported_model(self):
+        """sd:12593, review of build/sd-3963: the By model read is the library's (criterion 12). The month's `run`
+        rows per model the run reported, most spent first; a row with no model is the NULL row, one with no
+        dollars is `unpriced` and adds nothing, and a `bound` row or another month's row is not read."""
+        for source, usd, model, at in (("run", 2.5, "claude-fixture", "2026-09-04T10:00:00+00:00"),
+                                       ("run", None, "claude-fixture", "2026-09-05T10:00:00+00:00"),
+                                       ("run", 4.0, None, "2026-09-06T10:00:00+00:00"),
+                                       ("run", None, "claude-unpriced", "2026-09-07T10:00:00+00:00"),
+                                       ("bound", 7.0, "claude-fixture", "2026-09-08T10:00:00+00:00"),
+                                       ("run", 9.0, "claude-fixture", "2026-08-31T23:59:00+00:00")):
+            row = writes.record_cost(self.db, source=source, provider="claude", bill="open", role="author", usd=usd,
+                                     model=model)
+            self.db.execute("UPDATE cost SET timestamp = ? WHERE id = ?", (at, row))
+        self.db.commit()
+        self.assertEqual([tuple(row) for row in usage.model_rows(self.db, "2026-09")],
+                         [(None, 1, 4.0, 0), ("claude-fixture", 2, 2.5, 1), ("claude-unpriced", 1, 0.0, 1)])
+        self.assertEqual([tuple(row) for row in usage.model_rows(self.db, "2026-08")], [("claude-fixture", 1, 9.0, 0)])
+        self.assertEqual(usage.model_rows(self.db, "2026-07"), [])
 
 
 class TheMergedCaps(UsageCase):

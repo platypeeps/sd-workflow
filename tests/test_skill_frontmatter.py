@@ -55,8 +55,7 @@ ROOTS = (SKILLS, CONTRIB)
 # the roster when sd:10 requirement 13 cut its `contrib/` skill. The suggest
 # skill left it in sd:3040; the `sd suggest` verb stays.
 COMMANDS = frozenset({
-    "sd-check", "sd-review", "sd-ship", "sd-status", "sd-skill-adopt",
-    "sd-handoff",
+    "sd-check", "sd-review", "sd-ship", "sd-status", "sd-handoff",
 })
 EXPECTED = COMMANDS
 
@@ -148,8 +147,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn("publication-contract", text)
         import json
         paths = json.loads((SKILLS / "paths.json").read_text(encoding="utf-8"))
-        self.assertIn("sd-handoff", paths["paths"]["development"]["skills"])
-        self.assertNotIn("sd-handoff", paths["paths"]["research"]["skills"])
+        named = {skill for path in paths["paths"].values() for skill in path["skills"]}
+        self.assertNotIn("sd-handoff", named, "sd-handoff is contrib/ since sd:13598")
 
     def test_the_named_surfaces_are_all_present(self) -> None:
         found = {p.parent.name for p in surfaces()}
@@ -312,6 +311,9 @@ class DocumentedFlagTests(unittest.TestCase):
             if path.parent.name not in EXPECTED:
                 continue
             tool = REPO_ROOT / "bin" / path.parent.name
+            # A command folded into `sd` keeps its code in lib/sd_pack (sd:13597).
+            folded = REPO_ROOT / "lib" / "sd_pack" / f"{path.parent.name.replace('-', '_')}_cli.py"
+            tool = folded if folded.is_file() else tool
             if tool.is_file():
                 found.append((path.parent.name, path, tool))
         return found
@@ -429,8 +431,8 @@ class RunsAsColumn(unittest.TestCase):
     SENTENCE = re.compile(r"^There are ([a-z]+) named surfaces", re.M)
 
     def stated_total(self) -> int:
-        """The number of commands the pack reference states in prose (sd:11290)."""
-        readme = (REPO_ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8")
+        """The number of commands Help states in prose (sd:11290)."""
+        readme = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         m = self.SENTENCE.search(readme)
         self.assertIsNotNone(m, "README no longer states how many named surfaces there are")
         word = m.group(1).capitalize()

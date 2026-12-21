@@ -50,7 +50,8 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    No skipped tests.
 4. Commit one item per commit. Add no attribution lines: no Co-Authored-By, session or generated-with lines.
    End a commit that delivers a whole item with a `Closes: sd:N` trailer; the lane closes only those.
-   A subject or body that names an item closes nothing, so partial work just leaves the trailer out.
+   A subject or body that names an item closes nothing. A commit of partial work names its item with `Refs: sd:N`
+   instead: `sd-ship prepare` refuses a commit below the tip that names no item, as a rebase lands it as it is.
    Title each commit and the PR as a Conventional Commit (`fix:`, `feat(scope):`, `chore:`); enqueue refuses another title.
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
@@ -61,10 +62,11 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
    It exits 75, the tests not run, when no slot came free in 240 s: run it again later.
    Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate.
-   Then run `make precheck` the same way where the Makefile defines it: the gate runs it first,
-   and touched suites missed a file-mode failure it catches (pack sd:13824). Where it does not, run the repository's
-   cheap format check and lint targets, such as `make fmt`, `cargo fmt --check` or `make lint`:
-   a builder reported clippy clean, and the lead's gate failed on format.
+   Then run `make precheck` the same way where the Makefile defines it, a required step: the gate runs it first.
+   It runs `make lint`, the mypy ratchet included, and the gate's fast tests; touched suites missed a file-mode
+   failure it catches (pack sd:13824). Where it does not, run the repository's cheap format check and lint targets,
+   such as `make fmt`, `cargo fmt --check` or `make lint`: a builder reported clippy clean, and the lead's gate
+   failed on format. Fix each failure before you report.
 6. Merge `origin/main` into your branch (`git fetch -q origin && git merge --no-ff -m "chore: merge origin/main" origin/main`), resolve conflicts,
    and rerun the focused tests and `make precheck` at that final head: the merge moves the head the gate runs.
    A conflict you cannot resolve from the code is a question for the lead.
@@ -74,6 +76,12 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    For the pack's dashboard run `dashboard/dashboard.sh shots --out <root>/<repository>/shots-<branch> /<page>...`;
    for another UI use its repository's capture tool, or say it has none.
    Name each PNG in the report, not in the pull-request body: the shots hold live data.
+   Then a delete pass, after the tests and precheck pass: run the `ponytail:ponytail-review` skill on the diff
+   against your base (`origin/main`, or the base your brief names), apply each cut that keeps the tests green,
+   then rerun step 5's tests and `make precheck`: a cut moves the head the gate runs.
+   Step 7's Summary gets one line per cut, `Cut: <what>`, else `Cut: nothing found`;
+   with no such skill, `Cut: skill not installed`. A docs-only or deletion-only change skips the pass.
+   Never cut validation at a trust boundary, error handling that prevents data loss, a security check or a test.
 7. Write the pull-request body to the path your brief names. It holds `## Summary`, one bullet group per item
    naming `<repo> sd:N`, and `## Test plan`, with the fail-first tests and focused test lines.
    No tables or checklists, except a failure table: a change that moves state in steps,

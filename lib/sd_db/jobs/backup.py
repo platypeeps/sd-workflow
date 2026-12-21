@@ -12,7 +12,7 @@ from pathlib import Path
 from ..backup import prune_older, require_mount, run
 from ..database import connect
 from ..errors import BackupError, SdDbError
-from ..retention import VacuumStageFailed, build_log_roots, prune, vacuum
+from ..retention import VacuumStageFailed, build_log_roots, lane_log_root, prune, vacuum
 
 #: The job's exit code when the BACKUP PASSED but the SOURCE is referentially
 #: broken. It is not 1, because 1 means the documented failure -- the library
@@ -48,6 +48,15 @@ def days(value: str) -> int:
     if value.isascii() and value.isdecimal() and int(value) > 0:
         return int(value)
     raise argparse.ArgumentTypeError("keep-days must be a positive integer")
+
+
+def packed(snapshot) -> str:
+    """The summary's word on compression (sd:13607): a snapshot left raw by a
+    fault is named with its reason, not hidden behind a passing backup."""
+    text = f", {len(snapshot.compressed)} compressed" if snapshot.compressed else ""
+    if snapshot.kept_raw:
+        text += f"; left raw: {'; '.join(' '.join(reason.split()) for reason in snapshot.kept_raw)}"
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
             f"sd-db backup: {snapshot.directory} — {rows} row(s) across "
             f"{len(snapshot.counts)} table(s), compared by counts; {beside}; taken read-only "
             f"before `migrate`, so no checkpoint row proves it and retention will not own it; "
-            f"{len(snapshot.removed)} old snapshot(s) removed; row prune skipped{broken}",
+            f"{len(snapshot.removed)} old snapshot(s) removed{packed(snapshot)}; row prune skipped{broken}",
             file=stream,
         )
         return BROKEN_SOURCE if snapshot.violations else 0
@@ -158,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"sd-db backup: {snapshot.directory} — {rows} row(s) across "
             f"{len(snapshot.counts)} table(s), restored and compared; {beside}; "
-            f"{len(snapshot.removed)} old snapshot(s) removed; row prune skipped "
+            f"{len(snapshot.removed)} old snapshot(s) removed{packed(snapshot)}; row prune skipped "
             f"(--no-row-prune){broken}",
             file=stream,
         )
@@ -170,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         connection = connect(home=home)
         try:
-            pruned = prune(connection, snapshot, build_roots=build_log_roots())
+            pruned = prune(connection, snapshot, build_roots=build_log_roots(), lane_root=lane_log_root())
             try:
                 vacuumed = vacuum(connection)
             except VacuumStageFailed as failure:
@@ -197,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"sd-db backup: {snapshot.directory} — {rows} row(s) across "
         f"{len(snapshot.counts)} table(s), restored and compared; {beside}; "
-        f"{len(snapshot.removed)} old snapshot(s) removed; pruned: {pruned} "
+        f"{len(snapshot.removed)} old snapshot(s) removed{packed(snapshot)}; pruned: {pruned} "
         f"(report #{pruned.report}); {vacuumed}{broken}",
         file=stream,
     )

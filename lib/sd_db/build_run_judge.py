@@ -47,8 +47,9 @@ class Unread(Exception):
 
 
 def judge(lines: list[str], *, session: str | None = None) -> dict:
-    """The builder's verdict from the stream-json lines one child wrote: the last line, never the exit code.
+    """The builder's verdict from the stream-json lines one child wrote: its result line, never the exit code.
 
+    The result line must be the last but for system and command_lifecycle lines after it.
     `state` is `pass`, `denied` (with `tools`), `max_turns`,
     `rate_limited`, `failed` or `unknown`. A pass needs a `result` line of subtype `success`, `is_error`
     false and an empty `permission_denials` list, in the session the run
@@ -56,8 +57,9 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
     another session is no evidence for this run.
     """
     text = [line for line in lines if line.strip()]
-    # Claude Code ends a run with a command_lifecycle line after the result.
-    while text and '"type":"command_lifecycle"' in text[-1].replace(" ", ""):
+    # Claude Code and its plugins may write system or command_lifecycle lines after the result (sd:14593).
+    wrote = bool(text)
+    while text and _trailer(text[-1]):
         text.pop()
     init = None
     for line in text:
@@ -69,13 +71,13 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
             init = record.get("session_id")
             break
     if not text:
-        return {"state": "unknown", "why": "the builder wrote no stream line"}
+        return {"state": "unknown", "why": f"the builder wrote no {'result' if wrote else 'stream'} line"}
     try:
         final = json.loads(text[-1])
     except ValueError:
-        return {"state": "unknown", "why": "the last stream line is not JSON"}
+        return {"state": "unknown", "why": "the last line before its system lines is not JSON"}
     if not isinstance(final, dict) or final.get("type") != "result":
-        return {"state": "unknown", "why": "the last stream line is not a result"}
+        return {"state": "unknown", "why": "the last line before its system lines is not a result"}
     want, named = session or init, final.get("session_id")
     if not named or (want and named != want):
         return {"state": "unknown", "why": f"the result names session {named or 'none'}, not {want or 'none'}",
@@ -100,6 +102,15 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
         return {**result, "state": "failed", "why": f"the result is {final.get('subtype')}, is_error "
                                                     f"{final.get('is_error')}"}
     return {**result, "state": "pass", "why": ""}
+
+
+def _trailer(line: str) -> bool:
+    """A line that may follow the result: a JSON object whose type is exactly system or command_lifecycle."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(record, dict) and record.get("type") in ("system", "command_lifecycle")
 
 
 def _denied_call(row) -> str:

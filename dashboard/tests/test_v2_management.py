@@ -1812,6 +1812,12 @@ R.obj = !!C.get('deep:settings'); selectRow('repo:{path}'); R.det = ELS.details.
         out = self.run_page(f"selectRow('repo:{path}'); R.det = ELS.details.html;", doc=doc)
         self.assertIn("Deep review settings not read: the setting adversarial.deep.agents wants x.", out["R"]["det"])
 
+    def test_the_repo_page_has_no_writing_pieces_row(self):
+        """sd:13589: `repo.pieces_source` left with migration 057, so its row went too."""
+        out = self.run_page("R.page = ELS['view-repos'].html;", search=f"?repo={self.ids['checkout']}")
+        self.assertIn('data-key="lane_host"', out["R"]["page"])
+        self.assertNotIn("Writing pieces from", out["R"]["page"])
+
     def test_the_repo_page_shows_the_lane_host_and_move_lane_runs_the_verb_and_undoes(self):
         """sd:3075, acceptance 3: the list and the page show the host; the field offers hub and each named host;
         Run posts the move with the value the page showed, and Undo moves it back."""

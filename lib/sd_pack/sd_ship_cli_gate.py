@@ -20,6 +20,7 @@ from sd_ship_cli_base import (
     ShipState,
     steers_agents,
 )
+from sd_ship_kind import declared_lens
 from sd_ship_remote import Refusal, git
 from sd_ship_review import (
     DEFERRED,
@@ -150,6 +151,15 @@ class GateSteps(ShipState):
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
             tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
+        elif (declared := declared_lens(self.root))[1] is None:
+            # sd:14037: a declaration that read for the skip lists and not for the lens is unknown, never one
+            # that names no lens: the branch is reviewed, and the review names the fault.
+            tier, reason = "code", f"the review declaration did not read ({declared[3]}), so its prose is read"
+        elif lens := declared[0]:
+            # sd:13401: a declared lens is a request to be read, as in sd-review: docs_skip does not answer it.
+            # No branch is docs-only there, so none falls between the lens rule and this tier: the lens reads
+            # what it covers (`branch_lens`), the plain review the rest (round 3 of build/sd-3728).
+            tier, reason = "code", f"the repository declares the {lens} lens, so its prose is read"
         return {"tier": tier, "reason": reason, "base": fork}
 
     def gate_only(self, head: str) -> bool:
@@ -168,11 +178,14 @@ class GateSteps(ShipState):
             return False
         if self.history.native(self.state) and not self.lead_supersedes(head):
             return False
-        if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
+        if skipped.get("head") == head and self.gate_held(skipped.get("check")):
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
-            # The lead pass it stood for no longer covers `head`: nothing reuses its gate pass or reviewed head.
-            print(f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
+            # The lead pass it stood for no longer covers `head`, or a lens declared since asks for its prose to
+            # be read: nothing reuses its gate pass or reviewed head.
+            print(f"sd-ship: the {skipped.get('tier')} skip the gate pass of {head[:12]} stood for no longer covers it"
+                  if skipped.get("tier") == "docs-only" else
+                  f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
                   file=sys.stderr)
             self.save(review_skipped=None, reviewed_head=None)
         tiered = self.review_tier(head)
@@ -181,7 +194,7 @@ class GateSteps(ShipState):
         if getattr(self.args, "defer_gate", False):  # sd:13236: the train's tip gate stands in for this one
             return self.defer_gate(head, tiered)
         check = self.own_gate(head)
-        passed = check["status"] == "pass"
+        passed = self.gate_held(check)
         self.save(review_skipped={**tiered, "head": head, "check": check, "recorded_at": self.runtime.clock()},
                   reviewed_head=head if passed else None)
         if not passed:

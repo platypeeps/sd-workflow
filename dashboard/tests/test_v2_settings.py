@@ -117,6 +117,19 @@ class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/row", "/api/settings/list")
 
 
+class TheUnsetHint(unittest.TestCase):
+    """An empty value names `--shared` for the row the page shows and `--local` for this machine's line (sd:13217):
+    a plain unset with no line here cleared the shared row, so the hint named a local removal that was not one."""
+
+    def test_an_empty_value_names_the_shared_unset_and_the_local_unset(self):
+        for ask, key in ((settings_screen.request, "sd.copilot_review"), (settings_screen.request_plugin, "pp.folder")):
+            with self.assertRaises(ValueError) as said:
+                ask({"key": key.removeprefix("sd."), "value": " "} if key.startswith("sd.") else {"key": key, "value": ""})
+            self.assertIn(f"sd config unset --shared {key}", str(said.exception))
+            self.assertIn(f"sd config unset --local {key} removes this machine's line", str(said.exception))
+            self.assertNotIn(f"sd config unset {key}", str(said.exception))
+
+
 class TheFleetRead(unittest.TestCase):
     """sd:3989: the Fleet section reads `sd config list sd --json`; a failed read names its reason and lists nothing."""
 
@@ -174,6 +187,12 @@ class TheFleetSet(BrowserSession):
     def test_an_unset_key_reads_back_as_none(self):
         status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other "})
         self.assertEqual((status, answer["was"], answer["value"]), (200, None, "example-org,other"))
+
+    def test_a_value_or_old_value_holding_an_arrow_reads_back_whole(self):
+        """sd:12382: the reply line split at the last ' -> ', so a value holding one came back cut."""
+        (self.sd.dir / "hub_name").write_text("old -> one", encoding="utf-8")
+        status, _, answer = self.post("/api/settings/fleet", {"key": "hub_name", "value": "new -> two"})
+        self.assertEqual((status, answer.get("value"), answer.get("was")), (200, "new -> two", "old -> one"), answer)
 
     def test_a_refusal_is_a_400_with_sds_reason_and_nothing_written(self):
         self.sd.mode("refuse")
@@ -242,6 +261,14 @@ class ThePluginSettings(BrowserSession):
                          [("aa.folder", "aa", None, "database", None), ("aa.mode", "aa", None, "database", ["fast", "slow"]),
                           ("bb.folder", "bb", None, "database", None), ("bb.mode", "bb", None, "database", ["fast", "slow"])])
         self.assertEqual(doc["plugins"][0]["description"], "Where alpha writes.")
+
+    def test_an_eight_letter_prefix_names_a_plugin_key(self):
+        """sd:15114: `sd plugin add` takes two to eight letters, so Settings sends `research.<key>` on to sd."""
+        from sd_dashboard import settings_screen
+
+        self.assertTrue(callable(settings_screen.request_plugin({"key": "research.folder", "value": "x"})))
+        with self.assertRaisesRegex(ValueError, "Expected"):
+            settings_screen.request_plugin({"key": "ninechars.folder", "value": "x"})
 
     def test_one_plugins_stale_value_leaves_the_other_plugins_keys(self):
         """Lead review of sd:12211: a stored value a plugin's updated manifest refuses blanked every plugin's keys."""
@@ -413,14 +440,13 @@ class TheDashboardSettings(BrowserSession):
 
     def test_the_read_lists_each_list_with_its_source_and_the_review_keys(self):
         writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n")
-        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|12")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.home_map_extent", "dashboard.queue_advisories", "home.drive_folder", "home.google_account", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.queue_advisories", "dashboard.metrics_bill_split", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "database"))
-        self.assertEqual((held["dashboard.hoa_thresholds"]["source"], held["dashboard.report_families"]["source"]), ("database", "unset"))
+        self.assertEqual(held["dashboard.report_families"]["source"], "unset")
         self.assertTrue(all(held[key]["lines"] for key in setting_rows.LISTS))
         self.assertEqual((held["adversarial.model"]["value"], held["adversarial.effort"]["value"]), ("gpt-fixture", None))
 
@@ -432,11 +458,11 @@ class TheDashboardSettings(BrowserSession):
         self.assertEqual(writes.read_settings(self.connection, ["dashboard.report_families"]), {})
 
     def test_a_stale_digest_refuses_with_409(self):
-        shown = self.read()["dashboard.hoa_thresholds"]
-        writes.set_setting(self.connection, "dashboard.hoa_thresholds", "tank|below|10")
-        status, _, answer = self.save("dashboard.hoa_thresholds", "tank|below|12", shown["digest"])
+        shown = self.read()["dashboard.realms"]
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/a\n")
+        status, _, answer = self.save("dashboard.realms", "realm|work|Work|/repos/b\n", shown["digest"])
         self.assertEqual(status, 409, answer)
-        self.assertEqual(writes.read_settings(self.connection, ["dashboard.hoa_thresholds"]), {"dashboard.hoa_thresholds": "tank|below|10"})
+        self.assertEqual(writes.read_settings(self.connection, ["dashboard.realms"]), {"dashboard.realms": "realm|work|Work|/repos/a\n"})
 
     def test_a_clear_since_the_read_refuses_with_409(self):
         # A cleared row holds None, as no row does: the digest tells the two apart, so an old tab cannot bring a value back.
@@ -618,22 +644,6 @@ class TheDashboardSettings(BrowserSession):
         for bad in ("scan account", "scan-account,", "-scan", "a/b"):
             status, _, answer = self.post("/api/settings/row", {"key": key, "value": bad, "before": "scan-account,other-account"})
             self.assertEqual(status, 400, (bad, answer))
-
-    def test_the_home_drive_keys_are_rows_this_page_sets_and_the_attachments_read(self):
-        """Review of sd:8112: no sd config prefix declares home.*, so Settings is where both keys are set."""
-        from sd_dashboard import hoa_attach
-
-        held = self.read()
-        self.assertEqual(held["home.drive_folder"]["source"], "unset")
-        self.assertIn("Home Map", held["home.drive_folder"]["description"])
-        for key, value in (("home.drive_folder", "HROOT-12345"), ("home.google_account", "operator@example.test")):
-            status, _, answer = self.post("/api/settings/row", {"key": key, "value": value, "before": None})
-            self.assertEqual((status, answer["was"]), (200, None), answer)
-        self.assertEqual(hoa_attach._settings(self.connection, "home.drive_folder", "home.google_account"),
-                         ("HROOT-12345", "operator@example.test"))
-        status, _, answer = self.post("/api/settings/row", {"key": "home.google_account", "value": "not an address",
-                                                            "before": "operator@example.test"})
-        self.assertEqual(status, 400, answer)
 
 
 class TheThemeMoved(unittest.TestCase):

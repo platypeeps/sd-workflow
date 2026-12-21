@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -103,6 +104,61 @@ class TheRules(StubCase):
         self.whois()
         with self.assertRaisesRegex(tailnet.TailnetError, "peer not found"):
             tailnet.login((SATELLITE, 45678))
+
+    def test_a_daemon_call_that_fails_once_is_asked_again(self):
+        """sd:13946: one failed `whois` refused the hub's own satellite."""
+        answers = [tailnet.TailnetError("tailscale whois failed: blip"), json.dumps(record(SATELLITE))]
+        calls: list[list[str]] = []
+        pauses: list[float] = []
+
+        def run(arguments):
+            calls.append(arguments)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.assertEqual(tailnet.login((SATELLITE, 45678), run, pauses.append), OPERATOR)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(pauses, [tailnet.WHOIS_PAUSES[0]])
+
+    def test_a_daemon_that_keeps_failing_still_refuses(self):
+        calls: list[list[str]] = []
+        pauses: list[float] = []
+
+        def run(arguments):
+            calls.append(arguments)
+            raise tailnet.TailnetError(f"tailscale whois failed: down {len(calls)}")
+
+        with self.assertRaisesRegex(tailnet.TailnetError, "down 3"):
+            tailnet.login((SATELLITE, 45678), run, pauses.append)
+        self.assertEqual(len(calls), len(tailnet.WHOIS_PAUSES) + 1)
+        self.assertEqual(pauses, list(tailnet.WHOIS_PAUSES))
+
+    def test_a_timed_out_call_is_not_asked_again(self):
+        calls = []
+
+        def run(arguments):
+            calls.append(arguments)
+            try:
+                raise subprocess.TimeoutExpired(arguments, tailnet.TIMEOUT)
+            except subprocess.TimeoutExpired as error:
+                raise tailnet.TailnetError("cannot run tailscale") from error
+
+        with self.assertRaisesRegex(tailnet.TailnetError, "cannot run"):
+            tailnet.login((SATELLITE, 45678), run, self.fail)
+        self.assertEqual(len(calls), 1)
+
+    def test_a_malformed_answer_is_not_asked_again(self):
+        calls = []
+
+        def run(arguments):
+            calls.append(arguments)
+            return "{}"
+
+        with self.assertRaises(tailnet.TailnetError):
+            tailnet.login((SATELLITE, 45678), run, self.fail)
+        self.assertEqual(len(calls), 1)
 
     def test_this_node_names_its_addresses_and_owner(self):
         self.stubs.state("tailscale", {"ips": [HUB, "fd7a:115c:a1e0::a"], "login": OPERATOR})

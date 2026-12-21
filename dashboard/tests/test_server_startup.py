@@ -17,6 +17,16 @@ from sd_dashboard import runtime, server
 from sd_db.testing import patience
 
 
+def setUpModule():
+    """sd:12258: every start here reads an empty machine config, so it registers no plugin and imports none of
+    the operator's plugin code."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    config = patch.dict("os.environ", {"XDG_CONFIG_HOME": folder.name})
+    config.start()
+    unittest.addModuleCleanup(config.stop)
+
+
 class ServerStartup(unittest.TestCase):
     def test_explicit_local_config_reaches_the_validated_installed_runtime(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -209,6 +219,9 @@ class ServerStartup(unittest.TestCase):
                     port = holder.getsockname()[1]
                     config.write_text(json.dumps({"port": port}))
                     self.assertEqual(server.main(["--config", str(config), "--port", str(port)], serve=False), 0)
+                # sd:12258: the start read the plugin registry it was given, not the operator's.
+                from sd_dashboard.v2 import plugins
+                self.assertEqual((plugins.LOADED, plugins.SKIPPED), ([], []))
 
     def test_source_library_is_refused_before_a_socket_opens(self):
         with patch.object(runtime, "installed_library", side_effect=runtime.RuntimeRefused("installed build required")), patch.object(server, "build") as build:

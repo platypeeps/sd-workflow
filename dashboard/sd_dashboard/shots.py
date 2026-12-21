@@ -210,10 +210,10 @@ def chrome() -> str:
 
 
 def pages_for(paths: list[str]) -> list[str]:
-    """The pages files under `v2/` draw, in page order: `home.html` and `static/home-kiosk.js` are `/home`.
+    """The pages files under `v2/` draw, in page order: `today.html` and `static/today.js` are `/today`.
 
     A static file no page's name begins, such as `tokens.css`, is shared, so
-    it draws `/home`; any other file draws nothing.
+    it draws `/today`; any other file draws nothing.
     """
     from .v2.pages import PAGES
 
@@ -224,8 +224,8 @@ def pages_for(paths: list[str]) -> list[str]:
             found |= {page.routes[0] for page in PAGES if page.html == name}
         elif path.startswith("static/") and name.endswith((".js", ".css")):
             stem = name.rsplit(".", 1)[0]
-            # ponytail: a shared file draws Home alone; name its pages here if a shared change needs more.
-            found |= {page.routes[0] for page in PAGES if stem.startswith(page.name)} or {"/home"}
+            # ponytail: a shared file draws Today alone; name its pages here if a shared change needs more.
+            found |= {page.routes[0] for page in PAGES if stem.startswith(page.name)} or {"/today"}
     return [page.routes[0] for page in PAGES if page.routes[0] in found]
 
 
@@ -298,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     # The browser's Accept: /health answers any other client with its JSON check (sd:12291).
                     probe = urllib.request.Request(base + page, headers={"Accept": "text/html"})
-                    with urllib.request.urlopen(probe, timeout=SETTLE_SECONDS) as answer:
+                    with urllib.request.urlopen(probe, timeout=SETTLE_SECONDS) as answer:  # nosec B310
                         status = answer.status
                 except urllib.error.HTTPError as refused:
                     status = refused.code

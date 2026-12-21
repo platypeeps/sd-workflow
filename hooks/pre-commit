@@ -34,7 +34,8 @@
 #
 # What runs, cheapest first, on the staged files only: Ruff over the staged
 # Python (`.py`, or a python shebang, which is every `bin/` command and this
-# file), then the two whole-tree test passes above. Both read the working
+# file), mypy over the staged `bin/` tools with a cache shared by the clone
+# (sd:13617), then the two whole-tree test passes above. Both read the working
 # tree, so a staged path whose working-tree copy differs from the index would
 # be checked as something other than what is being committed; the hook
 # refuses that state by name before either gate runs, and the fix is to
@@ -53,7 +54,7 @@
 # one per clone, read from the main checkout and shared by every linked
 # worktree; never as .githooks/ and never through core.hooksPath: those two are the
 # retired gate stack's signatures.
-"""The pre-commit hook: Ruff on the staged Python, then two whole-tree passes."""
+"""The pre-commit hook: Ruff on the staged Python, mypy on staged bin/, then two whole-tree passes."""
 
 from __future__ import annotations
 
@@ -290,13 +291,17 @@ def gate_environment() -> dict[str, str]:
             if key not in GIT_INVOCATION_VARIABLES}
 
 
-def run(command: list[str], root: pathlib.Path) -> int:
+def run(command: list[str], root: pathlib.Path, extra: dict[str, str] | None = None) -> int:
     """Run one gate with its output on the terminal; the status is the gate's.
 
     The gate's git, if it starts one, finds the repository from `root`, not
     from the variables git set for this hook (`GIT_INVOCATION_VARIABLES`).
+    `extra` adds variables the caller did not set itself.
     """
-    return subprocess.run(command, cwd=root, env=gate_environment(), check=False).returncode
+    environment = gate_environment()
+    for name, value in (extra or {}).items():
+        environment.setdefault(name, value)
+    return subprocess.run(command, cwd=root, env=environment, check=False).returncode
 
 
 def main() -> int:
@@ -343,6 +348,18 @@ def main() -> int:
             # above has already asked, so a red here is Ruff's verdict on the
             # staged code and nothing else (sd:1020).
             print(f"pre-commit: ruff failed on {len(python_files)} staged file(s)")
+    # mypy over the staged bin/ tools (sd:13617): the gate's `make lint` runs it, and 50 lane
+    # entries in 14 days failed there after review. Imports read lib/sd_pack/ but report
+    # nothing (`silent`); the cache sits in the common git directory, so every worktree of
+    # the clone reuses it: 2.6 s cold, 0.12 s warm on two tools (2026-12-14).
+    tools = [path for path in python_files if path.startswith("bin/")]
+    cache = rev_parse(root, "--git-common-dir")
+    if status == 0 and tools and cache is not None:
+        status = run([python, "-m", "mypy", "--follow-imports=silent", "--cache-dir",
+                      str(cache / "sd-mypy-cache"), "--", *tools], root,
+                     {"MYPYPATH": str(root / "lib" / "sd_pack")})
+        if status != 0:
+            print(f"pre-commit: mypy failed on {len(tools)} staged bin/ file(s)")
     if status == 0:
         # A deletion is not a staged path, so a commit that removes or renames
         # a pass reaches here with the module gone; that is a failure, not a
@@ -357,7 +374,9 @@ def main() -> int:
             print(f"pre-commit: {', '.join(absent)} missing from this checkout; "
                   f"a commit that deletes or renames a whole-tree pass is refused")
         else:
-            status = run([python, "-m", "unittest", *WHOLE_TREE_PASSES], root)
+            # The whole-tree passes read files and start no gate: they hold no slot, or a commit
+            # queued behind a full lane gate (sd:13991).
+            status = run([python, "-m", "unittest", *WHOLE_TREE_PASSES], root, {"SD_GATE_SLOTS": "0"})
     elapsed = time.monotonic() - started
     verdict = "ok" if status == 0 else f"{condition}, status {status}"
     print(f"pre-commit: {verdict} in {elapsed:.2f} s (budget {BUDGET_SECONDS} s)")

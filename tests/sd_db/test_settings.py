@@ -219,17 +219,18 @@ class TheFleetVerbs(FleetCase):
         self.assertIn("is not read: the workflow database answers for it", got.stderr)
 
     def test_a_file_line_alone_reads_unset_and_unset_clears_the_row(self):
-        """sd:5109: with a database the file line is never read, so it is not set."""
+        """sd:5109: with a database the file line is never read, so it is not set. A plain unset deletes this
+        machine's line first (sd:13217), so `--shared` names the row."""
         self.write_file(copilot_review="never")
         path = self.database()
         got = self.run_sd("config", "get", "sd.copilot_review")
         self.assertNotEqual(got.returncode, 0)
         self.assertIn("sd.copilot_review is not set", got.stderr)
-        self.assertNotEqual(self.run_sd("config", "unset", "sd.copilot_review").returncode, 0)
+        self.assertNotEqual(self.run_sd("config", "unset", "--shared", "sd.copilot_review").returncode, 0)
         connection = connect(path)
         self.addCleanup(connection.close)
         set_setting(connection, "sd.copilot_review", "always")
-        done = self.run_sd("config", "unset", "sd.copilot_review")
+        done = self.run_sd("config", "unset", "--shared", "sd.copilot_review")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.file_keys(), {"copilot_review": "never"})
         self.assertEqual(read_settings(connection, ["sd.copilot_review"]), {"sd.copilot_review": None})

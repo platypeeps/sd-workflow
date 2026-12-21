@@ -375,10 +375,12 @@ class CloseSteps(ShipState):
         row = self.connection.execute("SELECT status FROM item WHERE id = ?", (number,)).fetchone()
         if row is None:
             return False
-        last = self.connection.execute(
-            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC LIMIT 1",
-            (number,)).fetchone()
-        return row["status"] == "done" and last is not None and f"delivered at {commit} on " in last["body"]
+        notes = self.connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY id",
+                                        (number,)).fetchall()
+        sd_lib.import_sd_db()  # this adapter holds an sd_db connection, so this is the copy it has
+        from sd_db.reads import deliveries
+        # Every delivery since the latest move to done, a second merge's receipt too (sd:13776).
+        return row["status"] == "done" and commit in deliveries(notes)
 
     def record_delivery(self, commit: str, ref: str) -> None:
         self.close_task(commit, ref, waived=self.waived())
@@ -451,7 +453,12 @@ class CloseSteps(ShipState):
         row = item_state(self.connection, number)["item"]
         if self.delivered_at(commit, number):
             return
-        if row["status"] == "done":
+        notes = list(self.connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY id",
+                                             (number,)))
+        # sd:13776: a done item whose close named a delivery takes a later PR as more evidence; a close by hand
+        # that named none is still no delivery.
+        again = row["status"] == "done" and bool(sd_lib.delivery_receipt(notes))
+        if row["status"] == "done" and not again:
             raise ValueError(f"item {number} is done without delivery evidence for {commit}; "
                              f"reopen it, then run sd-ship reconcile")
         wanted = f"sd:{number}"
@@ -460,6 +467,15 @@ class CloseSteps(ShipState):
         if not any(line.partition(":")[0] == "Delivers" and line.partition(":")[2].strip() == wanted for line in block):
             raise ValueError(f"{commit} carries no `Delivers: {wanted}` trailer")
         from sd_db.progress import waived_suffix
+        suffix = waived_suffix(waived or [])
+        if again:
+            from sd_db.reads import RECEIPT_SESSION, again_receipt, is_again_receipt
+            from sd_db.writes import add_note
+            # Written once, and only sd-ship's own copy counts, as the lane reads it (`teammate._paid`).
+            if not any(is_again_receipt(note["kind"], note["body"], note["session"], commit, number) for note in notes):
+                add_note(self.connection, number, "comment", again_receipt(commit, ref, number, suffix),
+                         session=RECEIPT_SESSION)
+            return
         change_status(self.connection, number, "done", who="sd-ship",
-                      reason=f"delivered at {commit} on {ref}{waived_suffix(waived or [])}",
+                      reason=f"delivered at {commit} on {ref}{suffix}",
                       followups=settled_followups(self.connection, number))

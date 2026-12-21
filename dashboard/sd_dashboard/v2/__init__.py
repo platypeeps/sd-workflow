@@ -41,7 +41,7 @@ from .. import caching
 from . import pages as registry
 
 __all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "extend", "listing",
-           "page", "sections"]
+           "page", "raw", "raw_answer", "run_actions", "sections", "settings", "upload"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -58,6 +58,8 @@ TYPES = {
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",
     ".svg": "image/svg+xml; charset=utf-8",
+    # A plugin's static page, an Archify diagram, answers under the documents policy (sd:14980).
+    ".html": "text/html; charset=utf-8",
 }
 
 
@@ -83,16 +85,22 @@ def herdr() -> str:
     return "" if os.access(HERDR, os.X_OK) and HERDR.is_file() else "herdr not installed: local-herdr/herdr.sh is missing"
 
 
-def sections(badges: dict | None = None, realms: list | None = None) -> bytes:
+def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
-    draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663)."""
+    draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663).
+    `SHELL_PLUGINS` names each plugin page, `{label, route}`, which the rail and the palette list under Plugins (sd:12383).
+    `TODAY_PINS` is each `documents.conf` pin that is served now, `{id, label, href}`, which Today draws as a view (sd:14637);
+    the pins name the operator's own documents, so the server passes them only to a request with a session."""
     lines = ["// The rail's section map, written by sd_dashboard/v2/__init__.py from the page registry in sd_dashboard/v2/pages/ (sd:2418),",
              "// and each page's rail badge, written on this request (sd:3446)."]
     for key, value in (("SHELL_PAGES", SECTIONS),
                        ("SHELL_COUNTS", {"pages": badges or {}}),
                        ("SHELL_REALMS", [{"id": r["id"], "label": r["label"], "place": r.get("place")} for r in realms or []]),
-                       ("SHELL_HERDR", herdr())):
+                       ("SHELL_HERDR", herdr()),
+                       ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0]}
+                                          for entry in registry.PAGES[len(CORE):]]),
+                       ("TODAY_PINS", pins or [])):
         lines.append(f"window.{key} = {json.dumps(value)};")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -278,6 +286,42 @@ def action(path: str):
             if route.write and route.matches(path):
                 return route
     return None
+
+
+def upload(path: str):
+    """The raw upload route a page declares at `path` (sd:13737), or None."""
+    return next((entry for page in registry.PAGES for entry in page.uploads if entry.path == path), None)
+
+
+def raw(path: str):
+    """The page and raw GET route that answer at `path` (sd:14967), or None."""
+    return next(((page, entry) for page in registry.PAGES for entry in page.raw if entry.matches(path)), None)
+
+
+def raw_answer(entry, read) -> tuple:
+    """What a raw route answers, `(status, bytes, type, headers)` or `(status, text)`, checked before a byte leaves: a
+    newline in a header would start another, and a non-ASCII one would end the answer half sent."""
+    answer = entry.read(read)
+    status, body, *sent = answer
+    if sent:
+        kind, headers = sent
+        whole = isinstance(body, bytes) and all(isinstance(text, str) and text.isascii() and text.isprintable()
+                                                for text in (kind, *headers, *headers.values()))
+    else:
+        whole = isinstance(body, str)
+    if type(status) is not int or not whole:
+        raise ValueError(f"{read.path} answers no (status, bytes, type, headers) or (status, text)")
+    return answer
+
+
+def run_actions() -> dict:
+    """Each Run action a page declares, by name: its label and check, as `run_actions.ACTIONS` holds the core's (sd:14967)."""
+    return {entry.name: (entry.label, entry.check) for page in registry.PAGES for entry in page.actions}
+
+
+def settings() -> dict:
+    """Each setting row a page declares, `pages.Setting` by key, in page order (sd:13737)."""
+    return {entry.key: entry for page in registry.PAGES for entry in page.settings}
 
 
 def listing() -> list[str]:

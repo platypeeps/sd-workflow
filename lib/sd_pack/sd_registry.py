@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -155,9 +156,7 @@ class Registry:
         return order[0]
 
 
-def registry_path(
-    home: Path | str | None = None, environ: dict[str, str] | None = None
-) -> Path:
+def registry_path(home: Path | str | None = None, environ: dict[str, str] | None = None) -> Path:
     """`~/.local/share/sd/providers.yaml`, honouring an explicit home."""
     if home is not None:
         base = Path(home)
@@ -170,6 +169,18 @@ def registry_path(
 def shipped_path(checkout: Path | str) -> Path:
     """The copy in the pack checkout, which the installer seeds a home from."""
     return Path(checkout) / REGISTRY_NAME
+
+
+def machine_or_shipped(home: Path | str | None = None, environ: dict[str, str] | None = None) -> Path:
+    """The machine's registry, or this pack's own file when the machine has none (sd:15155)."""
+    machine = registry_path(home, environ)
+    try:
+        machine.lstat()  # not `exists`: a dangling link is there, and its reader refuses it
+    except FileNotFoundError:
+        return shipped_path(Path(__file__).resolve().parents[2])
+    except OSError:
+        pass  # there or not, nobody can say: the reader refuses it by name
+    return machine
 
 
 def library():
@@ -228,26 +239,16 @@ def read(
         raise RegistryError(str(error)) from None
 
 
-def read_or_report(
-    path: Path | str | None = None,
-    *,
-    home: Path | str | None = None,
-    connection: Any = None,
-    with_database: bool = False,
-    database_path: Path | str | None = None,
-) -> tuple[Registry, str]:
-    """Return the registry, or an empty registry and its refusal reason.
-
-    Bare-checkout --explain must report missing configuration without crashing;
-    a real review must refuse it. Never substitute shipped pins for the
-    operator's missing registry. Callers requiring a registry check the reason;
-    read() retains the raising interface.
-    """
+def read_or_report(path: Path | str | None = None, *, home: Path | str | None = None, connection: Any = None,
+                   with_database: bool = False, database_path: Path | str | None = None) -> tuple[Registry, str]:
+    """The registry at this one path, or an empty one and the reason, on which a real review must refuse."""
     target = Path(path) if path is not None else registry_path(home)
     try:
         return (read_runtime(target, home=home, database_path=database_path) if with_database else read(target, connection=connection)), ""
     except RegistryError as error:
         return Registry(target, {}, {}), str(error)
+    except (OSError, UnicodeError) as error:  # a folder, or bytes that are not text
+        return Registry(target, {}, {}), f"cannot read {target}: {error}"
 
 
 def read_runtime(target: Path, *, home: Path | str | None = None, database_path: Path | str | None = None) -> Registry:
@@ -764,9 +765,7 @@ MODEL_VENDORS: tuple[tuple[str, str], ...] = (
 #: `agy-lint` would trip it. `codex-json` and `claude-json` are outside this
 #: set today because each command serves its own vendor; if either gains
 #: model selection across vendors, add it here and pin models in the entries.
-#: `opencode-json` is here for the same reason as `agy-json`: `opencode run
-#: -m provider/model` serves every vendor the client holds a credential for.
-MULTIVENDOR_READERS: frozenset[str] = frozenset({"agy-json", "opencode-json"})
+MULTIVENDOR_READERS: frozenset[str] = frozenset({"agy-json"})
 
 
 def model_vendor(model: str | None) -> str | None:
@@ -1442,6 +1441,83 @@ def chat_completion(
         # `URLError` and a timeout are both `OSError`; neither is an answer, so
         # neither may read as a quota stop however the message is worded.
         return (1, "", f"{provider.name}: {error}", False, None)
+
+
+#: A local endpoint's model list (sd:12654): OpenAI's `GET /models`, which llama.cpp, oMLX and Ollama all answer.
+MODELS = "/models"
+PROBE_SECONDS = 3
+MAX_MODELS_BYTES = 1_000_000
+
+
+def listed_models(answer: Any) -> set[str] | None:
+    """The model names a `/models` answer lists, or None when it is no model list.
+
+    OpenAI's shape is `data[].id`; llama.cpp also lists `models[].name` and `models[].model`.
+    """
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, list):
+        return None
+    extra = answer.get("models")
+    rows = [*((row, "id") for row in data), *((row, key) for row in (extra if isinstance(extra, list) else [])
+                                               for key in ("name", "model"))]
+    names = {value for row, key in rows if isinstance(row, dict) and isinstance(value := row.get(key), str) and value}
+    return names if names or not data else None
+
+
+def probed_host(url: str) -> str:
+    """`url`'s host and port for a readiness error: its userinfo, path and query can each hold a credential."""
+    parts = urlsplit(url)
+    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else str(parts.hostname)
+    try:
+        return f"{host}:{parts.port}" if parts.port else host
+    except ValueError:  # the message would quote the port text
+        return host
+
+
+@functools.lru_cache(maxsize=64)
+def model_probe(url: str, model: str | None, key: str) -> tuple[str, str] | None:
+    """`(code, reason)` when the loopback endpoint at `url` does not answer with `model` listed; None when it does.
+
+    Read once per process: a review asks each reader's readiness several times. A server that does not
+    answer is `endpoint_unavailable`, never a failure; a model it does not list is `model_missing`, by name.
+    Ollama serves `name` as `name:latest`, so that tag counts; nothing else but an exact name does.
+    A reason is printed and stored, so it shows no exception text, no URL beyond `probed_host`, and no key.
+    """
+    target, server = f"{url.rstrip('/')}{MODELS}", f"the model server at {probed_host(url)}"
+    try:
+        request = urllib.request.Request(target, headers={"Authorization": f"{AUTH_SCHEME} {key}"} if key else {},
+                                         method="GET")
+        with _opener(target).open(request, timeout=PROBE_SECONDS) as answer:
+            body = answer.read(MAX_MODELS_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        return "endpoint_unavailable", f"{server} answered HTTP {error.code}; check it, then run the review again"
+    except (OSError, ValueError, http.client.HTTPException) as error:  # IncompleteRead: a cut answer
+        return "endpoint_unavailable", (
+            f"{server} does not answer ({type(error).__name__}); start it, or check the entry's url and key")
+    try:
+        names = listed_models(json.loads(body)) if len(body) <= MAX_MODELS_BYTES else None
+    except (ValueError, RecursionError):
+        names = None
+    if names is None:
+        return "endpoint_unavailable", f"{server} answered no model list; is it an OpenAI-compatible server?"
+    if model is not None and model not in names and f"{model}:latest" not in names:
+        shown = ", ".join(repr(name) for name in sorted(names)[:5] if not key or key not in name) or "no model"
+        return "model_missing", f"{server} does not list the model {model!r}; it lists {shown}"
+    return None
+
+
+#: A loopback endpoint's health check, `endpoint_issue`; a caller that injects its own client passes None,
+#: since no server stands behind that client.
+Probe = Callable[[Provider, Mapping[str, str]], "tuple[str, str] | None"]
+
+
+def endpoint_issue(provider: Provider, environ: Mapping[str, str]) -> tuple[str, str] | None:
+    """`model_probe` for a `url` entry on this machine; a remote entry is never probed (sd:12654)."""
+    if not provider.url or not loopback(provider):
+        return None
+    key = environ.get(provider.env[0], "") if provider.env else ""
+    return model_probe(provider.url, provider.model, key)
 
 
 def strict_fields(provider: Provider, schema: Mapping[str, Any], name: str) -> dict[str, Any]:

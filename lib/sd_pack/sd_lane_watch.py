@@ -6,17 +6,22 @@ Part of `sd_lane`, split by verb (pack sd:11310); it imports lower lane siblings
 from __future__ import annotations
 
 import datetime
+import os
 import pathlib
 import time
 from typing import Any, Callable
 
 import sd_lib
 from sd_lane_base import (
+    BIN,
     HUB_UNAVAILABLE,
+    TRIPPED,
+    WATCH_PAUSE,
     BuildRefused,
     LaneError,
     Queue,
     _members,
+    breaker_holds,
     enqueue_order,
     on_hub,
     queue_for,
@@ -28,6 +33,40 @@ from sd_lane_run import gate_ends, merge_delivered, watch_pause, watched_merge
 
 #: A build's statuses while it builds: the watch waits on them (sd:10908).
 BUILDING = ("queued", "running", "ending")
+#: The refused reads in a row a watch waits through for this satellite's follow to bring the hub's build to
+#: disk (sd:14471): an hour of `WATCH_PAUSE`, the follow job's 45-minute drain wait and a follow. Past
+#: them the refusal ends the watch, `hub_unavailable`, as before.
+FOLLOW_READS = 3600 // WATCH_PAUSE
+
+
+def follow_build(refused: BuildRefused, reads: int, again: list[str] | None, write: Callable[[str], Any]) -> None:
+    """A watch's read the hub refused for this process's build, the `reads`th in a row (sd:14471).
+
+    No retry in this process passes it: the handshake names the build this
+    process loaded. Once the files on disk hold the build the hub named
+    (`remote.disk_holds`, as a build run follows it, pack sd:8182), which
+    this satellite's `repo-sync.sh follow` job brings, the watch replaces
+    itself with `again`, the same watch under the same pid, and does not
+    return. Until then it returns, and the caller reads again after its
+    pause. It raises the refusal, which ends the watch `hub_unavailable` as
+    before: with no command to start (`again` None, a caller that is no
+    command line), for a refusal that names no build to follow
+    (`SchemaTooNew`), past `FOLLOW_READS`, or when the exec fails.
+    """
+    require_sd_db()
+    from sd_db import follow, remote  # noqa: PLC0415 - sd_db is required above
+    fault = refused.fault
+    if again is None or not isinstance(fault, remote.BuildMismatch) or reads > FOLLOW_READS:
+        raise refused
+    if remote.disk_holds(fault):
+        write(f"the disk holds the hub's build {fault.hub_build or fault.hub}; starting the watch again on it")
+        try:
+            follow._exec(again, dict(os.environ))
+        except OSError as error:
+            raise BuildRefused(f"{refused} The watch did not start again: {error}", code=HUB_UNAVAILABLE) from None
+    if reads == 1:
+        write(f"hub refused this build: {type(fault).__name__}: {fault}; reading again until "
+              "`repo-sync follow` brings the hub's build to disk")
 
 
 def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: bool = False) -> dict[str, Any] | None:
@@ -73,7 +112,8 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     enqueue speaks: the watch ends, not waits (review of sd:10908).
     A cancelled build does not speak over an entry still pending or
     running: that entry lands the item, as a hand branch the lead
-    enqueued before cancelling the queued build does (sd:13179).
+    enqueued before cancelling the queued build does (sd:13179). Nor over a tripped one: it waits on
+    the lead's split or release, which the watch names (lead review round 8 of pack sd:13602).
     """
     if build is None or build["status"] in (*BUILDING, "done"):
         return False
@@ -81,14 +121,17 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
         return True
     if entry.get("status") == "merged" and entry.get("claim") == "deliver":
         return False
-    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running"):
+    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running", TRIPPED):
         return False
     ended, enqueued = stamp_seconds(build["ended"]), stamp_seconds(entry.get("enqueued_at"))
     return ended is not None and enqueued is not None and ended >= enqueued
 
 
 def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first."""
+    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first.
+
+    A tripped entry (pack sd:13602) is neither pending nor running: every watch that asks here, `--item` and
+    `--mine` alike, ends on it rather than poll."""
     if build and build["status"] in BUILDING:
         return True
     if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
@@ -111,6 +154,9 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
         reason = " ".join(str(build["result"] or "no reason recorded").split())
         write(f"{ref} build {build['status']}: {reason}")
         return False
+    if held := breaker_holds(entry):  # the lead's to split or release (pack sd:13602)
+        write(f"{ref} {held}")
+        return False
     if entry is None:
         write(f"{ref} none: no lane entry that is not cancelled")
     elif status == "merged":
@@ -127,7 +173,8 @@ def flushed_print(line: str) -> None:
     print(line, flush=True)
 
 
-def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = flushed_print) -> int:
+def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = flushed_print, *,
+                again: list[str] | None = None) -> int:
     """Wait until each item's build and newest entry that is not cancelled end; 0 when every one merged (sd:3565).
 
     It reads the hub alone, through `queue`, resolved once: the merge may
@@ -139,20 +186,27 @@ def watch_items(queue: Queue, items: list[int], write: Callable[[str], Any] = fl
     ends the whole watch, exit 1, after the read that found it: a watch
     that waited on another item held three failures unseen (sd:11184).
     A read the hub did not answer is no end: it reads again after the
-    pause, and a hub that refuses this build stops it. A merge whose
+    pause. A hub that refuses this build stops it, unless `again`, this
+    watch's command line less its items, can start it again on the hub's
+    build (`follow_build`, sd:14471): then with the items still running
+    only, so no ended item prints or is reaped twice. A merge whose
     delivery is pending is no success: its line says so (sd:9923).
     """
     require_sd_db()
 
-    left, merged = list(dict.fromkeys(items)), True
+    left, merged, refusals = list(dict.fromkeys(items)), True, 0
     while True:
         try:
             newest = on_hub(queue, lambda connection: {
                 item: (delivering_entry(connection, queue.repository, item),
                        newest_build(connection, item)) for item in left},
                 write=False)
-        except BuildRefused:
-            raise
+            refusals = 0
+        except BuildRefused as error:
+            refusals += 1
+            follow_build(error, refusals, None if again is None else
+                         [*again, *(word for item in left for word in ("--item", str(item)))], write)
+            newest = {}
         except LaneError as error:
             if error.code != HUB_UNAVAILABLE:
                 raise
@@ -364,7 +418,8 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
     return None
 
 
-def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print) -> int:
+def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[str], Any] = flushed_print, *,
+               again: list[str] | None = None) -> int:
     """`watch --mine` (sd:11249): follow every item `session` built or enqueued in this repository (`mine`), new ones
     too, with no item list; one line per item as it ends, and exit 0 once none runs and every one merged. Any end
     that is not a delivered merge ends the watch, exit 1, after the read that found it, as `watch_items` does
@@ -374,7 +429,9 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     (review of sd:11249). An item's end is keyed by its entry and its build's end, so each end prints once and a
     later build or entry of the same item is followed again. A read the hub did not answer is no end. A member
     that left its bundle with nothing to do, a cancel by the operator and an item done by hand (`finished`) are
-    no failure: each line says so, and the watch follows the others.
+    no failure: each line says so, and the watch follows the others. A hub that refuses this build ends it, unless
+    `again` can start it again on the hub's build (`follow_build`, sd:14471): a watch that starts so reports what
+    ended before it once more, as any `--mine` watch does at its start.
     """
     require_sd_db()
     from sd_db import paths  # noqa: PLC0415 - sd_db is required above
@@ -382,12 +439,15 @@ def watch_mine(queue: Queue, root: pathlib.Path, session: str, write: Callable[[
     # Resolved once: a merge may remove the worktree the watch started in (review of sd:11249).
     keys = paths.keys(str(sd_lib.main_worktree_root(root)))
     seen: set[tuple[Any, ...]] = set()
-    merged = True
+    merged, refusals = True, 0
     while True:
         try:
             rows = on_hub(queue, lambda connection: mine(connection, queue.repository, keys, session), write=False)
-        except BuildRefused:  # no retry in this process passes it; the caller ends hub_unavailable, as --item does
-            raise
+            refusals = 0
+        except BuildRefused as error:  # no retry in this process passes it: the caller ends hub_unavailable, or
+            refusals += 1              # the watch starts again on the hub's build, as --item does
+            follow_build(error, refusals, None if again is None else [*again, "--mine"], write)
+            rows = None
         except LaneError as error:
             if error.code != HUB_UNAVAILABLE:
                 raise
@@ -425,14 +485,17 @@ def watch_main(root: pathlib.Path, environ: dict[str, str], args: Any) -> int:
     """`watch --item` or `watch --mine`, each on this checkout's queue."""
     if args.items and args.mine:
         raise LaneError("--mine follows this session's builds and entries; drop --item, or drop --mine")
+    # This watch as a command a refused build starts again (`follow_build`, sd:14471), in the main checkout: a
+    # merge leaves that in place when it removes the worktree the watch started in.
+    again = [str(BIN / "sd-ship"), "-C", str(sd_lib.main_worktree_root(root)), "lane", "watch"]
     if args.items:
-        return watch_items(queue_for(root, environ), args.items)
+        return watch_items(queue_for(root, environ), args.items, again=again)
     require_sd_db()
     from sd_db import sessions  # noqa: PLC0415
     session = sessions.harness(environ)
     if not session:
         raise LaneError(f"--mine needs the harness session in {sessions.SESSION_ENV}; name the items with --item")
-    return watch_mine(queue_for(root, environ), root, session)
+    return watch_mine(queue_for(root, environ), root, session, again=again)
 
 
 def watch(root: pathlib.Path, *, once: bool, write: Callable[[str], Any] = print) -> int:

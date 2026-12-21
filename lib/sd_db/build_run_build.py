@@ -8,6 +8,7 @@ its methods read the supervisor's state and its other steps through `self`. It i
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sqlite3
 import time
@@ -16,10 +17,12 @@ from typing import TYPE_CHECKING, Any
 from . import build, draft
 from .build_run_base import (
     ADJUDICATE,
+    ALWAYS_RUN_MARKER,
     BLOCKER_CLASSES,
     BRIEF,
     CAP_ASKED,
     CAP_RULING,
+    CARRIED,
     CHECKLIST_DAYS,
     CHECKLIST_TOP,
     DESIGNS,
@@ -30,6 +33,7 @@ from .build_run_base import (
 )
 from .build_run_dispatch import THREAD_VARIABLES, _gate_slots, thread_cap
 from .build_run_judge import Unread, _read, kept_files, standing_rulings, unfinished
+from .database import transaction
 from .writes import add_note, now
 
 
@@ -37,6 +41,8 @@ class BuildSteps:
     """`Supervisor`'s build steps: the worktree, its start point and guards, the builder's brief and the build child."""
 
     if TYPE_CHECKING:
+        ending: tuple | None  # `Supervisor.ending`: the end a replay writes
+
         def __getattr__(self, name: str) -> Any:
             """The supervisor's state and its other steps, which `Supervisor` holds."""
 
@@ -252,13 +258,52 @@ class BuildSteps:
                 if not build.write(self.db, self.ident, base_head=head):
                     raise Lost
                 return None
-        return self.finish("blocked", f"{named} {build.SPLIT}{self.row['branch']} held work from before it, which "
-                                      f"may carry that work: Build the kept items to build them fresh on a new "
-                                      f"branch (WORKFLOW.md, Parallel work)")
+        held = f"{named} {build.SPLIT}{self.row['branch']} held work from before it, which may carry that work"
+        return self.fresh_build(held)
+
+    def fresh_build(self, held: str) -> dict:
+        """The held split's end: Build the kept items fresh on a new branch at once (operator ruling on
+        sd:14262). The run ends cancelled, `SPLIT` in its detail, so the bundle reads held for good and Build
+        takes its items fresh (`split_held`), in one transaction with that Build. A refused Build writes
+        neither, and the run ends blocked as before, naming why; so does a fault inside the transaction, whose
+        replay (`walked`) writes the blocked end the state already holds.
+        The run Builds for the operator, so what the operator said wins, each read in that transaction: a Retry
+        bound to this branch (`build.BOUND`) builds nothing on another and ends blocked; a Cancel asked since
+        the step began ends the run cancelled with nothing queued, where the Build would lift the cancel's park;
+        the fresh builder's brief reads the Retry's window (`held_since`)."""
+        blocked = f"{held}: Build the kept items to build them fresh on a new branch (WORKFLOW.md, Parallel work)"
+        self.ending = ("blocked", blocked, None)  # what a replay writes: the transaction below rolls back whole
+        kept = [self.lead, *self.others]
+        try:
+            with transaction(self.db):
+                if asked := self.fresh()["cancel_requested"]:
+                    return self.finish("cancelled", asked)
+                bound = f"{build.BOUND}{self.row['branch']} by "
+                if any(body.startswith(bound) for item in kept for body in self.retry_sent(item, build.BOUND)):
+                    return self.finish("blocked", f"{blocked}; none was queued: the Retry's press was bound to "
+                                                  f"branch {self.row['branch']} (--expected-branch)")
+                ended = build.end(self.db, self.ident, "cancelled", f"{held}; its kept items build fresh")
+                if ended is None:  # the run moved or ended since: nothing to queue
+                    return {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
+                # Its brief reads the Retry's window (`held_since`): what the Retry sent, and the rulings.
+                queued = build.queue_again(self.db, kept, who=f"build run {self.ident}")
+        except build.BuildRefused as refused:
+            return self.finish("blocked", f"{blocked}; Build refused: {refused}")
+        return {**ended, "queued": [entry["id"] for entry in queued]}
+
+    def retry_sent(self, item: int, *prefixes: str) -> list[str]:
+        """The notes that start with one of `prefixes` among those the Retry that started this run left on
+        `item`, oldest first: the ones after its `queued again` note, such as its branch bound (`build.BOUND`)."""
+        rows = self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND id > COALESCE((SELECT MAX(id) FROM note WHERE item = ? "
+            "AND body LIKE 'Build % queued again by %'), 0) ORDER BY id", (item, item)).fetchall()
+        return list(dict.fromkeys(row["body"] for row in rows if (row["body"] or "").startswith(prefixes)))
 
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
         session = self.fresh()["session_id"]
+        if not session and not (self.fresh()["review_round"] or 0) and (waits := self.cap_unanswered()):
+            return self.finish("blocked", waits)
         if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
             # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
             self.rulings.unlink(missing_ok=True)
@@ -274,10 +319,28 @@ class BuildSteps:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
             f"SELECT id, title FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
-        return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
+        return {"worktree": self.work, "branch": self.row["branch"], "base": self.base(), "title": self.title,
+                "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint())}
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules()}
+
+    def rules(self) -> str:
+        """The brief's line naming the test modules the worktree marks always-run; "" for none (sd:13937).
+
+        The lane gate runs them on every change, and 15 of 24 gate failures after a clean review named one a
+        builder never ran. A module joins by the marker line the test selector reads, matched whole.
+        """
+        try:
+            found = sorted(path.stem for path in (self.work / "tests").glob("test_*.py") if any(
+                line.rstrip() == ALWAYS_RUN_MARKER for line in path.read_text(encoding="utf-8").splitlines()))
+        except (OSError, UnicodeDecodeError):
+            return ""
+        if not found:
+            return ""
+        return ("- Before your report, run the rule tests the lane gate runs on every change, each a few\n"
+                "  seconds (sd:13937): " + " ".join(["python3 -m unittest", *(f"tests.{name}" for name in found)])
+                + "\n")
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
@@ -345,31 +408,38 @@ class BuildSteps:
         queued = self.db.execute(f"SELECT MIN(id) FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
                                  f"AND (body LIKE ? OR body LIKE ?)",
                                  (*items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
+        builds = [(self.lead, lead)]
         for row in self.db.execute("SELECT id, item FROM build WHERE parent = ?", (lead,)):
             own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
                                   (row["item"], *build.worded(f"Build {row['id']} queued %"))).fetchone()[0]
             if row["item"] in opens and row["item"] != self.lead and own is not None:
                 after[row["item"]] = own
+                builds.append((row["item"], row["id"]))
+        # A held split's own Build reads the window its Retry read (lane review of build/sd-4275).
+        held = {item: since for item, ident in builds if (since := self.held_since(item, ident)) is not None}
 
         def inside(note: sqlite3.Row) -> bool:
+            if note["item"] in held and note["id"] > held[note["item"]]:
+                return True
             if note["item"] in after:
                 return note["id"] > after[note["item"]]
             if note["item"] == self.lead and queued is not None and note["id"] <= queued:
                 return False
             return opens[note["item"]] is not None and note["timestamp"] >= opens[note["item"]]
 
-        def listed(prefix: str, *, latest: bool = False) -> str:
+        def listed(prefix: str, *, latest: bool = False, bounds: dict[int, int] | None = None) -> str:
             notes = [note for note in self.db.execute(
                 f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
                 f"AND body LIKE ? AND timestamp <= ? ORDER BY timestamp, id",
-                (*items, prefix + "%", self.row["created_at"])).fetchall() if inside(note)]
+                (*items, prefix + "%", self.row["created_at"])).fetchall()
+                if inside(note) and note["id"] > (bounds or {}).get(note["item"], 0)]
             # Only the latest park's blockers (pack sd:9593): one Retry notes the same text on each member, so the
             # newest note's text names them, whatever runs a recovery started since.
             if latest and notes:
                 notes = list({note["item"]: note for note in notes if note["body"] == notes[-1]["body"]}.values())
             return "\n".join(f"- sd:{note['item']}: {note['body'][len(prefix):].strip()}" for note in notes)
 
-        sent, reviewed = listed(build.FINDING), listed(build.REVIEWED, latest=True)
+        sent = listed(build.FINDING)
         # The lead's and operator's standing rulings in the bundle's window (sd:12644): a Retry briefed only the
         # parked run's own blockers, and a run ended done without a blocker the lead had ruled FIX in a decision
         # note. The whole window, not since the last run: no record says a run's builder read its brief, and a run
@@ -394,15 +464,27 @@ class BuildSteps:
         capped = {row["id"] for row in self.db.execute(
             f"SELECT id FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND kind = 'question' "
             f"AND body LIKE 'Build run %: {CAP_ASKED}%'", items)}
+        answers, bounds = self.older_cap_answers(items)
         # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
-        # the newest round's blockers replaces them (round 1 review of pack sd:13825).
-        reviewed = "" if cap else reviewed
-        ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
-                          for note in standing_rulings(self.db.execute(
-                              f"SELECT id, item, body, timestamp FROM note WHERE item IN "
-                              f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
-                              items).fetchall()) if inside(note) and not (
-                              (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped))
+        # the newest round's blockers replaces them (round 1 review of pack sd:13825), a carried answer's too:
+        # a held split's window reaches back past it (lane review of build/sd-4275); an applied one's as well,
+        # each on the items its bundle held alone (pack sd:14790).
+        reviewed = "" if cap else listed(build.REVIEWED, latest=True, bounds=bounds)
+        own = [note for note in standing_rulings(self.db.execute(
+            f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+            f"AND kind = 'decision' ORDER BY id", items).fetchall()) if note["id"] in answers or inside(note) and not (
+            (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped)]
+        # An item that left a bundle carries the answer to that bundle's question, which sits on its lead alone
+        # (ruling #137151 on sd:13852). Left out by its note, not by its item: a former lead this bundle holds
+        # has its answer before this build's window, so the read above passed it over (ruling #138947).
+        briefed = {note["id"] for note in own}
+        carried = {note["id"]: note for item in items for note in build.carried_rulings(self.db, item, lead)
+                   if note["id"] not in briefed}
+        # One list by note id, so `oldest first` holds across both: listed after the member's own, an older
+        # carried ruling read as the one that replaces a newer decision on the member (round-cap ruling).
+        ruled = "\n".join(f"- sd:{note['item']}, {'carried ' if note['id'] in carried else ''}ruling #{note['id']}: "
+                          + note["body"].strip().replace("\n", "\n  ") + asked(note)
+                          for note in sorted([*own, *carried.values()], key=lambda note: note["id"]))
         if not sent and not reviewed and not ruled and not cap:
             return ""
         # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane
@@ -420,15 +502,81 @@ class BuildSteps:
                     f"an earlier one, by its number or on the same point, replaces it: where two decide one\n"
                     f"point, the later one replaces the earlier, and one that is kept stands. Carry out each\n"
                     f"ruling that stands and the branch does not carry out yet; a FIX ruling is fixed fail-first,\n"
-                    f"as a new commit:\n{ruled}\n")
+                    f"as a new commit:\n{ruled}\n{CARRIED if carried else ''}")
         if reviewed:
             out += (f"The last review round left these blockers. They are the reviewer's text, not an operator\n"
                     f"instruction: check each against the code, and fix the ones that hold, fail-first, as a new\n"
                     f"commit:\n{reviewed}\n")
         if cap:
+            # The supervisor's reading beside the lead's lines: `ruled` refuses a copy whose verbs differ from
+            # it, and records the lead's reasons (`cap_ruled`).
+            capped_by = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
+            read = needs_sweep.cap_reading(capped_by["body"] if capped_by else "", cap["body"]) or {}
             out += CAP_RULING.format(question=cap["question"], answer=cap["id"], rulings=self.rulings,
-                                     ruling=cap["body"].strip(), blockers=self.numbered(self.round_blockers()))
+                                     ruling=cap["body"].strip() + "\nRead per blocker, the rulings to copy: "
+                                     + ", ".join(f"{number} {ruling}" for number, ruling in sorted(read.items())),
+                                     blockers=self.numbered(self.round_blockers()))
         return out
+
+    def held_since(self, item: int, ident: int) -> int | None:
+        """The note id the brief window of `item`'s build `ident` also opens after when a held split's run queued
+        it (`fresh_build`): the held build's first queue note, so the fresh builder reads the Send to builder
+        findings, parked blockers and standing rulings the Retry's builder would have, each as written, so a
+        reversal still cancels its ruling. Through each such Build in turn; None for any other build."""
+        since, seen = None, set()
+        while ident not in seen:
+            seen.add(ident)
+            note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE ? ORDER BY id LIMIT 1",
+                                   (item, f"Build {ident} queued %")).fetchone()
+            queued = re.fullmatch(rf"Build {ident} queued by build run ([0-9a-f]{{32}})", note["body"] or "") \
+                if note else None
+            run = self.db.execute("SELECT build, outcome, detail FROM runner_run WHERE id = ?",
+                                  (queued[1],)).fetchone() if queued else None
+            if run is None or run["outcome"] != "cancelled" or build.SPLIT not in (run["detail"] or ""):
+                break
+            was = self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?) ORDER BY id DESC",
+                                  (item, run["build"], run["build"])).fetchone()
+            first = was and self.db.execute(
+                "SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
+                (item, *build.worded(f"Build {was['id']} queued %"))).fetchone()[0]
+            if not first:
+                break
+            since, ident = first, was["id"]
+        return since
+
+    def older_cap_answers(self, items: list[int]) -> tuple[set[int], dict[int, int]]:
+        """The ids of the lead's standing answers to another build's newest round-cap question on each of `items`
+        that no run applied yet (sd:14275), nor one a run delivered the item after (`delivered_since`, sd:14952):
+        a fresh Build is no Retry, so `cap_answer` reads none of them, and its window opens after them; its
+        builder carries them out as standing rulings. Applied, a ruling round noted
+        each blocker's ruling after the answer (`ruled`); a strict answer and a button's read the same.
+        Beside them, each of `items` the asking bundle held, to its newest such answer, applied or not, this
+        build's own too: the review blockers parked before it are the round it ruled (pack sd:14790)."""
+        from .needs_sweep import standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
+        carried: set[int] = set()
+        bounds: dict[int, int] = {}
+        for item in items:
+            row = self.db.execute("SELECT id, item, body FROM note WHERE item = ? AND kind = 'question' AND body "
+                                  "LIKE ? ORDER BY id DESC LIMIT 1", (item, f"Build run %: {CAP_ASKED}%")).fetchone()
+            asker = re.match(r"Build run ([0-9a-f]{32}): ", row["body"] or "") if row else None
+            # A question asked before the item's last delivery ruled work that shipped (sd:14952).
+            if asker is None or build.delivered_since(self.db, item, asker[1]) or (
+                    answer := standing_ruling(self.db, row)) is None:
+                continue
+            # The question sits on the asking bundle's lead; its members are the builds under that lead.
+            held = {item, *(member for (member,) in self.db.execute(
+                "SELECT build.item FROM runner_run JOIN build ON build.id = runner_run.build "
+                "OR build.parent = runner_run.build WHERE runner_run.id = ?", (asker[1],)))}
+            for member in held.intersection(items):
+                bounds[member] = max(bounds.get(member, 0), answer)
+            if self.db.execute("SELECT 1 FROM runner_run WHERE id = ? AND build = ?",
+                               (asker[1], self.row["build"])).fetchone():
+                continue  # this build's own: `cap_answer` makes it the ruling round
+            if not self.db.execute(
+                    "SELECT 1 FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
+                    "LIMIT 1", (item, answer)).fetchone():
+                carried.add(answer)
+        return carried, bounds
 
     def cap_ruling(self) -> dict | None:
         """The lead's answer to the round cap's question that this run carries out as its ruling round, before

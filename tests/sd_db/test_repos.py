@@ -1860,7 +1860,8 @@ class TheMergeAndCiPolicy(RepoCase):
         self.assertEqual(self._row(path), ("manual", "local", {"policy": {"issues": "read", "ci": {"provider": "local"}}}))
         self.assertEqual(repo_ci(self.connection, path), "local")
         self.assertEqual(set_ci(self.connection, path, "github"), (path, "local"))
-        self.assertEqual(self._row(path), ("manual", "github", {"policy": {"issues": "read"}}))
+        # sd:13474: `github` is written as itself, the declared opt-in that skips the local gate at prepare.
+        self.assertEqual(self._row(path), ("manual", "github", {"policy": {"issues": "read", "ci": {"provider": "github"}}}))
 
     def test_the_ci_writer_refuses_a_row_whose_policy_declares_jenkins(self):
         path = self._registered()

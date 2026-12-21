@@ -21,7 +21,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Callable
 
-from . import build, contributions, draft, paths, remote, repos, runner_journal
+from . import build, contributions, draft, paths, reads, remote, repos, runner_journal
 from .build import Probe
 from .build_run_judge import (
     Unread,
@@ -86,7 +86,7 @@ def _lead_item(connection, ident: str) -> tuple[int, list[int]]:
 
 
 def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=Probe,
-          hosts: Collection[str | None] | None = None) -> list[dict]:
+          hosts: Collection[str | None] | None = None, only: Collection[str] | None = None) -> list[dict]:
     """Step 7's start: each open `enqueued` run whose lane entry merged moves to `cleaning`; one whose entry
     failed, was skipped or was cancelled ends `lane_failed`. An unread lane changes nothing this tick.
     One that failed only on prepare's merge of main also goes back to its builder (`build.lane_failed`, sd:6940).
@@ -94,11 +94,11 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
     A merged or failed run moves only once `verdict` reads its last supervisor and child gone, so the fresh
     supervisor or rebuild never shares the worktree. Only the runs of `hosts`
     (`build.lane_hosts` when None) are watched: another host's lane and pids
-    are that host's to read (pack sd:7933).
+    are that host's to read (pack sd:7933). `only` narrows it to those run ids (`settle_pressed`).
     """
     moved = []
     for row in build.open_runs(connection, build.lane_hosts(connection) if hosts is None else hosts):
-        if row["step"] != "enqueued" or row["outcome"] is not None:
+        if row["step"] != "enqueued" or row["outcome"] is not None or (only is not None and row["id"] not in only):
             continue
         url = build.draft_pull(row)
         if url is not None:
@@ -119,15 +119,55 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
         except Unread:
             continue
         status = entry.get("status") if entry else None
+        # A tripped entry runs only once the lead releases it or splits the item: an end, not a wait, and no
+        # rebuild, as its reason names no conflict (pack sd:13602).
+        held = reads.breaker_hold(entry)
         if status == "merged" and build.verdict(row, probe=probe)[0] == build.GONE:
             if build.merged(connection, row):
                 moved.append({"run": row["id"], "step": build.run(connection, row["id"])["step"]})
-        elif (entry is not None and status in LANE_ENDED
+        elif (entry is not None and (status in LANE_ENDED or held)
               and build.verdict(row, probe=probe)[0] == build.GONE):  # a rebuild must not share a live worktree
-            reason = f"lane entry {entry.get('id')} {status}: {entry.get('reason') or entry.get('code') or 'no reason'}"
-            if build.lane_failed(connection, row, reason, entry=entry.get("id")):
+            reason = f"lane entry {entry.get('id')} {held}" if held else build.lane_said(entry)
+            if build.lane_failed(connection, row, reason, entry=entry.get("id"), held=bool(held)):
                 moved.append({"run": row["id"], "outcome": "lane_failed"})
     return moved
+
+
+def settle_pressed(connection, items: Collection[int], *, lane: Callable[[dict, list[int]], dict | None],
+                   press: Callable[[], Any], probe=Probe) -> tuple[list[dict], Any]:
+    """A press's own settle of the unreleased runs that hold `items` (sd:13404), each as the next tick would:
+
+    an `enqueued` run whose lane entry merged or ended moves (`watch`), and a held run whose groups read gone is
+    released (`build._release`). A run whose supervisor or builder still lives, an unread lane and another host's
+    run stay as they are, and the press's own check then refuses as before. What moved, as `watch` names it, and
+    what `press` answered.
+
+    The settle and `press` are one transaction, so a press that refuses undoes the settle with it (sd:14567).
+    Each lane is read first, outside it: `sd-ship lane list` is another process, and no write lock waits on one.
+    A run whose members moved since that read is unread, as `watch` takes it.
+    """
+    holding = {row["id"] for item in items for row in connection.execute(build._holding("?"), (item,))}
+    if not holding:
+        return [], press()
+    hosts = build.lane_hosts(connection)
+    read: dict[tuple[str, tuple[int, ...]], dict | None] = {}
+    for row in build.open_runs(connection, hosts):
+        if row["id"] in holding and row["step"] == "enqueued" and row["outcome"] is None:
+            delivered = [member["item"] for member in build.run(connection, row["id"])["members"]
+                         if member["status"] == "done"]
+            with contextlib.suppress(Unread):
+                read[(row["id"], tuple(delivered))] = lane(row, delivered)
+
+    def known(row: dict, delivered: list[int]) -> dict | None:
+        if (row["id"], tuple(delivered)) not in read:
+            raise Unread("the lane was not read for these members")
+        return read[(row["id"], tuple(delivered))]
+    with transaction(connection):
+        moved = watch(connection, lane=known, probe=probe, hosts=hosts, only=holding)
+        for row in build.open_runs(connection, hosts):
+            if row["id"] in holding and row["outcome"] in build.HELD and build._release(connection, row, probe=probe):
+                moved.append({"run": row["id"], "released": True})
+        return moved, press()
 
 
 def pull_state(connection, url: str) -> str | None:
@@ -515,6 +555,51 @@ def _environ(environ: dict | None, ident: str) -> dict:
     return env
 
 
+#: What a builder's child gets beside `sd_registry.BASE_ENV` and the thread caps, each with its reason (sd:15148).
+#: A key the dispatcher holds and this does not name stays with the dispatcher.
+BUILDER_ENV = {
+    "CLAUDE_CODE_OAUTH_TOKEN": "the login `claude` itself runs on",
+    "SD_BUILD_RUN": "machine hooks and shell setup tell a builder by it",
+    "SHELL": "the shell Claude Code runs a Bash call in",
+    "LC_ALL": "the encoding a tool reads and writes text in",
+    "LC_CTYPE": "the same, where only the character type is set",
+    "SSH_AUTH_SOCK": "`git fetch` over ssh, for a fix that merges the base",
+    "GIT_CONFIG_GLOBAL": "the git config that names the commit's author, where it is not the home's",
+    "GIT_CONFIG_SYSTEM": "the same, for the system's git config",
+    # The hub and the machine's settings: `sd task show` and `sd task note` read them.
+    "XDG_CONFIG_HOME": "the folder of the `sd.*` settings",
+    "XDG_STATE_HOME": "the folder of the receipts and the gate slots",
+    "XDG_CACHE_HOME": "the folder of the gate cache",
+    "SYSTEM_TOOLS_CONFIG": "the machine's private config folder, the leak guard's patterns in it",
+    "SYSTEM_TOOLS_ROOT": "the system checkout",
+    "SD_REPO_ROOT": "the folder of the checkouts",
+    "ALL_PROXY": "a satellite's SOCKS way to the hub (`remote`)",
+    "all_proxy": "the same, as the lower-case spelling",
+    "NO_PROXY": "the hosts that way leaves out",
+    "no_proxy": "the same, as the lower-case spelling",
+    # A builder's own test run waits for a gate slot: it counts the slots every other run counts.
+    "SD_GATE_SLOTS": "how many gates run at once",
+    "SD_GATE_SLOTS_DIR": "where their locks are",
+    "SD_GATE_LOAD_MAX": "the load that holds a start",
+    "SD_GATE_SETTLE_SECONDS": "the time between two starts",
+    # Claude Code's own telemetry (sd:6943). OTEL_EXPORTER_OTLP_HEADERS stays out: it carries a key.
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "the switch",
+    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "the switch for traces",
+    "OTEL_RESOURCE_ATTRIBUTES": "the run and its items",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "where it sends",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "how it sends",
+    "OTEL_LOGS_EXPORTER": "whether logs go",
+    "OTEL_METRICS_EXPORTER": "whether metrics go",
+    "OTEL_TRACES_EXPORTER": "whether traces go",
+    "OTEL_LOG_USER_PROMPTS": "whether a log holds the prompt",
+    "OTEL_LOG_TOOL_DETAILS": "whether a log holds a call's arguments",
+    "OTEL_LOG_TOOL_CONTENT": "whether a trace holds a call's output",
+    # Tools a repository's checks run.
+    "UV_CACHE_DIR": "uv's cache, where it is not the default",
+    "COREPACK_ENABLE_AUTO_PIN": "keeps corepack from writing a pin into package.json",
+}
+
+
 #: The test thread counts a builder's child gets at its cap (sd:10393): the gate's own (`CPU_VARIABLES`), pytest-xdist's
 #: `-n auto`, and the pack's `run-tests.sh` workers. Unity reads none, so the brief names its flag.
 THREAD_VARIABLES = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "TEST_WORKERS")
@@ -532,14 +617,25 @@ def _gate_slots():
 
 
 @functools.cache
-def _ship_body():
-    """`lib/sd_pack/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
-    import importlib  # noqa: PLC0415 - only a delivery needs it
+def _pack_module(name: str):
+    """A `lib/sd_pack/` module by its bare name; it imports its `bin/` siblings."""
+    import importlib  # noqa: PLC0415 - only a spawn or a delivery needs one
     # `bin/` and `lib/sd_pack/`, where the helper modules moved (sd:11310).
     for folder in (str(PACK / "bin"), str(PACK / "lib" / "sd_pack")):
         if folder not in sys.path:
             sys.path.append(folder)
-    return importlib.import_module("sd_ship_body")
+    return importlib.import_module(name)
+
+
+def _ship_body():
+    """The lane's own reader of a body's `Refs:` lines."""
+    return _pack_module("sd_ship_body")
+
+
+def builder_environment(env: dict) -> dict[str, str]:
+    """`env` cut to what a builder's child needs, by the filter each reviewer's child passes through (sd:15148)."""
+    registry = _pack_module("sd_registry")
+    return registry.provider_environment(registry.Provider("claude", "", "", env=tuple(BUILDER_ENV)), env)
 
 
 def with_refs(body: str, items: Collection[int]) -> str | None:

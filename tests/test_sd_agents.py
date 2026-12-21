@@ -250,6 +250,20 @@ class SliceBuilderBodyTrailer(unittest.TestCase):
         self.assertIn("No line starts with `Closes:`, `Item:` or `Delivers:`", body)
 
 
+class SliceBuilderNamesAnItemOnEveryCommit(unittest.TestCase):
+    """sd:14753. The agent said partial work leaves the `Closes:` trailer
+    out, so a builder's commit below the tip named no item; `sd-ship
+    prepare` refuses that commit on a rebase merge, and the lead squashed
+    after review, which cost a review round."""
+
+    def test_the_slice_builder_names_its_item_on_a_partial_commit(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        flat = " ".join(body.split())
+        self.assertNotIn("partial work just leaves the trailer out", flat)
+        self.assertIn("names its item with `Refs: sd:N`", flat)
+        self.assertIn("refuses a commit below the tip that names no item", flat)
+
+
 class SliceBuilderDecisionNote(unittest.TestCase):
     """sd:3112. A builder that skips an item for an operator decision writes a
     `question` note with `Option:` lines, which the dashboard shows as buttons;
@@ -276,7 +290,7 @@ class SliceBuilderPageShots(unittest.TestCase):
                 self.assertIn(needle, body)
         launcher = (REPO_ROOT / "dashboard" / "dashboard.sh").read_text(encoding="utf-8")
         self.assertIn('  shots) shift; cmd_shots "$@" ;;', launcher)
-        workflow = (REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
+        workflow = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         self.assertIn("the lead also looks at the builder's page shots", workflow)
 
 
@@ -313,7 +327,7 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertLess(probe, body.index("sd task status N in_progress"), "probe before the claim")
         self.assertIn("stop, write nothing, and report `not verified: no run holds item N", body)
         self.assertNotIn("sd builds beat --start N [M ...]", body)
-        reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
+        reference = (AGENTS.parent / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         self.assertNotIn("a builder you did not register may have registered itself", reference)
 
 class SliceBuilderChecksEnqueueRules(unittest.TestCase):
@@ -325,6 +339,32 @@ class SliceBuilderChecksEnqueueRules(unittest.TestCase):
         check = body.index("sd-docs-lint --pr-body <file> --pr-title <title file>")
         self.assertLess(check, body.index("## Report"))
         self.assertIn("Fix every FAIL it prints before you report", body)
+
+
+    def test_the_slice_builder_runs_make_precheck_before_the_report(self) -> None:
+        """sd:12840: precheck and the mypy ratchet are a required step, not an example lint target."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        check = body.index("`make precheck`")
+        self.assertLess(check, body.index("## Report"))
+        self.assertIn("mypy ratchet", body)
+
+class SliceBuilderDeletePass(unittest.TestCase):
+    """sd:14564: no step looked for code to delete before a reviewer saw a change. After the tests pass and
+    before the body, the builder runs ponytail-review on its own diff and lists each cut in the Summary."""
+
+    def test_the_slice_builder_runs_a_delete_pass_before_the_body(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.index("`ponytail:ponytail-review`")
+        self.assertLess(body.index("`make precheck`"), step)
+        self.assertLess(step, body.index("Write the pull-request body"))
+        for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
+                       "docs-only or deletion-only", "trust boundary"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, body)
+        # Review round 1: a cut moves the head, so precheck runs again; the diff is against the build's base.
+        step_text = " ".join(body[step:body.index("Write the pull-request body")].split())
+        self.assertIn("rerun step 5's tests and `make precheck`", step_text)
+        self.assertIn("against your base (`origin/main`, or the base your brief names)", step_text)
 
 
 class SliceBuilderTestPause(unittest.TestCase):

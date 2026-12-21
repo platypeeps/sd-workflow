@@ -274,7 +274,7 @@ class Collectors:
         patcher.start()
         self.addCleanup(patcher.stop)
         # No test runs launchctl or reads this checkout's HEAD (sd:3707): a test hands `services` its inventory.
-        for name, value in (("read_services", lambda connection, backend=None: backend or QUIET_SERVICES),):
+        for name, value in (("read_services", lambda connection, backend=None: lambda: backend or QUIET_SERVICES),):
             patcher = patch.object(health_screen, name, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -399,7 +399,9 @@ class TheDocument(Collectors, ScreenCase):
 
     def test_a_service_read_that_fails_is_the_area_error_and_no_service_at_all_is_unknown(self):
         def stuck(connection, backend=None):
-            raise RuntimeError("launchctl gave no answer: timed out")
+            def launchctl():
+                raise RuntimeError("launchctl gave no answer: timed out")
+            return launchctl
         with patch.object(health_screen, "read_services", stuck):
             area = next(area for area in self.doc()["areas"] if area["id"] == "svc")
         self.assertEqual((area["error"], area["rows"]), ("launchctl gave no answer: timed out", []))
@@ -817,9 +819,24 @@ class TheDocument(Collectors, ScreenCase):
         clean = {"repos": 3, "merged": [], "no_default": [], "unread": []}
         (row,) = self.doc(branches=scan_of(clean))["areas"][3]["rows"]
         self.assertEqual((row["id"], row["state"], row["detail"]),
-                         ("br:ok", "ok", "checked the local branches of 3 repos against origin/HEAD"))
+                         ("br:ok", "ok", "checked the local branches of 3 repos against origin/HEAD; "
+                                         "run the line in each registered repo"))
         (row,) = self.doc(branches=scan_of({**clean, "repos": 0}))["areas"][3]["rows"]
         self.assertEqual((row["id"], row["state"]), ("br:none", "unknown"))
+
+    def test_an_ok_row_copies_its_command_alone_and_says_where_to_run_it_in_detail(self):
+        """sd:14557: three ok rows' lines ended in a `# ...` note, which an interactive zsh passes on as words."""
+        clean = {"repos": 3, "merged": [], "no_default": [], "unread": []}
+        (worktrees,) = self.doc(trees=[TREES[3]])["areas"][2]["rows"]
+        (branches,) = self.doc(branches=scan_of(clean))["areas"][3]["rows"]
+        full = {**DISK, "build": {"checked": 2, "merged": [], "unread": []}}
+        build = {row["id"]: row for row in self.doc(disk=scan_of(full))["areas"][0]["rows"]}["build:merged"]
+        self.assertEqual([row["cli"] for row in (worktrees, branches, build)],
+                         ["git worktree list --porcelain", "git -C <repo> branch --merged origin/HEAD",
+                          "git worktree list --porcelain"])
+        self.assertIn("run the line in each repo", worktrees["detail"])
+        self.assertIn("run the line in each registered repo", branches["detail"])
+        self.assertIn("run the line in each repo, then ls -d <path>/{target,node_modules,.venv}", build["detail"])
 
     def test_disk_is_a_row_per_full_volume_the_biggest_storage_folders_and_merged_build_output(self):
         disk = self.doc()["areas"][0]
@@ -1489,7 +1506,8 @@ class TheViews(Collectors, ScreenCase):
         self.assertEqual(lamps["cred"]["error"], "")
         self.assertEqual((lamps["wt"]["state"], lamps["wt"]["at"]), ("unknown", None))
         self.assertEqual(lamps["wt"]["error"], f"being read since {NOW}; read Health again for its answer")
-        self.assertEqual(lamps["svc"]["error"], "not read since the dashboard started; the Machine view reads it")
+        # Services is a walker too (pack sd:14502): the summary started its scan rather than wait for Machine.
+        self.assertIn("svc", health_screen._SCANS.running)
         self.assertEqual(set(found["attention"]), {"state", "n", "what"})
         self.assertEqual([(view["id"], view["name"]) for view in found["views"]],
                          [("checkouts", "Checkouts"), ("machine", "Machine"), ("jobs", "Jobs"), ("status", "Service status")])
@@ -1497,6 +1515,85 @@ class TheViews(Collectors, ScreenCase):
         cred = next(area for area in health_screen.part(self.connection, "jobs", now=NOW, **self.seams())["areas"] if area["id"] == "cred")
         wanting = sum(row["state"] in ("warning", "caution", "unknown") for row in cred["rows"])
         self.assertEqual((lamps["cred"]["n"], lamps["wt"]["n"]), (wanting, None))
+
+    def test_the_summary_reads_services_in_the_background_like_the_other_walkers(self):
+        # pack sd:14502: Services was in neither CHEAP nor POOLED, so its lamp stayed "not read" until the Machine
+        # view opened, and then showed that read with no refresh and no stale mark.
+        release, reads = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def launchctl(connection, backend=None):
+            def observe():
+                release.wait(10)
+                reads.append(1)
+                return QUIET_SERVICES
+            return observe
+
+        def lamps(now):
+            return {lamp["id"]: lamp for lamp in health_screen.summary(self.connection, now=now, **self.seams())["lamps"]}
+        later = "2026-09-06T12:30:00Z"
+        with patch.object(health_screen, "read_services", launchctl):
+            first = lamps(NOW)
+            self.assertEqual(first["svc"]["error"], f"being read since {NOW}; read Health again for its answer")
+            release.set()
+            health_screen._SCANS.running["svc"][1].result(timeout=5)
+            self.assertEqual((lamps(NOW)["svc"]["state"], lamps(NOW)["svc"]["at"]), ("ok", NOW))
+            # The answer of NOW is past SUMMARY_FRESH_SECONDS at `later`: that summary starts a fresh read.
+            lamps(later)
+            self.assertEqual(health_screen._SCANS.running["svc"][0], later)
+            health_screen._SCANS.running["svc"][1].result(timeout=5)
+            third = lamps(later)
+        self.assertEqual((third["svc"]["state"], third["svc"]["at"], third["svc"]["error"]), ("ok", later, ""))
+        self.assertEqual(len(reads), 2)
+
+    def test_the_startup_warm_up_keeps_no_stale_dashboard_row_for_a_current_checkout(self):
+        # pack sd:14502 lane review: main's warm-up asked the summary with no served commit, so the Services scan it
+        # started kept "dashboard · stale" for a current checkout, and each summary served that for SUMMARY_FRESH_SECONDS.
+        from sd_dashboard import command_journal, snapshot
+
+        class Kept:
+            """A kept read the warm-up warms; the fleet one is also the Worktrees seam."""
+
+            def warm(self):
+                pass
+
+            def __call__(self, area):
+                return fleet_of(TREES)(area)
+
+        class Built:
+            RequestHandlerClass = type("Handler", (), {"served_commit": CHECKOUT})
+            server_address = ("127.0.0.1", 0)
+            warm_up = staticmethod(lambda: None)
+
+            def serve_forever(self):
+                self.warm_up()
+
+            def server_close(self):
+                pass
+        real, warmed = health_screen.summary, threading.Event()
+
+        def summary(connection, **kwargs):
+            try:
+                return real(connection, **{**self.seams(services=SERVICES), **kwargs})
+            finally:
+                warmed.set()
+        with patch.object(server, "build", lambda *args, **options: Built()), \
+                patch.object(server.runtime, "installed_library"), patch.object(command_journal, "resume"), \
+                patch.object(snapshot, "Fleet", Kept), patch.object(server, "_metrics_kept", lambda database: Kept()), \
+                patch.object(server, "_usage_kept", lambda database: Kept()), patch.object(server, "_now", lambda: NOW), \
+                patch.object(health_screen, "summary", summary):
+            self.assertEqual(server.main(["--port", "0", "--database", str(self.path)]), 0)
+            self.assertTrue(warmed.wait(10))
+            health_screen._SCANS.running["svc"][1].result(timeout=5)
+        def dashboard_row():
+            return next(row for row in (health_screen._SCANS.kept("svc") or {})["rows"] if row["id"] == f"svc:{runtime.LABEL}")
+        row = dashboard_row()
+        self.assertEqual((row["state"], row["facts"]["Served commit"]), ("ok", CHECKOUT), row.get("detail"))
+        # The next summary, as a request asks it with the commit the server serves, shows that kept answer.
+        lamps = health_screen.summary(self.connection, now=NOW, served_commit=CHECKOUT, **self.seams(services=SERVICES))
+        self.assertEqual(health_screen._SCANS.running["svc"][0], NOW, "the request started a second Services scan")
+        self.assertNotIn("stale", dashboard_row()["what"])
+        self.assertIn("svc", {lamp["id"] for lamp in lamps["lamps"]})
 
     def test_the_summary_shows_what_the_last_view_read_left_and_counts_its_rows(self):
         machine = health_screen.part(self.connection, "machine", now=NOW, **self.seams())
@@ -1533,10 +1630,11 @@ class TheViews(Collectors, ScreenCase):
         def broken(*_args, **_kwargs):
             raise OSError("the mount did not answer")
         seams = self.seams(fleet=broken, ports=broken, disk=broken, branches=broken, doctor=broken)
-        health_screen.summary(self.connection, now=later, **seams)
-        for key in health_screen.POOLED:
-            self.assertIsInstance(health_screen._SCANS.running[key][1].exception(timeout=5), OSError, key)
-        return {lamp["id"]: lamp for lamp in health_screen.summary(self.connection, now=later, **seams)["lamps"]}
+        with patch.object(health_screen, "read_services", lambda connection, backend=None: broken):
+            health_screen.summary(self.connection, now=later, **seams)
+            for key in health_screen.POOLED:
+                self.assertIsInstance(health_screen._SCANS.running[key][1].exception(timeout=5), OSError, key)
+            return {lamp["id"]: lamp for lamp in health_screen.summary(self.connection, now=later, **seams)["lamps"]}
 
     def test_a_failed_background_refresh_marks_each_pooled_areas_kept_rows_stale(self):
         # sd:4960 review: a failed summary scan dropped its answer but left the view's area, served with no marker.

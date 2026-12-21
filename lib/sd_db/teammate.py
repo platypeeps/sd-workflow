@@ -43,6 +43,8 @@ SCOPE = "teammate"
 STATUS = IN_SESSION
 #: Minutes past the budget a silent run waits before Today reads it overdue; it ends nothing.
 GRACE_MINUTES = 30
+#: The longest budget a start takes, a day: a seconds value read as minutes set a 15-day run (sd:13890).
+MAX_BUDGET_MINUTES = 1440
 #: The item statuses a run may not start on.
 CLOSED = ("done", "cancelled")
 #: Why a repository may hold a second open branch beside its open bundle (pack sd:7737): a change that moves
@@ -110,7 +112,8 @@ def lane_holding(connection, item: int) -> str | None:
     (`reads.lane_delivered`). A merged entry that claimed delivery owes each
     of them a close until a status note on it records `delivered at` the
     merge commit, the sentence every delivering transition writes
-    (`workflow.DELIVERED_AT`); a reopen after that close owes nothing. A
+    (`reads.done_delivered_at`), or the comment a second delivery of a done
+    item leaves (sd:13776); a reopen after that close owes nothing. A
     failed delivering entry whose ship receipt reached `merge_dispatch` may
     have published, so it owes the close the same way, at the receipt's
     commit (`_dispatched`, pack sd:7295). An entry or a receipt that does
@@ -128,6 +131,9 @@ def lane_holding(connection, item: int) -> str | None:
         status, where = entry.get("status"), f"lane entry {entry.get('id')} of sd:{entry.get('item')}"
         if status in reads.LANE_LIVE:
             return f"item {item} is delivered by {status} {where}; wait for it to merge or end"
+        if status == reads.LANE_TRIPPED:  # it lands once released (pack sd:13602)
+            return (f"item {item} is delivered by tripped {where}; release it with `sd-ship lane release` "
+                    "or cancel it with `sd-ship lane cancel`")
         if entry.get("claim") != "deliver" or status not in ("merged", "failed"):
             continue
         commit = entry.get("merge_commit")
@@ -139,13 +145,25 @@ def lane_holding(connection, item: int) -> str | None:
                 return (f"item {item}: the ship receipt of failed {where} cannot be read, so whether it "
                         "published is unknown; settle it with `sd-ship reconcile` first")
             commit = receipt.get("merge_commit")
-        paid = isinstance(commit, str) and commit and connection.execute(
-            "SELECT 1 FROM note WHERE item = ? AND kind = 'status_change' AND instr(body, ?) > 0 LIMIT 1",
-            (item, f"delivered at {commit}")).fetchone()
+        paid = isinstance(commit, str) and bool(commit) and _paid(connection, item, commit)
         if not paid:
             return (f"item {item} has its close owed by {status} {where} at {commit or 'an unrecorded commit'}; "
                     "settle it with `sd-ship reconcile` first")
     return None
+
+
+def _paid(connection, item: int, commit: str) -> bool:
+    """Whether a note settles the close `commit` owes `item`: a move to done whose reason leads with `delivered at
+    <commit>`, or the receipt `sd-ship` writes for a second delivery of a done item, that exact line from its own
+    session (`sd_ship_cli_close.close_task`, sd:13776). A comment or reason that only names the commit is text, not
+    a receipt (lane review of build/sd-13732-split). The rule is `reads`', which the close path uses too."""
+    for note in connection.execute("SELECT kind, body, session FROM note WHERE item = ? AND instr(body, ?) > 0",
+                                   (item, commit)):
+        if note["kind"] == "status_change" and reads.done_delivered_at(note["body"]) == commit:
+            return True
+        if reads.is_again_receipt(note["kind"], note["body"], note["session"], commit, item):
+            return True
+    return False
 
 
 def _dispatched(connection, entry: dict) -> dict | Literal[False] | None:
@@ -203,6 +221,9 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
         raise TeammateRefused("name one or more distinct items")
     if type(budget_minutes) is not int or budget_minutes <= 0:
         raise TeammateRefused("the budget is a positive number of minutes")
+    if budget_minutes > MAX_BUDGET_MINUTES:
+        raise TeammateRefused(f"the budget is minutes: {budget_minutes} minutes is "
+                              f"{budget_minutes / 1440:.1f} days; at most {MAX_BUDGET_MINUTES}")
     for name, value in (("worktree", worktree), ("branch", branch), ("owner", owner)):
         if not isinstance(value, str) or not value.strip():
             raise TeammateRefused(f"a teammate run names its {name}")

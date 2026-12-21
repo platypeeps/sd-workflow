@@ -154,13 +154,13 @@ def delete_branches(connection, key: str, expected: str):
     return _done(f"br:{key}", done, refused, "deleted")
 
 
-def _held(connection, path: str) -> str:
+def _held(connection, path: str, exclude: tuple[str, ...] = ()) -> str:
     """'' when no live session on this machine holds the worktree; else why it stays. An unread registry is `_Unread`."""
     from sd_db import sessions
     from sd_db.ship import this_host
 
     try:
-        return sessions.describe(sessions.holders(connection, path, machine=this_host()))
+        return sessions.describe(sessions.holders(connection, path, machine=this_host(), exclude=exclude))
     except Exception as error:  # noqa: BLE001 -- not knowing who holds it is not a reason to remove it
         raise _Unread(f"the session registry was not read: {error}") from None
 
@@ -303,14 +303,17 @@ def _remove_tree(walk: Walk, tree: dict, done: list) -> str:
     return ""
 
 
-def remove_merged_worktrees(connection, expected: str, keys: list[str] | None = None):
-    """Remove the merged worktrees of `keys`, every registered repository by default (Health's row)."""
+def remove_merged_worktrees(connection, expected: str, keys: list[str] | None = None, *, exclude: tuple[str, ...] = ()):
+    """Remove the merged worktrees of `keys`, every registered repository by default (Health's row).
+
+    A session in `exclude` holds nothing: `sd builds prune` names the session that runs it (sd:14659).
+    """
     from sd_db import repos
 
     keys = [row["path"] for row in repos.registered(connection)] if keys is None else keys
     try:
         found = health_collectors.merged_worktrees(Walk(WRITE_SECONDS, "the merged worktree read"), keys,
-                                                   health_collectors.merged_heads(connection))
+                                                   health_collectors.merged_heads(connection, exclude=exclude))
     except reads.OverBudget as error:
         raise ValueError(f"The merged worktrees were not read: {error}. Nothing was removed.") from None
     if found["revision"] != expected:
@@ -321,7 +324,7 @@ def remove_merged_worktrees(connection, expected: str, keys: list[str] | None = 
             refused.append({"name": tree["path"], "why": tree["kept"]})
             continue
         try:
-            kept = _held(connection, tree["path"]) or _remove_tree(
+            kept = _held(connection, tree["path"], exclude) or _remove_tree(
                 Walk(WRITE_SECONDS, f"the removal of {tree['path']}"), tree, done)
         except (reads.OverBudget, _Unread) as error:
             return _unknown(f"{tree['path']}: {error}; it and the worktrees after it were left where that step stopped. "

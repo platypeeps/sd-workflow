@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import getpass
 import json
 import os
@@ -25,7 +26,6 @@ import sys
 from typing import Any
 
 import sd_handoff_rows
-import sd_jev_shadow
 import sd_lib
 from sd_notes import ITEM_HELP, item_id, note_id, note_kind
 
@@ -550,8 +550,12 @@ def _print_today(connection: Any, repos: list[str | None] | None, *, show_all: b
     from sd_db import today
 
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    found = today.sections(connection, repos=repos, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), gate=_today_gate())
+    gate = _today_gate()
+    found = today.sections(connection, repos=repos, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), gate=gate)
     if issues and repos is not None:  # `--here` (sd:8844)
+        # sd:14039: a job report belongs to no checkout, so this machine's findings are every repository's
+        found["operations"] = today.operations(connection, gate=gate)
+        found["summary"]["operations"] = len(found["operations"]["findings"])
         found["issues"] = today.issues(connection, repos=repos)
         found["summary"]["issues"] = len(found["issues"])
         # sd:12224: an issue an item is filed under is the item's row, where the view prints that row
@@ -628,14 +632,26 @@ def _is_commit(value: str) -> bool:
 DELIVERY_REASON = "delivered at {commit} on {ref}"
 
 
-def _verified_tip(root: pathlib.Path) -> tuple[str, str]:
-    """The default branch's current tip, fetched, and the ref it was read from.
+def _reaches(root: pathlib.Path, commit: str, tip: str, first_parent: bool) -> bool:
+    """Whether `tip` reaches `commit`; with `first_parent`, along its first parents alone, the walk
+    `sd_lib._closed_by` reads (sd:13137). A `Delivers:` keeps plain ancestry: a held train member's merge
+    sits under the outer landing's second parent, and its recovery names that merge."""
+    if not first_parent:
+        return sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None
+    return commit in (sd_lib.git_output(["rev-list", "--first-parent", tip], root) or "").split()
+
+
+def _landing_ref(root: pathlib.Path, commit: str, first_parent: bool = False) -> str:
+    """The fetched landing branch that reaches `commit`, as the ref the delivery sentence names.
 
     The same thing `sd_db.progress._delivery_evidence` establishes before it
     will record a delivery, asked here through `sd_lib.upstream` because a
     checkout with no remote still has a default branch and a feature branch's
-    unpushed trailer must not stand in for its tip.
+    unpushed trailer must not stand in for its tip. A remote's landing branches
+    are the row's `policy.base` and its default branch (`sd_lib.landing_branches`,
+    sd:13040): a delivery made before the base was declared still verifies.
     """
+    walked = " by first parents, the walk that reads a `Closes:`" if first_parent else ""
     remote, default = sd_lib.upstream(root)
     if not remote:
         head = sd_lib.git_output(["symbolic-ref", "--quiet", "HEAD"], root)
@@ -645,13 +661,25 @@ def _verified_tip(root: pathlib.Path) -> tuple[str, str]:
         tip = sd_lib.git_output(["rev-parse", "--verify", "HEAD^{commit}"], root)
         if not tip:
             raise WorkRefusal(f"{root} has no commit on {head} to verify against")
-        return tip, head
-    if sd_lib.git_output(["fetch", "--no-tags", remote, default], root) is None:
-        raise WorkRefusal(f"could not fetch {remote} {default}; delivery cannot be verified")
-    tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
-    if not tip:
-        raise WorkRefusal(f"{remote}/{default} yielded no tip to verify against")
-    return tip, f"{remote}/{default}"
+        if not _reaches(root, commit, tip, first_parent):
+            raise WorkRefusal(f"{commit} is not reachable from {head}{walked}")
+        return head
+    landing, unread = sd_lib.landing_branches(root, default)
+    unverified = ""  # the first branch that gave no tip: it refuses only when no other branch reaches the commit
+    for name in landing:
+        if sd_lib.git_output(["fetch", "--no-tags", remote, name], root) is None:
+            unverified = unverified or f"could not fetch {remote} {name}; delivery cannot be verified"
+            continue
+        tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
+        if not tip:
+            unverified = unverified or f"{remote}/{name} yielded no tip to verify against"
+        elif _reaches(root, commit, tip, first_parent):
+            return f"{remote}/{name}"
+    if unverified:
+        raise WorkRefusal(unverified)
+    named = " or ".join(f"{remote}/{name}" for name in landing)
+    raise WorkRefusal(f"{commit} is not reachable from {named}{walked}"
+                      + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
 
 
 def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
@@ -691,24 +719,49 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
         raise WorkRefusal(
             f"{root} has no commit {commit}" + ("" if checkout else
             "; a commit in another checkout is named with `--delivered-in <path>`"))
-    tip, ref = _verified_tip(root)
-    if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is None:
-        raise WorkRefusal(f"{commit} is not reachable from {ref}")
+    ref = _trailer_landing(root, commit, row["id"], trailer)
+    reason = DELIVERY_REASON.format(commit=commit, ref=ref)
+    return f"{reason} in {elsewhere}" if elsewhere else reason
+
+
+def _trailer_landing(root: pathlib.Path, commit: str, item: int, trailer: str) -> str:
+    """The landing ref of `commit`, refused unless its trailer block carries `trailer` for `item`.
+
+    A `Closes:` delivers as `Delivers:` does (sd:13137): a rebase merge lands a builder's commit as
+    written. It is read as `sd_lib._closed_by` reads it, on the first-parent line and not held at merge.
+    A held `Delivers:` is still taken: reconcile sends the operator here once the combined tree passes.
+    """
     message = sd_lib.git_output(["show", "-s", "--format=%B", commit], root) or ""
-    wanted = f"sd:{row['id']}"
+    wanted = f"sd:{item}"
+    block = sd_lib.trailer_block(message).splitlines()
+    stated = {line.partition(":")[0] for line in block if line.partition(":")[2].strip() == wanted}
+    closing = trailer == "Delivers" and trailer not in stated and "Closes" in stated
+    ref = _landing_ref(root, commit, first_parent=closing)
+    if closing and _closes_delivers(root, commit, message, wanted):
+        stated.add(trailer)
+    names = ("Delivers", "Closes") if trailer == "Delivers" else (trailer,)
     demoted = [line for line in sd_lib.demoted_trailers(message)
-               if line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted]
-    if demoted:
+               if line.partition(":")[0] in names and line.partition(":")[2].strip() == wanted]
+    if demoted and trailer not in stated:
         raise WorkRefusal(
             f"{commit} states {demoted[0]!r} outside the trailer block git reads, so "
             "nothing can see it; re-record it contiguously with the other trailers")
-    block = sd_lib.trailer_block(message).splitlines()
-    if not any(line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted
-               for line in block):
+    if trailer not in stated:
         raise WorkRefusal(f"{commit} carries no `{trailer}: {wanted}` trailer"
-                          f"{_repair(row['id'], commit, block, trailer)}")
-    reason = DELIVERY_REASON.format(commit=commit, ref=ref)
-    return f"{reason} in {elsewhere}" if elsewhere else reason
+                          f"{_repair(item, commit, block, trailer)}")
+    return ref
+
+
+def _closes_delivers(root: pathlib.Path, commit: str, message: str, wanted: str) -> bool:
+    """Whether `commit`'s `Closes: <wanted>` delivers, as `sd_lib._closes` reads it (sd:13137);
+    one held at merge refuses, by name."""
+    parents = sd_lib.git_output(["show", "-s", "--format=%P", commit], root) or ""
+    ancestor = functools.partial(sd_lib._ancestor, root, commit)
+    if sd_lib.held_at_merge(message, parents, ancestor):
+        raise WorkRefusal(f"{commit} was held at merge: it landed on a base other than its `Reviewed-base:`, "
+                          f"so its `Closes: {wanted}` delivers nothing; once the combined tree passes, "
+                          f"close it by hand with `--reason TEXT` and no `--delivered-by`")
+    return sd_lib._closes(message, wanted, parents, ancestor)
 
 
 def _repair(item: int, commit: str, block: list[str], trailer: str) -> str:
@@ -892,10 +945,12 @@ def _delivered_by(state: dict[str, Any]) -> str | None:
             url = found.group(1)
             number = url.rstrip("/").rpartition("/pull/")[2]
             return f"#{number}" if number.isdigit() else url
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    from sd_db.reads import done_delivered_at  # noqa: PLC0415 -- the one receipt rule (pack sd:14488)
     for note in reversed(notes):
-        found = sd_lib.DELIVERED_AT.search(note.get("body") or "")
-        if found and note.get("kind") == "status_change":
-            return f"commit {found.group(1)[:12]}"
+        commit = done_delivered_at(note.get("body") or "") if note.get("kind") == "status_change" else ""
+        if commit:
+            return f"commit {commit[:12]}"
     return None
 
 
@@ -1278,7 +1333,23 @@ def _held_claim(connection: Any, item: int, session: str) -> str | None:
     return None
 
 
+#: The note kinds an unattended run may write, comma-separated; unset, any (sd:13023). A runner whose model reads text
+#: anyone can send sets it: the model's Bash rule matches `sd task note` alone, and `--answers` can close a wait.
+NOTE_KINDS_ENV = "SD_NOTE_KINDS"
+
+
+def _refuse_note_kind(args: argparse.Namespace) -> None:
+    """Refuse a note outside `NOTE_KINDS_ENV`. It reads the parsed line, so every spelling of a flag is one; an answer
+    is a decision whatever `--kind` says, and an empty or unknown limit allows nothing."""
+    limit = os.environ.get(NOTE_KINDS_ENV)
+    kind = args.kind if args.answers is None else "decision"
+    if limit is not None and kind not in [name.strip() for name in limit.split(",")]:
+        raise WorkRefusal(f"this run may write {limit or 'no'} notes only ({NOTE_KINDS_ENV}), not a {kind}: the "
+                          "operator rules and asks")
+
+
 def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, revision: str | None) -> dict:
+    _refuse_note_kind(args)
     body = _note_text(args)
     if getattr(args, "option", None) is not None and args.answers is None:
         raise WorkRefusal("--option needs --answers NOTE: it rules that review batch question")
@@ -1331,12 +1402,10 @@ def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str,
             if _asks_in_batch(review, connection, args.item, args.answers):
                 return _rule_batch(review, workflow, connection, args, body, who, revision)
         ruling = body if getattr(args, "option", None) is None else _plain_ruling(review, asked["body"], args, body)
-        ruled = workflow.add_item_note(connection, args.item, kind="decision", who=who,
-                                       body=f"Ruling on note #{args.answers}: {ruling}",
+        # The one answer path the dashboard's Answer uses: the sweep's `Close it` closes its followup there too.
+        state = workflow.rule_question(connection, args.item, args.answers, ruling, who=who,
                                        expected_revision=revision, session=_session(who))
-        state = workflow.resolve_item_note(connection, args.answers, who=who,
-                                           expected_revision=ruled["revision"])
-        state["note"] = ruled["note"]
+        state["note"] = state["ruling"]
         return state
 
 
@@ -1352,7 +1421,10 @@ def _asks_in_batch(review: Any, connection: Any, item: int, note: int) -> bool:
 
 
 def _plain_ruling(review: Any, asked: str | None, args: argparse.Namespace, body: str) -> str:
-    """The ruling `--option` names on a question outside a review batch: its label, then TEXT when it differs."""
+    """The ruling `--option` names on a question outside a review batch: its label, then TEXT when it differs;
+    on a build's round-cap question, one line per blocker with TEXT as each reason (pack sd:13655)."""
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    import sd_db.needs_sweep as needs_sweep  # noqa: PLC0415 - after the helper
     labels = [_label(tag[2]) for line in (asked or "").splitlines()
               if (tag := review.TAGGED.match(line)) and tag[1] == "Option"]
     option = _pick(labels, _label(args.option))
@@ -1360,7 +1432,8 @@ def _plain_ruling(review: Any, asked: str | None, args: argparse.Namespace, body
         raise WorkRefusal(f"--option {args.option!r} is not an option of note {args.answers}"
                           + (f"; its options are {', '.join(labels)}" if labels
                              else "; it has no Option: lines, so drop --option"))
-    return option if body.strip().casefold() == option.casefold() else f"{option}: {body}"
+    text = "" if body.strip().casefold() == option.casefold() else body
+    return needs_sweep.cap_button(asked or "", option, text) or (f"{option}: {text}" if text else option)
 
 
 def _pick(options: list[str], wanted: str) -> str | None:
@@ -1476,12 +1549,14 @@ def run(args: argparse.Namespace) -> int:
     try:
         action = args.work_action
         who = getpass.getuser()
+        if who == "dashboard":  # `LOGNAME=dashboard` would sign a note as the operator's own answer (sd:14364)
+            raise WorkRefusal("the user name 'dashboard' is the dashboard's own: run this as yourself")
         revision = getattr(args, "if_revision", None)
         # Whether this command changed the row's checkout, which is the one
         # thing `_emit` cannot read off the result: a row that already sat in
         # the destination looks the same afterwards as one that just moved.
         # `following` is the row a recurring completion created, if any.
-        moved, following, dedupe, reviews = False, None, None, None
+        moved, following, reviews = False, None, None
         result: Any
         if action == "items":
             result = _items(sd_db, workflow, args, connection)
@@ -1491,7 +1566,7 @@ def run(args: argparse.Namespace) -> int:
                 from sd_db import reads
                 reviews = reads.review_costs(connection, [args.item]).get(args.item)
         elif action == "add":
-            result, dedupe = _add(sd_db, workflow, args, connection, who)
+            result = _add(sd_db, workflow, args, connection, who)
         elif action == "edit" and getattr(args, "experiment", None):
             result = _designate(sd_db, args, connection, who, revision)
         elif action == "edit":
@@ -1513,7 +1588,6 @@ def run(args: argparse.Namespace) -> int:
             raise WorkRefusal(f"unknown workflow operation: {action}")
         _emit(result, machine=args.json, moved=moved, following=following,
               audit=getattr(args, "audit", False), audited=workflow.is_audit_note, reviews=reviews)
-        _dedupe(dedupe)
         return 0
     except sd_db.SdDbError as error:
         raise WorkRefusal(str(error)) from error
@@ -1521,65 +1595,10 @@ def run(args: argparse.Namespace) -> int:
         connection.close()
 
 
-def _add(sd_db: Any, workflow: Any, args: argparse.Namespace, connection: Any,
-         who: str) -> tuple[dict, tuple[Any, Any, dict]]:
-    """The filed row, and what the shadow duplicate hint (sd:2093) reads it from.
-
-    `run` asks the hint after the row is filed and printed; Jev's pick goes to
-    its ledger and is never read back. Nothing here reads for the hint: every
-    read is `_dedupe_ask`'s, inside `shadow_safely` and after the switch.
-    """
+def _add(sd_db: Any, workflow: Any, args: argparse.Namespace, connection: Any, who: str) -> dict:
+    """The filed row."""
     _kinds(workflow)
-    state = _capture(sd_db, workflow, args, connection, who)
-    return state, (sd_db, connection, state)
-
-
-#: The duplicate hint's stage, its name in the judgment ledger, and its shadow
-#: answer: `add` looks for no duplicate today, which is `none`.
-DEDUPE_STAGE = "JEV_SD_TASK_DEDUPE"
-DEDUPE_CALLER = "sd-task-add"
-NO_DUPLICATE = "none"
-#: How many open items one add offers as candidates.
-MAX_CANDIDATES = 40
-
-
-def _dedupe(inputs: tuple[Any, Any, dict] | None, env: Any = os.environ) -> None:
-    """Record which open item Jev reads as a duplicate of the one `_add` filed (sd:2093).
-
-    Shadow only: `sd_jev_shadow.shadow_ready` says when. Sent: the new title,
-    and the ids and titles of up to `MAX_CANDIDATES` open items of the same
-    repository. Any failure is a note.
-    """
-    if inputs is not None:
-        sd_jev_shadow.shadow_safely(DEDUPE_CALLER, DEDUPE_STAGE, sys.stderr, _dedupe_ask, *inputs, env)
-
-
-def _dedupe_ask(sd_db: Any, connection: Any, state: dict, env: Any) -> None:
-    """The hint itself. An item with no checkout has no repository whose
-    visibility could make its titles sendable."""
-    item = state["item"]
-    if not item.get("repo"):
-        return
-    root = pathlib.Path(item["repo"]).expanduser()
-    ready = sd_jev_shadow.shadow_ready(DEDUPE_STAGE, DEDUPE_CALLER, root, env, sys.stderr)
-    if ready is None:
-        return
-    rows = sd_db.reads.backlog_items(connection, repo=item["repo"])
-    shown = [(row["id"], _bare(row["title"])) for row in rows
-             if row["status"] != "done" and row["id"] != item["id"]][:MAX_CANDIDATES]
-    if not shown:
-        return
-    criteria = ",".join([f"{NO_DUPLICATE}=no listed item tracks the same work"]
-                        + [f"sd-{number}={text}" for number, text in shown])
-    sd_jev_shadow.shadow_ask(ready[0], "Which open item already tracks the same work as the new item?",
-                      criteria, json.dumps({"new_item_title": _bare(item["title"])}), env, sys.stderr,
-                      caller=DEDUPE_CALLER, stage=DEDUPE_STAGE, answer=NO_DUPLICATE, scope=ready[2],
-                      subject=f"sd-task-dedupe:sd-{item['id']}")
-
-
-def _bare(text: object) -> str:
-    """One line of `text`, bounded, with no `,` to split a criteria list on."""
-    return " ".join(str(text).replace(",", ";").split())[:sd_jev_shadow.MAX_TEXT]
+    return _capture(sd_db, workflow, args, connection, who)
 
 
 def _recurrence_flags(parser: argparse.ArgumentParser, *, clear: bool = False) -> None:
@@ -1594,7 +1613,8 @@ def _recurrence_flags(parser: argparse.ArgumentParser, *, clear: bool = False) -
     rule = parser.add_mutually_exclusive_group() if clear else parser
     rule.add_argument("--recur", metavar="RRULE",
                       help="repeat on completion, e.g. FREQ=WEEKLY or FREQ=MONTHLY;INTERVAL=3 "
-                           "(FREQ, INTERVAL, BYMONTH, BYMONTHDAY, BYDAY on WEEKLY); needs a due date")
+                           "(FREQ, INTERVAL, BYMONTH, BYMONTHDAY, BYDAY: MO on WEEKLY, "
+                           "2TH or -1FR on MONTHLY and YEARLY); needs a due date")
     if clear:
         rule.add_argument("--clear-recur", action="store_true",
                           help="stop the series; clears the anchor too")
@@ -1718,6 +1738,50 @@ def _emit_contributions(value: Any, *, machine: bool) -> None:
         print(f"revision: {value['revision']}")
 
 
+def _note_id(text: str) -> int:
+    """A note id `--note` takes: 1 to SQLite's largest integer; another value is a usage error (exit 2), never an
+    overflow inside the store (sd:13740)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a note id: {text}") from None
+    if not 1 <= value <= 9223372036854775807:
+        raise argparse.ArgumentTypeError(f"not a note id: {text}")
+    return value
+
+
+def _usage(message: str) -> None:
+    """Refuse an argument combination the parser cannot state, as argparse refuses one: exit 2 (sd:13740)."""
+    print(f"sd task contribution ack: error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def run_contribution_ack(args: argparse.Namespace) -> int:
+    """`sd task contribution ack`: events of a key at its revision, or `--note N`, the followup's answer as the
+    dashboard's Resolve and Acknowledge record it (`contributions.answer_note`, sd:13740), open or closed."""
+    if args.note is None:
+        if not (args.key and args.event and args.if_revision):
+            _usage("ack takes a key, --event and --if-revision, or --note")
+        return run_contribution(args)
+    if args.key or args.event or args.if_revision:
+        _usage("ack --note takes no key, --event or --if-revision")
+    sd_db, contributions = _contribution_library()
+    connection = sd_handoff_rows.connect(sd_db, write=True)
+    try:
+        answered = contributions.answer_note(connection, args.note, who=getpass.getuser())
+    except sd_db.SdDbError as error:
+        raise WorkRefusal(str(error)) from error
+    finally:
+        connection.close()
+    if not answered:
+        raise WorkRefusal(f"note {args.note} answers no contribution request on you")
+    if args.json:
+        print(json.dumps({"note": args.note, "answered": answered}, ensure_ascii=False))
+    else:
+        print(f"note {args.note} answered: {', '.join(answered)}")
+    return 0
+
+
 def run_contribution(args: argparse.Namespace) -> int:
     changes = _contribution_changes(args.file) if args.verb in {"add", "edit"} else None
     sd_db, contributions = _contribution_library()
@@ -1784,29 +1848,24 @@ def _register_contributions(verbs: Any) -> None:
             else:
                 parser.add_argument("item", type=item_id, help=ITEM_HELP)
                 parser.add_argument("--if-revision", help="item revision from sd store item")
-        if action in {"show", "ack", "dismiss"}:
+        if action in {"show", "dismiss"}:
             parser.add_argument("key", help=CONTRIBUTION_KEY_HELP)
         if action == "ack":
-            parser.add_argument("--event", action="append", required=True, help="observed event ID; repeat as needed")
-        if action in {"ack", "dismiss"}:
+            parser.add_argument("key", nargs="?", help=CONTRIBUTION_KEY_HELP)
+            parser.add_argument("--event", action="append", help="observed event ID; repeat as needed")
+            parser.add_argument("--if-revision", help="checkpoint revision from contribution show")
+            parser.add_argument("--note", type=_note_id,
+                                help="a followup note: answer the request it raised, open or closed (sd:13740)")
+            parser.set_defaults(handler=run_contribution_ack)
+        if action == "dismiss":
             parser.add_argument("--if-revision", required=True, help="checkpoint revision from contribution show")
 
 
 def register(groups: Any, store: Any) -> None:
     """Extend the existing parser, preserving the plugin note-store verbs."""
-    today = groups.add_parser(
-        "today", help="attention, decisions, actions, due and active work")
-    _output(today, "today")
-    scope = today.add_mutually_exclusive_group()
-    scope.add_argument("--only", action="append", metavar="NAME",
-                       help="keep only this repository's rows, by short name (system), or fleet for items in "
-                            "none; repeat for more; every section and count follows")
-    scope.add_argument("--here", action="store_true",
-                       help="keep only this checkout's registered repository and its companions "
-                            "(sd.status_companions, or a research repo's watchlist), with their open issues")
-    today.add_argument("--all", action="store_true",
-                       help="print every row of every section, not five and `… N more` (text view only)")
-    today.set_defaults(handler=run_today)
+    import sd_today  # `sd today` and its snooze verb (sd:14782); it imports this module
+
+    sd_today.register_today(groups, run_today)
 
     items = store.add_parser("items", help="workspace items from the shared database")
     items.add_argument("--open", action="store_true", help="exclude done items")
@@ -1958,7 +2017,7 @@ def register(groups: Any, store: Any) -> None:
     # Exclusive with `--reason` because both write the same field and a caller
     # supplying both would have one of them silently dropped.
     reason.add_argument("--delivered-by", metavar="SHA",
-                        help="full SHA carrying `Delivers: sd:<id>`, verified against "
+                        help="full SHA carrying `Delivers: sd:<id>` or `Closes: sd:<id>`, verified against "
                              "the default branch and recorded on the transition")
     # Not in the group: it qualifies `--delivered-by` rather than replacing it.
     # Not `--repo`, for the reason `_belongs_to` gives.

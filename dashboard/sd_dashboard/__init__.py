@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -34,8 +35,9 @@ __version__ = "0.1.0"
 #: consent Suggest labels checks before it sends a row (sd:12212).
 #: `runtime.build_digests` hashes each, so a pack update to one restarts the server like a library update.
 #: `sd_lane`'s and `sd_research_publish`'s verb modules ride with them since sd:11310.
-PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_lane_land", "sd_lane_process",
-                "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch", "sd_lib",
+PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_lane_land", "sd_lane_owners",
+                "sd_lane_process", "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch",
+                "sd_lib",
                 "sd_registry", "sd_release", "sd_ship_workflow", "sd_research_publish",
                 "sd_research_publish_base", "sd_research_publish_delivery", "sd_research_publish_hook",
                 "sd_research_publish_images", "sd_research_publish_queue", "sd_research_publish_requests",
@@ -79,15 +81,47 @@ def pack_folders(library_root=None) -> tuple[Path, Path]:
     return folder, folder.parent / "lib" / "sd_pack"
 
 
+#: A module a plugin ships for core to call: `sd_<prefix>` or `sd_<prefix>_<rest>`, its plugin's prefix (sd:15130).
+PLUGIN_MODULE = re.compile(r"sd_([a-z]{2,8})(?:_[a-z0-9_]+)?")
+
+
 def pack_module(name: str):
     """One of `PACK_MODULES`, imported from `pack_folders()` (sd:4955): the read a pack command makes, without its process.
 
     The folder goes last on `sys.path`, so it shadows neither this package nor `sd_db`. `ImportError` when the folder
     or the module is missing, as in an installed copy outside a checkout; the caller runs the command instead.
+    Any other name is a plugin's, looked up after core (`plugin_module`).
     """
-    if name not in PACK_MODULES:
-        raise ImportError(f"{name} is not one of the pack modules the build digest covers")
     for folder in map(str, pack_folders()):
         if folder not in sys.path:
             sys.path.append(folder)
+    if name not in PACK_MODULES:
+        return plugin_module(name)
+    return importlib.import_module(name)
+
+
+def plugin_module(name: str):
+    """`name` from the `lib/` of the registered plugin whose prefix it spells (sd:15130): `sd_research_publish` is
+    `research`'s. The folder goes on `sys.path` after core's, so its modules import each other and core by name.
+
+    Found by prefix, never by searching every plugin, so one plugin cannot answer for another's module. The build digest
+    does not cover these: a plugin update reaches a running server at its restart, as its pages do.
+    """
+    match = PLUGIN_MODULE.fullmatch(name)
+    if match is None:
+        raise ImportError(f"{name} is not one of the pack modules the build digest covers, nor a plugin's sd_<prefix>_*")
+    prefix = match.group(1)
+    sd_lib, plugins = importlib.import_module("sd_lib"), importlib.import_module("sd_main_plugin")
+    try:
+        found = plugins.scan(plugins.registry(sd_lib.machine_config()), prefix)
+    except (sd_lib.ConfigError, plugins.Refusal) as error:
+        raise ImportError(f"{name} ships with the {prefix} plugin, which cannot be looked up: {error}") from error
+    if prefix not in found:
+        raise ImportError(f"{name} ships with the {prefix} plugin, which is not registered here (sd plugin add)")
+    library = found[prefix][0].parent / "lib"
+    if not (library / f"{name}.py").is_file() and not (library / name / "__init__.py").is_file():
+        raise ImportError(f"{name} ships with the {prefix} plugin, but the {prefix} plugin at "
+                          f"{library.parent} ships no lib/{name}.py")
+    if str(library) not in sys.path:
+        sys.path.append(str(library))
     return importlib.import_module(name)

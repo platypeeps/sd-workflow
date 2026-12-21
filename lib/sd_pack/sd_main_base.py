@@ -31,14 +31,17 @@ KIND_REQUIRED = ("fields", "initial-status")
 # surfaces that folded into it, whose renders may still exist on some machine.
 # `build` is the build runner's settings namespace, its keys per host (`build.rate_hold.<host>`): a plugin
 # holding it would let `remove` clear a live rate-limit hold (lead review of sd:12211).
-# `sweep` likewise: the realm sweep's keys are per realm (`sweep.work.mail_query`). These two are every core
-# settings namespace a plugin prefix fits whose keys no fixed list names; hoa and home are in CORE_SETTINGS.
-RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep"})
+# `sweep` likewise: the realm sweep's keys are per realm (`sweep.work.mail_query`). `refresh`, `skills`,
+# `display` and `issues` are core rows too (sd:15114). These are every core settings namespace a plugin
+# prefix fits whose keys no fixed list names; hoa and home are in CORE_SETTINGS.
+RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"})
 #: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
-#: never deletes them. The HOA and Home pages are core until sd:11260; build.* is the build runner's.
+#: never deletes them. The hoa.* and home.* rows the HOA and Home pages read stay kept after those
+#: pages left the core (sd:11260); build.* is the build runner's.
 CORE_SETTINGS = frozenset({"hoa.water_system_folder", "hoa.light_system_folder", "hoa.google_account",
                            "home.drive_folder", "home.google_account", "build.auto_pickup", "build.paused_repos"})
-PREFIX_PATTERN = re.compile(r"^[a-z]{2,5}$")
+# Eight letters fit `research`, whose plugin keeps its URLs (sd:15114).
+PREFIX_PATTERN = re.compile(r"^[a-z]{2,8}$")
 # A tab or action name reaches an argv. Leading dashes and
 # anything shell-shaped are excluded so a name can never read as a flag.
 TAB_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,31}$")

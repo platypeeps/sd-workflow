@@ -153,8 +153,9 @@ def failed_shards(*texts: str) -> list[str]:
 FAILED_TARGET = re.compile(r"^g?make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?([^\]\s]+)\] (?:Error \d+|Interrupt)", re.MULTILINE)
 #: A runner that lists the suites that failed: `check.sh: failed: shared macos; logs kept in <dir>`.
 FAILED_SUITES = re.compile(r"^[\w.-]+: failed:((?: [\w.-]+)+)(?:;.*)?$", re.MULTILINE)
-#: A line that says what failed: a unittest header, an exception, a summary, a make error.
-FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): |^\w*(?:Error|Exception)\b|^FAILED\b|\*\*\* \[|^[\w.-]+: failed:")
+#: A line that says what failed: a unittest header, an exception, a summary, a make error, a bandit finding
+#: (`make audit` prints those on stdout, sd:13853).
+FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): |^\w*(?:Error|Exception)\b|^FAILED\b|\*\*\* \[|^[\w.-]+: failed:|^>> Issue: ")
 FAILURE_LINES_KEPT = 12
 #: How much of one step's output the excerpt ends with, and the excerpt's whole bound.
 STEP_TAIL_CHARS = 600

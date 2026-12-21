@@ -43,8 +43,6 @@ ENV_SH = """\
 #
 # The real file exports the operator's tokens. This one exports the fixture's,
 # so a caller that sources it reaches the doubles and not a vendor.
-export SD_HOME="$HOME"
-export SD_STATE="$HOME/.local/share/sd"
 """
 
 

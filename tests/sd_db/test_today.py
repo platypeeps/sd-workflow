@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import importlib
 import json
 import sys
 import tempfile
@@ -76,6 +77,30 @@ class TheSections(TodayCase):
         found = today.sections(self.connection)
         self.assertEqual((found["summary"]["delivered"], found["summary"]["closed_by_hand"]), (2, 1))
 
+    def test_a_hand_close_that_names_a_commit_is_no_delivery(self):
+        """pack sd:14488: Today read `delivered at <sha>` anywhere in a status note, so "duplicate, never delivered
+        at <sha>" listed a hand close as delivered."""
+        by_hand = self.item("Duplicate", status="in_progress")
+        transition(self.connection, by_hand, "done", who="operator",
+                   reason=f"duplicate, never delivered at {self.SHA} on origin/main")
+        self.assertEqual(today.delivered(self.connection), [])
+        self.assertEqual([row["id"] for row in today.closed_by_hand(self.connection)], [by_hand])
+
+    def test_a_reason_that_names_a_move_is_no_move(self):
+        """Lane review of sd:13971: Today read `-> done` and `-> blocked` anywhere in a status note, so a
+        block reason naming a Jira move to Done listed an open item as closed by hand, and a reason naming
+        a move to blocked read as the item's block."""
+        held = self.item("Held", status="in_progress")
+        transition(self.connection, held, "blocked", who="operator", reason="waits on example.test")
+        workflow.change_status(self.connection, held, "blocked", who="operator",
+                               reason="Jira transition In Progress -> Done failed")
+        moved = self.item("Moved", status="planning")
+        transition(self.connection, moved, "in_progress", who="operator", reason="was planning -> blocked")
+        self.assertEqual(today.closed_by_hand(self.connection), [])
+        self.assertEqual(today.delivered(self.connection), [])
+        row = self.connection.execute(f"SELECT {today._WAIT_COLUMNS} FROM item WHERE id = ?", (moved,)).fetchone()
+        self.assertEqual((row["moved"], row["blocked_at"]), (None, None))
+
     def test_landing_is_each_items_newest_live_entry_with_its_place(self):
         first, second, third, finished, failed, delivered = (
             self.item(title) for title in ("First", "Second", "Third", "Finished", "Failed", "Delivered"))
@@ -93,6 +118,38 @@ class TheSections(TodayCase):
                          [(first, "o/r", "running", 1), (second, "o/r", "pending", 2), (third, "o/r", "pending", 3),
                           (failed, "o/s", "failed", None)])
         self.assertIsNone(found["gate"])
+
+    def test_the_lane_list_and_landing_drop_the_failed_rows_of_delivered_items(self):
+        """sd:13889: a failed row whose every item is done is history, whatever landed it later. One that still
+        owes an open member, whose branch an open build run holds, or whose shape is not the lane's, stays."""
+        done, member, still, held = (self.item(title) for title in ("Done", "Member", "Open", "Held"))
+        rows = [
+            {"id": "e0", "item": done, "status": "failed", "branch": "build/one"},
+            {"id": "e1", "item": done, "closes": [member], "status": "skipped", "branch": "build/one"},
+            {"id": "e2", "item": done, "closes": [still], "status": "failed", "branch": "build/two"},
+            {"id": "e3", "item": held, "status": "failed", "branch": "build/held"},
+            {"id": "e4", "item": done, "closes": [member], "status": "merged", "branch": "build/one"},
+            {"id": "e5", "item": still, "status": "failed", "branch": "build/three"},
+            {"id": "e6", "item": done, "closes": 7, "status": "failed"},
+            {"id": "e7", "item": None, "status": "failed"},
+            {"id": "e8", "item": 2**70, "status": "failed"},
+        ]
+        for position, row in enumerate(rows):
+            self.lane("example-owner/app", row["id"], position=position, **{k: v for k, v in row.items() if k != "id"})
+        for each in (done, member, held):
+            # As a delivery recorded past the lane leaves it: `transition` cancels only the rows after a merge.
+            self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (each,))
+        build = create_build(self.connection, role="author", status="running", item=held)
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, "
+            "updated_at) VALUES ('r1', ?, 1, ?, 'build/held', 'o', '/w', '/r', 'now', 'now')", (build, APP))
+        left = reads.undelivered_lane(self.connection, rows)
+        self.assertEqual([row["id"] for row in left], ["e2", "e3", "e4", "e5", "e6", "e7", "e8"])
+        self.connection.execute("UPDATE runner_run SET released_at = 'now'")
+        self.assertNotIn("e3", [row["id"] for row in reads.undelivered_lane(self.connection, rows)])
+        self.assertEqual(reads.undelivered_lane(self.connection, []), [])
+        landing = today.landing(self.connection)["entries"]
+        self.assertEqual({row["id"] for row in landing} & {done, member, held}, set())
 
     def test_a_bundle_entrys_closes_supersede_a_members_older_entry(self):
         """Pack sd:9694: a member's older failed entry hides once a newer bundle entry closes it."""
@@ -183,6 +240,24 @@ class TheSections(TodayCase):
                           ("lane", landing, "failed", "prepare")])
         self.assertEqual([row["id"] for row in today.queues(self.connection, repos=[LIB], now=NOW)], [stuck])
         self.assertEqual(today.sections(self.connection, now=NOW)["summary"]["queues"], 5)
+
+    def test_a_build_at_a_lane_step_is_landing_not_running(self):
+        """Sd:13980, operator ruling: 18 hub runs read running against sd.machine_cap 4, though only 2 held a
+        builder; the rest sat at lane steps, which hold no slot (sd:8277). Queues lists those as landing."""
+        rows = {}
+        for step in ("building", "enqueued", "checking", "cleaning"):
+            item = self.item(step.title(), repo=APP, status="in_progress")
+            ident = create_build(self.connection, item=item, role="author", status="running")
+            self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+            self.connection.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                "created_at, updated_at, step) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
+                "?, ?, ?)", (f"run{ident}", ident, APP, f"build/sd-{item}", WHEN, WHEN, step))
+            rows[item] = step
+        found = {row["id"]: (row["status"], row["detail"]) for row in today.queues(self.connection, now=NOW)
+                 if row["queue"] == "build"}
+        self.assertEqual(found, {item: ("running" if step == "building" else "landing", step)
+                                 for item, step in rows.items()})
 
     def test_a_lane_entry_in_review_names_its_reviewers_in_queues(self):
         """sd:12463: a merge held for approval names the reviewers it waits on, or that none were requested."""
@@ -369,6 +444,23 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(built, "Review found blockers"), (stale, "Waiting on Alex for the keys")])
 
+    def test_a_new_block_reason_after_the_enqueue_names_the_merges_wait(self):
+        """Lane review of sd:13971: a new reason on a blocked item kept the stamp its block began at, so a
+        prepared entry enqueued after that block read the reason as written before it and named no wait. The
+        note carries when it was written; the block start comes from the move, so Blocked's `since` stays."""
+        began = "2026-09-03T09:00:00+00:00"  # before WHEN, the lane entry's enqueue
+        held = self.item("Blocked, then enqueued by hand", repo=APP)
+        transition(self.connection, held, "blocked", who="build", reason="Review found blockers")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (began, held))
+        self.lane("example-owner/app", f"e-{held}", item=held, status="prepared", step="prepare")
+        workflow.change_status(self.connection, held, "blocked", who="operator", reason="Waiting on Alex")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]}, {held: "Waiting on Alex"})
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual([(row["id"], row["why"], row["since"]) for row in today.blocked(self.connection)],
+                         [(held, "Waiting on Alex", began)])
+        self.assertEqual(workflow.item_state(self.connection, held)["item"]["status_since"], began)
+
     def test_riders_fold_under_the_lead_their_blocked_reason_names(self):
         """sd:12922: a blocked item whose reason reads `rides draft #N (sd:M)` rides M's pull request; one that
         only mentions a draft, names itself or is not blocked rides nothing."""
@@ -385,6 +477,16 @@ class TheSections(TodayCase):
         self.item("Open", repo=APP)
         self.assertEqual(today.riders(self.connection),
                          {lead: [{"id": r, "title": f"Rider {n}", "pr": 60} for n, r in enumerate(rides)]})
+
+    def test_a_rider_its_own_old_prepared_entry_holds_still_rides(self):
+        """sd:13216: a rider whose own pull request closed into the lead's draft keeps its old prepared lane
+        entry, which holds it; `blocked` leaves it out as landing, so it folded under no lead."""
+        lead = self.item("Lead", repo=APP)
+        rider = self.item("Rider", repo=APP)
+        transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead})")
+        self.lane("example-owner/app", f"e-{rider}", item=rider, status="prepared", step="prepare")
+        self.assertEqual(today.blocked(self.connection), [])
+        self.assertEqual(today.riders(self.connection), {lead: [{"id": rider, "title": "Rider", "pr": 60}]})
 
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
@@ -1044,6 +1146,53 @@ class TheSatellite(unittest.TestCase):
         self.assertEqual(own["summary"]["actions"], 1)
         # `sd today` with no `--only` reads every repository: the hub's lane and the satellite's alike.
         self.assertEqual({row["id"] for row in today.sections(satellite, now=NOW)["actions"]}, {mine, theirs})
+
+
+
+class TheTrippedEntry(TodayCase):
+    """Lane review of pack sd:13602: the breaker's trip was stored as a held pending entry, so `LIVE_LANE`
+    and `LANDING_LANE` counted it live after its build run was released. Its own status counts in neither."""
+
+    def tripped(self, title="Tripped"):
+        stuck = self.item(title)
+        self.connection.execute("UPDATE item SET status = 'in_progress', created_at = ? WHERE id = ?",
+                                ("2026-09-01T00:00:00+00:00", stuck))
+        self.connection.execute("DELETE FROM note WHERE item = ?", (stuck,))
+        create_build(self.connection, role="author", status="blocked", item=stuck)
+        # The entry as the lane writes it: `trip_breaker` on an entry `add_entry` would append.
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
+            sd_lane_base = importlib.import_module("sd_lane_base")
+        entry = {"id": "e6", "item": stuck, "closes": [stuck], "status": "pending", "position": 6}
+        sd_lane_base.trip_breaker(self.connection, entry, 6)
+        self.reason = entry["breaker"]["held"]
+        self.lane("o/r", "e6", **{key: value for key, value in entry.items() if key != "id"})
+        return stuck
+
+    def test_a_tripped_items_released_run_leaves_it_stranded(self):
+        stuck = self.tripped()
+        self.assertEqual([(row["id"], "last lane status tripped" in row["why"])
+                          for row in today.stranded(self.connection, now=NOW)], [(stuck, True)])
+
+    def test_landing_gives_a_tripped_entry_no_place_and_names_the_hold(self):
+        stuck, queued = self.tripped(), self.item("Queued")
+        self.lane("o/r", "e7", item=queued, status="pending", position=7)
+        found = today.landing(self.connection)["entries"]
+        self.assertEqual([(row["id"], row["status"], row["place"]) for row in found],
+                         [(queued, "pending", 1), (stuck, "tripped", None)])
+        self.assertEqual(found[1]["why"], self.reason)
+
+    def test_landing_keeps_a_tripped_entry_of_a_done_item(self):
+        """Lead review advisory, round 7 of pack sd:13602: Landing dropped an uncancelled tripped entry once its
+        item was done, so nothing showed the entry that still waits on a release or cancel."""
+        stuck = self.tripped()
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (stuck,))
+        found = today.landing(self.connection)["entries"]
+        self.assertEqual([(row["id"], row["status"], row["why"]) for row in found], [(stuck, "tripped", self.reason)])
+
+    def test_a_tripped_items_build_followup_is_shown(self):
+        stuck = self.tripped()
+        followup = add_note(self.connection, stuck, "action", f"{workflow.BUILD_FOLLOWUP}the lane tripped it")
+        self.assertEqual([row["note"] for row in today.followups(self.connection)], [followup])
 
 
 if __name__ == "__main__":

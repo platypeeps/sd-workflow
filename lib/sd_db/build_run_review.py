@@ -24,6 +24,7 @@ from .build_run_base import (
     EVIDENCE_MAX,
     GATE_NOT_STARTED,
     HELD_NOTES,
+    ITEM_ROUNDS,
     PRIOR_REPORT_BYTES,
     RATE_LIMIT_WAIT_SECONDS,
     RATE_LIMIT_WAITS,
@@ -33,7 +34,6 @@ from .build_run_base import (
     RULED,
     RULINGS,
     RULINGS_APPLIED,
-    untabled_rounds,
 )
 from .build_run_dispatch import _checks_environ
 from .build_run_judge import (
@@ -63,7 +63,25 @@ from .build_run_judge import (
 )
 from .database import transaction
 from .errors import SdDbError
-from .writes import add_note, create_item, record_state
+from .writes import add_note, create_item, record_state, reopen_note
+
+#: `sd-review` triggers past the item's ruling round that name no data-loss, secret-leak or trust-boundary path:
+#: `file_past_cap` files these, and any other trigger, or none, still blocks (sd:14520).
+FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
+
+#: The one form a FILE ruling's reason names the item the lead filed for it in: it starts `filed as sd:N`.
+CITED = re.compile(r"filed as sd:(\d{1,18})\b")
+
+
+def cited_item(db: sqlite3.Connection, reason: str, delivered: Collection[int] = ()) -> int | None:
+    """The item `reason` cites as the blocker's filing, else None (sd:14780). Only a reason that starts
+    `filed as sd:N`, N open and not in `delivered` (it closes with the build), cites: any other wording,
+    a negated or past mention included, files a follow-up (lead 2026-12-19, round 9)."""
+    match = CITED.match(reason)
+    if match and int(match[1]) not in delivered and db.execute(
+            "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(match[1]),)).fetchone():
+        return int(match[1])
+    return None
 
 
 class ReviewSteps:
@@ -80,7 +98,8 @@ class ReviewSteps:
         self.enter("reviewing")
         self.conflict_file.unlink(missing_ok=True)  # the conflict fix, if one ran, is over: review its head
         head = self.head()
-        if self.ruling_round():
+        ruled = self.ruling_round()
+        if ruled:
             asked = self.ruled(head)  # the ruling round ran: its rulings, before the review that reads them
             if asked is not None:
                 return asked
@@ -95,6 +114,21 @@ class ReviewSteps:
             return rerun
         if rerun:
             return self.blocked_round(rerun, head)
+        if ruled and self.ruled_unchanged(head):
+            # The review that found the blockers judged this very tree; a second one only rewords them (sd:14779).
+            # Its blocking report ran no gate: the repository's checks run here, once.
+            failed = rerun if rerun is not None else self.own_checks(head)
+            if isinstance(failed, dict):
+                return failed
+            if failed:
+                return self.blocked_round(failed, head)
+            # No receipt of its own: prepare reads the rulings `rule` recorded (`sd_ship_review.build_ruled`), and
+            # `sd-review` keeps their evidence and lapse rules (lane review of build 4413).
+            self.once(f"ruled-unchanged:{head}", lambda: self.note(
+                self.lead, f"Build run {self.ident}: the ruling round ruled every blocker reject or file and added "
+                           f"no commit, so no second review runs; enqueuing at the ruled head {head[:12]}"))
+            self.reviewed = head
+            return "enqueuing"
         answer: dict | None = None
         argv, prior = self.review_plan(head)
         unknown = waits = 0
@@ -124,7 +158,8 @@ class ReviewSteps:
             unknown += 1
             answer = None
             if prior:  # `sd-review` can refuse a verify plan (input past its bound): retry the branch in full
-                argv, prior = argv[:argv.index("--verify-report")], None  # verify args close the argv
+                # verify args close the argv; a stacked branch's full review keeps its fork base (sd:15105)
+                argv, prior = [*argv[:argv.index("--verify-report")], *self.stacked_base(head)], None
         if answer is None:
             return self.finish("blocked", f"the review gave no answer twice at {head[:12]}; see {self.out('review')}")
         # A blocking report this run settles to a pass is no pass `sd-review` recorded for the lane (sd:10919).
@@ -149,6 +184,8 @@ class ReviewSteps:
         # A short or uncovered report proves nothing else clean: a cleared ruling must not pass it (sd:10286).
         if whole and answer["status"] == "blocking" and self.ruling_round():
             answer = self.settled(answer, head)
+        if whole and answer["status"] == "blocking" and max(self.item_rounds().values(), default=0) >= ITEM_ROUNDS:
+            answer = self.file_past_cap(answer, head)
         if answer.get("held") and not whole:  # `sd-review` held a repeat back in a report that proves no rest clean
             return self.blocked_round(answer["held"], head)
         if answer["status"] in ("clean", "advisory", "skipped"):
@@ -165,10 +202,55 @@ class ReviewSteps:
 
     def ruling_round(self) -> bool:
         """Whether this review follows a ruling round, whose rulings `ruled` applies before it and `settled`
-        reads after: the run's own, after the class pass (sd:10286), or, before this run's first review, the
-        one that carried out the lead's answer to the item round cap's question (`cap_answer`, pack sd:13825)."""
+        reads after: the run's own (`ruling_due`, sd:10286), or, before this run's first review, the one that
+        carried out the lead's answer to the item round cap's question (`cap_answer`, pack sd:13825)."""
         rounds = self.fresh()["review_round"] or 0
-        return rounds == REVIEW_ROUNDS + 1 or rounds == 0 and self.cap_answer() is not None
+        if not rounds:
+            return self.cap_answer() is not None
+        return self.ruling_due(rounds, max(self.item_rounds().values(), default=0))
+
+    @staticmethod
+    def ruling_due(rounds: int, top: int) -> bool:
+        """Whether the fix after this run's blocking round `rounds` is the ruling round: the item's round
+        `ITEM_ROUNDS`, its builder and lane rounds together (`top`, operator ruling, fleet sd:14514), or this
+        run's round past `REVIEW_ROUNDS` when the item is under that cap (sd:10286)."""
+        return top == ITEM_ROUNDS or top < ITEM_ROUNDS and rounds == REVIEW_ROUNDS + 1
+
+    def file_past_cap(self, answer: dict, head: str) -> dict:
+        """The review past the item's ruling round (`ITEM_ROUNDS`, operator ruling, fleet sd:14514), less each
+        blocker on no data-loss or secret-leak path (`sd-review`'s `trigger`), filed as a follow-up item: the
+        build ships without it. Any other still blocks, for the lead to rule (`capped_end`): `loss_or_leak`,
+        `untrusted` (a trust boundary), and a trigger missing or unknown, fail closed (sd:14520 review)."""
+        kept = [row for row in answer["blockers"] if row.get("trigger") not in FILED_TRIGGERS]
+        for index, row in enumerate(row for row in answer["blockers"] if row not in kept):
+            self.once(f"past-cap:{head}:{index}", functools.partial(self.file_follow_up, row, head, past_cap=True))
+        return dict(answer, status="blocking" if kept else "advisory", blockers=kept)
+
+    def cap_unanswered(self) -> str:
+        """Why this run, before its first review, may not build: the newest round-cap question an earlier run of
+        this build asked is open with no standing ruling (a ruling taken back reopens it; round-cap review of
+        build/sd-3759); "" otherwise. Built anyway, it ran no ruling round, around the cap. One resolved with no
+        ruling holds nothing (operator ruling, pack sd:13655). One resolved by an answer that rules nothing, saved
+        before the one form, is reopened here, so Decisions and `--answers` take a new one (lead review at
+        bd0266331), unless a run already applied the rulings of that round: that answer was carried out."""
+        from .needs_sweep import cap_waits, standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
+        for row in self.db.execute("SELECT id, item, body, resolved_at FROM note WHERE item = ? AND kind = "
+                                   "'question' AND body LIKE ? ORDER BY id DESC",
+                                   (self.lead, f"Build run %: {CAP_ASKED}%")):
+            asker = re.match(r"Build run ([0-9a-f]{32}): ", row["body"] or "")
+            if asker is None or asker[1] == self.ident or not self.db.execute(
+                    "SELECT 1 FROM runner_run WHERE id = ? AND build = ?", (asker[1], self.row["build"])).fetchone():
+                continue
+            if standing_ruling(self.db, row) is not None:
+                return ""
+            if row["resolved_at"] is not None:
+                with transaction(self.db):  # read again with the write: a strict answer may have landed since
+                    if self.rulings_applied() or not cap_waits(self.db, row["id"]):
+                        return ""
+                    reopen_note(self.db, row["id"])
+            return (f"the lead's answer to round-cap question #{row['id']} does not stand"
+                    f"{cap_waits(self.db, row['id'])}. Answer question #{row['id']} again, then Retry")
+        return ""
 
     def cap_answer(self) -> dict | None:
         """The lead's standing answer to this build's newest round-cap question (`capped_end`, pack sd:13825),
@@ -187,6 +269,26 @@ class ReviewSteps:
             answer = self.db.execute("SELECT id, body FROM note WHERE id = ?", (ruling,)).fetchone()
             return {"question": row["id"], "id": answer["id"], "body": answer["body"] or ""} if answer else None
         return None
+
+    def cap_ruled(self, found: dict[int, tuple[str, str]]) -> tuple[dict[int, tuple[str, str]], str]:
+        """The rulings file `found` as the lead's standing answer to this build's round-cap question
+        (`cap_answer`) rules it, and why none applies, "" when each verb is the lead's.
+
+        Each reason is the lead's own: the copy's was recorded as the lead's, so a builder that swapped two
+        put each on the wrong blocker (lead review at f65bd958c, pack sd:13655)."""
+        from .needs_sweep import cap_rulings  # noqa: PLC0415 - needs_sweep imports the build family
+        cap = self.cap_answer()
+        if cap is None:  # taken back since the round began: nothing the copy could stand on
+            return {}, "have nothing to copy: the lead's answer no longer stands"
+        asked = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
+        # The one reading that made the answer stand (`cap_rulings`, pack sd:13655).
+        lead = cap_rulings(asked["body"] if asked else "", cap["body"]) or {}
+        differs = ", ".join(str(number) for number, (ruling, _reason) in sorted(found.items())
+                            if number not in lead or lead[number][0] != ruling)
+        if differs:
+            return {}, f"rule blocker(s) {differs} differently from the lead's answer"
+        return {number: (ruling, " ".join(lead[number][1].split()))
+                for number, (ruling, _reason) in found.items()}, ""
 
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
         """This round's `sd-review` argv and the prior report it verifies, if any.
@@ -211,7 +313,14 @@ class ReviewSteps:
         verify = ["--verify-report", str(self.out("prior")), "--base", prior["subject"]["head"]] if prior else []
         # The gate runs `make precheck` alone; the lane prepare runs the suites (sd:11147).
         return [*self.tools.review, "-C", str(self.work), "--scope", "branch", "--json", "--precheck-only",
-                *verify], prior
+                *(verify or self.stacked_base(head))], prior
+
+    def stacked_base(self, head: str) -> list[str]:
+        """A full review's `--base`: a stacked branch's own change, from its fork off the PR base (sd:14233)."""
+        if not self.stacked():
+            return []
+        return ["--base", _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head],
+                                env=self.env).strip()]
 
     def verified_digest(self) -> str | None:
         """The digest of the prior report this round's review verified, from its own report; None if none."""
@@ -624,30 +733,34 @@ class ReviewSteps:
         return {path: set() if (path in fix and not fix[path]) or (path in branch and not branch[path])
                 else fix.get(path, set()) | branch.get(path, set()) for path in fix.keys() | branch.keys()}
 
-    def file_follow_up(self, row: dict, head: str, *, rebut: bool = True) -> None:
+    def file_follow_up(self, row: dict, head: str, *, rebut: bool = True, past_cap: bool = False) -> None:
         """One deferred blocker as a follow-up item, its note and its rebuttal, in one transaction (pack sd:9769).
 
         The lane reviews the branch again; the rebuttal, in the record `sd-review` reads for this branch
-        (pack sd:9270), holds back the same finding there and tells its readers where it went."""
+        (pack sd:9270), holds back the same finding there and tells its readers where it went. `past_cap`: one
+        `file_past_cap` filed, ruled as a ruling round's FILE is, so its cited repeat is held back too."""
         title = f"Review follow-up from build {self.row['branch']}: {row.get('path')}:{row.get('line')}"
+        why = (f"it is past the item's {ITEM_ROUNDS} blocking review rounds and on no data-loss or secret-leak "
+               f"path (operator ruling, fleet sd:14514)" if past_cap else
+               "it is on code the build's fix did not change (pack sd:9769)")
         repository = self.github()
         with transaction(self.db):
             filed = create_item(self.db, kind="task", title=f"{title} {row.get('summary') or ''}"[:200],
                                 repo=self.row["repo"])
             add_note(self.db, filed, "comment", f"Build run {self.ident} round {self.fresh()['review_round'] or 0} "
-                                                f"found this on code its fix did not change, so it is filed, not a "
-                                                f"blocker (pack sd:9769): {self.summary([row], None)}")
+                                                f"filed this blocker, not fixed: {why}: {self.summary([row], None)}")
             if repository and rebut:  # no GitHub origin: `sd-review` reads no rebuttal there either
                 # Every instance too: the lane drops the rebuttal once any file the finding names changes.
                 # And each file the branch changes: a lane gate fix to its own caller lapses it (sd:9769).
                 raw = {"path": self.locations(row)[0][0], "summary": row.get("summary"), "line": row.get("line"),
-                       "instances": [str(entry) for entry in row.get("instances") or []] + list(self.judged)}
+                       "instances": [str(entry) for entry in row.get("instances") or []] + list(self.judged),
+                       **({"evidence": row.get("evidence")} if past_cap else {})}
                 record_state(self.db, "checkpoint", key=f"ship-adjudication:build-run:{self.ident}:{filed}", body={
                     "decision": "accepted", "proposal": {
                         "bindings": {"repository": repository, "branch": self.row["branch"], "head": head},
                         "findings": [{"raw_finding": raw, "response_disposition": "rebutted",
-                                      "reason": f"filed as follow-up sd:{filed}: it is on code the build's fix did "
-                                                f"not change (pack sd:9769)"}]}})
+                                      **({"ruled": True} if past_cap else {}),
+                                      "reason": f"filed as follow-up sd:{filed}: {why}"}]}})
 
     def github(self) -> str:
         """The repository's GitHub `owner/name`, lowercased, as a rebuttal binds it; "" with no GitHub origin."""
@@ -671,9 +784,10 @@ class ReviewSteps:
         """The rulings file as {blocker number: (ruling, reason)} and what did not read, "" for nothing.
 
         External input: a row counts only as an object with an int `blocker` in 1..count, a known `ruling` and a
-        `reason` that is text; the reason is folded to one line and cut. Two rulings for one blocker rule
+        `reason` that is text; the reason is folded to one line, and `rule` cuts it once it read its cite. Two rulings for one blocker rule
         neither: no order says which the builder meant. `capped`: the round copies a round-cap answer, which
-        has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read."""
+        has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read; its reasons are the answer's
+        (`cap_ruled`), so a row needs none."""
         try:
             rows = json.loads(self.rulings.read_text(encoding="utf-8"))
         except OSError:
@@ -687,9 +801,9 @@ class ReviewSteps:
         for row in rows:
             number, ruling, reason = (row.get(key) for key in ("blocker", "ruling", "reason")) if isinstance(
                 row, dict) else (None, None, None)
-            reason = " ".join(reason.split())[:REASON_MAX] if isinstance(reason, str) else ""
-            if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS or not reason
-                    or capped and ruling == "ask"):
+            reason = " ".join(reason.split()) if isinstance(reason, str) else ""
+            if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS
+                    or (ruling == "ask" if capped else not reason)):
                 bad += 1
             elif number in found or number in twice:
                 twice.add(number)
@@ -725,7 +839,8 @@ class ReviewSteps:
                                           f"blockers stand unruled: {' '.join(self.summary(self.round_blockers()).split())}")
         blockers = self.round_blockers()
         # A round-cap answer rules every blocker (round 2 of pack sd:13825): an `ask` there is no copy of it.
-        found, unread = self.read_rulings(len(blockers), (self.fresh()["review_round"] or 0) == 0)
+        capped = (self.fresh()["review_round"] or 0) == 0
+        found, unread = self.read_rulings(len(blockers), capped)
         if not blockers:  # a ruling round follows a blocking round: none that read is a round file lost
             unread = "the round's blockers did not read"
         if unread:
@@ -735,6 +850,15 @@ class ReviewSteps:
             return self.finish("blocked", f"the ruling round's rulings at {head[:12]} do not rule every blocker "
                                           f"({unread}), so none is applied: "
                                           f"{' '.join(self.summary(blockers).split()) if blockers else 'no blocker read'}")
+        differs = ""
+        if capped:
+            # The builder copies the lead's answer; a copy that rules a blocker another way is no copy (pack
+            # sd:13858). Fail closed as above: nothing applied, no mark written. From here on `found` holds the
+            # lead's reasons: the note, the filed item and the rebuttal read no other.
+            found, differs = self.cap_ruled(found)
+        if differs:
+            return self.finish("blocked", f"the ruling round's rulings at {head[:12]} {differs}, so none is applied: "
+                                          f"{' '.join(self.summary(blockers).split())}")
         repository = self.github()
         delta = self.branch_delta(head, head) if found else {}
         changed = None if delta is None else delta.keys()
@@ -755,7 +879,7 @@ class ReviewSteps:
             self.once(f"ruling:{head}:{number}", functools.partial(
                 self.rule, number, row, ruling, reason, head, repository, changed,
                 None if moved is None else moved.keys(), None if words is None else words[1], reached))
-        asked = [(blockers[number - 1], reason) for number, (ruling, reason) in sorted(found.items()) if ruling == "ask"]
+        asked = [(blockers[number - 1], reason[:REASON_MAX]) for number, (ruling, reason) in sorted(found.items()) if ruling == "ask"]
         if asked:
             # Kept beside the body until the run ends: a replay of this end reads the same rulings.
             # One line: a summary's own newline or `Option:` line must not reshape the question.
@@ -771,6 +895,49 @@ class ReviewSteps:
             self.db, "checkpoint", key=f"{RULINGS_APPLIED}{self.row['build']}", body=self.round_mark()))
         self.rulings.unlink(missing_ok=True)
         return None
+
+    def ruled_unchanged(self, head: str) -> bool:
+        """Whether `ruled` applied a REJECT or FILE ruling at `head` for every blocker of the last blocking round,
+        `head` is that round's own head (no commit since, sd:14779), and each blocker of the lead's blocking
+        review of `head` is one of them, so prepare reads that review as ruled (`sd_ship_review.build_ruled`);
+        else False, and the review runs. A FIX, an `ask`, a lapsed ruling or a gate line writes no `RULED` record.
+        `sd-review` records only a whole review that covers the branch, so a patch-only or short one, which
+        proves no rest of the tree clean, leaves no record here and reviews again (review of build 4397).
+        Bound to the round's own report (`review_files`): whole, covering the branch, its blockers the round's,
+        and the record's blockers exactly those. An older review of `head`, recorded with fewer, is no record
+        of the round (lane review of build 4413). A report that does not read reviews again (fail closed)."""
+        blockers = self.round_blockers()
+        if not blockers or head != self.round_head():
+            return False
+        places = sorted(self.place(row) for row in blockers)
+        report = self.review_answer(self.review_files()[0], head)
+        if not report or report["status"] != "blocking" or not (report["complete"] and report["covers"]) \
+                or sorted(self.place(row) for row in report["blockers"]) != places:
+            return False
+        key = f"{RULED}{self.ident}:{head}:"
+        ruled: dict[str, Any] = {}
+        for name, body in self.db.execute("SELECT key, body FROM state WHERE kind = 'checkpoint' "
+                                          "AND substr(key, 1, ?) = ?", (len(key), key)):
+            try:
+                ruled[name[len(key):]] = json.loads(body)
+            except (TypeError, ValueError, RecursionError):
+                return False
+        if set(ruled) != {str(number) for number in range(1, len(blockers) + 1)}:
+            return False
+        repository, branch = self.github(), self.row["branch"]
+        found = self.db.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = "
+                                "'checkpoint' AND key = ?)", (f"review:v1:{repository}:{branch}",)).fetchone()
+        try:
+            record = json.loads(found[0]) if found and repository else None
+        except (TypeError, ValueError, RecursionError):
+            return False
+        if not isinstance(record, dict) or [record.get(name) for name in ("repository", "branch", "head", "status")] \
+                != [repository, branch, head, "blocking"] or not isinstance(record.get("findings"), list) \
+                or not record.get("base"):
+            return False
+        recorded = [row for row in record["findings"] if isinstance(row, dict) and row.get("disposition") == "blocking"]
+        return sorted(self.place(row) for row in recorded) == places == sorted(
+            self.place(row) for row in ruled.values() if isinstance(row, dict))
 
     def rulings_applied(self) -> bool:
         """Whether `ruled` applied rulings for the blockers of the last blocking round (`round_mark`), in this
@@ -916,8 +1083,14 @@ class ReviewSteps:
             if self.db.execute("SELECT 1 FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
                                (self.lead, len(mark), mark)).fetchone():
                 return
-            filed = None
-            if follow_up:
+            # A reason that starts `filed as sd:N` is that filing: a second is a duplicate (sd:14780).
+            filed = cited_item(self.db, reason, {self.lead, *self.others}) if follow_up else None
+            reason = reason[:REASON_MAX]  # after the cite: a cut can end inside it, as another item (sd:14822)
+            if filed:
+                add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round ruled this review "
+                                                    f"blocker filed here ({reason}{lapsed}): "
+                                                    f"{self.summary([row], None)}")
+            elif follow_up:
                 filed = create_item(self.db, kind="task", repo=self.row["repo"], title=(
                     f"Review follow-up from build {self.row['branch']}: {row.get('path')}:{row.get('line')} "
                     f"{row.get('summary') or ''}")[:200])
@@ -979,11 +1152,19 @@ class ReviewSteps:
             if code == 125 and self.refused():  # the gate started nothing: unknown, never a failure of the code
                 raise Unread(f"sd gate run did not start `{said}`; see {self.out('checks.err')}")
             if code != 0:
-                tail = "".join(path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
-                               for path in (self.out("checks"), self.out("checks.err")))
+                out, err = (path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+                            for path in (self.out("checks"), self.out("checks.err")))
+                tail = out + err
                 if managed and code == 1 and not tail.lstrip().startswith("{"):
                     # `sd gate check` refused (no worktree, no commit): it printed no result, so no check ran.
                     raise Unread(f"sd gate check gave no result at {head[:12]}: {tail.strip()[-500:]}")
+                if managed and code == 1:
+                    # sd:15028: the gate's slot-wait lines on stderr filled the tail and hid what failed, so a
+                    # failed test read as a busy gate. Its summary says what failed; a run with no slot ran nothing.
+                    summary, timed_out = _gate_said(out)
+                    if timed_out:
+                        raise Unread(f"sd gate check ran no check at {head[:12]}: no gate slot came free in its bound")
+                    tail = summary or tail
                 return [{"path": said, "line": "-", "summary": f"exit {code}: {tail.strip()[-1500:]}"}]
             # A check that rewrote a tracked file tested a tree `head` does not hold; an unread status raises Unread.
             changed = _read([*self.tools.git, "-C", str(self.work), "-c", "core.quotePath=false", "status",
@@ -1007,12 +1188,11 @@ class ReviewSteps:
         except ValueError:  # not UTF-8: the builder rewrites it, as for any other refusal
             return [f"the title at {self.title} or the body at {self.body} is not UTF-8 text"]
         refused = self.checked(self.work, self.base(), head, title.strip(), body) if self.checked else []
-        # What enqueue refuses `no_failure_table` comes back here first, before a review is spent (sd:12832).
-        # An unmanaged build reaches no lane, so nothing asks it for the table.
-        rounds = None if build.unmanaged(self.db, self.row["repo"]) else untabled_rounds(
-            self.db, self.delivering(head, body), body)
-        return (refused + self.untabled(head, body) + self.undesigned(head, body)
-                + self.unplanned(head, body) + ([rounds] if rounds else []))
+        # sd:13230: the body lint, a prose step of the brief that blocked 41 runs at enqueue in 30 days, is an
+        # assert of the builder's report: a refusal is a fix round before any review is spent.
+        linted = self.body_lint() if body else None
+        return (refused + ([linted] if linted else []) + self.untabled(head, body) + self.undesigned(head, body)
+                + self.unplanned(head, body))
 
     def lead_pass(self, head: str, status: str) -> None:
         """Record the review at `head` this run settled to a pass (every blocker ruled or deferred) as the lead
@@ -1037,6 +1217,7 @@ class ReviewSteps:
             "repository": repository, "branch": self.row["branch"], "head": head, "base": base, "status": status,
             "binding": binding, "reviewed_by": report.get("reviewed_by", []), "challenge": False,
             "copilot_automatic": copilot.get("automatic"), "settled_by": f"build run {self.ident}",
+            **({"lens": report["lens"]} if report.get("lens") else {}),  # the review kind it stands for (sd:13401)
             # Its rulings judged the tree at `head`: a catch-up merge may add the caller one said was missing.
             "head_only": True})
 
@@ -1105,3 +1286,19 @@ class ReviewSteps:
                  + (f" (class {row.get('family')}; instances: {', '.join(map(str, row['instances']))})"
                     if isinstance(row.get("instances"), list) and row["instances"] else "") for row in blockers]
         return "; ".join(lines[:limit]) if limit else "\n".join(f"- {line}" for line in lines)
+
+
+def _gate_said(out: str) -> tuple[str, bool]:
+    """`sd gate check`'s JSON result on stdout: its `summary` ("" when it names none), and whether its gate
+    waited out the slot bound and ran no check (`report.gate_slot.timed_out`, pack sd:7412). Not JSON: ("", False)."""
+    try:
+        said = json.loads(out)
+    except ValueError:
+        return "", False
+    if not isinstance(said, dict):
+        return "", False
+    report = said.get("report")
+    slot = report.get("gate_slot") if isinstance(report, dict) else None
+    summary = said.get("summary")
+    return (summary if isinstance(summary, str) else "",
+            isinstance(slot, dict) and slot.get("timed_out") is True)

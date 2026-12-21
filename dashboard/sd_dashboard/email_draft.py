@@ -39,6 +39,7 @@ from urllib.parse import quote
 from sd_db import workflow
 from sd_db.errors import SdDbError
 from sd_db.progress import CANCELLABLE_TASK_KINDS
+from sd_db.untrusted import wrap
 
 from . import notes_screen
 from .claude_env import SHELL_ENV
@@ -98,7 +99,8 @@ def prompt(state: dict) -> str:
     head = f"Item sd:{row['id']}\nTitle: {row['title']}\nStatus: {row['status']}\nDescription: {_text(row['body']) or '(none)'}\n"
     while notes and len(head) + sum(len(line) + 1 for line in notes) > TEXT_MAX:
         notes.pop(0)
-    return f"{PROMPT}\n\n---\n{head}Notes, oldest first:\n" + ("\n".join(notes) or "(none)") + "\n"
+    # sd:12599: an item's title and notes can hold mail, alert titles and review text: outside text, marked as data.
+    return f"{PROMPT}\n\n---\n" + wrap("work item", f"{head}Notes, oldest first:\n" + ("\n".join(notes) or "(none)")) + "\n"
 
 
 def reply(text: str) -> tuple[str, str]:
@@ -233,8 +235,7 @@ def _realm_account(connection, row) -> tuple[str | None, str, str]:
     from sd_db import writes
 
     from . import realm_sweep
-    from .hoa_screen import checkout
-    from .places import realm_of, realms
+    from .places import checkout, realm_of, realms
 
     swept = _swept_by(row)
     if swept:

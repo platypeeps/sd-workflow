@@ -153,3 +153,18 @@ a.pbar:hover { background: var(--color-well); }
   .ph-strip rect, .ph-track rect { fill: CanvasText; stroke: Canvas; }
   .ph-review, .ph-gated { fill: Highlight; }
 }
+
+/* Lane queue (sd:14215): the repositories as checkboxes, then each merge's lane time by when it finished. */
+#lr-window { margin-left: auto; }
+.lr-repos { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-sm); margin: 0 0 var(--space-sm); padding: 0; border: 0; min-width: 0; }
+.lr-repos legend { padding: 0; margin-bottom: var(--space-2xs); font-size: var(--text-sm); color: var(--color-ink-2); }
+.lr-repos legend small { margin-left: var(--space-2xs); }
+.lr-repos .chk { font: var(--text-sm)/1.3 var(--font-data); overflow-wrap: anywhere; min-width: 0; }
+.lr-plot { margin: 0 0 var(--space-md); }
+.lr-svg { display: block; width: 100%; height: auto; max-height: 12rem; overflow: visible; }
+.lr-axis { stroke: var(--color-rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.lr-tick { fill: var(--color-ink-2); font: var(--text-xs) var(--font-data); }
+.lr-run { fill: var(--color-series-1); fill-opacity: 0.75; }
+.lr-median { fill: none; stroke: var(--color-accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+@media (forced-colors: active) { .lr-run { fill: CanvasText; } .lr-median { stroke: Highlight; } }
+.lr-line { margin: 0 0 var(--space-sm); font-size: var(--text-sm); color: var(--color-ink); }

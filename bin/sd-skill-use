@@ -165,10 +165,14 @@ def skill_and_mode(payload: dict) -> tuple[str, str] | None:
         prompt = payload.get("prompt")
         if not isinstance(prompt, str):
             return None
-        first = prompt.strip().split(maxsplit=1)[:1]
-        if not first or not first[0].startswith("/") or len(first[0]) < 2:
+        if not prompt.lstrip().startswith("/"):
             return None
-        return first[0][1:], "direct"
+        try:  # the one reading of a slash token, shared with the Codex scan (sd:13583)
+            from sd_codex import slash_skill  # noqa: PLC0415 - only a slash prompt pays the import
+        except Exception:  # noqa: BLE001 - a hook never breaks a prompt
+            return None
+        named = slash_skill(prompt)
+        return (named, "direct") if named else None
     if event != "PreToolUse":
         return None
     tool = payload.get("tool_name")

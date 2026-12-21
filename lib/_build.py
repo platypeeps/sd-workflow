@@ -37,7 +37,7 @@ NAME = "sd_db"
 DISTRIBUTION = "sd-db"
 VERSION = "0.1.0"
 SUMMARY = "The one database and its fixture harness."
-REQUIRES_PYTHON = ">=3.13"
+REQUIRES_PYTHON = ">=3.14"
 
 TAG = "py3-none-any"
 

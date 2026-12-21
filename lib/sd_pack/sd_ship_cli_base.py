@@ -24,6 +24,14 @@ from datetime import datetime, timezone
 
 import sd_lane
 import sd_lib
+import sd_protection
+
+# sd:2998's steering rule is `sd_review_lenses`'s, so the research lens reads the same one (sd:13401).
+from sd_review_lenses import AGENT_INSTRUCTION_NAMES as AGENT_INSTRUCTION_NAMES
+from sd_review_lenses import AGENT_INSTRUCTION_SUFFIXES as AGENT_INSTRUCTION_SUFFIXES
+from sd_review_lenses import CODE_DIRECTORIES as CODE_DIRECTORIES
+from sd_review_lenses import DESIGN_RECORDS as DESIGN_RECORDS
+from sd_review_lenses import steers_agents as steers_agents
 from sd_ship_bindings import binding_manifest, review_binding
 from sd_ship_history import digest
 from sd_ship_remote import (
@@ -128,8 +136,8 @@ DELIVERING_KINDS = ("task", "followup")
 #: fails less. Judging whether a test is strong enough is the reviewer's job
 #: and is exactly what CI cannot do, so the exemption would let a branch get
 #: reviewed and then gut the test pinning the defect with the gate none the
-#: wiser. And in this pack several tests *are* the product: `test_loc_caps.py`
-#: and `test_sd_review_boundary.py` cap what the review lane may grow to and
+#: wiser. And in this pack several tests *are* the product:
+#: `test_sd_review_boundary.py` caps what the review lane may grow to and
 #: `test_no_shipped_shell.py` keeps shell out of `bin/`, so changing them
 #: changes what the pack permits.
 #:
@@ -142,17 +150,6 @@ UNSHIPPED_PREFIXES = ("docs/",)
 #: sd:2998. The pack pin a consumer repository carries; a branch changing only
 #: these is a pin bump, which gets the gate and no model review.
 PIN_FILES = (".sd-pack-rev",)
-#: sd:2998. Directories whose files run or steer an agent, prose included: a
-#: path under one is never docs-only, whatever a repository's `docs_skip` says.
-#: `skills/` is the pack's payload, so a `SKILL.md` is code here.
-CODE_DIRECTORIES = frozenset({"bin", "tests", "skills", "hooks", "scripts"})
-#: sd:2998. Agent-instruction files by name, compared case-folded, anywhere in
-#: the tree: they steer automation however Markdown-shaped they are.
-AGENT_INSTRUCTION_NAMES = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md",
-                                     "copilot-instructions.md"})
-AGENT_INSTRUCTION_SUFFIXES = (".mdc", ".instructions.md")
-#: sd:2998. A design record gets the planning review, not a skip here.
-DESIGN_RECORDS = "docs/work/"
 #: The prepare flags that ask for a model review; any one keeps it.
 REVIEW_REQUEST_FLAGS = ("provider", "additional_review_for", "retry_review", "restart_review")
 #: How many shipped paths a stale-review refusal names before it counts the rest.
@@ -161,19 +158,6 @@ UNSHIPPED_NAMED = 5
 #: object. JSON's names, not Python's: the reader is looking at a review's
 #: output. `bool` is looked up by exact type, so it does not fall into `int`.
 JSON_KINDS = {list: "array", str: "string", int: "number", float: "number", bool: "boolean", type(None): "null"}
-
-
-def steers_agents(path: str) -> bool:
-    """Whether `path` may run or steer an agent, so it is never docs-only (sd:2998).
-
-    Any dot-directory or dotfile counts (`.claude/`, `.github/`, `.cursorrules`,
-    and every tool's next one), as do the `CODE_DIRECTORIES` and the
-    agent-instruction names: docs-only is the allow-list, plain prose outside them.
-    """
-    parts = path.split("/")
-    name = parts[-1].casefold()
-    return (any(part.startswith(".") for part in parts) or bool(CODE_DIRECTORIES & set(parts[:-1]))
-            or name in AGENT_INSTRUCTION_NAMES or name.endswith(AGENT_INSTRUCTION_SUFFIXES))
 
 
 def design_only(paths: list[str]) -> bool:
@@ -546,7 +530,7 @@ def merge_allowed(base: str, protection: dict, method: str = "squash") -> None:
 
 
 #: The repository field that says GitHub allows each merge method.
-ALLOW_FIELD = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+ALLOW_FIELD = sd_protection.ALLOW_FIELD
 #: The trailers sd-ship writes into a rebase tip, taken out again when a later prepare writes them anew.
 SHIP_TRAILERS = (sd_lib.ITEM_TRAILER, sd_lib.DELIVERS_TRAILER, sd_lib.REVIEWED_BASE_TRAILER)
 #: The trailers that close an item; a rebase lands a branch commit's own as `Refs:` (sd:6790).

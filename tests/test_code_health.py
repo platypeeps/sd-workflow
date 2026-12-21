@@ -1,9 +1,10 @@
 """What `bin/` may not become, measured instead of asserted.
 
 This replaces one check, not one file: `BIN_CAP` in `tests/test_loc_caps.py`,
-which capped total lines under `bin/`. That file survives and still enforces
-the `migrate-*` ceiling; the `bin/` total was retired here, and the dashboard
-ceilings went with `dashboard/` at sd:719 step 7.
+which capped total lines under `bin/`. That file is deleted (sd:13587);
+`tests/test_sd_review_boundary.py` still enforces the `migrate-*` ceiling;
+the `bin/` total was retired here, and the dashboard ceilings went with
+`dashboard/` at sd:719 step 7.
 
 That cap was raised eighteen times in eleven days and lowered never, while
 `bin/` grew from 8,000 lines to the 20,803 it was retired at -- so it never
@@ -171,7 +172,7 @@ def _is_migration_tool(path: pathlib.Path) -> bool:
     """`bin/migrate-*`, and only there, because that is what still has a cap.
 
     The exception is inherited from `MIGRATE_CAP`, which governs `bin/migrate-*`
-    alone (`tests/test_loc_caps.py`). The corpus has been `bin/` alone since
+    alone (`tests/test_sd_review_boundary.py`). The corpus has been `bin/` alone since
     sd:719 step 7, so `sources()` and `expected` never see a `migrate-*` file
     from another tree; the directory stays part of the predicate because it
     states the cap's own scope rather than borrowing the caller's. Keyed on
@@ -1312,7 +1313,7 @@ def _conflicted_repo(root: pathlib.Path) -> None:
             ["git", "-c", "user.email=health@example.invalid",
              "-c", "user.name=code health", "-c", "commit.gpgsign=false",
              *argv],
-            cwd=root, capture_output=True, text=True, check=check)
+            cwd=root, capture_output=True, text=True, check=check, env=clean_environment())
 
     conflicted = root / "f.txt"
     git("init", "-q", "-b", "main", ".")
@@ -1349,7 +1350,7 @@ class Enumeration(unittest.TestCase):
 
             stages = subprocess.run(
                 ["git", "ls-files", "-u", "--", "f.txt"],
-                cwd=root, capture_output=True, text=True, check=True).stdout
+                cwd=root, capture_output=True, text=True, check=True, env=clean_environment()).stdout
             self.assertEqual(
                 [line.split("\t")[0].split()[-1] for line in stages.splitlines()],
                 ["1", "2", "3"],
@@ -1359,7 +1360,7 @@ class Enumeration(unittest.TestCase):
             raw = subprocess.run(
                 # ls-files-form: plain -- the repetition is what this asserts
                 ["git", "ls-files", "-z", "--", "f.txt"],
-                cwd=root, capture_output=True, text=True, check=True).stdout
+                cwd=root, capture_output=True, text=True, check=True, env=clean_environment()).stdout
             self.assertEqual(
                 [name for name in raw.split("\0") if name],
                 ["f.txt", "f.txt", "f.txt"],
@@ -1383,6 +1384,130 @@ class Enumeration(unittest.TestCase):
             _conflicted_repo(root)
             self.assertEqual(tracked(root=root), [root / "f.txt"])
             self.assertNotIn(root / "f.txt", tracked("bin"))
+
+
+# sd:13625: one file, one ceiling. The total over `bin/` said no to every
+# capability, so it was raised each time (the module docstring). A file's own
+# count is answered by a split, which adds no line to refuse, so it can hold.
+FILE_CEILING = 1_500
+
+#: Every governed file already past `FILE_CEILING`, at its measured count.
+#: A pin only falls: a file that shrinks lowers its pin in the same change,
+#: and leaves the table once it is at or under the ceiling. Never raise one;
+#: split the file instead. A path named here selects this module on a
+#: narrowed gate (`select-tests.py` matches the path as a token), so a change
+#: to a pinned file meets its pin on every run; a file that first passes the
+#: ceiling waits for the full run.
+OVERSIZED: dict[str, int] = {
+    "bin/sd-review": 3_578,
+    "bin/sd_install.py": 2_853,
+    "dashboard/sd_dashboard/health_screen.py": 1_592,
+    "dashboard/sd_dashboard/server.py": 1_887,
+    "lib/sd_db/backup.py": 2_529,
+    "lib/sd_db/build_base.py": 1_633,
+    "lib/sd_db/build_claim.py": 1_563,
+    "lib/sd_db/contributions.py": 1_829,
+    "lib/sd_db/protection.py": 2_212,
+    "lib/sd_db/reads.py": 2_628,
+    "lib/sd_db/repos.py": 1_673,
+    "lib/sd_db/workflow.py": 1_907,
+    "lib/sd_db/writes.py": 1_890,
+    "lib/sd_db/writing.py": 1_599,
+    "lib/sd_pack/sd_lane_checks.py": 1_540,
+    "lib/sd_pack/sd_lane_train.py": 1_691,
+    "lib/sd_pack/sd_lib.py": 4_529,
+    "lib/sd_pack/sd_registry.py": 1_970,
+    "lib/sd_pack/sd_research_publish_hook.py": 1_821,
+    "lib/sd_pack/sd_ship_review.py": 2_917,
+    "lib/sd_pack/sd_skill_intake.py": 1_775,
+    "lib/sd_pack/sd_status_cli.py": 3_857,
+    "lib/sd_pack/sd_work.py": 2_083,
+}
+
+
+def governed_files(root: pathlib.Path = REPO_ROOT) -> dict[str, int]:
+    """Tracked Python under `bin/`, `lib/` and `dashboard/`, by line count.
+
+    Wider than `sources()`: a line count needs no parse, so `lib/sd_db/` and
+    `dashboard/` are held too. Tests stay out: a table of cases grows by one
+    per fix, and the files this ceiling targets are the modules (sd:13625).
+    A tracked file that is absent or not UTF-8 raises: counted as zero it
+    would pass for the wrong reason.
+    """
+
+    counts = {}
+    for path in tracked("bin", "lib", "dashboard", root=root):
+        name = path.relative_to(root)
+        if "tests" in name.parts or not (path.suffix == ".py" or _is_python_script(path)):
+            continue
+        with path.open(encoding="utf-8") as handle:
+            counts[name.as_posix()] = sum(1 for _ in handle)
+    return counts
+
+
+def file_ceiling_problems(counts: dict[str, int], pinned: dict[str, int],
+                          ceiling: int = FILE_CEILING) -> list[str]:
+    """Each way `counts` breaks the ceiling or `pinned` is out of date."""
+
+    problems = []
+    for name, count in sorted(counts.items()):
+        limit = pinned.get(name, ceiling)
+        if count > limit:
+            problems.append(f"{name}: {count} lines, over its limit of {limit}; split it")
+    for name, limit in sorted(pinned.items()):
+        count = counts.get(name)
+        if count is None:
+            problems.append(f"{name}: pinned but not governed; drop its OVERSIZED entry")
+        elif count <= ceiling:
+            problems.append(f"{name}: {count} lines, under the ceiling; drop its OVERSIZED entry")
+        elif count < limit:
+            problems.append(f"{name}: {count} lines, pinned at {limit}; lower the pin to {count}")
+    return problems
+
+
+class FileCeiling(unittest.TestCase):
+    """sd:13625: no governed file passes 1,500 lines, and the old ones only shrink."""
+
+    def test_no_file_passes_its_ceiling_and_every_pin_is_current(self) -> None:
+        self.assertEqual([], file_ceiling_problems(governed_files(), OVERSIZED))
+
+    def test_each_kind_of_breach_is_named(self) -> None:
+        pinned = {"big.py": 20, "shrunk.py": 20, "fixed.py": 20, "gone.py": 20}
+        counts = {"new.py": 11, "ok.py": 10, "big.py": 21, "shrunk.py": 15, "fixed.py": 10}
+        self.assertEqual(file_ceiling_problems(counts, pinned, ceiling=10), [
+            "big.py: 21 lines, over its limit of 20; split it",
+            "new.py: 11 lines, over its limit of 10; split it",
+            "fixed.py: 10 lines, under the ceiling; drop its OVERSIZED entry",
+            "gone.py: pinned but not governed; drop its OVERSIZED entry",
+            "shrunk.py: 15 lines, pinned at 20; lower the pin to 15",
+        ])
+
+    def test_a_python_entry_point_is_governed_and_a_shell_one_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_environment())
+            (root / "bin").mkdir()
+            (root / "bin" / "tool").write_text("#!/usr/bin/env python3\nx = 1\n", encoding="utf-8")
+            (root / "bin" / "shell").write_text("#!/bin/sh\ntrue\n", encoding="utf-8")
+            (root / "lib" / "tests").mkdir(parents=True)
+            (root / "lib" / "tests" / "test_x.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=clean_environment())
+            self.assertEqual(governed_files(root), {"bin/tool": 2})
+
+    def test_a_tracked_file_that_cannot_be_read_raises(self) -> None:
+        """Counted as zero, an undecodable or absent file would pass under any limit."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_environment())
+            (root / "lib").mkdir()
+            module = root / "lib" / "module.py"
+            module.write_bytes(b"x = '\xff'\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=clean_environment())
+            with self.subTest("not UTF-8"), self.assertRaises(UnicodeDecodeError):
+                governed_files(root)
+            module.unlink()  # still in the index, as in a partial checkout
+            with self.subTest("absent"), self.assertRaises(FileNotFoundError):
+                governed_files(root)
 
 
 #: The two `Makefile` variables that name what Ruff and mypy read, as the
@@ -1429,7 +1554,7 @@ class GitFloor(unittest.TestCase):
 
     def test_this_git_reaches_the_floor(self):
         line = subprocess.run(["git", "--version"], capture_output=True,
-                              text=True, check=True).stdout
+                              text=True, check=True, env=clean_environment()).stdout
         version = git_version(line)
         self.assertIsNotNone(version, f"cannot read a version from {line!r}")
         self.assertGreaterEqual(
@@ -1456,7 +1581,7 @@ class LintPaths(unittest.TestCase):
 
     `LINT_RUFF_PATHS` and `LINT_MYPY_PATHS` named `dashboard` until the
     directory was deleted; a literal left behind fails `make check` on a path
-    Ruff cannot open. The module docstring of `tests/test_loc_caps.py` called
+    Ruff cannot open. The module docstring of the deleted `tests/test_loc_caps.py` called
     the hand-kept lint list the trap this repository still carries, and this
     is the check that a name in it is at least a name in the tree. A variable
     with no literal at all -- `LINT_MYPY_PATHS` is `$(LINT_BIN)` alone now --
@@ -1484,7 +1609,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1465,  # measured; lower it with the count
+    ("dashboard",): 1254,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
@@ -1596,7 +1721,6 @@ SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "cal
 #: zero, in the change that adds `env=clean_environment()`.
 UNSHIELDED = {
     "test_archive_untouched.py": 8,
-    "test_code_health.py": 4,
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
@@ -1607,7 +1731,6 @@ UNSHIELDED = {
     "test_home_relative.py": 2,
     "test_installer_coverage_gate.py": 2,
     "test_lane_chdir.py": 4,
-    "test_loc_caps.py": 4,
     "test_ls_files_form.py": 4,
     "test_mode_detection.py": 1,
     "test_no_root_walk.py": 3,
@@ -1633,7 +1756,6 @@ UNSHIELDED = {
     "test_sd_handoff_rows.py": 9,
     "test_sd_install.py": 22,
     "test_sd_issue_guard.py": 2,
-    "test_sd_jev_shadow.py": 4,
     "test_sd_lane.py": 6,
     "test_sd_lib.py": 8,
     "test_sd_local_gate.py": 3,
@@ -1657,7 +1779,6 @@ UNSHIELDED = {
     "test_sd_review_ship.py": 12,
     "test_sd_review_slots.py": 2,
     "test_sd_rules_for.py": 1,
-    "test_sd_ship.py": 7,
     "test_sd_ship_body.py": 1,
     "test_sd_ship_dispositions.py": 1,
     "test_sd_ship_lane.py": 2,

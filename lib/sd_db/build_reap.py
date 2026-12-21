@@ -14,6 +14,7 @@ import time
 from collections.abc import Collection
 from pathlib import Path
 
+from .build_asked import bundle_asked
 from .build_base import (
     _SAME,
     ASKED,
@@ -25,6 +26,7 @@ from .build_base import (
     MISMATCH_SECONDS,
     OPUS,
     PARKED,
+    PICKUP_GUARD,
     RATE_LIMITED,
     REAP_READS,
     RESUME,
@@ -58,7 +60,7 @@ from .build_queue import waits_on_operator
 from .database import transaction
 from .runner import restoration_pending
 from .ship import this_host
-from .writes import add_note, create_item, set_setting
+from .writes import add_note, create_item, set_attributed_setting, set_setting
 from .writes import now as clock
 
 
@@ -71,7 +73,7 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
     a `LOSSES` outcome retries once at the `RESUME` step, `blocked` blocks
     the bundle with `detail` (held until a reap reads the supervisor gone),
     `RATE_LIMITED` queues it again and holds its host, and `done` releases
-    it. `question` adds a question note on each item. `skipped` names
+    it. `question` adds a question note on the lead (sd:13852). `skipped` names
     the members no commit cites while another's does: a block leaves them
     out (`_settle`, sd:11248).
     """
@@ -84,7 +86,9 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             return None
         row = dict(connection.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone())
         if question:
-            for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running"):
+            # On the lead alone (sd:13852): the question is the run's, and Retry leaves out each member whose copy
+            # still waits, parked, with its commits on the branch, once the lead's copy is answered.
+            for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running")[:1]:
                 add_note(connection, member["item"], "question", question)
         if outcome == "done":
             stamp = clock()
@@ -472,8 +476,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
 
     `block` names processes the reap could not end or could not judge: the
     bundle ends blocked, never retried, whatever the outcome. A member in
-    `skipped` that waits on no question goes back to ready instead (`_skip`,
-    sd:11248), never the lead, which stays to hold the block.
+    `skipped` that waits on no question, its own or the run's on the lead
+    (sd:13852), goes back to ready instead (`_skip`, sd:11248), never the lead, which stays to hold the block.
     """
     ident = read["id"]
     with transaction(connection):
@@ -495,7 +499,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
             # Never the lead: its row is the bundle's status and its worktree holds the work, so a Retry of a
             # skipped lead left the blocked co-member out (review of sd:11248).
             left = [member for member in members if member["item"] in skipped and member["id"] != lead
-                    and not waits_on_operator(connection, member["item"], since)]
+                    and not waits_on_operator(connection, member["item"], since)
+                    and not bundle_asked(connection, member["item"])]
             if len(left) < len(members):
                 for member in left:
                     _skip(connection, member, ident, row["final"], stamp)
@@ -564,12 +569,13 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
 def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
     """A second loss at `checking`: the merge's health is unknown, so auto-pickup goes off first, an item is filed,
     and a fresh row goes on to `cleaning` (design, "Run ownership by step"); the fresh row's id."""
-    set_setting(connection, AUTO_PICKUP, None)
+    set_attributed_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD,
+                           reason=f"build run {row['id']} lost at checking a second time; its health is unknown")
     filed = create_item(connection, kind="task", title=f"Build run {row['id']}: health unknown after its merge",
                         repo=row["repo"])
     add_note(connection, filed, "comment",
              f"Build run {row['id']} was lost at checking a second time, so the health check after its merge has no "
-             f"answer. Auto-pickup ({AUTO_PICKUP}) is off. Run `repo-sync.sh refresh` and `dashboard.sh health`, "
+             f"answer. Auto-pickup ({AUTO_PICKUP}) is off. Run `repo-sync refresh` and `dashboard.sh health`, "
              f"then turn it on again. Log {row['log_path'] or 'none'}.")
     retry = _open_run(connection, row["build"], repo=row["repo"], owner=row["owner"], step="cleaning",
                       model=row["model"] or OPUS, work=Path(row["work_path"]), stamp=stamp,

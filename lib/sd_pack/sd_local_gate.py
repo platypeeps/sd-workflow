@@ -72,27 +72,47 @@ def post_gate_status(api: Any, head: str, result: dict[str, Any], inputs: str) -
                    body={"state": state, "context": CONTEXT, "description": description})
 
 
+class SlotRanOut(Exception):
+    """The gate's wait for a slot ended at a bound the caller set: no check ran past a precheck, which runs
+    before the wait, and nothing was posted."""
+
+
 def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = None,
-               database: pathlib.Path | None = None) -> dict[str, Any]:
-    """Run `sd-check` at `head`, or reuse its receipt, and post the result; `base` is the base branch."""
+               database: pathlib.Path | None = None, slot_timeout: int | None = None) -> dict[str, Any]:
+    """Run `sd-check` at `head`, or reuse its receipt, and post the result; `base` is the base branch.
+
+    `slot_timeout` bounds the wait for a gate slot (pack sd:13837): past it, `SlotRanOut`, and no status is
+    posted, since a gate that never ran is neither a pass nor a failure. Its message says what ran: a
+    precheck runs before the wait, so the wait can run out after one passed. Without the bound the wait
+    is `GATE_SLOT_SECONDS` and a wait that ran out still posts `failure`, as before.
+    """
     inputs = gate_inputs(root, head)
     # The merge gate only reads prepare's receipt; its own pass records none (sd:2041).
-    result = merge_gate_run(root, head, base, database)
+    result = merge_gate_run(root, head, base, database, slot_timeout or sd_lib.GATE_SLOT_SECONDS)
+    if slot_timeout and sd_lib.slot_ran_out(result):
+        # The row's status is read, not its presence: only a row that says pass is said to have passed.
+        precheck = (result.get("report") or {}).get("precheck")
+        ran = ("the precheck passed" if isinstance(precheck, dict) and precheck.get("status") == "pass"
+               else "a precheck ran and did not read as passed") + ", the checks after it did not run"
+        ran = ran if precheck else "no check ran"
+        raise SlotRanOut(f"no gate slot came free within --slot-timeout {slot_timeout}s; {ran}; no status is posted")
     post_gate_status(api, head, result, inputs)
     return {**result, "inputs": inputs}
 
 
-def merge_gate_run(root: pathlib.Path, head: str, base: str | None, database: pathlib.Path | None) -> dict[str, Any]:
+def merge_gate_run(root: pathlib.Path, head: str, base: str | None, database: pathlib.Path | None,
+                   slot_timeout: int = sd_lib.GATE_SLOT_SECONDS) -> dict[str, Any]:
     """The merge gate's `check_in_worktree`: it reads receipts and records none."""
     try:
         return check_in_worktree(root, head, base=base_ref(base), database=database, record=False,
-                                 slot_timeout=sd_lib.GATE_SLOT_SECONDS)  # sd:2611: queue apart
+                                 slot_timeout=slot_timeout)  # sd:2611: queue apart
     except GateError as error:
         raise Refusal(str(error), code="command_failed", boundary="runtime", state="retryable_failure",
                       next_action="Inspect the command error, resolve its cause, then retry.") from None
 
 
-def post_head(root: pathlib.Path, head: str, *, base: str | None = None, api: Any = None) -> dict[str, Any]:
+def post_head(root: pathlib.Path, head: str, *, base: str | None = None, api: Any = None,
+              slot_timeout: int | None = None) -> dict[str, Any]:
     """Run the gate at `head` and post `sd/local-gate` there: `sd gate post` (sd:1989).
 
     `head` is any name for a commit this checkout has; the status goes to its
@@ -103,7 +123,7 @@ def post_head(root: pathlib.Path, head: str, *, base: str | None = None, api: An
     branch while carrying unchecked code. A base whose
     remote-tracking ref is missing refuses, since `sd-check --base` would fail
     and that failure would be posted as the gate's. `api` is the GitHub
-    client, `origin`'s by default.
+    client, `origin`'s by default. `slot_timeout` is `local_gate`'s (pack sd:13837).
     """
     commit = sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{head}^{{commit}}"], root)
     if not commit:
@@ -117,7 +137,7 @@ def post_head(root: pathlib.Path, head: str, *, base: str | None = None, api: An
                       next_action="Fetch origin or name another --base, then retry.")
     if api is None:
         api = GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
-    return local_gate(api, root, commit, base=base)
+    return local_gate(api, root, commit, base=base, slot_timeout=slot_timeout)
 
 
 def refuse_failure(result: dict[str, Any], head: str, kept: str) -> None:

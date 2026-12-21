@@ -145,10 +145,6 @@ export JEV_ENABLED=0
 # `sd-docs-lint` probes `jev` in every repository since sd:2762, and a probe
 # records its decline in the judgment ledger; its stage off skips the probe.
 export JEV_SD_DOCS_LINT=0
-# The shadow stages (sd:2092, sd:2093) record a `jev enabled` decline the same
-# way, so they are off too; a stray real call writes no meter, corpus or trace.
-export JEV_SD_REVIEW_TRIAGE=0
-export JEV_SD_TASK_DEDUPE=0
 export JEV_METER=0
 export JEV_CORPUS=0
 export JEV_TRACES_URL=0
@@ -234,7 +230,40 @@ fi
 # to skip `coverage combine` and the installer gate, which a partial run
 # cannot meet.
 FAST_PATH_MARK="test selection: changed files"
-if [ -n "${TEST_CHANGED_FILES+set}" ]; then
+
+# --- one suite (sd:14781) --------------------------------------------------
+#
+# Set by `make test SUITE=<name>` alone: each word is a module, dotted or as
+# its path, matched whole. A word no module matches fails the run, rather
+# than running everything past the caller's timeout. It wins over CHANGED.
+# Read once and unset: a selected module that starts its own runner must not
+# inherit it, since that runner's tree holds none of these modules.
+suite="${TEST_SUITE:-}"
+unset TEST_SUITE
+if [ -n "$suite" ]; then
+  selected=()
+  seen=" "
+  set -f
+  # shellcheck disable=SC2086 # one module per word; set -f keeps globs literal
+  for want in $suite; do
+    want="${want%.py}"
+    want="${want//\//.}"
+    found=""
+    for name in "${modules[@]}"; do
+      [ "$name" = "$want" ] && found="$name"
+    done
+    if [ -z "$found" ]; then
+      printf '%s\n' "error: no test module named '$want'" >&2
+      rm -rf "$work_dir"
+      exit 1
+    fi
+    # A string, not "${selected[*]}": bash 3.2 calls an empty array unbound under set -u.
+    case "$seen" in *" $found "*) ;; *) selected+=("$found"); seen="$seen$found " ;; esac
+  done
+  set +f
+  printf '%s\n' "test selection: suite${seen% }" > "$run_log"
+  modules=("${selected[@]}")
+elif [ -n "${TEST_CHANGED_FILES+set}" ]; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
     printf '%s\n' "warning: TEST_CHANGED_FILES is ignored under CI; running the full suite" >&2
   else
@@ -604,6 +633,9 @@ acquire_gate_slot() {
       ;;
   esac
   if [ "$slots" -eq 0 ] || [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # No slot for this run means none for each shard either: unset, each imported the test package and
+    # queued for one of its own (review of build/sd-3839).
+    export SD_GATE_SLOTS=0
     return 0
   fi
   dir="$("$toolchain_python" "$slots_helper" directory)" || dir=""
@@ -636,6 +668,11 @@ acquire_gate_slot() {
   close_slot_fds
   if [ "$waited" -eq 3 ]; then
     printf '%s\n' "$launcher_exited_message" >&2
+    exit 1
+  fi
+  # sd:13887: the helper waits HAND_RUN_WAIT_SECONDS at most, so a foreground run refuses, not hangs.
+  if [ "$waited" -eq 4 ]; then
+    printf '%s\n' "error: no gate slot came free in time, so no test ran; run again when \`sd gate status --json\` shows a free slot" >&2
     exit 1
   fi
   if [ -z "$gate_slot" ]; then

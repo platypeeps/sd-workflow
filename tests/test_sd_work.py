@@ -334,6 +334,22 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(listed[moved]["status_reason"], "Parked: waits on example.test")
         self.assertIsNone(listed[plain]["status_reason"], "an opening note names no reason")
 
+    def test_a_new_reason_on_a_blocked_item_is_recorded_once(self):
+        """sd:13971: `blocked` again with a new --reason wrote nothing and said nothing; the reason now
+        lands as the item's status reason, and the same command run twice writes it once."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Held", "--json").stdout)["item"]["id"]
+        self.call("task", "status", item, "blocked", "--reason", "first: held")
+        for _ in range(2):
+            self.call("task", "status", item, "blocked", "--reason", "second: waits on example.test")
+        listed = {row["id"]: row for row in json.loads(self.call("store", "items", "--json").stdout)}
+        self.assertEqual(listed[item]["status_reason"], "second: waits on example.test")
+        notes = json.loads(self.call("task", "show", item, "--json").stdout)["notes"]
+        self.assertEqual(sum("second: waits" in note["body"] for note in notes), 1)
+        self.call("task", "status", item, "blocked")
+        listed = {row["id"]: row for row in json.loads(self.call("store", "items", "--json").stdout)}
+        self.assertEqual(listed[item]["status_reason"], "second: waits on example.test",
+                         "a bare repeat leaves the reason")
+
     def test_task_show_reads_what_store_item_reads(self):
         """sd:1112. `sd task show` is a read alias; `sd store item` stays canonical.
 
@@ -594,6 +610,17 @@ class TaskCLI(unittest.TestCase):
         result = self.call("task", "note", item, "--body", "Late note")
         self.assertIn(f"delivered by commit {sha[:12]}", result.stderr)
 
+    def test_a_hand_close_that_names_a_commit_names_no_delivery(self):
+        """pack sd:14488: the advisory read `delivered at <sha>` anywhere in a status note."""
+        sha = "b" * 40
+        item = json.loads(self.call("task", "add", "--priority", "3", "Duplicate", "--json").stdout)["item"]["id"]
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            workflow.change_status(connection, item, "done", who="fixture",
+                                   reason=f"duplicate, never delivered at {sha} on origin/main")
+        result = self.call("task", "note", item, "--body", "Late note")
+        self.assertNotIn("delivered by commit", result.stderr)
+        self.assertIn("no delivery is recorded", result.stderr)
+
     def question(self, item, body="Which store?\nOption: Pack store (Recommended)\nOption: Database rows"):
         return json.loads(self.call("task", "note", item, body, "--kind", "question", "--json").stdout)["note"]["id"]
 
@@ -609,6 +636,60 @@ class TaskCLI(unittest.TestCase):
         with database(sd_db.default_path(self.home), write=False) as connection:
             self.assertEqual([row["id"] for row in sd_db.reads.open_notes(connection, "question")], [])
         self.assertNotIn("Decisions waiting", self.call("today").stdout)
+
+    def sweep_wait(self, realm="personal", kind="followup"):
+        """A wait the sweep filed (`<realm>-sweep:gmail-<id>`, owed by others) and the question it asked."""
+        self.waits = getattr(self, "waits", 0) + 1
+        item = json.loads(self.call("task", "add", "--kind", kind, "--ref", f"{realm}-sweep:gmail-m{self.waits}", "--owed-by",
+                                    "others", "--priority", "3", "Reply from the landlord", "--json").stdout)["item"]["id"]
+        return item, self.question(item, workflow.SWEEP_WAIT_QUESTION.format(realm=realm))
+
+    def status(self, item):
+        return json.loads(self.call("store", "item", item, "--json").stdout)["item"]["status"]
+
+    def test_answers_close_it_on_the_sweeps_wait_question_closes_the_followup(self):
+        """sd:13023 round 9, class: every way the sweep's wait question is answered. `--answers` resolved it and
+        left the followup open (it went to `done` only through the dashboard's handler)."""
+        for words in (("Close it",), ("Close it (Recommended)",), ("Reply seen", "--option", "Close it")):
+            with self.subTest(words=words):
+                item, asked = self.sweep_wait()
+                self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
+                self.assertEqual(self.status(item), "done")
+
+    def test_a_run_limited_to_action_notes_writes_no_decision_and_no_answer(self):
+        """Lead review of build/sd-3728 (sd:13023), trust boundary: the mail sweep may run any `sd task note`, so a
+        hostile mail could answer a wait's question and close it. Its run sets `SD_NOTE_KINDS=action`, which `sd`
+        reads after it parsed the line, so no flag order, `=` form or short flag gets past it."""
+        limited = {**self.environment, "SD_NOTE_KINDS": "action"}
+        item, asked = self.sweep_wait()
+        before = self.call("task", "show", item, "--json").stdout
+        for line in ((item, "Close it", "--kind", "decision", "--answers", asked),
+                     (item, "Close it", "--kind=decision", f"--answers={asked}"),
+                     ("--answers", asked, "--kind", "decision", item, "Close it"),
+                     (f"--ans={asked}", "--ki=decision", item, "--body", "Close it"),
+                     (item, "Seen", "--kind", "decision", "--answers", asked, "--option", "Close it"),
+                     (item, "--kind", "action", "--kind", "decision", "Close it", "--answers", asked),
+                     (item, "Close it", "--answers", asked), (item, "Close it", "--kind", "action", "--answers", asked),
+                     (item, "Close it", "--kind", "decision"), (item, "Close it?", "--kind", "question"),
+                     (item, "A remark"), (item, "A change", "--kind", "proposal")):
+            with self.subTest(line=line):
+                self.call("task", "note", *line, code=1, env=limited)
+                self.assertEqual(self.call("task", "show", item, "--json").stdout, before)
+        for kinds in ("", "Action", "decisions"):  # a limit that names no known kind allows none
+            with self.subTest(kinds=kinds):
+                self.call("task", "note", item, "Close it", "--kind", "decision", "--answers", asked, code=1,
+                          env={**limited, "SD_NOTE_KINDS": kinds})
+        self.call("task", "note", item, "The landlord moved the date", "--kind", "action", env=limited)
+        self.assertEqual(self.status(item), "planning")
+
+    def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
+        item, asked = self.sweep_wait()
+        self.call("task", "note", item, "Keep waiting", "--kind", "decision", "--answers", asked)
+        self.assertEqual(self.status(item), "planning")
+        other, asked = self.sweep_wait()
+        plain = self.question(other, "Close the thread?\nOption: Close it (Recommended)\nOption: Not yet")
+        self.call("task", "note", other, "Close it", "--kind", "decision", "--answers", plain)
+        self.assertEqual(self.status(other), "planning")
 
     def test_answers_refuses_and_writes_nothing(self):
         item = json.loads(self.call("task", "add", "--priority", "3", "Asks", "--json").stdout)["item"]["id"]
@@ -795,6 +876,32 @@ class TaskCLI(unittest.TestCase):
         state = json.loads(self.call("task", "note", item, "Build a main-side guard now", "--kind", "decision",
                                      "--answers", plain, "--json").stdout)
         self.assertEqual(state["note"]["body"], f"Ruling on note #{plain}: Build a main-side guard now")
+
+    def test_option_rules_a_round_cap_question_with_its_text_as_the_reason(self):
+        """Lead review at bd0266331: `--answers Q --option LABEL` with a reason wrote `LABEL: TEXT`, which the
+        strict form refused, so neither advertised option worked. A `N: verb` line in TEXT contradicts a whole
+        answer, so that is still refused. A question a run reopened over an older answer is ruled the same way."""
+        body = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4).\n"
+                "1. a.py:1 one\n2. a.py:2 two\nOption: Fix each blocker in the next build (Recommended)\n"
+                "Option: Reject each blocker and deliver")
+        item = json.loads(self.call("task", "add", "--priority", "3", "Capped", "--json").stdout)["item"]["id"]
+        for label, text, lines in (
+                ("Fix each blocker in the next build", "both reproduce,\n2 tests show it",
+                 "1: fix - both reproduce, 2 tests show it\n2: fix - both reproduce, 2 tests show it"),
+                ("Reject each blocker and deliver", "Reject each blocker and deliver",
+                 "1: reject - Reject each blocker and deliver\n2: reject - Reject each blocker and deliver")):
+            with self.subTest(label):
+                asked = self.question(item, body)
+                with database(home=self.home) as connection:
+                    sd_db.add_note(connection, int(item), "decision", f"Ruling on note #{asked}: FIX both")
+                    connection.commit()
+                refused = self.call("task", "note", item, "1: fix - a\n2: file - b", "--kind", "decision",
+                                    "--answers", asked, "--option", label, code=1)
+                self.assertIn("answer one line per blocker", refused.stderr)
+                state = json.loads(self.call("task", "note", item, text, "--kind", "decision", "--answers", asked,
+                                             "--option", label, "--json").stdout)
+                self.assertEqual(state["note"]["body"], f"Ruling on note #{asked}: {lines}")
+                self.assertTrue(next(note for note in state["notes"] if note["id"] == asked)["resolved_at"])
 
     def test_option_takes_the_exact_spelling_before_a_case_folded_one(self):
         """Review of build/sd-1624: with `Use Foo (Recommended)` and `Use foo`, `--option 'Use foo'`
@@ -2155,6 +2262,36 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in work], [f"#{later}", f"#{late}"])
         self.assertTrue(all(" late " in line for line in work), work)
 
+    def test_today_snooze_holds_a_today_row_by_its_id_and_clear_shows_it_again(self):
+        """sd:14782: `/api/snooze` refuses without a browser session, so a session could not clear a fixed row.
+        `sd today snooze` reads the row's `seen` from Today itself, as the page would post it."""
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        self.addCleanup(sys.path.remove, str(ROOT / "dashboard"))
+        from sd_dashboard import now_screen, snooze
+
+        late = self.task("Late one", "--due", "2020-01-02")
+        held = json.loads(self.call("today", "snooze", f"item:{late}", "--until", "2d", "--json").stdout)
+        self.assertEqual(held["key"], f"today:item:{late}")
+        now = sd_db.writes.now()
+        with database(sd_db.default_path(self.home)) as connection:
+            (row,) = [row for row in now_screen.work_rows(connection, now) if row["id"] == f"item:{late}"]
+            self.assertEqual(sd_db.writes.snoozed(connection, now=now),
+                             {f"today:item:{late}": {"until": held["until"], "seen": snooze.fingerprint(row)}})
+
+        refused = self.call("today", "snooze", "item:999999", "--until", "1d", code=1).stderr
+        self.assertIn("sd: item:999999 is not a Today row now; its kind's rows: ", refused)
+        for until in ("next tuesday", "40d", "0d", "2020-01-01T00:00:00+00:00"):
+            with self.subTest(until):
+                self.call("today", "snooze", f"item:{late}", "--until", until, code=1)
+
+        self.assertEqual(self.call("today", "snooze", f"item:{late}", "--clear").stdout.strip(),
+                         f"today:item:{late} shows again")
+        with database(sd_db.default_path(self.home)) as connection:
+            self.assertEqual(sd_db.writes.snoozed(connection, now=sd_db.writes.now()), {})
+        self.assertIn(f"item:{late} is not snoozed",
+                      self.call("today", "snooze", f"item:{late}", "--clear", code=1).stderr)
+        self.call("today", "snooze", f"item:{late}", code=2)
+
     _checkout = TaskCLI._checkout
 
     def test_today_here_keeps_this_repo_its_companions_and_their_open_issues(self):
@@ -2192,6 +2329,24 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         refused = self.call("today", "--here", code=1).stderr
         self.assertIn("--here", refused)
         self.assertIn("not a registered repository", refused)
+
+    def test_today_here_shows_this_machines_operations_findings(self):
+        """sd:14039: a job report is fleet-wide, so --here's repository filter hid every finding naming this host."""
+        import socket
+
+        root = self._checkout("app")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, remote="https://github.com/example/app.git", home=self.home)
+        host = socket.gethostname().split(".")[0].lower()
+        log = self.home / "run.log"
+        log.write_text(f"SD_REPORT_ATTENTION: fixture on {host}: two stale rows\n")
+        report = json.loads(self.call(
+            "reports", "ingest", "fixture", "--run-id", "r1", "--started", "2026-09-08T00:00:00Z",
+            "--ended", "2026-09-08T00:01:00Z", "--exit-code", "0", "--log", log, "--json").stdout)["item"]["id"]
+
+        lines = self.call("today", "--here", cwd=root, env={**self.environment, "COLUMNS": "120"}).stdout.splitlines()
+        self.assertIn("Operations, this machine (1)", lines)
+        self.assertTrue(any(line.startswith(f"#{report} ") and "two stale rows" in line for line in lines), lines)
 
     def test_today_here_never_folds_an_issue_into_a_row_the_view_cuts(self):
         """Review of sd:12224: the default view prints five rows a capped section; an issue folded into the sixth

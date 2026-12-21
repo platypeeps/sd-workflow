@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import unittest
 import unittest.mock
 
@@ -61,10 +62,10 @@ def load_selector() -> types.ModuleType:
 # with sd:12838: each takes under 5 s, walks the tree, and failed ~20 lane
 # gates its builder's narrowed run had skipped.
 ALWAYS_RUN_NAMES = (
-    "test_governed_pathspec", "test_live_docs_cite_no_items", "test_loc_caps",
+    "test_governed_pathspec", "test_live_docs_cite_no_items",
     "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
-    "test_retired", "test_sd_db_import_gateway", "test_verb_inventory",
-    "test_workflow_policy",
+    "test_retired", "test_sd_db_import_gateway", "test_sd_env_names",
+    "test_verb_inventory", "test_workflow_policy",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a
@@ -243,6 +244,14 @@ class TheSelection(TreeCase):
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
 
+    def test_a_path_given_twice_is_traversed_once(self) -> None:
+        """sd:14221: `bin/sd_beta.py` and `./bin/sd_beta.py` are one change."""
+        real = self.selector.modules_for
+        with unittest.mock.patch.object(self.selector, "modules_for", side_effect=real) as spy:
+            chosen, _ = self.selector.select(self.root, ["bin/sd_beta.py", "./bin/sd_beta.py", "bin/sd_beta.py"])
+        self.assertEqual(chosen, sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+        self.assertEqual(spy.call_count, 1)
+
     def test_a_helper_in_lib_sd_pack_selects_like_one_in_bin(self) -> None:
         """sd:11310: the helper modules moved to `lib/sd_pack/`, a flat folder
         `bin/` scripts import by bare name; the rest of `lib/` stays full."""
@@ -348,8 +357,10 @@ class TheSelection(TreeCase):
 
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
-        for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
-                     "lib/sd_db/store.py", "lib/sd_pack/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
+        # A dispatcher that exists, so path-only matching would narrow it (lane review of build/sd-13588-speed).
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py", "bin/sd",
+                     "lib/sd_db/database.py", "lib/sd_pack/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
                 self.assertIsNone(self.select(path))
@@ -359,6 +370,65 @@ class TheSelection(TreeCase):
         for path in ("pyproject.toml", "requirements-dev.txt", "requirements-security.txt"):
             with self.subTest(path=path):
                 self.assertIn("the full suite answers for", self.selector.select(self.root, [path])[1])
+
+    def test_a_git_ignored_file_is_no_source(self) -> None:
+        """sd:13982: a stale mypy cache under `dashboard/` ran the full suite.
+
+        The cache ignores itself with a `.gitignore` of its own, which has no
+        suffix and so read as Python that does not parse. A name with a
+        newline and one that is not ASCII are ignored files like any other,
+        and an ignored entry nobody may read must not stop the selector."""
+        expected = self.select("bin/sd_beta.py")
+        self.assertIsNotNone(expected)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        cache = self.root / "dashboard/.mypy_cache"
+        (cache / "3.14").mkdir(parents=True)
+        (cache / ".gitignore").write_text("# Automatically created by mypy\n*\n")
+        (cache / "3.14/stale").write_bytes(b"\xff\x00 no python here")
+        locked = cache / "3.14/locked"
+        locked.write_text("no python here")
+        locked.chmod(0)
+        (self.root / ".gitignore").write_text("*.local\nodd*\n")
+        (self.root / "bin/odd\nn\u00e4me").write_text("no python here")
+
+        selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+        self.assertEqual(selection, expected, reason)
+
+    def test_an_ignored_name_matches_in_either_unicode_form(self) -> None:
+        """git on a Mac prints a composed name for a file the disk lists
+        decomposed, as HFS+ lists every one; the two name one file. Both as
+        the ignored file itself and as an ignored folder above one."""
+        expected = self.select("bin/sd_beta.py")
+        self.assertIsNotNone(expected)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        (self.root / ".gitignore").write_text("odd*\n")
+        for form in ("NFC", "NFD"):
+            name = unicodedata.normalize(form, "odd-n\u00e4me")
+            folder = self.root / "dashboard" / name
+            folder.mkdir()
+            for path in (self.root / "bin" / name, folder / "entry"):
+                with self.subTest(form=form, path=ascii(path.relative_to(self.root).as_posix())):
+                    path.write_text("no python here")
+                    selection, reason = self.selector.select(self.root, ["bin/sd_beta.py"])
+                    path.unlink()
+                    self.assertEqual(selection, expected, reason)
+            folder.rmdir()
+
+    def test_an_untracked_or_tracked_source_still_counts(self) -> None:
+        """Only an ignored file is left out: a new file nobody added yet, and
+        a tracked one an ignore pattern matches, are read as before."""
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        broken = self.root / "bin/broken"
+        broken.write_text("no python here")
+        self.assertIsNone(self.select("bin/sd_beta.py"))
+
+        subprocess.run(["git", "add", "bin/broken"], cwd=self.root, check=True, capture_output=True,
+                       env=clean_environment())
+        (self.root / ".gitignore").write_text("broken\n")
+        self.assertIsNone(self.select("bin/sd_beta.py"))
 
     def test_an_empty_change_selects_the_full_run(self) -> None:
         """No path is what a failed or empty `git diff` produces; it must not narrow."""
@@ -372,6 +442,319 @@ class TheSelection(TreeCase):
             (self.root / "tests" / f"{name}.py").unlink()
 
         self.assertIsNone(self.select("bin/sd-alpha"))
+
+
+class TheLibrarySelection(TreeCase):
+    """pack sd:13588: a leaf `lib/sd_db/` module selects its import
+    closure's tests; a core module, a module a core module imports and
+    library data select the full suite."""
+
+    #: The fixture library: a core module, a hub it imports lazily, a leaf
+    #: two modules use, one eagerly and one in a function, and a package
+    #: that re-exports a leaf name.
+    LIBRARY = {
+        "__init__.py": "from .database import connect\nfrom .leaf import shout as leaf_shout\n",
+        "database.py": "def connect():\n    from . import hub\n    return hub\n",
+        "hub.py": "VALUE = 1\n",
+        "leaf.py": "def shout():\n    return 1\n",
+        "user.py": "from . import leaf\n",
+        "breaker.py": "def late():\n    from . import leaf  # leaf imports nothing back\n    return leaf\n",
+        "top.py": "from . import breaker\n",
+        "votes.py": "VALUE = 2\n",
+    }
+    #: One test module per way a test reaches the library.
+    LIBRARY_TESTS = {
+        "test_leaf": "from sd_db import leaf\n",
+        "test_user": "from sd_db import user\n",
+        "test_breaker": "from sd_db import breaker\n",
+        "test_top": "from sd_db import top\n",
+        "test_shout": "from sd_db import leaf_shout\n",
+        "test_package": "import sd_db\n",
+        "test_places": 'MODULE = "places"\n',
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.selector = load_selector()
+        self.always = {f"tests.{name}" for name in ALWAYS_RUN_NAMES}
+        for name, text in self.LIBRARY.items():
+            (self.root / "lib/sd_db" / name).write_text(text)
+        for name, text in self.LIBRARY_TESTS.items():
+            (self.root / "tests" / f"{name}.py").write_text(text + FIXTURE_TEST)
+
+    def select(self, *paths: str) -> list[str] | None:
+        return self.selector.select(self.root, list(paths))[0]
+
+    def test_a_leaf_selects_the_tests_of_its_import_closure(self) -> None:
+        self.assertEqual(self.select("lib/sd_db/leaf.py"),
+                         sorted(self.always | {"tests.test_leaf", "tests.test_user",
+                                               "tests.test_breaker", "tests.test_shout"}))
+
+    def test_a_function_level_library_import_stops_the_closure(self) -> None:
+        """`breaker` imports `leaf` in a function, the shape of a library
+        cycle breaker: `breaker`'s tests run, `top`'s do not. Followed
+        outward, such imports made every library module reach every
+        other one, and each change ran the full suite."""
+        selection = self.select("lib/sd_db/leaf.py") or []
+
+        self.assertIn("tests.test_breaker", selection)
+        self.assertNotIn("tests.test_top", selection)
+
+    def test_the_package_is_no_importer_but_lends_its_names(self) -> None:
+        """`sd_db/__init__.py` re-exports `leaf.shout` as `leaf_shout`: a test
+        writing that name is selected, and one that only imports the package
+        is not, or every leaf the package names ran the full suite."""
+        selection = self.select("lib/sd_db/leaf.py") or []
+
+        self.assertIn("tests.test_shout", selection)
+        self.assertNotIn("tests.test_package", selection)
+
+    def test_each_core_module_selects_the_full_suite(self) -> None:
+        for name in ("__init__", "database", "schema", "reads", "writes", "paths", "remote"):
+            path = f"lib/sd_db/{name}.py"
+            (self.root / path).touch()
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection)
+                self.assertIn("is a core library module", reason)
+
+    def test_a_module_a_core_module_imports_selects_the_full_suite(self) -> None:
+        """`database.connect` runs `hub` on every call, so `hub` is a hub,
+        though `database` imports it in a function."""
+        selection, reason = self.selector.select(self.root, ["lib/sd_db/hub.py"])
+
+        self.assertIsNone(selection)
+        self.assertEqual(reason, "lib/sd_db/database.py imports lib/sd_db/hub.py, "
+                                 "so the full suite answers for it")
+
+    def test_library_data_selects_the_full_suite(self) -> None:
+        (self.root / "lib/sd_db/schema").mkdir()
+        (self.root / "lib/sd_db/schema/001_baseline.sql").write_text("CREATE TABLE t (x);\n")
+        (self.root / "lib/sd_db/py.typed").touch()
+        for path in ("lib/sd_db/schema/001_baseline.sql", "lib/sd_db/py.typed"):
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection)
+                self.assertIn("library data", reason)
+
+    #: Each way a source loads a module named in a string.
+    DYNAMIC_FORMS = {
+        "literal": 'import importlib\nVOTES = importlib.import_module("sd_db.votes")\n',
+        "bare": 'from importlib import import_module\nVOTES = import_module("sd_db.votes")\n',
+        "dunder": 'VOTES = __import__("sd_db.votes")\n',
+    }
+    # An open end names no module: its tests join a named selection
+    # (test_an_unnamed_load_joins_a_named_selection) and make none.
+
+    def test_a_module_named_in_a_string_is_an_import(self) -> None:
+        """`dashboard/sd_dashboard/places.py` loads `sd_db.votes` through
+        `importlib.import_module`, which no `import` statement shows."""
+        (self.root / "dashboard/places.py").unlink(missing_ok=True)
+        for form, source in self.DYNAMIC_FORMS.items():
+            with self.subTest(form=form):
+                (self.root / "dashboard/places.py").write_text(source)
+                self.assertIn("tests.test_places", self.select("lib/sd_db/votes.py") or [])
+
+    def test_a_package_relative_string_is_an_import(self) -> None:
+        (self.root / "lib/sd_db/removal.py").write_text(
+            'import importlib\nBACKUP = importlib.import_module(f"{__package__}.votes")\n')
+        (self.root / "tests/test_removal.py").write_text("from sd_db import removal\n" + FIXTURE_TEST)
+
+        self.assertIn("tests.test_removal", self.select("lib/sd_db/votes.py") or [])
+
+    #: Each way a source here may load a library module without naming it,
+    #: with the module a test names it by (lane review round 5 of
+    #: build/sd-13588-speed: `bin/sd-status:1273` loads `f"{...}.{name}"`).
+    UNNAMED_LOADS = {
+        "open end": ("dashboard/places.py",
+                     'import importlib\n\ndef load(name):\n    return importlib.import_module(f"sd_db.{name}")\n'),
+        "dunder open end": ("dashboard/dunder.py",
+                            'def load(name):\n    return __import__(f"sd_db.{name}")\n'),
+        "package-relative open end": ("lib/sd_db/removal.py",
+                                      'import importlib\nLOAD = lambda name: '
+                                      'importlib.import_module(f"{__package__}.{name}")\n'),
+        "star": ("dashboard/star.py", "from sd_db.leaf import *\n"),
+        "getattr on the package": ("dashboard/attr.py",
+                                   "import sd_db.leaf\n\ndef load(name):\n    return getattr(sd_db, name)\n"),
+        "runpy by path": ("dashboard/runs.py",
+                          'import runpy\n\ndef load(name):\n    return runpy.run_path("lib/sd_db/" + name)\n'),
+        "SourceFileLoader by path": ("dashboard/loads.py",
+                                     "from importlib.machinery import SourceFileLoader\n\ndef load(path):\n"
+                                     '    return SourceFileLoader("x", path).load_module()\n'),
+    }
+
+    def test_an_unmapped_library_file_selects_the_full_run_past_unnamed_loads(self) -> None:
+        """A load that names no module reaches every library file, so it
+        is no test of any one: a new or deleted file no named import or
+        test reaches keeps the full-suite fallback."""
+        for source, text in self.UNNAMED_LOADS.values():
+            (self.root / source).write_text(text)
+            stem = pathlib.PurePosixPath(source).stem
+            (self.root / "tests" / f"test_{stem}.py").write_text(f'MODULE = "{stem}"\n' + FIXTURE_TEST)
+        for path in ("lib/sd_db/fresh.py", "lib/sd_db/gone.py"):
+            if path == "lib/sd_db/fresh.py":
+                (self.root / path).write_text("VALUE = 10\n")
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection, reason)
+                self.assertEqual(reason, f"no test module names {path}")
+
+    def test_an_unnamed_load_joins_a_named_selection(self) -> None:
+        """Once a named import makes the selection, the open-ended loader's
+        tests join it: the loader may still load the changed file."""
+        source, text = self.UNNAMED_LOADS["open end"]
+        (self.root / source).write_text(text)
+        (self.root / "tests/test_places.py").write_text('MODULE = "places"\n' + FIXTURE_TEST)
+        (self.root / "lib/sd_db/fresh.py").write_text("VALUE = 10\n")
+        (self.root / "lib/sd_db/user.py").write_text("from . import leaf\nfrom . import fresh\n")
+
+        selection = self.select("lib/sd_db/fresh.py") or []
+        self.assertIn("tests.test_user", selection)
+        self.assertIn("tests.test_places", selection)
+
+    def test_a_comment_or_an_alias_reads_like_no_import(self) -> None:
+        """In Python `ast` reads the code: `# from . import sd_beta` and
+        `from . import build as sd_beta` name no import of `sd_beta`. A
+        string still does: it may be a child script."""
+        (self.root / "tests/test_lambda.py").write_text('MODULE = "sd_lambda"\n' + FIXTURE_TEST)
+        for source, imports in (("# from . import sd_beta\n", False),
+                                ("from . import sd_alphabet as sd_beta\n", False),
+                                ("from . import os_path  # through sd_beta\n", False),
+                                ('SCRIPT = """\nfrom sd_beta import VALUE\n"""\n', True)):
+            with self.subTest(source=source):
+                (self.root / "bin/sd_lambda.py").write_text(source)
+                selected = "tests.test_lambda" in (self.select("bin/sd_beta.py") or [])
+                self.assertEqual(selected, imports)
+
+    def test_the_dispatcher_selects_by_its_path_alone(self) -> None:
+        """`bin/sd` as the word `sd` selected 409 of 428 modules here:
+        `sd:123`, `sd.db`, `.local/share/sd`."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/test_cites.py").write_text(
+            '"""sd:123 keeps ~/.local/share/sd/sd.db."""\n' + FIXTURE_TEST)
+        (self.root / "tests/test_runs_sd.py").write_text(
+            'SD = ROOT / "bin" / "sd"\n' + FIXTURE_TEST)
+        (self.root / "tests/test_runs_path.py").write_text('SD = "bin/sd"\n' + FIXTURE_TEST)
+        # Lead review of build/sd-13588-speed: tests/test_operator_prompt_references.py writes it single-quoted.
+        (self.root / "tests/test_runs_quoted.py").write_text("SD = ROOT / 'bin' / 'sd'\n" + FIXTURE_TEST)
+
+        selection = self.select("bin/sd_beta.py") or []
+        self.assertNotIn("tests.test_cites", selection)
+        self.assertIn("tests.test_runs_sd", selection)
+        self.assertIn("tests.test_runs_path", selection)
+        self.assertIn("tests.test_runs_quoted", selection)
+
+    #: Each way a test here runs `bin/sd` without writing its path (lane
+    #: review round 2 of build/sd-13588-speed): a bin folder held in a name,
+    #: one taken from another module, and a loop over a tuple of tools.
+    DISPATCHER_RUNS = {
+        "test_bin_name": 'BIN = ROOT / "bin"\nARGV = [str(BIN / "sd"), "repo", "detect"]\n',
+        "test_bin_attribute": "ARGV = [str(pathlib.Path(review._BIN) / 'sd'), 'gate', 'check']\n",
+        "test_bin_tools": 'BIN = ROOT / "bin"\nTOOLS = ("sd-alpha", "sd")\nARGV = [[BIN / t] for t in TOOLS]\n',
+    }
+
+    def test_a_test_running_the_dispatcher_by_any_spelling_is_selected(self) -> None:
+        """`tests/test_sd_repo_detect.py` runs `BIN / "sd"` and
+        `tests/test_sd_review_gate_check.py` `Path(sd_review._BIN) / "sd"`:
+        neither writes `bin/sd`, and a change `bin/sd` imports skipped both."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/test_state_dir.py").write_text(
+            'HUB = HOME / ".config" / "sd" / "hub.json"\n' + FIXTURE_TEST)
+        for name, text in self.DISPATCHER_RUNS.items():
+            (self.root / "tests" / f"{name}.py").write_text(text + FIXTURE_TEST)
+
+        selection = self.select("bin/sd_beta.py") or []
+        for name in self.DISPATCHER_RUNS:
+            with self.subTest(name=name):
+                self.assertIn(f"tests.{name}", selection)
+        self.assertNotIn("tests.test_state_dir", selection)
+        self.assertNotIn("tests.test_bin_name", self.select("dashboard/collect.py") or [])
+
+    def test_a_test_running_the_dispatcher_through_a_helper_is_selected(self) -> None:
+        """`tests/sd_db/support.py` holds `sd_db_argv`, which runs `bin/sd
+        db`: `tests/sd_db/test_fence.py` calls it and names no path."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/runner_support.py").write_text(
+            'SD = PACK / "bin" / "sd"\n\ndef sd_argv(*args):\n    return [str(SD), *args]\n\n'
+            'def unrelated():\n    return 1\n')
+        (self.root / "tests/test_helper_runs.py").write_text(
+            "from tests.runner_support import sd_argv\nARGV = sd_argv('db', 'status')\n" + FIXTURE_TEST)
+        (self.root / "tests/test_helper_other.py").write_text(
+            "from tests.runner_support import unrelated\n" + FIXTURE_TEST)
+
+        selection = self.select("bin/sd_beta.py") or []
+        self.assertIn("tests.test_helper_runs", selection)
+        self.assertNotIn("tests.test_helper_other", selection)
+
+    def test_a_test_running_every_command_it_finds_is_selected(self) -> None:
+        """`tests/test_lane_chdir.py` runs each command it lists from `bin/`:
+        a change one command imports reaches it, though it names none."""
+        (self.root / "tests/test_every_command.py").write_text(
+            "import subprocess\nBIN = ROOT / 'bin'\n"
+            "RUNS = [subprocess.run([path, '--help']) for path in BIN.iterdir()]\n" + FIXTURE_TEST)
+
+        self.assertIn("tests.test_every_command", self.select("bin/sd_beta.py") or [])
+        self.assertNotIn("tests.test_every_command", self.select("dashboard/collect.py") or [])
+
+    def test_an_unmapped_new_or_deleted_path_still_selects_the_full_run(self) -> None:
+        """Lane review round 4 of build/sd-13588-speed: the Makefile hands
+        new and deleted paths to the selector, and the tests that run
+        every command, or run `bin/sd`, selected 39 modules for a new
+        `bin/sd-new-tool` no test names. A runner joins a selection; it
+        never makes one."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/test_every_command.py").write_text(
+            "import subprocess\nBIN = ROOT / 'bin'\n"
+            "RUNS = [subprocess.run([path, '--help']) for path in BIN.iterdir()]\n" + FIXTURE_TEST)
+        (self.root / "tests/test_bin_name.py").write_text(
+            'BIN = ROOT / "bin"\nARGV = [str(BIN / "sd"), "repo", "detect"]\n' + FIXTURE_TEST)
+        (self.root / "bin/sd-new-tool").write_text("import sd_beta\n")
+        (self.root / "bin/sd-imports-new").write_text("import sd_new_helper\n")
+        (self.root / "bin/sd_new_helper.py").write_text("VALUE = 8\n")
+        (self.root / "dashboard/new_page.py").write_text("VALUE = 9\n")
+        cases = {
+            "new bin command": "bin/sd-new-tool",
+            "deleted bin command": "bin/sd-gone",
+            "new module only a new command imports": "bin/sd_new_helper.py",
+            "new non-bin file": "dashboard/new_page.py",
+            "deleted non-bin file": "dashboard/gone.py",
+        }
+        for case, path in cases.items():
+            with self.subTest(case=case):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection, reason)
+                self.assertEqual(reason, f"no test module names {path}")
+
+    def test_a_data_file_is_no_module_an_open_ended_load_reaches(self) -> None:
+        """sd:13612: `import_module(f"sd_dashboard.{name}")` reached Help's `help.md`, so a Help edit
+        selected 406 of 425 modules. An import loads no `.md`; the tests naming the file select it."""
+        (self.root / "dashboard/app").mkdir()
+        (self.root / "dashboard/app/__init__.py").write_text("")
+        (self.root / "dashboard/app/page.py").write_text("VALUE = 1\n")
+        (self.root / "dashboard/app/page.md").write_text("# Page\n")
+        (self.root / "dashboard/load.py").write_text(
+            'import importlib\n\ndef load(name):\n    return importlib.import_module(f"app.{name}")\n')
+        (self.root / "tests/test_load.py").write_text('MODULE = "load"\n' + FIXTURE_TEST)
+        (self.root / "tests/test_page.py").write_text('PAGE = "dashboard/app/page.md"\nMODULE = "page"\n'
+                                                      + FIXTURE_TEST)
+
+        self.assertIn("tests.test_load", self.select("dashboard/app/page.py") or [])
+        selection = self.select("dashboard/app/page.md") or []
+        self.assertIn("tests.test_page", selection)
+        self.assertNotIn("tests.test_load", selection)
+
+    def test_a_package_file_selects_by_the_package_name(self) -> None:
+        """`__main__` is in every `if __name__ == "__main__"`: as a name,
+        `dashboard/sd_dashboard/v2/__main__.py` selected 325 of 428 modules."""
+        (self.root / "dashboard/app").mkdir()
+        (self.root / "dashboard/app/__main__.py").write_text("from collect import VALUE\n")
+        (self.root / "tests/test_main_guard.py").write_text(
+            FIXTURE_TEST + 'if __name__ == "__main__":\n    unittest.main()\n')
+        (self.root / "tests/test_app.py").write_text('MODULE = "app"\n' + FIXTURE_TEST)
+
+        selection = self.select("dashboard/collect.py") or []
+        self.assertNotIn("tests.test_main_guard", selection)
+        self.assertIn("tests.test_app", selection)
 
 
 class TheSelectorHere(unittest.TestCase):
@@ -413,6 +796,17 @@ class TheSelectorHere(unittest.TestCase):
             REPO_ROOT, ["dashboard/sd_dashboard/today_mail.py"])
         self.assertIsNone(selection, reason)
         self.assertRegex(reason, r"^the change selects \d+ of \d+ modules, so it is shared$")
+
+    def test_a_dispatcher_change_selects_the_tests_that_run_the_dispatcher(self) -> None:
+        """Lane review of build/sd-13588-speed: `bin/sd` imports `sd_main`,
+        which imports `sd_main_gate`; these tests run `bin/sd` by a path
+        no name of either module is in, and a change to one skipped them."""
+        callers = {"tests.test_sd_repo_detect", "tests.test_sd_review_gate_check", "tests.test_lane_chdir",
+                   "tests.sd_db.test_fence", "tests.test_entrypoint_imports"}
+        for path in ("lib/sd_pack/sd_main.py", "lib/sd_pack/sd_main_gate.py"):
+            with self.subTest(path=path):
+                selection, reason = load_selector().select(REPO_ROOT, [path])
+                self.assertLessEqual(callers, set(selection or callers), reason)
 
     def test_the_command_line_prints_full_or_module_names(self) -> None:
         load_selector()
@@ -531,6 +925,68 @@ class TheRunner(TreeCase):
         self.assertNotIn("test selection", first)
 
 
+class TheSuiteRunner(TreeCase):
+    """sd:14781: `TEST_SUITE` runs the modules it names, matched whole, and nothing else."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.install_scripts()
+
+    def run_harness(self, *, expect: int = 0, **extra: str) -> tuple[set[str], str, str]:
+        result = self.run_in_tree(["bash", str(self.root / ".github/scripts/run-tests.sh")],
+                                  expect=expect, PYTHON_BIN=sys.executable, **extra)
+        log = self.root / "unittest-output.log"
+        return ran_modules(self.ran_dir), ((log.read_text() if log.exists() else "").splitlines() or [""])[0], result.stderr
+
+    def test_a_suite_runs_only_that_module(self) -> None:
+        for name in ("tests.test_alpha", "tests/test_alpha.py", "tests.test_alpha tests/test_alpha.py"):
+            with self.subTest(name=name):
+                ran, first, _ = self.run_harness(TEST_SUITE=name)
+                self.assertEqual(ran, {"test_alpha"})
+                self.assertEqual(first, "test selection: suite tests.test_alpha")
+
+    def test_a_suite_runs_under_macos_system_bash(self) -> None:
+        """sd:14832: bash 3.2 calls an empty `selected[*]` unbound under `set -u`."""
+
+        if not pathlib.Path("/bin/bash").is_file():
+            self.fail("/bin/bash does not exist")
+        result = self.run_in_tree(["/bin/bash", str(self.root / ".github/scripts/run-tests.sh")],
+                                  PYTHON_BIN=sys.executable, TEST_SUITE="tests.test_alpha")
+        self.assertNotIn("unbound variable", result.stderr)
+        self.assertEqual(ran_modules(self.ran_dir), {"test_alpha"})
+
+    def test_a_suite_wins_over_changed_files(self) -> None:
+        ran, _, _ = self.run_harness(TEST_SUITE="tests.test_beta", TEST_CHANGED_FILES="bin/sd-alpha")
+        self.assertEqual(ran, {"test_beta"})
+
+    def test_a_name_no_module_matches_whole_runs_nothing_and_fails(self) -> None:
+        """A prefix, a glob or a stray name selects nothing: no silent full run."""
+
+        for name in ("tests.test_alph", "tests.test_*", "test_alpha", "tests.test_alpha tests.test_nowhere"):
+            with self.subTest(name=name):
+                ran, _, stderr = self.run_harness(TEST_SUITE=name, expect=1)
+                self.assertEqual(ran, set())
+                self.assertIn("no test module named", stderr)
+
+    def test_a_suite_the_outer_run_names_does_not_reach_a_child_run(self) -> None:
+        """`make test SUITE=<this module>` exports TEST_SUITE; the harness under test must not read it."""
+
+        with unittest.mock.patch.dict(os.environ, {"TEST_SUITE": "tests.test_changed_files_fast_path"}):
+            ran, first, _ = self.run_harness()
+        self.assertEqual(ran, self.everything)
+        self.assertNotIn("test selection", first)
+
+    def test_a_selected_module_does_not_see_the_selector(self) -> None:
+        """A selected module that starts its own runner must not hand it the outer TEST_SUITE."""
+
+        seen = self.root / "seen"
+        (self.root / "tests/test_alpha.py").write_text(
+            FIXTURE_TEST + f"        pathlib.Path({str(seen)!r}).write_text(os.environ.get('TEST_SUITE', '<unset>'))\n")
+        ran, _, _ = self.run_harness(TEST_SUITE="tests.test_alpha")
+        self.assertEqual(ran, {"test_alpha"})
+        self.assertEqual(seen.read_text(), "<unset>")
+
+
 class MakefileTree(TreeCase):
     """The repository's own `Makefile`, over a throwaway tree and a venv that only reports."""
 
@@ -615,6 +1071,31 @@ class TheMakefile(MakefileTree):
         ran, stdout = self.make("CHANGED=   ")
         self.assertEqual(ran, self.everything)
         self.assert_coverage_steps(stdout, ran=True)
+
+
+class TheSuiteMakefile(MakefileTree):
+    """sd:14781: `make test SUITE=<name>` runs one module and skips the whole-suite coverage steps."""
+
+    def test_suite_on_the_command_line_runs_one_module(self) -> None:
+        ran, stdout = self.make("SUITE=tests.test_alpha")
+        self.assertEqual(ran, {"test_alpha"})
+        self.assert_coverage_steps(stdout, ran=False)
+        self.assertIn("One suite ran", stdout)
+
+    def test_check_refuses_a_suite(self) -> None:
+        """sd:14821: one suite cannot stand in for `make check`'s full test and coverage gates."""
+
+        result = self.run_in_tree(["make", "--no-print-directory", "check", "VENV=venv",
+                                   "SUITE=tests.test_alpha"], expect=2)
+        self.assertIn("make check runs every suite", result.stderr)
+        self.assertEqual(ran_modules(self.ran_dir), set())
+
+    def test_suite_from_the_environment_is_ignored(self) -> None:
+        for variable in ("SUITE", "TEST_SUITE"):
+            with self.subTest(variable=variable):
+                ran, stdout = self.make(**{variable: "tests.test_alpha"})
+                self.assertEqual(ran, self.everything)
+                self.assert_coverage_steps(stdout, ran=True)
 
 
 class TheLaneGate(MakefileTree):

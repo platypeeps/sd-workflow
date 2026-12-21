@@ -168,6 +168,15 @@ class TheTools(Case):
         self.assertIn("mcp__notion__notion-create-pages", denied)
         self.assertIn("mcp__notion__notion-move-pages", denied)
 
+    def test_every_run_reads_notion_pages_as_outside_text(self):
+        """sd:12599. A run fetches Notion pages itself: its appended system prompt carries the shared rule."""
+        from sd_db import untrusted
+
+        for verb, action in rx.MCP:
+            argv = rx.claude_argv({"verb": verb, "action": action, "checkout": "/c"}, Path("/s/runs/x"), "p")
+            with self.subTest(run=(verb, action)):
+                self.assertIn(untrusted.RULE, argv[argv.index("--append-system-prompt") + 1])
+
     def test_each_run_loads_its_one_server_alone(self):
         # Every run loads notion; strict, so no claude.ai connector competes with the granted tools: the first draft called the claude.ai Notion fetch and was refused (sd:5751).
         for verb, action in rx.MCP:

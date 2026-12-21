@@ -21,7 +21,8 @@ issue source already lists. A closed row carries its `state`; the page shows it 
 
 sd:6175: Hide is the workflow database's `view` state, the store Contributions' and Designs' Hide write, keyed
 `issue:<row key>` (`view_key`); `with_views` marks each row of both lists `hidden`, and a store that does not read hides
-nothing and says why. Sync from GitHub starts `SYNC_JOB` through the route Run now posts; `sync_job` is its launchd state.
+nothing and says why. Sync from GitHub starts the first installed of `SYNC_JOBS` through the route Run now posts;
+`sync_job` is its launchd state.
 
 pack sd:7708: local categories for Jira issues, kept in the same view store and written to no tracker. The operator's
 category names, in order, are the `tags` of one view row, `CATEGORIES_KEY`; a Jira row's category is the first of its own
@@ -55,6 +56,9 @@ REF_SOURCE = "task-ref"
 VIEW_ROOT = "issue"
 #: The job Sync from GitHub starts (sd:6175): the nightly `sd shadow sync`, through `/api/jobs/<name>/retry`.
 SYNC_JOB = "shadow-sync-nightly"
+#: The jobs that run `sd shadow sync`, by exact name, in the order Sync from GitHub takes the first installed one:
+#: a machine may run it hourly instead of nightly (sd:13814).
+SYNC_JOBS = ("shadow-sync-hourly", SYNC_JOB)
 #: The view row whose `tags` are the issue categories (pack sd:7708). A row key starts with its tracker and a colon, so no
 #: issue's key (`view_key`) is this one.
 CATEGORIES_KEY = f"{VIEW_ROOT}:categories"
@@ -62,6 +66,8 @@ CATEGORIES_KEY = f"{VIEW_ROOT}:categories"
 UNCATEGORIZED = "Uncategorized"
 #: Settings' lines row of the categories (sd:11204), one name a line, saved by `save_lines` into `CATEGORIES_KEY`.
 CATEGORIES_SETTING = "issues.categories"
+#: The fields of `operations.job_state` a page's job row carries: Sync from GitHub's here, and HOA's refresh jobs'.
+JOB_KEYS = ("name", "service", "state", "last_exit", "revision", "capabilities", "last_request")
 
 
 def fallback(entry: dict, row: dict) -> str:
@@ -124,7 +130,7 @@ def _details(connection: sqlite3.Connection, pairs: list[tuple[dict, dict]]) -> 
 
 def document(connection: sqlite3.Connection) -> dict:
     """`issues`, one object per listed issue, and `issues_error`, the reason none could be read or ""."""
-    from .screens import _repo_labels
+    from .tasks_screen import repo_labels
 
     read = getattr(repos, "mine_issues", None)
     if read is None:
@@ -138,7 +144,7 @@ def document(connection: sqlite3.Connection) -> dict:
         return {"issues": [], "issues_error": reason}
     except (SdDbError, sqlite3.Error) as failure:
         return {"issues": [], "issues_error": str(failure) or "the issues could not be read"}
-    label = _repo_labels(found)
+    label = repo_labels(found)
     issues, pairs = [], []
     for path, rows in found.items():
         for row in rows:
@@ -237,7 +243,7 @@ def _address(url: str) -> str:
 
 def intake(connection: sqlite3.Connection) -> dict:
     """`intake`, one object per open third-party issue no item carries, and `intake_error`, why none could be read or ""."""
-    from .screens import _repo_labels
+    from .tasks_screen import repo_labels
 
     read = getattr(repos, "intake_issues", None)
     if read is None:
@@ -249,7 +255,7 @@ def intake(connection: sqlite3.Connection) -> dict:
         return {"intake": [], "intake_error": reason}
     except (SdDbError, sqlite3.Error) as failure:
         return {"intake": [], "intake_error": str(failure) or "the issue intake could not be read"}
-    label = _repo_labels(found)
+    label = repo_labels(found)
     rows, pairs = [], []
     for path, found_rows in found.items():
         for row in found_rows:
@@ -294,20 +300,23 @@ def listed(kept: dict) -> list[str]:
 
 
 def sync_job(connection: sqlite3.Connection, backend) -> dict:
-    """Sync from GitHub's job as the jobs inventory reads it (`hoa_screen.JOB_KEYS`): the revision the retry route checks and the
-    retry capability. A job that is not installed says the line that installs it; a read that fails says so, never off."""
+    """Sync from GitHub's job, the first of `SYNC_JOBS` installed, as the jobs inventory reads it (`JOB_KEYS`): the
+    revision the retry route checks and the retry capability. A job that is not installed says the line that installs
+    it; a read that fails says so, never off."""
     from sd_db import operations, workflow
 
-    from .hoa_screen import JOB_KEYS
-
-    try:
-        job = operations.job_state(connection, SYNC_JOB, backend=backend)
-    except workflow.WorkflowError as error:
-        return {"name": SYNC_JOB, "error": f"{SYNC_JOB} is not an installed job ({error}); "
-                                           f"local-cron-jobs/cron-jobs.sh install {SYNC_JOB} installs it"}
-    except (OSError, SdDbError, sqlite3.Error) as failure:
-        return {"name": SYNC_JOB, "error": f"{SYNC_JOB} was not read: {failure}"}
-    return {key: job.get(key) for key in JOB_KEYS}
+    missing: Exception | None = None
+    for name in SYNC_JOBS:
+        try:
+            job = operations.job_state(connection, name, backend=backend)
+        except workflow.WorkflowError as error:
+            missing = error  # not installed: the next name; the last one's reason is said
+            continue
+        except (OSError, SdDbError, sqlite3.Error) as failure:
+            return {"name": name, "error": f"{name} was not read: {failure}"}
+        return {key: job.get(key) for key in JOB_KEYS}
+    return {"name": SYNC_JOB, "error": f"{SYNC_JOB} is not an installed job ({missing}); "
+                                       f"local-cron-jobs/cron-jobs.sh install {SYNC_JOB} installs it"}
 
 
 def view(payload: dict):

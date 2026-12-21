@@ -122,8 +122,8 @@ def dispatch_verb(argv: list[str]) -> int:
         return usage(1)
     if verb in CLI_VERBS and any(word in ("-h", "--help") for word in argv):
         return usage(0)
-    if sys.version_info < (3, 13):
-        print(f"sd-db: {sys.executable} is too old; sd_db needs Python 3.13 or newer", file=sys.stderr)
+    if sys.version_info < (3, 14):
+        print(f"sd-db: {sys.executable} is too old; sd_db needs Python 3.14 or newer", file=sys.stderr)
         return 1
     import sd_lib  # noqa: PLC0415 - bin/ is `sd`'s own path entry
 

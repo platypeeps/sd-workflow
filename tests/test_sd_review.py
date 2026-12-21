@@ -73,11 +73,8 @@ class FakeRunner:
         self.calls.append(
             {"argv": list(argv), "env": dict(env), "cwd": pathlib.Path(cwd), "timeout": timeout, "stdin": input_text}
         )
-        # The opencode confinement probe runs as `python sd_opencode.py probe
-        # ... opencode`, so it answers as the opencode program it asks about.
-        probe = sd_review.sd_opencode.probe_program(list(argv))
-        program = pathlib.Path((probe or argv)[0]).name
-        if not probe and (program.startswith("python") or argv[-1] == "--json" and "sd-check" in " ".join(argv)):
+        program = pathlib.Path(argv[0]).name
+        if (program.startswith("python") or argv[-1] == "--json" and "sd-check" in " ".join(argv)):
             program = "sd-check"
         answer = self.answers.get(program, self.default)
         if callable(answer):
@@ -88,39 +85,11 @@ class FakeRunner:
         # or not, keeps control of what the probe sees.
         if program not in self.answers and list(argv[1:3]) == SKILL_PROBE_WORDS:
             return sd_review.Completed(0, PROMPT_INPUT_SUPPRESSED, "")
-        # The opencode confinement probe (sd:1375) reads a resolved agent, so
-        # an unscripted one gets the agent a clean launch resolves.
-        if program not in self.answers and probe:
-            return sd_review.Completed(0, resolved_agent(), "")
         return answer
 
 
 #: The skill-suppression probe's argv, by the two words that identify it.
 SKILL_PROBE_WORDS = ["debug", "prompt-input"]
-
-#: Built-in plugins as `plugin.list` lists them on 2.0.20 (two of seventy).
-BUILTIN_PLUGINS = [{"id": "opencode.agent", "source": {"type": "builtin"}, "features": {"server": True},
-                    "state": {"status": "active"}},
-                   {"id": "opencode.config.agent", "source": {"type": "builtin"}, "features": {"server": True},
-                    "state": {"status": "active"}}]
-
-
-def resolved_agent(*extra: dict[str, str], version: str = "opencode v2.0.20",
-                   plugins: list[dict[str, Any]] | None = None) -> str:
-    """The probe's report in the shape measured on 2.0.20: opencode's defaults,
-    its tool-output allowance among them, then the map's `*: deny` and its
-    rules. `extra` lands right after the deny, where a widening would."""
-
-    deny, *confined = sd_review.sd_opencode.confined_rules()
-    defaults = [{"action": "*", "resource": "*", "effect": "allow"},
-                {"action": "external_directory", "resource": "*", "effect": "ask"},
-                {"action": "external_directory", "resource": "/h/.local/share/opencode/tool-output/*",
-                 "effect": "allow"}]
-    agent = {"id": "sd-review", "name": "sd-review", "mode": "primary",
-             "permissions": [*defaults, deny, *extra, *confined]}
-    return json.dumps({"version": version, "agent": agent,
-                       "plugins": BUILTIN_PLUGINS if plugins is None else plugins})
-
 
 def prompt_input(*texts: str) -> str:
     """One `codex debug prompt-input` render in the shape measured on 0.155.1:
@@ -705,6 +674,26 @@ class SubjectTests(ReviewFixture):
         with self.assertRaises(sd_review.UsageError) as caught:
             sd_review.resolve_subject(root, "planning", "2026-01-01-other")
         self.assertIn("2026-01-01-thing", str(caught.exception))
+
+    def test_a_parked_item_is_named_with_its_status(self) -> None:
+        """sd:14036: planning review of a parked item said "no planning or in_progress work item",
+        naming neither the item nor its status."""
+        root = self.make_repo()
+        self.item(root, "2026-01-01-held", "planning", "topic")
+        sd_db = sd_review.sd_lib.import_sd_db().module
+        connection = sd_db.connect(home=self.row_home)
+        try:
+            (row,) = connection.execute("SELECT id FROM item").fetchall()
+            sd_db.writes.park(connection, row[0], who="operator")
+            connection.commit()
+        finally:
+            connection.close()
+        self.checkout(root, "topic")
+        for named in (None, "2026-01-01-held"):
+            with self.assertRaises(sd_review.UsageError) as caught:
+                sd_review.resolve_subject(root, "planning", named)
+            self.assertIn("2026-01-01-held", str(caught.exception))
+            self.assertIn("is parked", str(caught.exception))
 
     def test_item_outside_planning_scope_is_a_usage_error(self) -> None:
         root = self.make_repo()
@@ -1354,7 +1343,7 @@ class PipelineTests(ReviewFixture):
         check = sd_review.base_check(root, sd_review.resolve_subject(root, "worktree"), {"local"})
         self.assertIs(check({"path": "README.md", "line": 1, "backend": "local", "base": "has"}), False)
 
-    def test_the_code_prompt_names_the_six_operator_listed_defect_classes(self) -> None:
+    def test_the_code_prompt_names_the_operator_listed_defect_classes(self) -> None:
         """sd:1635: the classes a retired manual checklist held, named in the lane's own prompt."""
         root = self.make_repo()
         self.prepare(root)
@@ -1364,6 +1353,8 @@ class PipelineTests(ReviewFixture):
                        "identifiers matched by substring rather than at token boundaries",
                        "tests that touch files, network or environment without isolating them",
                        "empty, very long, non-ASCII or markup-bearing input",
+                       # sd:15099, after the Rust guidelines' M-TAUTOLOGICAL-TESTS.
+                       "a test that restates a constant or mirrors the code's branches, so it passes by construction",
                        "check every sibling site of the same shape, not only the reported line"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, code)
@@ -1763,7 +1754,7 @@ class DepthCountsProvidersThatCanAnswerTests(ReviewFixture):
         `run_provider` does not implement would mark an entry eligible and then
         refuse it at the run, which is the hole this closes reopened."""
 
-        self.assertEqual(sd_review.READERS, ("codex-json", "claude-json", "agy-json", "opencode-json"))
+        self.assertEqual(sd_review.READERS, ("codex-json", "claude-json", "agy-json"))
 
 
 class AnEmptyChainThatWantedReviewersTests(ReviewFixture):
@@ -1823,66 +1814,109 @@ class AnEmptyChainThatWantedReviewersTests(ReviewFixture):
 
 
 class NoRegistryOnThisMachineTests(ReviewFixture):
-    """A machine with no installed registry still answers.
+    """A clone alone reviews: with no machine registry, the pack's own file is read (sd:15155).
 
-    CI found this, not a test. The routing lane runs `sd-review --explain` on a
-    bare runner, which has never run the installer, and the first version of the
-    registry reader let the refusal reach `main` and exit 2: `sd-review: error:
-    no provider registry at /home/runner/.local/share/sd/providers.yaml`. The
-    lane exists to report the plan and asks nobody, so needing an install to
-    print one was backwards.
+    A machine registry or a database order still wins, and one that is there
+    but does not read refuses. Consent does not change with the file.
     """
 
-    def bare(self) -> dict[str, str]:
-        """An environment whose HOME holds no registry."""
-        empty = self.tmp / "no-registry-home"
-        empty.mkdir()
-        return {"HOME": str(empty)}
+    SHIPPED = REPO_ROOT / "providers.yaml"
 
-    def test_explain_answers_without_an_installed_registry(self) -> None:
-        root = self.make_repo()
-        runner = FakeRunner()
-        result = sd_review.review(
-            root, namespace(explain=True), runner, self.bare(), self.chatgpt_home()
-        )
-        self.assertEqual(result["status"], "explained")
-        self.assertIn("no provider registry", result["registry_refusal"])
-        self.assertEqual(result["providers"], [])
-        self.assertEqual(runner.calls, [])
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = self.tmp / "no-registry-home"
+        self.home.mkdir()
+        self.machine = self.home / ".local/share/sd/providers.yaml"
 
-    def test_the_explain_render_prints_the_reason(self) -> None:
+    def run_bare(self, root: pathlib.Path, runner: FakeRunner | None = None, **overrides: Any) -> dict[str, Any]:
+        return sd_review.review(root, namespace(**overrides), runner or FakeRunner(),
+                                self.environment(HOME=str(self.home)), self.chatgpt_home())
+
+    def changed_repo(self, consent: bool) -> pathlib.Path:
         root = self.make_repo()
-        result = sd_review.review(
-            root, namespace(explain=True), FakeRunner(), self.bare(), self.chatgpt_home()
-        )
+        for step in (["rm", "--quiet", "CLAUDE.local.md"], ["commit", "--quiet", "-m", "no consent"]):
+            subprocess.run(["git", *step], cwd=str(root), check=True, capture_output=True, env=clean_environment())
+        if consent:
+            done = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "bin/sd_install.py"), "--repo", str(root),
+                 "--reviewers", "codex", "--home", str(self.home)],
+                capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+                env=clean_environment(HOME=str(self.home)))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+        return root
+
+    def assert_nothing_installed(self) -> None:
+        self.assertFalse(self.machine.exists(), "a review wrote the machine registry")
+        self.assertEqual(list(self.home.rglob("sd.db")), [])
+
+    def test_the_installers_consent_then_a_review_finish_from_the_clone_alone(self) -> None:
+        root = self.changed_repo(consent=True)
+        self.assertIn('reviewers: "codex@codex+', (root / "CLAUDE.local.md").read_text(encoding="utf-8"))
+        runner = FakeRunner({"sd-check": sd_review.Completed(0, "{}", "")})
+        result = self.run_bare(root, runner)
+        self.assertEqual(result["status"], "clean", result["registry_refusal"])
+        self.assertEqual(len(codex_sessions(runner)), 1)
+        self.assert_nothing_installed()
+
+    def test_the_order_line_names_the_shipped_file(self) -> None:
+        result = self.run_bare(self.make_repo(), explain=True)
         stream = io.StringIO()
         sd_review.render(result, stream)
-        self.assertIn("no provider registry", stream.getvalue())
+        self.assertEqual(result["registry_refusal"], "")
+        self.assertIn(f"  order from  file {self.SHIPPED} (roles:); no provider database\n", stream.getvalue())
 
-    def test_a_real_review_is_unavailable_and_not_skipped(self) -> None:
-        """`skipped` exits 0 and means "nothing needed reviewing". A machine
-        that could not have reviewed anything must not borrow that word."""
-
-        root = self.make_repo()
-        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+    def test_with_no_consent_nothing_is_sent(self) -> None:
+        """`skipped` exits 0 and means "nothing needed reviewing"; this must not borrow that word."""
+        root = self.changed_repo(consent=False)
         runner = FakeRunner({"sd-check": sd_review.Completed(0, "{}", "")})
-        result = sd_review.review(
-            root, namespace(), runner, self.bare(), self.chatgpt_home()
-        )
+        result = self.run_bare(root, runner)
         self.assertEqual(result["status"], "unavailable")
         self.assertEqual(sd_review.STATUS_EXIT[result["status"]], sd_review.EXIT_GATE)
-        self.assertNotEqual(sd_review.STATUS_EXIT[result["status"]], sd_review.EXIT_OK)
+        self.assertEqual(result["registry_refusal"], "")
+        self.assertTrue(result["consent_refusal"])
+        self.assertEqual([call["argv"][0] for call in runner.calls
+                          if pathlib.Path(call["argv"][0]).name in ("codex", "agy", "claude")], [])
+        self.assert_nothing_installed()
 
-    def test_a_named_provider_is_refused_rather_than_answered_emptily(self) -> None:
-        """With no registry, `pick` would say "no provider 'codex'", which reads
-        as "that name is wrong" rather than "there is no registry here"."""
-
+    def test_a_machine_registry_that_does_not_read_refuses(self) -> None:
         root = self.make_repo()
-        with self.assertRaises(sd_review.sd_registry.RegistryError) as caught:
-            sd_review.review(
-                root, namespace(provider="codex"), FakeRunner(), self.bare(), self.chatgpt_home()
-            )
-        self.assertIn("no provider registry", str(caught.exception))
+        self.machine.parent.mkdir(parents=True)
+        for name, body in (("syntax", b"providers: [\n"), ("empty", b""), ("bytes", b"\xff\xfe"),
+                           ("folder", None), ("dangling link", "nowhere.yaml")):
+            with self.subTest(name):
+                if body is None:
+                    self.machine.mkdir()
+                elif isinstance(body, str):
+                    self.machine.symlink_to(self.home / body)
+                else:
+                    self.machine.write_bytes(body)
+                self.assertTrue(self.run_bare(root, explain=True)["registry_refusal"])
+                with self.assertRaises(sd_review.sd_registry.RegistryError):
+                    self.run_bare(root, provider="codex")
+                self.machine.rmdir() if body is None else self.machine.unlink()
+
+    def test_a_present_machine_registry_wins(self) -> None:
+        self.machine.parent.mkdir(parents=True)
+        self.machine.write_text(FIXTURE_REGISTRY, encoding="utf-8")
+        result = self.run_bare(self.make_repo(), explain=True)
+        self.assertEqual(result["registry"], str(self.machine))
+        self.assertEqual([row["provider"] for row in result["chain"]], ["codex", "second"])
+
+    def test_a_database_order_wins_over_the_shipped_one(self) -> None:
+        sd_review.sd_lib.import_sd_db()
+        from sd_db import connect, initialise
+        from sd_db.registry import read, seed
+        self.machine.parent.mkdir(parents=True)
+        initialise(self.machine.with_name("sd.db"))
+        connection = connect(self.machine.with_name("sd.db"))
+        self.addCleanup(connection.close)
+        with connection:
+            seed(connection, read(self.SHIPPED))
+            connection.execute("UPDATE provider SET reviewer_rank=9 WHERE name='codex'")
+        result = self.run_bare(self.make_repo(), explain=True)
+        self.assertEqual([row["provider"] for row in result["chain"]], ["agy", "claude", "codex"])
+        self.assertTrue(result["order_source"].startswith("database "), result["order_source"])
 
 
 class TheRoutingLaneRunsOnABareRunner(ReviewFixture):
@@ -1890,7 +1924,8 @@ class TheRoutingLaneRunsOnABareRunner(ReviewFixture):
 
     `.github/actions/review-route` calls `bin/sd-review --scope pr --explain`
     and fails the job on a non-zero exit. This asserts that exit code against a
-    HOME with no registry, which is what a GitHub runner is.
+    HOME with no registry, which is what a GitHub runner is; it reads the
+    pack's own file (sd:15155).
     """
 
     def test_explain_exits_zero_with_an_empty_home(self) -> None:
@@ -1905,29 +1940,24 @@ class TheRoutingLaneRunsOnABareRunner(ReviewFixture):
             env={**os.environ, "HOME": str(empty)},
         )
         self.assertEqual(finished.returncode, 0, finished.stderr)
-        self.assertIn("no provider registry", finished.stdout)
+        self.assertIn(f"order from  file {REPO_ROOT / 'providers.yaml'}", finished.stdout)
 
 
 class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
     """The provider-capability lines print where a person can act on them.
 
     Five lines of `--explain` -- providers, consent, codex auth, env scrub and
-    the reviewer chain -- describe a workstation. A GitHub runner can satisfy
-    none of them by construction: `CLAUDE.local.md` is gitignored globally and
-    tracked in no repository of this fleet, and no provider registry is
-    installed anywhere in it. Across eight consumers the block printed 283
-    times in 30 days and named a provider on none of them.
-
-    The lane stays. The rest of its report is the reason: the same runs
-    produce a real routing tier, and six of the eight name an unattributed
-    commit together with the command that fixes it.
+    the reviewer chain -- say nothing when the machine's registry does not
+    read. The rest of the report still prints, with the refusal. A machine
+    with no registry reads the pack's own, so it gets every line (sd:15155).
     """
 
-    def bare(self) -> dict[str, str]:
-        """A HOME with no registry, which is what a GitHub runner is."""
-        empty = self.tmp / "gated-home"
-        empty.mkdir()
-        return {"HOME": str(empty)}
+    def broken(self) -> dict[str, str]:
+        """A HOME whose registry is there and does not read."""
+        home = self.tmp / "gated-home"
+        (home / ".local/share/sd").mkdir(parents=True)
+        (home / ".local/share/sd/providers.yaml").write_text("providers: [\n", encoding="utf-8")
+        return {"HOME": str(home)}
 
     def explained(self, env: Mapping[str, str]) -> tuple[dict, str]:
         root = self.make_repo()
@@ -1938,26 +1968,15 @@ class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
         sd_review.render(result, stream)
         return result, stream.getvalue()
 
-    def test_a_runner_is_not_told_to_configure_what_it_cannot_hold(self) -> None:
-        _, text = self.explained(self.bare())
+    def test_a_broken_registry_prints_no_provider_line(self) -> None:
+        _, text = self.explained(self.broken())
         for absent in ("providers  ", "codex auth", "env scrub", "reviewer chain"):
             self.assertNotIn(absent, text)
-
-    def test_the_suppression_says_so_rather_than_going_quiet(self) -> None:
-        """A reader who sees five lines vanish must be able to tell the
-        difference between "suppressed" and "the tool forgot"."""
-
-        _, text = self.explained(self.bare())
-        self.assertIn("no provider registry", text)
-        self.assertIn("the provider lines are not reported", text)
 
     def test_the_suppression_prints_the_registry_refusal_itself(self) -> None:
         """A registry that is present but unreadable must not be called absent (sd:1000)."""
 
-        home = self.tmp / "broken-home"
-        (home / ".local" / "share" / "sd").mkdir(parents=True)
-        (home / ".local" / "share" / "sd" / "providers.yaml").write_text("providers: [\n", encoding="utf-8")
-        result, text = self.explained({"HOME": str(home)})
+        result, text = self.explained(self.broken())
         self.assertTrue(result["registry_refusal"])
         self.assertNotIn("no provider registry", result["registry_refusal"])
         self.assertIn(result["registry_refusal"], text)
@@ -1967,7 +1986,7 @@ class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
     def test_what_the_lane_is_kept_for_still_prints(self) -> None:
         """The gate is five lines wide, not the whole report."""
 
-        _, text = self.explained(self.bare())
+        _, text = self.explained(self.broken())
         for kept in ("scope", "subject", "route", "because"):
             self.assertIn(kept, text)
         self.assertIn("explain only, nothing ran", text)
@@ -1983,13 +2002,13 @@ class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
 
     def test_json_carries_the_fields_either_way(self) -> None:
         """The gate is a print-time condition. A caller reading `--explain
-        --json` sees the same keys on a runner as on a workstation, which is
+        --json` sees the same keys with a broken registry as with one that reads, which is
         what keeps this a display change rather than a loss of data."""
 
-        result, _ = self.explained(self.bare())
+        result, _ = self.explained(self.broken())
         for key in ("providers", "registry", "registry_refusal", "consent_refusal", "chain"):
             self.assertIn(key, result)
-        self.assertIn("no provider registry", result["registry_refusal"])
+        self.assertTrue(result["registry_refusal"])
 
     def test_the_predicate_answers_on_each_leg_on_its_own(self) -> None:
         """Either half is enough: a registry that reads, or a reviewer that
@@ -2081,6 +2100,71 @@ class TheUrlEntryRunsTests(ReviewFixture):
             self.chatgpt_home(),
             client,
         )
+
+    def test_a_live_run_probes_a_local_reader_and_an_injected_client_does_not(self) -> None:
+        """sd:12654: a live run asks a local reader's server for its models; a test's client stands alone."""
+        url, seen = "http://127.0.0.1:9/v1", []
+        def probe(provider, environ):  # type: ignore[no-untyped-def]
+            seen.append(provider.name)
+            return ("endpoint_unavailable", "fixture: down")
+        for client in (None, FakeClient()):
+            with self.subTest(client=client), \
+                    unittest.mock.patch.object(sd_review.sd_registry, "endpoint_issue", probe):
+                seen.clear()
+                result = sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(explain=True),
+                    FakeRunner(), {"HOME": str(self.home_with(url)), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), client)
+                readiness = result["readiness"]
+                codes = [row["code"] for row in readiness["warnings"] + readiness["blockers"]]
+                if client is None:
+                    self.assertIn("remote", seen)
+                    self.assertIn("endpoint_unavailable", codes)
+                else:
+                    self.assertEqual(seen, [])
+                    self.assertNotIn("endpoint_unavailable", codes)
+
+    def test_the_zero_call_paths_ask_no_local_server(self) -> None:
+        """Lane review of sd:14043: a dry run and a provider preflight promise no call but the preflight's own."""
+        for name, options in (("dry run", {"dry_run": True}), ("dry run, explained", {"dry_run": True, "explain": True}),
+                              ("preflight, explained", {"preflight": True, "provider": "remote", "explain": True})):
+            with self.subTest(name), unittest.mock.patch.object(
+                    sd_review.sd_registry, "endpoint_issue", return_value=None) as probe:
+                sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(**options),
+                    FakeRunner(), {"HOME": str(self.home_with("http://127.0.0.1:9/v1")), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), None)
+                probe.assert_not_called()
+
+    def test_a_stopped_local_server_is_unavailable_and_a_wrong_model_is_refused(self) -> None:
+        """Lead review of sd:14043: an outage is a provider down, as a failed dispatch said; a wrong model needs a person."""
+        for code, status in (("endpoint_unavailable", sd_review.UNAVAILABLE), ("model_missing", sd_review.REFUSED)):
+            with self.subTest(code), unittest.mock.patch.object(
+                    sd_review.sd_registry, "endpoint_issue", lambda provider, environ, code=code: (code, "fixture")):
+                result = sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9"), namespace(provider="remote"), FakeRunner(),
+                    {"HOME": str(self.home_with("http://127.0.0.1:9/v1")), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), None)
+                self.assertEqual((result["status"], [row["status"] for row in result["outcomes"]]), (status, [status]))
+
+    def test_a_reader_the_probe_refused_takes_no_fallback_slot(self) -> None:
+        """sd:12654: a model the local server does not list never reviews, even when the CLI reader fails."""
+        dispatched: list[str] = []
+        real = sd_review.run_provider
+        def run(provider, *rest, **kw):  # type: ignore[no-untyped-def]
+            dispatched.append(provider.name)
+            return sd_review._outcome(provider.name, sd_review.CLEAN, "") if provider.url else real(provider, *rest, **kw)
+        with unittest.mock.patch.object(sd_review.sd_registry, "endpoint_issue",
+                                        lambda provider, environ: ("model_missing", "fixture") if provider.url else None), \
+                unittest.mock.patch.object(sd_review, "run_provider", run):
+            sd_review.review(
+                self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(),
+                FakeRunner({"sd-check": sd_review.Completed(0, "{}", ""),
+                            "second": sd_review.Completed(0, "not an answer", "")}),
+                self.environment(HOME=str(self.home_with("http://127.0.0.1:9/v1")), REMOTE_KEY="secret"),
+                self.chatgpt_home(), None)
+        self.assertIn("second", dispatched)
+        self.assertNotIn("remote", dispatched)
 
     def test_a_think_block_and_reasoning_content_yield_a_clean_finding_list(self) -> None:
         """Criterion 6, against a fixture response carrying both."""
@@ -2257,7 +2341,7 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
 
     def test_planning_scope_asks_a_provider_even_at_tier_skip(self) -> None:
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 2,
+            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 1,
             "scope=planning earned no reviewer at tier skip. Either `review_depth`"
             " stopped honouring FLOOR_SCOPES, or `planning` left it -- and"
             " a planning review gates `planning -> ready` on a lane that now asks nobody.")
@@ -2266,7 +2350,20 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
         """The same seam, reached by the other role that uses it."""
 
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 2)  # two readers (sd:12530)
+            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 1)  # one reader (sd:13592)
+
+    def test_a_floor_does_not_lift_standard_to_two_readers(self) -> None:
+        """sd:13592: two readers on deep only; `sd-ship` always challenges, so a
+        floor at two would read every standard change twice."""
+
+        standard = sd_review.sd_route.route(["src/app.py"], lines=1, draft=False, policy=self.policy)
+        self.assertEqual((standard.tier, standard.depth), ("standard", 1))
+        for scope, challenge in (("branch", True), ("planning", False)):
+            with self.subTest(scope=scope):
+                self.assertEqual(sd_review.review_depth(standard, challenge=challenge, scope=scope), 1)
+        held = {"findings": [{"disposition": "blocking"}]}
+        self.assertEqual(sd_review.review_depth(standard, challenge=True, scope="branch", previous=held), 2,
+                         "a held blocker is verified by both readers at any tier (pack sd:9769)")
 
     def test_an_ordinary_scope_at_tier_skip_asks_nobody(self) -> None:
         """The control. Without it the two above pass on a floor that is never

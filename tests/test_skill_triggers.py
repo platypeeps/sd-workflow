@@ -1,4 +1,5 @@
-"""No two skills answer the same phrase, and each says what it is not for (sd:11298).
+"""No two skills answer the same phrase, each says what it is not for (sd:11298),
+and a table of prompts routes to the skill each names (sd:13231).
 
 A session picks a skill by its front-matter description. A quoted phrase there
 is a trigger the skill claims: `help_screen.described` reads them the same way.
@@ -62,6 +63,96 @@ class SkillTriggers(unittest.TestCase):
         for skill in descriptions():
             with self.subTest(skill=skill):
                 self.assertRegex(table, rf"(?m)^\| `/?{skill}` \|", "no row in README's skill table")
+
+
+#: Words too common to tell one skill from another.
+STOPWORDS = frozenset("""a an and any are as at be by do does each every for from has have how i in into is it its
+me my no not of on one or our run runs so that the their them then this to up use used user users wants was we
+what when where which who whose will with without you your""".split())
+
+#: sd:13231. Prompts a session might type, the skill each must route to (None: no pack skill), and a near
+#: miss it must not route to. Every shipped skill needs a row, so a new skill lands with its own cases.
+ROUTES = (
+    ("run the checks and the linters for this repository", "sd-check", "sd-review"),
+    ("run the tests and lint entrypoints here", "sd-check", "sd-next"),
+    ("fact-check the claims in my draft", "sd-fact-check", "sd-research"),
+    ("audit each claim in this post against evidence", "sd-fact-check", "sd-humanizer"),
+    ("remove the AI-written signs from this prose", "sd-humanizer", "sd-fact-check"),
+    ("what next", "sd-next", "sd-status"),
+    ("status across all repos", "sd-next", "sd-status"),
+    ("grill", "sd-next", None),
+    ("deep multi-source research on a question, as a written brief", "sd-research", "sd-fact-check"),
+    ("review my research repos", "sd-research-repo", "sd-review"),
+    ("render the provenance blocks of a research repo document", "sd-research-repo", "sd-research"),
+    ("review the current diff with local providers", "sd-review", "sd-research-repo"),
+    ("take this verified branch to a merged pull request", "sd-ship", "sd-review"),
+    ("is anything wrong in the repository I am standing in", "sd-status", "sd-next"),
+    ("what is pending in this repository, with protection gaps", "sd-status", "sd-next"),
+    ("book a table for dinner", None, "sd-ship"),
+)
+
+
+def words(text: str) -> set[str]:
+    """Content words, lowercased, a plural `s` dropped: the same spelling for a prompt and a description."""
+    found = set()
+    for word in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", text.lower()):
+        if word not in STOPWORDS:
+            found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
+    return found
+
+
+def route(prompt: str, found: dict[str, str]) -> str | None:
+    """The skill `prompt` routes to, by its description alone; None for no clear owner.
+
+    Deterministic: a quoted trigger the prompt holds wins outright, longest first; otherwise each skill scores
+    the prompt's words its description's use part shares, less those only its `Not for` part names, and the
+    single top score above zero wins. A tie answers None: two descriptions that overlap fail their rows.
+    """
+    text = " ".join(prompt.lower().split())
+    quoted = sorted(((len(phrase), skill) for skill, description in found.items()
+                     for phrase in claimed(description) if re.search(rf"(?<![a-z]){re.escape(phrase)}(?![a-z])", text)),
+                    reverse=True)
+    if quoted:
+        return quoted[0][1] if len(quoted) == 1 or quoted[0][0] != quoted[1][0] else None
+    asked, scores = words(prompt), {}
+    for skill, description in found.items():
+        use, _sep, refused = description.partition("Not for")
+        positive = words(use) | words(skill.removeprefix("sd-"))
+        scores[skill] = len(asked & positive) - len(asked & (words(refused) - positive))
+    best = max(scores.values(), default=0)
+    top = [skill for skill, score in scores.items() if score == best]
+    return top[0] if best > 0 and len(top) == 1 else None
+
+
+class SkillRoutes(unittest.TestCase):
+    """sd:13231: which skill a prompt routes to, checked against each shipped description in make check."""
+
+    def test_each_prompt_routes_to_its_skill_and_not_its_near_miss(self) -> None:
+        found = descriptions()
+        for prompt, expected, near_miss in ROUTES:
+            with self.subTest(prompt=prompt):
+                chosen = route(prompt, found)
+                self.assertEqual(chosen, expected)
+                self.assertNotEqual(chosen, near_miss)
+
+    def test_every_shipped_skill_has_a_row(self) -> None:
+        self.assertEqual(sorted(set(descriptions()) - {expected for _prompt, expected, _near in ROUTES}), [])
+
+    def test_each_row_names_a_shipped_skill(self) -> None:
+        shipped = set(descriptions()) | {None}
+        for prompt, expected, near_miss in ROUTES:
+            with self.subTest(prompt=prompt):
+                self.assertIn(expected, shipped)
+                self.assertIn(near_miss, shipped)
+                self.assertNotEqual(expected, near_miss)
+
+    def test_the_router_answers_none_for_a_tie_and_for_nothing_shared(self) -> None:
+        found = {"sd-one": "Use for apples. Not for pears.", "sd-two": "Use for apples. Not for plums."}
+        self.assertIsNone(route("apples", found))
+        self.assertIsNone(route("", found))
+        self.assertIsNone(route("ünïcödé <b>markup</b>\nnewline", found))
+        self.assertEqual(route("plums", {**found, "sd-two": "Use for plums."}), "sd-two")
+        self.assertIsNone(route("pears", found), "a word only a Not-for part names routes nowhere")
 
 
 if __name__ == "__main__":

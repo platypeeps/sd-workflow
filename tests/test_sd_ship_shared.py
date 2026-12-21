@@ -131,17 +131,46 @@ class SharedCompatibilityTests(unittest.TestCase):
         # A request is required only past the automatic cap, so the prefix it
         # binds is the whole automatic run. The digest is literal: a changed
         # derivation, or a changed cap, cannot validate this stored request.
-        automatic = [{"head": chr(ord("a") + index) * 40, "report": report} for index in range(CAP)]
-        extra = chr(ord("a") + CAP) * 40
-        request = {"head": extra, "reason": "explicit continuation", "allowed_passes": 1,
-                   "prior_history_digest": "568aba84953c369768e8e41cc7432c5a2dc160a3f27c4c5fa5976a910fadd211"}
-        state = {"passes": [*automatic, {"head": extra, "additional_review_request": request}]}
-        ItemHistory().validate_requests(state)
-        self.assertEqual(ItemHistory().aggregate(state, before_last=True),
-                         ItemHistory().aggregate({"passes": automatic}))
-        request["prior_history_digest"] = "0" * 64
-        with self.assertRaises(ship.Refusal):
+        # 15 is the cap before pack sd:13602: a receipt it wrote still reads.
+        for count, prefix in ((CAP, "59d1ab6ef69d04fc55b4d16ba65813e3bd4a2efb9d0430d1a0116b1e32a34543"),
+                              (15, "568aba84953c369768e8e41cc7432c5a2dc160a3f27c4c5fa5976a910fadd211")):
+            automatic = [{"head": chr(ord("a") + index) * 40, "report": report} for index in range(count)]
+            extra = chr(ord("a") + count) * 40
+            request = {"head": extra, "reason": "explicit continuation", "allowed_passes": 1,
+                       "prior_history_digest": prefix}
+            state = {"passes": [*automatic, {"head": extra, "additional_review_request": request}]}
             ItemHistory().validate_requests(state)
+            self.assertEqual(ItemHistory().aggregate(state, before_last=True),
+                             ItemHistory().aggregate({"passes": automatic}))
+            request["prior_history_digest"] = "0" * 64
+            with self.assertRaises(ship.Refusal):
+                ItemHistory().validate_requests(state)
+
+    def test_automatic_passes_stop_at_eight_and_an_older_receipt_still_reads(self):
+        """pack sd:13602 (ruling #125202): the automatic cap went from 15 to 8.
+
+        A receipt written under 15 holds unrequested passes past 8. They still
+        validate in both modes, so an item mid-review is not refused; a pass
+        past 15 with no request is refused as before.
+        """
+        self.assertEqual(ship_history.AUTOMATIC_CODE_REVIEW_PASSES, 8)
+        no_item = importlib.import_module("sd_ship_no_item")
+        report = {"status": "blocking", "requested_reviews": 1, "completed_reviews": 1, "findings": []}
+        older = {"passes": [{"head": chr(ord("a") + index) * 40, "report": report} for index in range(15)]}
+        for history in (ItemHistory(), no_item.NoItemHistory()):
+            with self.subTest(history=type(history).__name__):
+                history.validate_requests(older)
+                self.assertEqual(history.spent(older), 15)
+                beyond = {"passes": [*older["passes"], {"head": "p" * 40, "report": report}]}
+                with self.assertRaises(ship.Refusal):
+                    history.validate_requests(beyond)
+                # A pass this cap dispatched records it: past 8 with no request it is refused.
+                newer = {"passes": [{"head": chr(ord("a") + index) * 40, "report": report, "automatic_cap": 8}
+                                    for index in range(9)]}
+                with self.assertRaises(ship.Refusal):
+                    history.validate_requests(newer)
+                newer["passes"].pop()
+                history.validate_requests(newer)
 
     def test_shared_constructor_never_resolves_item_or_publication_client(self):
         from sd_db import ship as store
@@ -254,6 +283,9 @@ class SharedBindingTests(unittest.TestCase):
         seed_declaration(self.home, self.root, "review", {})
         sd_lib.import_sd_db().module.default_path(self.home).write_bytes(b"not a database")
         with self.assertRaisesRegex(ship.Refusal, "review binding input cannot be read"):
+            bindings.policy_files(self.root)
+        # sd:14037: the merge's read meets the same fault first, in its kind check, and names it there.
+        with self.assertRaisesRegex(ship.Refusal, "is unknown: the review declaration did not read"):
             self.operation.review_inputs(self.head)
 
     def test_a_receipt_without_a_manifest_refuses_once_and_says_why(self):
@@ -347,7 +379,7 @@ class SharedBindingTests(unittest.TestCase):
         when the code that parses reviewer output or disposes findings moved; no replay is asked."""
         self.operation.state["passes"][-1]["review_request"] = {"sha256": "asked", "verify": None, "resume": None}
         stored = {key: self.operation.state[key] for key in ("binding", "binding_manifest")}
-        for name in ("sd-review", "sd_opencode.py", "sd_registry.py"):
+        for name in ("sd-review", "sd_registry.py"):
             self.operation.state.update(stored)
             calls = self.replaying("asked")
             with self.subTest(name=name), self.edited(bindings.tool_path(name)):
@@ -355,7 +387,7 @@ class SharedBindingTests(unittest.TestCase):
                     self.operation.review_inputs(self.head)
             self.assertEqual(calls, [], name)
         self.assertNotIn("review_binding_kept", self.operation.state)
-        self.assertEqual(set(getattr(bindings, "FINDING_FILES", ())), {"sd-review", "sd_opencode.py", "sd_registry.py"})
+        self.assertEqual(set(getattr(bindings, "FINDING_FILES", ())), {"sd-review", "sd_registry.py"})
         self.assertLessEqual(set(bindings.FINDING_FILES), set(bindings.VERDICT_FILES))
 
     def test_a_policy_change_is_never_kept_by_a_replay(self):

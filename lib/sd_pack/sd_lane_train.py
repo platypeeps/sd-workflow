@@ -14,9 +14,11 @@ import os
 import pathlib
 import re
 import signal
+import sys
 import tempfile
 import threading
 import time
+from collections.abc import Collection
 from typing import Any, Callable
 
 import sd_lib
@@ -45,6 +47,7 @@ from sd_lane_base import (
     on_hub,
     publish_git,
     read_queue,
+    refresh_waiting,
     require_sd_db,
     runnable,
     runner_write,
@@ -75,7 +78,7 @@ def default_runner_merge(root: pathlib.Path) -> str:
 
     origin = lane_git(root, "config", "--get", "remote.origin.url")
     try:
-        connection = connect(default_path(), write=False)
+        connection = connect(default_path(), write=False, check_build=True)
     except Exception as error:  # noqa: BLE001 -- every fault is "cannot tell", which merges nothing
         raise LaneError(f"the database did not answer: {error}", code=HUB_UNAVAILABLE if hub_fault_of(error)
                         else RUNNER_MERGE_UNKNOWN) from None
@@ -335,8 +338,136 @@ def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
     library = sd_lib.import_sd_db().module
     if library is None:
         raise LaneError("no sd_db library, so a pass would leave no receipt")
-    return sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
-                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
+    result = sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
+                                           run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
+    if result.get("status") == "success":  # a red gate fails the entry at its turn whatever a review says
+        result["early_review"] = review_landing(root, head, base)
+    return result
+
+
+#: What an early review records of `sd-review`'s answer beside the verdict: who read it, what it held back, the
+#: base a reader that read the checkout stands for (ruling #129933), and the lens it read through (sd:13401).
+EARLY_FIELDS = ("reviewed_by", "rebuttals", "covers_from", "lens")
+
+
+def review_landing(root: pathlib.Path, head: str, base: str,
+                 review: Callable[[list[str], pathlib.Path], str] | None = None) -> dict[str, Any]:
+    """sd:13935. The lane's review of the predicted landing `head` from `base`, run while the entry waits.
+
+    `head` is the entry's predicted catch-up commit P, `base` the predicted landing L of the entries
+    ahead. `sd-review --scope branch --challenge --base L` reads L..P in a scratch worktree, the diff the
+    entry's prepare would review at its turn, with the builder precheck for its gate: the speculative
+    gate just ran the full one. Its verdict is recorded under `sd_lib.early_review_key`, bound to the
+    trees of P and L, and `sd_ship_review.early_review` lets a passing one cover the real catch-up
+    that holds those trees (operator ruling 2026-12-13). A blocking verdict stands on the entry's
+    `speculation`, a turn early. Content already reviewed under the same binding is not reviewed
+    again, so a later run's speculation spends no second pass. Any fault reviews nothing: the entry is
+    reviewed in full at its turn.
+    """
+    try:
+        return landing_review_of(root, head, base, review or run_review)
+    except Exception as error:  # an early review that fails stops nothing; prepare reviews in full
+        return {"status": "error", "reason": f"{type(error).__name__}: {error}"[:600]}
+
+
+def run_review(argv: list[str], tree: pathlib.Path) -> str:
+    """`argv` in `tree` as a process group a stopped run's cancel ends (sd:3361); its stdout."""
+    current = threading.current_thread()
+    hook = current.started if isinstance(current, SpeculativeGate) else None
+    try:
+        done = sd_lib.run_group(argv, cwd=tree, env=dict(os.environ), timeout=sd_lib.gate_check_seconds(), started=hook)
+    except sd_lib.GroupTimeout:
+        raise LaneError(f"the review passed {sd_lib.gate_check_seconds()}s and was stopped") from None
+    return done.stdout
+
+
+def landing_inputs(root: pathlib.Path, head: str, base: str) -> str | tuple[Any, str, str, dict[str, Any], list[str]]:
+    """What an early review needs, (library, repository, branch, binding, trees), or why it cannot run."""
+    library = sd_lib.import_sd_db().module
+    github = sd_lib.github_head(root)
+    branch = lane_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    binding = sd_lib.lead_review_binding(root)
+    trees = [lane_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}") for commit in (head, base)]
+    if library is None:
+        return "no sd_db library, so no verdict could be recorded"
+    if github is None:
+        return "origin is not one github.com repository"
+    if not branch:
+        return "the entry's worktree is on no branch"
+    if binding is None:
+        return "the review binding does not read"
+    read = [tree for tree in trees if tree]
+    if len(read) != len(trees):
+        return "the predicted commits do not read"
+    return library, f"{github[0]}/{github[1]}", branch, binding, read
+
+
+def landing_review_of(root: pathlib.Path, head: str, base: str,
+                    review: Callable[[list[str], pathlib.Path], str]) -> dict[str, Any]:
+    inputs = landing_inputs(root, head, base)
+    if isinstance(inputs, str):
+        return {"status": "skipped", "reason": inputs}
+    library, repository, branch, binding, trees = inputs
+    key = sd_lib.early_review_key(repository, branch)
+    database = library.default_path(os.environ.get("HOME"))
+    with contextlib.closing(library.connect(database)) as connection:
+        row = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                 "WHERE kind = 'checkpoint' AND key = ?)", (key,)).fetchone()
+    try:
+        last = json.loads(row["body"]) if row else None
+    except ValueError:
+        last = None
+    if (isinstance(last, dict) and [last.get("tree"), last.get("base_tree")] == trees
+            and not last.get("lens")  # the review below is plain, and one kind answers for itself alone (sd:13401)
+            and sd_lib.same_review_binding(last.get("binding"), binding)):
+        return {"status": last.get("status"), "reason": "this content's early review is recorded", "head": last.get("head")}
+    argv = [sys.executable, str(sd_lib.pack_file("sd-review")), "--scope", "branch", "--challenge", "--precheck-only",
+            "--json", "--database", str(database), "--base", base, "--branch", branch]  # the scratch tree is on none
+    with tempfile.TemporaryDirectory(prefix="sd-lane-review-") as parent:
+        tree = pathlib.Path(parent) / "tree"
+        if scratch_git(root, "worktree", "add", "--quiet", "--detach", str(tree), head) is None:
+            return {"status": "skipped", "reason": "the scratch worktree could not be made"}
+        try:
+            output = review(argv, tree)
+        finally:
+            scratch_git(root, "worktree", "remove", "--force", str(tree))
+    result = json.loads(output)
+    why = early_refusal(result, head, base, binding)
+    if why is not None:
+        return {"status": "skipped", "reason": why}
+    status = result["status"]
+    blockers = [row for row in result.get("findings") or () if isinstance(row, dict)
+                and row.get("disposition") == "blocking"] if status == "blocking" else []
+    import sd_ship_review  # noqa: PLC0415 -- the review code loads only for an early review
+    held = sd_ship_review.held_back(result)
+    body = {"repository": repository, "branch": branch, "head": head, "base": base, "tree": trees[0],
+            "base_tree": trees[1], "status": status, "binding": result["binding"], "challenge": True,
+            "copilot_automatic": ((result.get("remote_reviews") or {}).get("copilot") or {}).get("automatic"),
+            **{name: result.get(name) for name in EARLY_FIELDS},
+            **({"findings": blockers} if status == "blocking" else {"held": held})}
+    with contextlib.closing(library.connect(database)) as connection:
+        library.record_state(connection, "checkpoint", key=key, body=body)
+    return {"status": status, "blockers": len(blockers), "head": head}
+
+
+def early_refusal(result: Any, head: str, base: str, binding: dict[str, Any]) -> str | None:
+    """Why `sd-review`'s answer cannot stand as the early verdict, or None: checked before any field is used."""
+    if not isinstance(result, dict) or result.get("status") not in ("clean", "advisory", "blocking"):
+        return f"the review ended {result.get('status') if isinstance(result, dict) else 'unreadable'}"
+    subject = result.get("subject")
+    if not isinstance(subject, dict) or (subject.get("head"), subject.get("base")) != (head, base):
+        return "the review read another diff than the predicted landing's"
+    requested, completed = result.get("requested_reviews"), result.get("completed_reviews")
+    if type(requested) is not int or type(completed) is not int or not 1 <= requested <= completed \
+            or result.get("review_shortfall"):
+        return "the review fell short of its policy"
+    if not isinstance(result.get("binding"), dict) or sd_lib.review_binding_moved(result["binding"], binding):
+        return "the review binding moved during the review"
+    if not isinstance(result.get("findings"), list):
+        return "the review named no findings list"
+    if result.get("covers_from") != base:  # only readers handed patches, so none read a whole file (ruling #129933)
+        return "no reader read the whole files"
+    return None
 
 
 def scratch_git(tree: pathlib.Path, *args: str) -> str | None:
@@ -469,6 +600,8 @@ def speculate(entry: dict[str, Any], queue: Queue, gate: Gate,
     if clock() >= deadline:
         return []
     try:
+        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
+            return []
         rows = read_queue(queue)
     except LaneError:  # a hub fault here left the claimed entry running under a runner that raised (sd:4184)
         return []
@@ -531,7 +664,8 @@ def speculate_one(chain: list[dict[str, Any]], following: dict[str, Any], queue:
             result = gate(pathlib.Path(following["worktree"]), plan["head"], plan["base"])
             fields = {"status": result.get("status"), "summary": str(result.get("summary"))[:300],
                       "receipt": "recorded" if result.get("receipt_revision") is not None else
-                      result.get("receipt_skipped") or result.get("receipt_error") or "none"}
+                      result.get("receipt_skipped") or result.get("receipt_error") or "none",
+                      **({"review": result["early_review"]} if isinstance(result.get("early_review"), dict) else {})}
         except Exception as error:
             result = fields = {"status": "error", "reason": f"{type(error).__name__}: {error}"[:600]}
         if thread.cancelled:
@@ -733,6 +867,8 @@ def start_train(entry: dict[str, Any], queue: Queue, gate: Gate, environ: dict[s
     counts the train in turn once it starts.
     """
     try:
+        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run alone, with no train gate
+            return None
         members = train_members(entry, queue, lane_train(environ))
     except LaneError:  # a hub fault: the claimed entry ships alone
         return None
@@ -782,6 +918,8 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     it went; the answer goes on `entry`.
     """
     try:
+        if freeze_of(queue) is not None:  # sd:13166: inside a freeze the excepted entry merges alone; no
+            return None  # member is prepared or joined, so no frozen entry moves
         members = train_members(entry, queue, lane_train(queue.environ))
     except LaneError:  # a hub fault: the claimed entry merges alone
         return None
@@ -802,6 +940,9 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     for row in members[1:]:
         if clock() >= deadline:
             record[row["id"]] = {"status": "skipped", "reason": OUT_OF_BUDGET}
+            break
+        if waiting := refresh_waiting(queue.environ):  # each member is a prepare the refresh waits out (sd:13983)
+            record[row["id"]] = {"status": "skipped", "reason": waiting}
             break
         renewed()
         row, placed, why = prepared_member(row, queue, ship, logs, renewed, deadline)
@@ -897,7 +1038,7 @@ def train_stop(joined: list[Joined], queue: Queue,
     """
     try:
         renewed()
-        frozen = freeze_stop(queue)
+        frozen = freeze_stop(queue, [row["item"] for row, *_ in joined])
         if frozen is not None:
             return frozen
         rows = {row["id"]: row for row in read_queue(queue)}
@@ -1345,7 +1486,7 @@ def train_ci(database: pathlib.Path, root: pathlib.Path) -> str:
     from sd_db.database import connect  # noqa: PLC0415
 
     try:
-        connection = connect(database, write=False)
+        connection = connect(database, write=False, check_build=True)
     except Exception:  # noqa: BLE001 -- as `sd_lib.repo_ci`: `github` asks for more checks, never fewer
         return "github"
     try:
@@ -1509,20 +1650,33 @@ def clock() -> float:
     return time.monotonic()
 
 
-def freeze_stop(queue: Queue) -> str | None:
-    """Why the runner claims no entry inside the repository's freeze window, or None (sd:6879).
+def freeze_of(queue: Queue) -> dict[str, Any] | None:
+    """The repository's open freeze window, `{"until", "reason", "except"}`, or None (sd:6879, sd:13166)."""
+    require_sd_db()
+    from sd_db.writes import freeze_window  # noqa: PLC0415
+    return on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
+
+
+def freeze_said(queue: Queue, window: dict[str, Any]) -> str:
+    """The stop a freeze window gives, naming the one item it lets run when it has one."""
+    excepted = f" except sd:{window['except']}" if window.get("except") else ""
+    return (f"{queue.repository} is frozen until {window['until']}{excepted}: {window['reason']}; "
+            "the first run after the window takes the pending entries")
+
+
+def freeze_stop(queue: Queue, items: Collection[int] = ()) -> str | None:
+    """Why the runner may not claim or land `items` inside the repository's freeze window, or None (sd:6879).
 
     The window is a `freeze` state row, set by `sd db repo freeze`. Every
     entry stays pending, in order, and the first run after the window takes
-    them; a hub that does not answer raises, as a claim would.
+    them; a hub that does not answer raises, as a claim would. A window that
+    excepts one item lets `items` through when that item is all they are
+    (sd:13166); with no items named it stops, as before.
     """
-    require_sd_db()
-    from sd_db.writes import freeze_window  # noqa: PLC0415
-    window = on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
-    if window is None:
+    window = freeze_of(queue)
+    if window is None or items and window.get("except") is not None and set(items) == {window["except"]}:
         return None
-    return (f"{queue.repository} is frozen until {window['until']}: {window['reason']}; "
-            "the first run after the window takes the pending entries")
+    return freeze_said(queue, window)
 
 
 def slot_wait_seconds(deadline: float, now: float) -> int:

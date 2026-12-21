@@ -1,7 +1,9 @@
-"""The decision queues (sd:8013, sd:8014): store rows that wait on a person's stage move.
+"""The decision queues (sd:8013, sd:8014, sd:14362): store rows that wait on a person's stage move.
 
-`QUEUES` names each queue: its store kind, the stage a person decides, its name and the page that decides it. Today's
-Needs you counts them (`now_screen.triage_rows`). Blog Ideas, Tips and Market Watch also carry the bulk Decline:
+`QUEUES` names each queue: its store kind, the stage a person decides, its name and the page that decides it, Writing
+and Watches under /sdw, the sdw plugin's pages (pack sd:11262), and Decide's Ideas, whose News leads section reads
+`leads`. Today's Needs you counts them
+(`now_screen.triage_rows`). Blog Ideas, Tips, Market Watch and News leads also carry the bulk Decline:
 `pool` is each waiting row with its score, age and revision, so the page shows which rows a Decline at a score and an
 age would move and asks first; `decline` moves those rows to declined, each at the revision the page showed and only
 while it still matches. The note the move writes names the control (`records.edit_row`'s "Stage x -> declined by
@@ -16,20 +18,22 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-QUEUES = (("blog-idea", "inbox", "Blog Ideas", "/writing#ideas"), ("tip", "inbox", "Tips", "/writing#tips"),
-          ("market", "candidate", "Market Watch", "/watches?stage=candidate"),
-          ("topic", "candidate", "Topics", "/briefs#view=topics"))
+QUEUES = (("blog-idea", "inbox", "Blog Ideas", "/sdw/writing#ideas"), ("tip", "inbox", "Tips", "/sdw/writing#tips"),
+          ("market", "candidate", "Market Watch", "/sdw/watches?stage=candidate"),
+          ("topic", "candidate", "Topics", "/briefs#view=topics"), ("lead", "inbox", "News leads", "/decide#view=ideas"))
 #: The queues the bulk Decline serves, and those whose rows carry a score: a market row has none, so its Decline is by
 #: age alone.
-DECLINES = ("blog-idea", "tip", "market")
-SCORED = ("blog-idea", "tip")
+DECLINES = ("blog-idea", "tip", "market", "lead")
+SCORED = ("blog-idea", "tip", "lead")
 #: The control's defaults (operator 2026-11-07): below score 6, older than 30 days.
 SCORE, DAYS = 6, 30
+#: The control's defaults for leads (operator 2026-12-15): a lead enters at score 6 to 9, so below 6 moves none.
+LEAD_DEFAULTS = {"score": 10, "days": 14}
 DECLINED = re.compile(r"^Stage \S+ -> declined by (.+)$")
 
 
 def score(value) -> float | None:
-    """A finite number, or None: a JSON field may hold any value (writing_screen's rule)."""
+    """A finite number, or None: a JSON field may hold any value (the Writing screen's rule)."""
     if isinstance(value, bool):
         return None
     try:
@@ -50,7 +54,8 @@ def age(row, today: date) -> int | None:
 
 
 def _today(now: str) -> date:
-    return datetime.fromisoformat(now.replace("Z", "+00:00")).date()
+    """The local day of `now`: `dateCreated` is one, and the page's clock is UTC while the press's is local."""
+    return datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone().date()
 
 
 def matches(kind: str, row: dict, *, below: float, days: int) -> bool:
@@ -85,6 +90,11 @@ def declined(connection, kind: str) -> list[dict]:
                       if note["kind"] == "comment" and (hit := DECLINED.match(note["body"] or ""))), (None, None))
         out.append({"item": row["id"], "title": row["title"], "at": found[0], "by": found[1]})
     return sorted(out, key=lambda row: row["at"] or "", reverse=True)
+
+
+def leads(connection, *, now: str) -> dict:
+    """`GET /api/triage/leads`: the waiting news leads, the declined ones and what the Decline starts at (sd:14362)."""
+    return {"pool": pool(connection, "lead", now=now), "declined": declined(connection, "lead"), "defaults": LEAD_DEFAULTS}
 
 
 def decline(payload, principal):

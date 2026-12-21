@@ -22,13 +22,12 @@ from .build_run_base import (
     HUB_UNAVAILABLE,
     MERGE_CONFLICT,
     TITLE_MAX,
-    UNTABLED,
     Cancelled,
     Lost,
     _busy_refusal,
     failure_table,
 )
-from .build_run_dispatch import _ship_body, lane_entry, with_refs
+from .build_run_dispatch import lane_entry, with_refs
 from .build_run_judge import (
     READ_SECONDS,
     Unread,
@@ -49,27 +48,6 @@ class LaneSteps:
     if TYPE_CHECKING:
         def __getattr__(self, name: str) -> Any:
             """The supervisor's state and its other steps, which `Supervisor` holds."""
-
-    def delivering(self, head: str, body: str) -> list[int]:
-        """The items the lane's failure-table rule will read at enqueue (class pass of sd:12832): the members
-        the run delivers (`build.delivery_hold`), so not one the builder skipped or asked about, and each open
-        item outside the bundle a trailer cites, which the lane's merge closes, less those a `Refs:` line will
-        keep open (`outside`). Unread citations read as every member; `enqueuing` refuses those itself. A
-        citation only the lane reads (a review-fix line) comes back from its refusal (`enqueuing`)."""
-        members = [self.lead, *self.others]
-        cited = self.cited(self.work, self.base(), head, body)
-        if cited is None:
-            return members
-        delivered, asked, outside, _ = build.delivery_hold(self.db, self.row["build"], members, cited,
-                                                           self.row["asked_since"])
-        kept = {*members, *asked, *outside}
-        # The lane's own reader of what the merge closes (`sd_lane.cited_closes`): this repository's open,
-        # closable items, less a `Refs:` line's and a member left out on its own (sd:12987).
-        first = delivered[0] if delivered else self.lead
-        row = self.db.execute("SELECT repo FROM item WHERE id = ?", (first,)).fetchone()
-        others = _ship_body().open_cited(self.db, first, row["repo"], tuple(sorted(set(cited) - kept)),
-                                         tuple(delivered[1:]), body, self.row["branch"]) if row else ()
-        return [*delivered, *others]
 
     def unplanned(self, head: str, body: str) -> list[str]:
         """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
@@ -215,6 +193,11 @@ class LaneSteps:
         if not delivered:
             return self.finish("blocked", "the branch delivers no item: no commit has a `Closes: sd:N` trailer "
                                           "for one of the run's items")
+        stacked = None if unmanaged else self.stacked()
+        if stacked:  # the lane merges only into the default base (sd:14233)
+            return self.finish("blocked", f"stacked on {stacked[0]}: land by hand; {self.row['branch']} holds the "
+                                          f"head of {stacked[1]}, and the lane merges only into "
+                                          f"{self.default_base().removeprefix('origin/')}")
         if not unmanaged:
             entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
                                branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
@@ -229,18 +212,11 @@ class LaneSteps:
         if not title or len(title) > TITLE_MAX or "\n" in title:
             return self.finish("blocked", f"the title at {self.title} is missing, not UTF-8 text, or over "
                                           f"{TITLE_MAX} characters")
-        errors = self.out("lint.err")
-        self.empty(errors, "lint")
-        # A foreign repository's docs tree follows none of this pack's rules: only the body is linted there.
-        if self.child(self.lint(), cwd=self.work, name="lint") != 0:
-            # The lint prints its failures on stderr; its stdout holds only notes (pack sd:6402).
-            try:
-                failures = [line[5:] for line in errors.read_text(encoding="utf-8").splitlines()
-                            if line.startswith("FAIL ")]
-            except OSError:
-                failures = []
-            return self.finish("blocked", f"sd-docs-lint refused the body at {self.body}: "
-                                          f"{'; '.join(failures[:3]) or 'no FAIL line'}; see {errors}")
+        # The builder's report ran this lint too (`prechecked`, sd:13230); this run checks the body published,
+        # which `with_refs` may have changed since.
+        refused = self.body_lint()
+        if refused:
+            return self.finish("blocked", refused)
         if unmanaged:
             return self.publish(head, title, delivered)
         out = self.out("enqueue")
@@ -282,11 +258,6 @@ class LaneSteps:
                     raise Cancelled
                 raise Lost
         reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
-        if isinstance(answer, dict) and answer.get("code") == UNTABLED:
-            # The lane read an item the precheck did not (`delivering`): the builder adds the table, as for a
-            # precheck refusal, and the head is reviewed again; nothing was queued (class pass of sd:12832).
-            return self.precheck_fix([str(reason)], head)
-
         if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
             # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
             # still holds the branch here, so it merges main now, bounded by the run's review rounds.
@@ -539,6 +510,24 @@ class LaneSteps:
         return self.finish("done", f"worktree {self.work} removed")
 
     # ------------------------------------------------------------ helpers
+
+    def body_lint(self) -> str | None:
+        """The body lint's refusal of the body as it is now, naming its first FAIL lines; None when it passes.
+
+        A foreign repository's docs tree follows none of this pack's rules: only the body is linted there.
+        """
+        errors = self.out("lint.err")
+        self.empty(errors, "lint")
+        if self.child(self.lint(), cwd=self.work, name="lint") == 0:
+            return None
+        # The lint prints its failures on stderr; its stdout holds only notes (pack sd:6402).
+        try:
+            failures = [line[5:] for line in errors.read_text(encoding="utf-8").splitlines()
+                        if line.startswith("FAIL ")]
+        except (OSError, ValueError):
+            failures = []
+        return (f"sd-docs-lint refused the body at {self.body}: "
+                f"{'; '.join(failures[:3]) or 'no FAIL line'}; see {errors}")
 
     def lint(self) -> list[str]:
         """The body lint's argv, as the run checks the body and as the brief has the builder run it (sd:11664).

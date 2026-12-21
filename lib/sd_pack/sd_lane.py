@@ -9,12 +9,12 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), or from the item's 2nd blocking review round a
-           body with no failure table (sd:12832), publish the head,
+           (sd:5989), publish the head,
            then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
-  list     print the queue, each body as its size;
+  list     print the queue, each body as its size, without the failed and
+           skipped entries whose items are all done (sd:13889);
   cancel   mark a pending entry cancelled, or release a stuck running one,
            or clear a prepared entry merged by hand (sd:5743) or whose
            pull request closed unmerged (sd:12634), or the failed and skipped entries since the item's last merge
@@ -269,6 +269,7 @@ this module keeps the command line and imports each name its callers read.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import pathlib
@@ -295,6 +296,7 @@ from sd_lane_base import (
     on_hub,
     queue_for,
     queue_path,
+    require_sd_db,
     shown,
     stored,
 )
@@ -302,6 +304,7 @@ from sd_lane_base import BIN as BIN
 from sd_lane_base import BLOCKED as BLOCKED
 from sd_lane_base import BRANCH_BUSY as BRANCH_BUSY
 from sd_lane_base import BRANCH_DIVERGED as BRANCH_DIVERGED
+from sd_lane_base import BREAKER_ROUND as BREAKER_ROUND
 from sd_lane_base import CANCEL_SECONDS as CANCEL_SECONDS
 from sd_lane_base import CATCH_UPS as CATCH_UPS
 from sd_lane_base import CLAIM_LOST as CLAIM_LOST
@@ -331,13 +334,13 @@ from sd_lane_base import STACKED as STACKED
 from sd_lane_base import TRAIN as TRAIN
 from sd_lane_base import TRAIN_SENT as TRAIN_SENT
 from sd_lane_base import UNRULED as UNRULED
-from sd_lane_base import UNTABLED as UNTABLED
 from sd_lane_base import WRITE_PAUSE as WRITE_PAUSE
 from sd_lane_base import WRITE_RETRY_SECONDS as WRITE_RETRY_SECONDS
 from sd_lane_base import BuildRefused as BuildRefused
 from sd_lane_base import Queue as Queue
 from sd_lane_base import Stop as Stop
 from sd_lane_base import add_entry as add_entry
+from sd_lane_base import breaker_holds as breaker_holds
 from sd_lane_base import entry_id as entry_id
 from sd_lane_base import entry_seconds as entry_seconds
 from sd_lane_base import hub_database as hub_database
@@ -356,6 +359,7 @@ from sd_lane_base import runner_write as runner_write
 from sd_lane_base import stamp_now as stamp_now
 from sd_lane_base import store as store
 from sd_lane_base import this_host as this_host
+from sd_lane_base import trip_breaker as trip_breaker
 from sd_lane_base import update as update
 from sd_lane_checks import TRAIN_MERGING as TRAIN_MERGING
 from sd_lane_checks import branch_commits as branch_commits
@@ -370,7 +374,6 @@ from sd_lane_checks import imported as imported
 from sd_lane_checks import left_stop as left_stop
 from sd_lane_checks import newest_entry as newest_entry
 from sd_lane_checks import refuse_ran as refuse_ran
-from sd_lane_checks import refuse_untabled as refuse_untabled
 from sd_lane_checks import ruled as ruled
 from sd_lane_checks import session_field as session_field
 from sd_lane_checks import unreverted as unreverted
@@ -408,6 +411,8 @@ from sd_lane_land import renew as renew
 from sd_lane_land import resolve_ended as resolve_ended
 from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
+from sd_lane_owners import default_ownership as default_ownership
+from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
 from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
@@ -503,6 +508,7 @@ from sd_lane_train import train_message as train_message
 from sd_lane_train import train_pull as train_pull
 from sd_lane_train import train_stack as train_stack
 from sd_lane_train import train_state as train_state
+from sd_lane_watch import FOLLOW_READS as FOLLOW_READS
 from sd_lane_watch import RIDES as RIDES
 from sd_lane_watch import build_ended_last as build_ended_last
 from sd_lane_watch import design_holds as design_holds
@@ -555,7 +561,8 @@ def add_lane_verbs(commands: Any) -> None:
                                                    "this branch, checked in the write's transaction (sd:10897)")
     canceller = verbs.add_parser("cancel", help="mark a pending entry cancelled, release a stuck running one, "
                                                     "clear a prepared one a ship receipt shows merged, or clear "
-                                                    "the newest failed or skipped ones")
+                                                    "the newest failed or skipped ones, else the failed bundle "
+                                                    "entries that name it a close (sd:14949)")
     canceller.add_argument("item", type=sd_notes.item_id, help=sd_notes.ITEM_HELP)
     canceller.add_argument("--expected-claim", metavar="TOKEN:STEP",
                            help=f"release only the running claim `lane list` printed, its holder.token and step; "
@@ -578,7 +585,8 @@ def add_lane_verbs(commands: Any) -> None:
                              "limit (sd:5774); it ends once each started, not when each drained (sd:13467)")
     runner.add_argument("--skip", type=pathlib.Path, action="append", default=[], metavar="CHECKOUT",
                         help="with --hosted: leave this checkout's lane to its own `lane run -C` job; repeat it "
-                             "(pack sd:9668)")
+                             "(pack sd:9668). A hosted run passes it to each runner it starts, which yields to "
+                             "no such lane; a run whose own lane it names, by any worktree, refuses (sd:14109)")
     runner.add_argument("--budget", type=float, metavar="SECONDS",
                         help="claim no entry after this many seconds; a hosted run passes what is left of its own")
     pruner = verbs.add_parser("prune", help="delete each local branch no worktree holds whose changes are on origin's "
@@ -607,7 +615,8 @@ def lane_main(args: Any) -> int:
         if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
-            return publish_hosted(run_hosted(environ, start=child_lane, skip=args.skip))
+            return publish_hosted(run_hosted(environ, start=functools.partial(child_lane, skip=args.skip),
+                                             skip=args.skip))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
@@ -623,13 +632,16 @@ def lane_main(args: Any) -> int:
                                         acceptance_file=args.acceptance_file, closes=tuple(args.items[1:]))
         elif args.lane_command == "list":  # `enqueue_seq` orders an item's entries, as `newest_entry` does (sd:3419)
             queue = queue_for(root, environ)
-            entries, order = on_hub(queue, lambda connection: (stored(connection, queue.repository),
-                                                               enqueue_order(connection, queue.repository)),
-                                    write=False)
+            require_sd_db()
+            from sd_db.reads import undelivered_lane  # noqa: PLC0415 - the line above found it
+
+            entries, order, listed = on_hub(queue, lambda connection: (
+                found := stored(connection, queue.repository), enqueue_order(connection, queue.repository),
+                undelivered_lane(connection, found)), write=False)
             rounds = item_rounds(entries, order)
             result = {"queue": str(queue_path(root, environ)), "revision": queue_revision(entries),
                       "entries": [{**shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
-                                  for row in entries]}
+                                  for row in listed]}
         elif args.lane_command == "retry":
             result = retry(root, args.item, environ, manual=args.manual, expected_head=args.expected_head,
                            expected_branch=args.expected_branch)
@@ -643,7 +655,8 @@ def lane_main(args: Any) -> int:
                               expected_revision=args.expected_revision)
         else:
             with term_at_job_limit():
-                result = run_lane(root, environ, deadline=run_deadline(args))
+                result = run_lane(root, environ, skip=args.skip,
+                                  deadline=None if args.budget is None else clock() + args.budget)
     except (LaneError, sd_lib.ConfigError, OSError) as error:
         print(json.dumps({"ok": False, **refusal(error)}, indent=2, sort_keys=True))
         return 3
@@ -668,13 +681,6 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
     args.expected_head, args.claim = found["expected_head"], "deliver"
     return found["worktree"]
-
-
-def run_deadline(args: Any) -> float | None:
-    """A plain `lane run`'s claim deadline; it refuses `--skip`, which only `--hosted` reads (pack sd:9668)."""
-    if args.skip:
-        raise LaneError("--skip needs --hosted: a `lane run -C` job runs one lane and skips none")
-    return None if args.budget is None else clock() + args.budget
 
 
 def term_self(_number: int, _frame: Any) -> None:

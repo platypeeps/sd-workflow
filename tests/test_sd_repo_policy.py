@@ -484,6 +484,30 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_repo_policy.approvals([early, *bots, late, again], head, order),
                          ["reviewer-a", "reviewer-b"])
 
+    def test_a_copilot_review_under_any_login_alias_takes_its_turn(self):
+        """sd:13575: GitHub posts a Copilot review under any of its logins, so a `bot_order` naming one
+        reads the others as the same reviewer; no second request is owed. Another bot stays exact."""
+        head, earlier = "a" * 40, "2026-09-19T20:00:00Z"
+
+        def bot(login, when):
+            return {"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": when}
+
+        for named in sd_repo_policy.COPILOT_LOGINS:
+            for posted in ("Copilot", "copilot-pull-request-reviewer",
+                           "copilot-pull-request-reviewer[bot]"):
+                with self.subTest(named=named, posted=posted):
+                    order = ["linter[bot]", named]
+                    reviews = [bot("linter[bot]", earlier), bot(posted, "2026-09-19T20:01:00Z")]
+                    self.assertIsNone(sd_repo_policy.pending_bot(order, reviews, head))
+                    self.assertEqual(sd_repo_policy.approvals(
+                        [*reviews, {**bot("reviewer-a", "2026-09-19T20:02:00Z"), "state": "APPROVED"}],
+                        head, order), ["reviewer-a"])
+        self.assertEqual(sd_repo_policy.pending_bot(
+            ["linter[bot]", "copilot"], [bot("linter[bot]", earlier), bot("copilot-extra", earlier)], head),
+            "copilot")
+        self.assertEqual(sd_repo_policy.pending_bot(["scanner[bot]"], [bot("copilot", earlier)], head),
+                         "scanner[bot]")
+
     def test_a_dco_check_is_no_cla(self):
         """sd:12016 review: a DCO check certifies each commit's origin, not a signed CLA, so its pass
         holds no CLA requirement, as a check run or as a status."""

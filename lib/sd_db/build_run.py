@@ -21,7 +21,7 @@ child runs: the child waits on a pipe and execs only once that write landed,
 so a supervisor lost between the spawn and the write leaves nothing running.
 A write that changes no row stops the supervisor before its next child.
 
-The builder is judged by its last stream line, never its exit code (probe
+The builder is judged by its result line, never its exit code (probe
 #28947). Nothing before `enqueuing` pushes: `sd-ship lane enqueue` publishes
 the head, behind the enqueuing compare-and-set that a requested cancel fails.
 An unmanaged repository's run (pack sd:7868) runs the repository's own checks
@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil as shutil
 import signal
 import sqlite3
@@ -66,6 +67,7 @@ from .build_run_base import (
     CHILD_MARKS,
     DESIGN,
     DRAFT,
+    EFFORT,
     GATE,
     GRACE_SECONDS,
     HUB_FAULTS,
@@ -82,7 +84,6 @@ from .build_run_base import (
     exec_in_place,
 )
 from .build_run_base import BRIEF as BRIEF
-from .build_run_base import CLASS_PASS as CLASS_PASS
 from .build_run_base import CONFLICT_FIX as CONFLICT_FIX
 from .build_run_base import ENQUEUE_TRIES as ENQUEUE_TRIES
 from .build_run_base import ESCALATE_AFTER as ESCALATE_AFTER
@@ -98,12 +99,9 @@ from .build_run_base import REVIEW_ROUNDS as REVIEW_ROUNDS
 from .build_run_base import ROUND_HEAD as ROUND_HEAD
 from .build_run_base import RULED as RULED
 from .build_run_base import STRONGEST as STRONGEST
-from .build_run_base import TABLE_ROUNDS as TABLE_ROUNDS
-from .build_run_base import UNTABLED as UNTABLED
 from .build_run_base import _busy_refusal as _busy_refusal
 from .build_run_base import failure_table as failure_table
 from .build_run_base import start_again as start_again
-from .build_run_base import untabled_rounds as untabled_rounds
 from .build_run_build import BuildSteps
 from .build_run_dispatch import HEARTBEAT as HEARTBEAT
 from .build_run_dispatch import (
@@ -111,6 +109,7 @@ from .build_run_dispatch import (
     _environ,
     _lead_item,
     _ship_body,
+    builder_environment,
     log_dir,
     resume_state,
     target_kib,
@@ -126,15 +125,17 @@ from .build_run_dispatch import lane_entry as lane_entry
 from .build_run_dispatch import local_root as local_root
 from .build_run_dispatch import pull_state as pull_state
 from .build_run_dispatch import resume_root as resume_root
+from .build_run_dispatch import settle_pressed as settle_pressed
 from .build_run_dispatch import spawn as spawn
 from .build_run_dispatch import sweep as sweep
 from .build_run_dispatch import thread_cap as thread_cap
 from .build_run_dispatch import watch as watch
 from .build_run_dispatch import with_refs as with_refs
 from .build_run_fix import FixSteps
+from .build_run_heart import Heart, diagnose_signals, last_tool_call, process_tree, say
 from .build_run_judge import ASIDE as ASIDE
 from .build_run_judge import RATE_LIMIT_MARKERS as RATE_LIMIT_MARKERS
-from .build_run_judge import Unread, _read, judge
+from .build_run_judge import READ_SECONDS, Unread, _read, judge
 from .build_run_judge import changed_lines as changed_lines
 from .build_run_judge import defined_names as defined_names
 from .build_run_judge import function_words as function_words
@@ -150,6 +151,29 @@ from .errors import SchemaTooNew as SchemaTooNew
 from .registry import read as read_registry
 from .writes import add_note, now, policy_base, record_cost
 
+#: A model name a cost row keeps: the vendor's id, `[1m]` suffix included; anything else is not recorded (sd:12593).
+MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
+#: The most models one row names; a run that reports more records none.
+MODELS_MAX = 8
+#: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
+MIXED = " + "
+
+
+def reported_model(final: dict) -> str | None:
+    """The model a `claude -p` result reports in `modelUsage`; several, sorted and joined by `MIXED` (sd:12593).
+
+    A row holds the run's one cost, so a run that used several models names them all and is never charged to one
+    (review of sd:12593). None for a result with no `modelUsage`, an empty one, more than `MODELS_MAX` models, or
+    any name that is not a model id: a row never guesses from the model the run was asked for, nor drops a name.
+    """
+    usage = final.get("modelUsage")
+    if not isinstance(usage, dict) or not 1 <= len(usage) <= MODELS_MAX:
+        return None
+    names = list(usage)
+    if not all(isinstance(name, str) and MODEL_NAME.fullmatch(name) for name in names):
+        return None
+    return MIXED.join(sorted(names))
+
 
 class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     """One run's supervisor: `run()` walks its steps and returns how it ended."""
@@ -158,20 +182,25 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     #: run` starts its command in a new group), each with its leader's start: `end_group` ends one that
     #: outlived its parent only while it is still that group. None for every other child.
     groups: dict[int, str] | None = None
+    #: The heartbeat thread while `run()` walks, when the supervisor was given a `connect` (pack sd:13599).
+    heart: Heart | None = None
+    connect: Callable[[], Any] | None = None
 
     def __init__(self, connection, ident: str, *, tools: Tools, log_root: Path,
                  cited: Callable[[Path, str, str, str], Collection[int] | None], environ: dict | None = None,
                  beat_seconds: float = BEAT_SECONDS, timeout: float | None = None, grace: float = GRACE_SECONDS,
                  probe=Probe, checked: Callable[[Path, str, str, str, str], list[str]] | None = None,
                  checks: Callable[[Path], list[list[str]]] | None = None,
-                 settle_seconds: float = build.STALE_SECONDS):
+                 settle_seconds: float = build.STALE_SECONDS, connect: Callable[[], Any] | None = None):
         """`cited(worktree, base, head, body)` is the items the lane reads the branch as delivering, None when unread:
         the lane's own reader, which lives beside it in `bin/`. `checked(worktree, base, head, title, body)` is
         what enqueue and its push would refuse, the line check and the leak guard (pack sd:6926); None checks
         nothing. `checks(worktree)` is the argv of each check an unmanaged repository's run runs after a clean
-        review, as `sd-check` detects them, or ValueError when they do not read (pack sd:7868); None runs none."""
+        review, as `sd-check` detects them, or ValueError when they do not read (pack sd:7868); None runs none.
+        `connect()` opens the heartbeat thread's own connection (`Heart`, pack sd:13599); None starts no thread."""
         self.db: Any = Patient(connection)  # duck-types the connection the writes are annotated with
         self.ident, self.tools, self.probe, self.cited, self.checked = ident, tools, probe, cited, checked
+        self.connect = connect
         self.checks = checks
         self.beat_seconds, self.grace = beat_seconds, grace
         self.row = build.run(self.db, ident)
@@ -194,6 +223,9 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         self.log = self.logs / f"{ident}.jsonl"
         self.reviewed: str | None = None
         self.blockers: list[dict] = []
+        # `stacked`'s read of the open pull requests and the bases it fetched, once a run (sd:14233).
+        self.open_pulls: list[dict] | None = None
+        self.stack_fetched: set[str] = set()
         self.last_beat = 0.0
         self.env = _environ(environ, ident)
         self.own_env = dict(self.env)  # what each spawn's `threads` caps from
@@ -368,12 +400,47 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     # ----------------------------------------------------------- the walk
 
     def run(self) -> dict:
+        """Walk the run, with its signals named and its heartbeat thread beating (pack sd:13599); how it ended.
+
+        Each exit says why on stderr, the run's `<run>.supervisor.log`: a return, an exception, or (in
+        `diagnose_signals`) a signal, so a run the reap finds lost names what stopped its supervisor.
+        """
+        undo = diagnose_signals(self.describe)
+        result: dict | None = None
+        try:
+            result = self.registered()
+            return result
+        except BaseException as error:
+            say(f"{self.describe()} exits on {type(error).__name__}: {error}")
+            raise
+        finally:
+            if self.heart is not None:
+                self.heart.stop()
+                self.heart = None
+            undo()
+            if result is not None:
+                say(f"{self.describe()} exits: {json.dumps(result, ensure_ascii=False, default=repr)[:500]}")
+
+    def describe(self) -> str:
+        """The supervisor and the child it holds, from memory only: a signal handler may not read the hub."""
+        try:
+            last = self.last
+            child = (f", child {last['name']} group {last['pid']}" + (" running" if last.get("exit") is None else
+                                                                      f" exited {last['exit']}")) if last else ""
+        except Exception:  # noqa: BLE001 - an odd resumed child names no child, and the exit line still comes
+            child = ""
+        return f"build run {self.ident} supervisor pid {os.getpid()}{child}"
+
+    def registered(self) -> dict:
         pid = os.getpid()
         if not self.resumed:
             if not build.register(self.db, self.ident, pid=pid, pgid=os.getpgrp(), start=self.probe.started(pid)):
                 return {"run": self.ident, "outcome": None, "why": "another supervisor holds the run, or it ended"}
             self.last_beat = time.monotonic()
         self.logs.mkdir(parents=True, exist_ok=True)
+        if self.connect is not None:
+            self.heart = Heart(self.connect, self.ident, beat_seconds=self.beat_seconds, probe=self.probe)
+            self.heart.start()
         while True:
             try:
                 return self.ended()
@@ -389,8 +456,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             return {"run": self.ident, "outcome": None, "why": "the run ended or moved under this supervisor"}
         except Cancelled:
             return self.finish("cancelled", self.fresh()["cancel_requested"] or "cancelled")
-        except TimedOut:
-            return self.finish("timed_out", f"a child ran past {self.timeout:g} s; its group was ended")
+        except TimedOut as timed:
+            return self.finish("timed_out", f"a child ran past {self.timeout:g} s; its group was ended{timed}")
         except Survivor as survivor:
             return self.finish("blocked", str(survivor))
         except Unread as unread:
@@ -510,16 +577,20 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 f"so move out any file you keep first")
         self.once("target-size", lambda: add_note(self.db, self.lead, "comment", body))
 
-    def claude(self, prompt: str, *, session: str | None, then: str, role: str, model: str | None = None,
-               effort: str | None = None) -> str | dict:
+    def claude(self, prompt: str, *, session: str | None, then: str, role: str,
+               model: str | None = None, fallback: str | None = None) -> str | dict:
+        """One builder call and where the walk goes next. A usage limit on a call that ran on another model than
+        `fallback` runs that call once more on `fallback` (operator 2026-12-17, sd:14590): Fable's allowance
+        can run out on every account while Opus still answers."""
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
-                "--model", model or self.row["model"] or build.OPUS, *(["--effort", effort] if effort else [])]
+                "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
         if session:
             argv += ["--resume", session]
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
         # `self.env` it reached the gate this supervisor runs, which split no module under load (sd:11403).
-        env = {**self.env, **self.threads()}
+        # Only that child gets the short list too: the gate, the review and the lane need the keys (sd:15148).
+        env = {**builder_environment(self.env), **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
         self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
@@ -565,6 +636,20 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if verdict["state"] == "max_turns":
             return self.finish("error_max_turns", verdict["why"])
         if verdict["state"] == "rate_limited":
+            # The call the answering child got, not this one's arguments: a replay answers from the held
+            # record, and `walk` reaches it through a `fix` that rebuilds a plain brief (a replayed child reads
+            # none). So the record names the model, which may be the fallback's own, not run a third time,
+            # and the brief the fallback is given: the refused call's.
+            ran = (self.last or {}).get("argv") or argv
+            ran_on, asked = ran[ran.index("--model") + 1], ran[ran.index("-p") + 1]
+            if fallback is not None and ran_on != fallback:
+                self.note(self.lead, f"Build run {self.ident}: fix round ran on {fallback}: {ran_on}'s allowance "
+                                     f"is used up ({role})")
+                # A brief that names the rulings file asked for it, and what the refused call wrote there is
+                # not the fallback's: `fix` deletes an earlier child's before a ruling round's child, as here.
+                if f"`{self.rulings}`" in asked:
+                    self.rulings.unlink(missing_ok=True)
+                return self.claude(asked, session=session, then=then, role=role, model=fallback)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {self.log}")
         return self.finish("blocked", f"{verdict['why']}; log {self.log}")
 
@@ -583,7 +668,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                    pass_=self.ident, owner_pid=os.getpid(),
                    tokens_in=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
                    tokens_out=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
-                   usd=float(usd) if isinstance(usd, (int, float)) else None)
+                   usd=float(usd) if isinstance(usd, (int, float)) else None, model=reported_model(final))
         provider, bill = self.attribution()
         if provider is None and bill is None:
             record_cost(self.db, **row)
@@ -620,7 +705,72 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
 
     def base(self) -> str:
-        """`origin/<branch>` the build starts from and opens its pull request onto: the row's `policy.base`,
+        """`origin/<branch>` the review, checks and brief measure the branch from: a stacked pull request's base
+        (`stacked`, sd:14233), else `default_base`."""
+        stacked = self.stacked()
+        return f"origin/{stacked[0]}" if stacked else self.default_base()
+
+    def stacked(self) -> tuple[str, str] | None:
+        """sd:14233: `(base, url)` of the nearest open pull request whose head this branch holds, when it
+        targets a branch other than `default_base`: a builder reset the branch onto a stacked pull request.
+        A nearer one into the default base outranks an older stacked one; a tie stays stacked (sd:15109). None
+        before the worktree exists, off GitHub, when no origin branch but the default base is under the head
+        (no gh call then), or when no such pull request is open. A head the default base holds too is no
+        stack. A failed read raises `Unread`, never a guessed base; the base is fetched once found.
+        """
+        if not (self.work / ".git").exists():  # a folder git has not made a worktree yet holds no refs to read
+            return None
+        default = self.default_base()
+        # Local refs first: with no origin branch under the head that the default base lacks (the run's own
+        # branch aside) nothing stacks, and a GitHub outage must not stop the build.
+        under = _read([*self.tools.git, "-C", str(self.work), "for-each-ref", "--format=%(refname)", "--merged",
+                       "HEAD", "--no-merged", default, "refs/remotes/origin/"], env=self.env).split()
+        if not [ref for ref in under if ref != f"refs/remotes/origin/{self.row['branch']}"]:
+            return None
+        if self.open_pulls is None:
+            repository = self.github()
+            # shortcut: the first 100 open pull requests only; page when a repository keeps more open.
+            listed = _read([*self.tools.gh, "pr", "list", "--repo", repository, "--state", "open", "--json",
+                            "url,baseRefName,headRefOid", "--limit", "100"], env=self.env) if repository else "[]"
+            try:
+                rows = json.loads(listed)
+            except ValueError:
+                raise Unread("gh pr list answered no JSON") from None
+            if not isinstance(rows, list) or not all(
+                    isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key]
+                                                  for key in ("url", "baseRefName", "headRefOid")) for row in rows):
+                raise Unread("gh pr list gave no pull requests with a url, base and head")
+            self.open_pulls = rows
+        def holds(row: dict) -> bool:
+            return self.ancestor(row["headRefOid"], "HEAD") and not self.ancestor(row["headRefOid"], default)
+        held = [row for row in self.open_pulls if f"origin/{row['baseRefName']}" != default and holds(row)]
+        if not held:  # the pull requests into the default base are read only to outrank a stack (sd:15109)
+            return None
+        held += [row for row in self.open_pulls if f"origin/{row['baseRefName']}" == default and holds(row)]
+        nearest = min(held, key=lambda row: int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
+                                                       f"{row['headRefOid']}..HEAD"], env=self.env)))
+        base = nearest["baseRefName"]
+        if f"origin/{base}" == default:
+            return None
+        if base not in self.stack_fetched:
+            _read([*self.tools.git, "-C", str(self.work), "check-ref-format", "--branch", base], env=self.env)
+            _read([*self.tools.git, "-C", str(self.work), "fetch", "-q", "--no-tags", "origin",
+                   f"+refs/heads/{base}:refs/remotes/origin/{base}"], env=self.env)
+            self.stack_fetched.add(base)
+        return base, nearest["url"]
+
+    def ancestor(self, commit: str, of: str) -> bool:
+        """Whether `commit` is in `of`'s history; a commit the worktree does not hold is not."""
+        try:
+            done = subprocess.run([*self.tools.git, "-C", str(self.work), "merge-base", "--is-ancestor", commit, of],
+                                  capture_output=True, text=True, timeout=READ_SECONDS, check=False,
+                                  stdin=subprocess.DEVNULL, env=self.env)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Unread(f"git merge-base gave no answer: {error}") from None
+        return done.returncode == 0
+
+    def default_base(self) -> str:
+        """`origin/<branch>` the build starts from and the lane merges into: the row's `policy.base`,
         else `origin/HEAD` (sd:12894). A hub fault reading the row raises, never a guessed base."""
         declared = policy_base(repos.declarations(self.db, self.row["repo"]))
         if declared:
@@ -713,6 +863,15 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         again (pack sd:8182). One beat landing clears the outage and reads the run again.
         """
         self.deadline = deadline
+        if self.heart is not None:
+            self.heart.watch(process.pid, deadline)
+        try:
+            return self.waited_out(process, name, session=session, deadline=deadline)
+        finally:
+            if self.heart is not None:
+                self.heart.unwatch()
+
+    def waited_out(self, process, name: str, *, session: bool, deadline: float) -> int:
         while True:
             try:
                 code = process.wait(timeout=min(1.0, self.beat_seconds))
@@ -737,14 +896,29 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 self.fault_seen(fault)
                 self.follow_build(fault)  # a build the hub refuses: this image cannot beat, so replace it
             if time.monotonic() >= deadline:
+                seen = self.seen_at_timeout(process.pid, name)  # before the kill: after it nothing is left to read
                 if not self.end_group(process.pid, process):
                     raise Survivor(f"process group {process.pid} ({name}) still had a process after SIGKILL")
-                raise TimedOut
+                raise TimedOut(seen)
         if self.last is not None:
             self.last["exit"] = code
         if not self.end_group(process.pid, process):
             raise Survivor(f"process group {process.pid} ({name}) still had a process after SIGKILL")
         return code
+
+    def seen_at_timeout(self, pgid: int, name: str) -> str:
+        """What a timed-out child left running, and a claude child's last tool call (ruling #125401 on pack
+        sd:13599): the run's detail keeps it, as the group is ended next. Nothing read is no failure of the run."""
+        try:
+            groups = {pgid, *(build.descendant_groups(pgid) or ()), *(self.groups or {})}
+            call = None
+            if name == "claude":
+                offset = (self.last or {}).get("offset") or 0
+                call = last_tool_call(self.log, offset if isinstance(offset, int) else 0)
+            said = f". Last tool call: {call}" if call else (". No tool call in its stream" if name == "claude" else "")
+            return f"{said}. Its processes then (pid, parent, group, elapsed, program):\n{process_tree(groups)}"
+        except Exception as fault:  # noqa: BLE001 - the kill comes next and must not wait on a diagnostic
+            return f". Its diagnostics unread: {type(fault).__name__}"
 
     def beat(self, process: Any) -> None:
         """Beat when one is due; stop the child's group at a lost run or a requested cancel."""
@@ -855,8 +1029,10 @@ class DraftSupervisor(Supervisor):
 
     def __init__(self, connection, ident: str, *, tools: Tools, log_root: Path, environ: dict | None = None,
                  beat_seconds: float = BEAT_SECONDS, timeout: float = draft.BUDGET_MINUTES * 60,
-                 grace: float = GRACE_SECONDS, probe=Probe, settle_seconds: float = build.STALE_SECONDS):
+                 grace: float = GRACE_SECONDS, probe=Probe, settle_seconds: float = build.STALE_SECONDS,
+                 connect: Callable[[], Any] | None = None):
         self.db, self.ident, self.tools, self.probe = Patient(connection), ident, tools, probe
+        self.connect = connect
         self.beat_seconds, self.timeout, self.grace = beat_seconds, timeout, grace
         self.row = build.run(self.db, ident)
         self.log_root, self.logs = log_root, log_dir(log_root, self.row["repo"])
@@ -878,8 +1054,8 @@ class DraftSupervisor(Supervisor):
             return self.walked()
         except (Lost, Cancelled):
             return {"run": self.ident, "outcome": None, "why": "the run ended or moved under this supervisor"}
-        except TimedOut:
-            return self.finish("timed_out", f"the draft ran past {self.timeout:g} s; its group was ended")
+        except TimedOut as timed:
+            return self.finish("timed_out", f"the draft ran past {self.timeout:g} s; its group was ended{timed}")
         except Survivor as survivor:
             return self.finish("blocked", str(survivor))
 

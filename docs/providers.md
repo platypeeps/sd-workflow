@@ -1,7 +1,10 @@
 # Provider registry detail
 
-The detail behind the shipped registry entries in [WORKFLOW.md § Providers](workflow-reference.md#providers).
-It describes the meter, token ceiling and reasoning controls each shipped entry uses.
+The detail behind `url` registry entries in [WORKFLOW.md § Providers](../dashboard/sd_dashboard/v2/help.md#providers).
+It describes the meter, token ceiling and reasoning controls a `url` entry can use.
+The shipped file carries no `url` entry: the hosted ones below were removed
+unused, and a local OpenAI-compatible endpoint is added as an entry. They
+stay here as the measured examples of each control.
 
 Pins as of 2026-09-05, each read from the vendor's model list on that day:
 `kimi-k3` is Moonshot's current flagship with a one-million-token window;
@@ -24,10 +27,10 @@ names itself in the result's `meter_faults`, and the rows already there
 decide; `--explain` and `--dry-run` send nothing and read the rows alone. A
 `meter:` without a `meter_env:` reads, and caps the bill at that step naming
 the missing field, because a reinstall never rewrites this file in your
-home. The Baseten registry entry pins `deepseek-ai/DeepSeek-V4-Pro-0813`.
+home. The Baseten registry entry pinned `deepseek-ai/DeepSeek-V4-Pro-0813`.
 `max_tokens` bounds generated reasoning and the final answer together;
 exhausting it does not establish that the review subject was too large.
-The shipped entries give each reviewer 65536, well under each model's
+Those entries gave each reviewer 65536, well under each model's
 documented output ceiling. At 16384, `kimi-k3` spent the whole budget
 reasoning on a 35k-token prompt and sent no answer (sd:1805); K3 always
 thinks, and its effort can only drop to `low`. A stop at the ceiling reads
@@ -53,8 +56,8 @@ Moonshot's strict mode takes: every property typed, `line` as `anyOf`
 integer or null, and no `minLength` or `maxItems`. The answer is still parsed
 against the full schema. Only an entry that declares the field sends it; an
 endpoint that accepts it may ignore it, as MiniMax-M3 does (sd:1827).
-The shipped `kimi` entry declares it, and no other entry does. A home copy
-seeded before that keeps its own entry; add the line there by hand.
+The `kimi` entry declared it. A home copy keeps its own entries; add the
+line there by hand.
 Incomplete output still fails the review. A pin is changed by editing the
 registry file, never by a page.
 A `url` answer that fails the findings schema is retried once on the same

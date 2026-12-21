@@ -8,9 +8,11 @@ under `problems`; help.md uses only tokens a source reads and links only dashboa
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import subprocess
+import sys
 import unittest
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -156,6 +158,262 @@ class TheLiveValues(ScreenCase):
             {"kind": "li", "parts": [{"text": "one <i>é</i> two "}, {"code": "a<b"}]}]}])
 
 
+def section(title: str) -> str:
+    body = help_screen.HELP.read_text(encoding="utf-8")
+    return body.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
+
+
+class TheSetup(unittest.TestCase):
+    """sd:13918: Help names each repository a full install uses, the config folder, and the controls."""
+
+    def test_each_repository_has_a_role_a_clone_path_and_an_update_path(self):
+        text = section("The repositories")
+        for name in ("`sd-workflow`", "`system`", "`sd-plugins`", "`sd-writing`", "`ui-design`",
+                     "`SYSTEM_TOOLS_CONFIG`"):
+            line = next((line for line in text.splitlines() if name in line), "")
+            self.assertIn("cloned", line, name)
+            self.assertIn("moves", line, name)
+        for word in ("`.env`", "cron", "profiles", "`agent-prompt/local.md`", "repo-sync", "push",
+                     "machine-setup's repos stage", "~/.local/share/sd-ai-command-pack", "hub-pin"):
+            self.assertIn(word, text, word)
+
+    def test_no_account_or_host_names_the_setup(self):
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"/Users/|\bsol\b", body))
+
+    def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
+        text = section("Pauses and exemptions")
+        self.assertNotIn("{item:10848}", text)
+        # Review advisory of sd:12628: a pause or resume takes --reason, so the page's commands carry it.
+        self.assertIn("`sd builds pickup off --belongs-to PATH --reason TEXT`", text)
+        self.assertIn("`sd builds pickup on --belongs-to PATH --reason TEXT`", text)
+        self.assertIn("`sd builds pickup off --reason TEXT`", text)
+        self.assertNotRegex(text, r"`sd builds pickup (on|off)( --belongs-to PATH)?`")
+        # Both sides of a merge rewrote this bullet: the reason forms and the hover line stay together.
+        self.assertIn("Resume builds says on hover who paused the repository, since when and why.", text)
+        load = section("Load and capacity")
+        self.assertIn("`sd builds pickup on|off --reason TEXT`", load)
+        self.assertIn("bare `sd builds pickup`", load.lower())
+
+    def test_the_global_switch_is_not_called_a_pause_of_queued_builds(self):
+        # Review of sd:13918: `pickup` (build_claim) only queues ready items while on; the claim still starts
+        # queued builds with it off. Only a repository pause holds queued builds (`is_paused` in the claim).
+        for title in ("Pauses and exemptions", "Load and capacity"):
+            text = section(title)
+            self.assertNotIn("Pause every repository", text, title)
+            self.assertNotIn("claims ready items", text, title)
+        self.assertIn("builds already queued still start", section("Pauses and exemptions"))
+        self.assertIn("queues ready items", section("Load and capacity"))
+
+    def test_the_lane_names_precheck_and_the_teammate_run(self):
+        text = section("The lane and gates")
+        for word in ("`make precheck`", "`sd builds beat --start", "--worktree PATH", "--branch NAME",
+                     "--budget MINUTES", "`teammate_held`", "--end`"):
+            self.assertIn(word, text, word)
+
+    def test_a_cap_answer_rules_every_blocker(self):
+        self.assertIn("partial answer is refused", section("What blocks a review, what is advisory"))
+
+    def test_hub_and_satellites_names_the_prompt_and_the_failover(self):
+        text = section("Hub and satellites")
+        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd db fence`",
+                     "promote --undo`"):
+            self.assertIn(word, text, word)
+
+    def test_hub_and_satellites_says_the_hub_follows_too(self):
+        # sd:13683: the hub runs repo-sync-follow as well, not only satellites.
+        text = section("Hub and satellites")
+        self.assertIn("The hub and each satellite run repo-sync-follow", text)
+        self.assertNotIn("Each satellite runs repo-sync-follow", text)
+        # The active hub is the `sd.hub_name` setting; a local fence answers for its own machine.
+        self.assertIn("`sd config get sd.hub_name`", text)
+
+    def test_local_models_name_each_server_its_setup_and_what_the_workflow_uses(self):
+        # sd:12653: what runs locally, how to set it up, and what the workflow can and cannot use.
+        text = section("Local models")
+        for word in ("`brew install ollama`", "`ollama serve`", "`ollama pull", "http://127.0.0.1:11434/v1",
+                     "`omlx serve", "http://127.0.0.1:8000/v1", "`llama-server", "--port",
+                     "~/.cache/huggingface/hub", "`url` entry", "`env`", "`local`", "reviewer", "fallback",
+                     "author", "machine-setup", "`sd providers list`"):
+            self.assertIn(word, text, word)
+
+    def registry_text(self, entry: str, lists: dict[str, list[str]], bills: list[str]) -> str:
+        """A registry holding `entry` beside an author, the `bills` lines and the role `lists`."""
+        roles = "".join(f"  {role}: [{', '.join(names)}]\n" for role, names in lists.items())
+        return ("bills:\n  anthropic: { cost: subscription }\n" + "".join(f"  {bill}\n" for bill in bills)
+                + f"providers:\n  {entry}\n"
+                "  claude: { start: \"claude -p\", vendor: anthropic, bill: anthropic, roles: [author],"
+                " reader: claude-json, env: [] }\n"
+                "roles:\n  author: [claude]\n" + roles)
+
+    def readers(self):
+        import importlib
+        import sys
+        sys.path.insert(0, str(help_screen.HELP.parents[3] / "lib" / "sd_pack"))
+        from sd_db import registry
+        return importlib.import_module("sd_registry").parse, registry.parse
+
+    def test_every_setup_local_models_describes_reads_in_both_readers(self):
+        # Reviews of sd:12653, class: a setup Help describes yields a registry a reader refuses. Round 1: the
+        # recipe left out `vendor`. Round 2: the examples declared `roles: [reviewer]`, and the section also says
+        # to list an entry under fallback, which a reader refuses for an entry that does not declare that role.
+        # Each example entry, with the bill lines the section gives, reads on each list the section names.
+        text = section("Local models")
+        found = re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", text)
+        entries = [entry for entry in found if "url:" in entry]
+        bills = [line for line in found if "cost:" in line]
+        self.assertEqual(len(entries), 2, "a loopback and a remote example")
+        self.assertEqual([line.split(":", 1)[0] for line in bills], ["local", "example"], "each example's bill")
+        for entry in entries:
+            name = entry.split(":", 1)[0]
+            for lists in ({"reviewer": [name], "fallback": []}, {"reviewer": [], "fallback": [name]},
+                          {"reviewer": [name], "fallback": [name]}):
+                for reader in self.readers():
+                    with self.subTest(entry=name, lists=lists, reader=reader.__module__):
+                        read = reader(self.registry_text(entry, lists, bills)).providers[name]
+                        self.assertEqual({"reviewer", "fallback"}, set(read.roles))
+
+    def test_local_models_names_what_a_reader_refuses(self):
+        # The same class from the refusal side: each thing the section says a reader refuses, it refuses, so
+        # the section's warnings are the readers' own rules and not prose beside them.
+        text = section("Local models")
+        found = re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", text)
+        entry = next(entry for entry in found if "url:" in entry and "bill: local" in entry)
+        name, bills = entry.split(":", 1)[0], [line for line in found if "cost:" in line]
+        lists = {"reviewer": [name], "fallback": []}
+        cases = {"vendor": (re.sub(r" vendor: [a-z]+,", "", entry), lists, bills, "has no 'vendor'"),
+                 "bill": (entry, lists, [], "'bills' section does not name"),
+                 "roles": (entry.replace("roles: [reviewer, fallback]", "roles: [reviewer]"),
+                           {"reviewer": [], "fallback": [name]}, bills, "do not declare that role")}
+        for word, phrase in (("vendor", "`vendor`"), ("bill", "add that line to the bills section"),
+                             ("roles", "`roles` names each list")):
+            self.assertIn(phrase, text, word)
+        for word, (changed, listed, lines, why) in cases.items():
+            self.assertNotEqual(changed, entry if word != "bill" else "", word)
+            for reader in self.readers():
+                with self.subTest(case=word, reader=reader.__module__), self.assertRaisesRegex(Exception, why):
+                    reader(self.registry_text(changed, listed, lines))
+
+    def test_auto_pickup_stop_counts_only_its_own_builds(self):
+        # sd:13683: hand-queued builds do not count toward the two blocked in a row.
+        self.assertIn("hand-queued builds do not count", section("Load and capacity"))
+
+    def test_auto_pickup_stop_says_what_ends_and_what_skips_the_count(self):
+        # sd:14105: `stop_on_blocks` reads the last two picked runs ended since On was written; a cancel and a
+        # build refused before it started are no build failure, and a run that reached the lane ends the count.
+        text = section("Load and capacity")
+        for word in ("the last two of its own build runs", "since it was turned on", "reached the lane",
+                     "a cancelled build", "refused before it started", "notes why"):
+            self.assertIn(word, text, word)
+
+    def test_every_pickup_write_help_names_carries_its_reason(self):
+        # sd:14105: on or off without --reason is refused (sd:12628), so a command Help gives must carry it.
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b", span)]
+        self.assertGreaterEqual(len(writes), 5, writes)
+        self.assertEqual([span for span in writes if "--reason TEXT" not in span], [])
+
+    def test_the_cap_counts_builders_and_a_lane_step_run_lists_as_landing(self):
+        # sd:14105: a run at a lane step holds no builder slot and `sd builds list` shows it as landing (sd:13980).
+        from sd_db import build
+        text = section("Load and capacity")
+        self.assertIn("`landing`, not `running`", text)
+        for step in build.LANE_STEPS:
+            self.assertIn(step, text, step)
+
+    def test_the_pass_cap_names_restart_review(self):
+        # sd:14105: passes a --restart-review set aside still count toward the cap (`ReviewHistory.spent`).
+        text = section("What blocks a review, what is advisory")
+        self.assertIn("`--restart-review REASON`", text)
+        self.assertIn("still count toward the cap", text)
+
+    def test_plugins_says_the_sdw_plugin_serves_writing_watches_and_studio(self):
+        # sd:14105: the core holds no copy of those pages (sd:11262); the plugin serves them under /sdw.
+        text = section("Plugins")
+        for word in ("Writing, Watches and Studio", "sdw plugin", "`/sdw`"):
+            self.assertIn(word, text, word)
+        self.assertEqual([name for name in ("writing", "watches", "studio") if (V2 / f"{name}.html").exists()], [])
+
+    def test_every_command_help_names_takes_its_verbs_and_flags(self):
+        # sd:14105: Help named commands the CLI had moved past. Each `sd`, `sd-ship`, `sd-review` line
+        # help.md gives parses to its verbs, and each flag it names is one that command's --help lists.
+        body, bin_ = help_screen.HELP.read_text(encoding="utf-8"), help_screen.HELP.parents[3] / "bin"
+        spans = sorted({span for span in re.findall(r"`([^`]+)`", body)
+                        if re.match(r"(sd|sd-ship|sd-review)( |$)", span)})
+        self.assertGreater(len(spans), 30, spans)
+        for span in spans:
+            words = span.split()
+            verbs = list(itertools.takewhile(lambda word: re.fullmatch(r"[a-z][a-z-]*", word), words[1:]))
+            with self.subTest(command=span):
+                shown = subprocess.run([sys.executable, str(bin_ / words[0]), *verbs, "--help"], capture_output=True,
+                                       text=True, timeout=60, check=False)
+                self.assertEqual(shown.returncode, 0, shown.stderr[-300:])
+                self.assertEqual([flag for flag in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", span)
+                                  if flag not in shown.stdout], [])
+
+
+class TheSecurity(unittest.TestCase):
+    """Help's Security section: the one store, the read order, the target selectors and a worked example."""
+
+    def test_security_names_the_store_the_read_order_and_the_selectors(self):
+        text = section("Security")
+        for word in ("1Password is the one store", "`VAR=@secret:NAME`", "`st_secret`", "environment variable first",
+                     "hidden prompt", "`MEZMO_TARGET`", "`AWS_PROFILE`", "Production is never a default",
+                     "`<system>-<target>-<purpose>[-<access>]`", "`credential_process`", "`secrets cache`",
+                     "`scan-for-secrets mask --apply`", "`critical`", "rotate-by", "What an agent can still read"):
+            self.assertIn(word, text, word)
+
+    def test_security_works_the_purpose_user_example_through(self):
+        # The test-dev owner signing in headless: why its own user, where the password lives, how the browser
+        # gets it, the mailed code, the saved session and how to add another.
+        text = section("Security")
+        example = text.split("A worked example", 1)[1].split("Rotation, leaks and scans", 1)[0]
+        for word in ("`test-dev` owner", "headless Chromium", "Playwright", "`<system>-test-dev-password`",
+                     "never an argument", "6-digit code", "mode 0600", "Delete the file", "To add another"):
+            self.assertIn(word, example, word)
+
+    def test_security_names_no_account_address_or_employer(self):
+        # The page is generic: ids, addresses and the demo target's name come from the config repository.
+        text = section("Security")
+        self.assertIsNone(re.search(r"@[a-z0-9-]+\.[a-z]|\b[0-9a-f]{10}\b|-demo\b", text), text)
+
+
+#: sd:12649: Help's top-level groups, in order, and the sections each holds.
+HELP_GROUPS = {
+    "Getting started": ["Say this to a session", "Pages", "Item kinds"],
+    "Installation": ["Machines", "The repositories", "Plugins", "Pack design", "Skill paths and intake",
+                     "What it writes on a machine", "What it writes in a repository", "Platforms it does not render to",
+                     "Installer modes", "Codex invocation metadata", "What it owns, and what it will not touch",
+                     "Commands in detail", "Maintaining in detail"],
+    "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security", "Available controls",
+                      "Defaults", "Opt-in", "No-CI mode", "Modes", "Providers", "Standing authorization", "Overrides"],
+    "Architecture": ["How work flows", "The lane and gates", "Where artifacts live", "The path for a change", "Reviews",
+                     "Advisory", "Mutation checks", "Parallel work", "Never in a shared repository",
+                     "Authority and review"],
+    "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions", "Daily use",
+                        "Daily workflow in detail", "Contributions"],
+    "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory", "Recovery",
+                        "Limits of the controls"],
+    "References": ["Where answers live"],
+}
+
+
+class TheGroups(unittest.TestCase):
+    """sd:12649: help.md groups its sections under seven standard headings; every section survives in one."""
+
+    def test_help_md_groups_every_section_under_the_standard_headings_in_order(self):
+        text = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertEqual([line[2:] for line in text.splitlines() if line.startswith("# ")], list(HELP_GROUPS))
+        found = help_screen.sections(text, lambda token, name: {"live": f"{token}:{name}", "value": "x"})
+        self.assertEqual([(section.get("group"), section["title"]) for section in found],
+                         [(group, title) for group, titles in HELP_GROUPS.items() for title in titles])
+
+    def test_a_group_heading_names_the_group_of_each_section_under_it(self):
+        found = help_screen.sections("## Loose\n\nw\n\n# G\n\n## A\n\nx\n\n## B\n\ny\n", lambda token, name: {})
+        self.assertEqual([(section.get("group"), section["title"]) for section in found],
+                         [(None, "Loose"), ("G", "A"), ("G", "B")])
+
+
 class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
         # Lane review: [Health](/health) opened the server's probe, not the Health page.
@@ -164,13 +422,30 @@ class TheLinks(unittest.TestCase):
         self.assertIn("/health", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
 
+    def test_the_workflow_rules_live_in_help_and_each_doc_link_names_a_section(self):
+        # sd:13612: the workflow and pack references merged into Help; WORKFLOW.md's "Full section" links and
+        # the README's land on a Help section, and no link names a retired reference page.
+        root = help_screen.HELP.parents[3]
+        slugs = {re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")
+                 for title in re.findall(r"^## (.+)$", help_screen.HELP.read_text(encoding="utf-8"), re.M)}
+        workflow = (root / "WORKFLOW.md").read_text(encoding="utf-8")
+        full = re.findall(r"^Full section: \[[^\]]+\]\(([^)]+)\)", workflow, re.M)
+        self.assertGreater(len(full), 10, full)
+        for page in ("WORKFLOW.md", "README.md", "docs/advanced.md", "docs/providers.md"):
+            text = (root / page).read_text(encoding="utf-8")
+            with self.subTest(page=page):
+                self.assertEqual(re.findall(r"\]\(\S*(?:workflow|pack)-reference\.md[^)]*\)", text), [])
+                anchors = re.findall(r"\]\((?:\.\./)?dashboard/sd_dashboard/v2/help\.md#([^)]+)\)", text)
+                self.assertEqual([anchor for anchor in anchors if anchor not in slugs], [])
+        self.assertEqual([link for link in full if not link.startswith("dashboard/sd_dashboard/v2/help.md#")], [])
+
     def test_a_link_to_a_route_no_page_serves_is_refused(self):
         with self.assertRaisesRegex(ValueError, "no dashboard page"):
             help_screen.sections("## A\n\n[Health](/fleet-health)\n", lambda token, name: {})
 
 
 DOC = {"phrases": [{"phrase": "triage", "does": "d", "budget": "b", "mode": "acts"}],
-       "sections": [{"title": "Load and capacity", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
+       "sections": [{"title": "Load and capacity", "group": "Configuration", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
                                                              {"kind": "img", "src": "/ui/help/lane-gates.svg",
                                                               "alt": "The lane <b>"}]}],
        "problems": [], "read": "2026-11-26T00:00:00Z"}
@@ -198,6 +473,8 @@ class TheScript(unittest.TestCase):
         drawn = [key for key, value in out["html"].items() if value and "Load and capacity" in value]
         self.assertEqual(len(drawn), 1, drawn)
         self.assertIn(f'id="{drawn[0]}"', (V2 / "help.html").read_text(encoding="utf-8"))
+        # sd:12649: a group is the h2 over its sections' h3s.
+        self.assertRegex(out["html"][drawn[0]], r"<h2[^>]*>Configuration</h2>.*<h3[^>]*>Load and capacity</h3>")
         # sd:11226: a figure draws as an image with its caption; the caption stays text.
         self.assertIn('<figure class="help-figure"><img src="/ui/help/lane-gates.svg" alt="The lane &lt;b&gt;">'
                       '<figcaption>The lane &lt;b&gt;</figcaption></figure>', out["html"][drawn[0]])
@@ -207,7 +484,7 @@ FIGURE = re.compile(r"^!\[([^\]]*)\]\(([^)\s]*)\)$", re.M)
 
 
 class TheFigures(unittest.TestCase):
-    """sd:11226: Help shows three diagrams, each an SVG the dashboard serves, each with a caption."""
+    """sd:11226: Help shows its diagrams, each an SVG the dashboard serves, each with a caption."""
 
     def test_a_figure_line_is_an_img_block(self):
         found = help_screen.sections("## A\n\nWords.\n\n![The lane, step by step](/ui/help/lane-gates.svg)\n",
@@ -223,7 +500,7 @@ class TheFigures(unittest.TestCase):
 
     def test_each_figure_help_md_shows_is_a_served_svg_that_parses(self):
         figures = FIGURE.findall(help_screen.HELP.read_text(encoding="utf-8"))
-        self.assertEqual(len(figures), 3, figures)
+        self.assertEqual(len(figures), 4, figures)
         for alt, src in figures:
             with self.subTest(src=src):
                 self.assertTrue(alt.strip())
@@ -236,12 +513,54 @@ class TheFigures(unittest.TestCase):
                 self.assertIsNone(re.search(r"\son[a-z]+=", body))
 
 
+class TheQueueStates(unittest.TestCase):
+    """sd:14105: Help explains each Queue box and each move between them, beside a figure that draws them."""
+
+    #: The Queue boxes, from the page that draws them: a new box fails here until Help explains it.
+    BOXES = [name.capitalize() for name in re.findall(r"'([a-z]+)'", (V2 / "static" / "today.js").read_text(
+        encoding="utf-8").split("const BOXES = [", 1)[1].split("]", 1)[0])]
+
+    def test_each_box_has_a_state_line_and_the_figure_draws_it(self):
+        text = section("Queue states")
+        self.assertEqual(len(self.BOXES), 9, self.BOXES)
+        self.assertEqual([box for box in self.BOXES if f"\n  - {box}: " not in text], [])
+        self.assertIn("](/ui/help/queue-states.svg)", text)
+        drawn = (V2 / "static" / "help" / "queue-states.svg").read_text(encoding="utf-8")
+        self.assertEqual([box for box in self.BOXES if f'data-node-label="{box}"' not in drawn], [])
+
+    def test_each_move_the_figure_draws_has_a_line(self):
+        # The figure's spec names each transition by its two states; Help names the same move in words.
+        text = section("Queue states")
+        spec = json.loads((V2 / "help-diagrams" / "queue-states.lifecycle.json").read_text(encoding="utf-8"))
+        named = {state["id"]: state["label"] for state in spec["states"]}
+        moves = text.split("- Each move:\n", 1)[1]
+        for move in spec["transitions"]:
+            start, end = named[move["from"]], named[move["to"]]
+            with self.subTest(move=move["id"]):
+                lines = [line for line in moves.splitlines() if start in line.split(":")[0]
+                         and (end in line.split(":")[0] or end.lower() in line.split(":")[0])]
+                self.assertTrue(lines, f"no move line names {start} and {end}")
+
+    def test_the_box_list_stays_with_the_states(self):
+        # The nine label lines (test_v2_queue's FLOW) sit in this section, above the figure.
+        text = section("Queue states")
+        self.assertLess(text.index("  - `mrg` Merging:"), text.index("![The Queue"))
+        self.assertNotIn("`mrg` Merging:", section("Status of the fixes"))
+
+
 class TheCoverage(ScreenCase):
     """sd:11226: Help names every page in the rail and every item kind; a new one fails here until help.md says it."""
 
+    #: Rail entries a plugin fills (pack sd:11262, sd:11260): help.md names their address in text, as a link to a page
+    #: the plugin may not serve on this machine is refused.
+    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/sdw/studio", "Home": "/home", "HOA": "/hoa"}
+
     def test_help_md_links_every_rail_page(self):
-        links = set(re.findall(r"\]\((/[^)\s]*)\)", help_screen.HELP.read_text(encoding="utf-8")))
-        self.assertEqual([page for page in GROUPS if v2.SECTIONS.get(page) not in links], [])
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        links = set(re.findall(r"\]\((/[^)\s]*)\)", body))
+        self.assertEqual([page for page in GROUPS if page not in self.PLUGIN and v2.SECTIONS.get(page) not in links], [])
+        self.assertEqual([page for page, route in self.PLUGIN.items() if page in v2.SECTIONS or f"- {page}, at `{route}`" not in body],
+                         [])
 
     def test_help_md_counts_every_item_kind(self):
         body = help_screen.HELP.read_text(encoding="utf-8")

@@ -105,6 +105,25 @@ class Join(ScreenCase):
         self.assertEqual("1d 0h", found["rows"][0]["elapsed"])
         self.assertEqual("sd-ship merge (pid 8)", found["rows"][0]["session"])
 
+    def test_a_build_branch_names_its_build_rows_item_not_the_build_id(self):
+        """pack sd:15116: `build/sd-<n>` names build n; its item is that row's, and one with no row names none."""
+        collided = self.item("an item whose id is the build's", status="in_progress")
+        built = self.item("the build's item")
+        plain = self.item("a plain branch", status="in_progress")
+        orphan = self.item("an item whose id no build holds", status="in_progress")
+        explicit = self.item("an explicit sd number", status="in_progress")
+        self.connection.execute("INSERT INTO build (id, item, role, status) VALUES (?, ?, 'author', 'running')",
+                                (collided, built))
+        self.connection.commit()
+        found = self.read(fleet_doc=sessions([tree(f"{self.wt}/b", f"build/sd-{collided}"),
+                                              tree(f"{self.wt}/p", f"fix-{plain}"),
+                                              tree(f"{self.wt}/o", f"build/sd-{orphan}"),
+                                              tree(f"{self.wt}/e", f"sd-{explicit}-retry-{plain}")]))
+        self.assertEqual("", found["sources"]["fleet"])
+        self.assertEqual({(built, f"branch build/sd-{collided}"), (plain, f"branch fix-{plain}"),
+                          (explicit, f"branch sd-{explicit}-retry-{plain}")},
+                         {(row["item"], row["via"]) for row in found["rows"] if row["kind"] == "worktree"})
+
     def test_a_launch_note_is_a_session_while_herdr_lists_its_pane(self):
         live, ended = self.item("live fix"), self.item("ended fix")
         self.launch(live, "w9:p1", "2026-09-06T11:30:00+00:00")
@@ -532,7 +551,7 @@ class TodayDraws(ScreenCase):
         """sd:11820: each repo row carries Pause builds, a paused one Resume builds; a press posts the repo and the
         paused setting the read saw."""
         self.grouped()
-        paused = {"/repos/alpha": {"since": NOW, "by": "operator"}}
+        paused = {"/repos/alpha": {"since": NOW, "by": "operator", "reason": "fixture <hold>"}}
         value = json.dumps(paused)
         builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
                   "pickup": {"on": False, "value": None, "paused": paused, "paused_value": value, "error": ""}}
@@ -549,6 +568,8 @@ class TodayDraws(ScreenCase):
         alpha, beta = act("/repos/alpha").split("</td>")[0], act("/repos/beta").split("</td>")[0]
         self.assertIn('data-pause="resume" data-repo-path="/repos/alpha"', alpha)
         self.assertIn(">Resume builds</button>", alpha)
+        # Review advisory of sd:12628: the held row says why, not only since when and by whom.
+        self.assertRegex(alpha, r'title="Paused since [^"]* by operator: fixture &lt;hold&gt;"')
         self.assertIn('data-pause="pause" data-repo-path="/repos/beta"', beta)
         self.assertIn(">Pause builds</button>", beta)
         self.assertEqual(out["R"]["said"], "Builds resumed.")
@@ -571,6 +592,7 @@ class TodayDraws(ScreenCase):
         for repo in ("/repos/gamma", "/repos/delta"):
             act = out["R"]["rows"].split(f'<tr class="repo" data-repo="{repo}"')[1].split('<td class="act">')[1]
             self.assertIn(f'data-pause="resume" data-repo-path="{repo}"', act.split("</td>")[0])
+            self.assertIn(' by operator: no reason recorded"', act.split("</td>")[0], "a pause from before reasons")
 
     def test_auto_pickup_on_shows_no_end(self):
         """pack sd:8930: on reads as plain on with Turn off; it names no 09:00 end."""
@@ -583,6 +605,55 @@ class TodayDraws(ScreenCase):
         self.assertIn("Auto-pickup is on:", out["R"]["line"])
         self.assertIn('data-pickup="off"', out["R"]["line"])
         self.assertNotIn("until", out["R"]["line"], "On has no end")
+
+    def test_auto_pickup_names_who_turned_it_and_why(self):
+        """sd:12628: the banner names the last writer and its reason, and says so when a row recorded neither."""
+        self.grouped()
+        for pickup, wanted in (({"on": False, "value": None, "since": NOW, "who": "build-runner",
+                                 "reason": "health failed <b>after</b> a merge", "error": ""},
+                                "by build-runner: health failed &lt;b&gt;after&lt;/b&gt; a merge."),
+                               ({"on": False, "value": None, "since": NOW, "who": None, "reason": None, "error": ""},
+                                "by an unrecorded writer: no reason recorded.")):
+            builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+            answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                      f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+            out = self.run_page(answer + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+            with self.subTest(who=pickup["who"]):
+                self.assertIn("Auto-pickup is off. Set ", out["R"]["line"])
+                self.assertIn(wanted, out["R"]["line"])
+
+    def test_auto_pickup_names_who_lifted_the_newest_pause(self):
+        """sd:13732: a resume removes the pause entry; the banner still says who lifted it, when and why."""
+        self.grouped()
+        pickup = {"on": True, "value": "on", "since": NOW, "who": "operator", "reason": "back", "paused": {},
+                  "lifted": [{"repo": "/repos/gamma", "at": NOW, "who": "dashboard", "reason": "<i>hold</i> over",
+                              "paused_since": NOW, "paused_by": "operator"}], "error": ""}
+        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+        out = self.run_page(answer + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+        self.assertIn("Builds of gamma resumed ", out["R"]["line"])
+        self.assertIn("by dashboard: &lt;i&gt;hold&lt;/i&gt; over.", out["R"]["line"])
+
+    def test_a_resume_from_an_earlier_day_names_its_date(self):
+        """sd:14490: an hour alone reads as today's; a lift or set from an earlier day names its date, a same-day one does not."""
+        self.grouped()
+        pickup = {"on": True, "value": "on", "since": NOW, "who": "operator", "reason": "back", "paused": {},
+                  "lifted": [{"repo": "/repos/gamma", "at": NOW, "who": "dashboard", "reason": "over",
+                              "paused_since": NOW, "paused_by": "operator"}], "error": ""}
+        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+        out = self.run_page(answer + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+        self.assertRegex(out["R"]["line"], r"Builds of gamma resumed 2026-09-0[567] \d\d:\d\d by dashboard")
+        self.assertRegex(out["R"]["line"], r"Set 2026-09-0[567] \d\d:\d\d by operator")
+        today = ("const nowIso = new Date().toISOString(), live = JSON.parse(JSON.stringify(" + json.dumps(builds) + "));\n"
+                 "live.pickup.lifted[0].at = nowIso; live.pickup.since = nowIso;\n"
+                 "ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
+                 " ? [200, live] : [404, { error: 'not served here' }];\n")
+        out = self.run_page(today + self.SHOW + "R.line = ELS['queue-pickup'].html;", search="?show=", after="")
+        self.assertRegex(out["R"]["line"], r"resumed \d\d:\d\d by dashboard")
+        self.assertRegex(out["R"]["line"], r"Set \d\d:\d\d by operator")
 
     def test_ready_items_that_could_not_be_read_say_so(self):
         self.grouped()

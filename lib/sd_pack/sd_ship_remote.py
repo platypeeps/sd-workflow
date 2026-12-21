@@ -11,10 +11,11 @@ from urllib.parse import quote
 
 import sd_lib
 import sd_protection
+import sd_workflow_files
+from sd_repo_policy import COPILOT_LOGINS
 from sd_ship_workflow import TRANSIENT_GITHUB, blocked
 
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
-COPILOT_LOGINS = frozenset({COPILOT_REVIEWER, "copilot-pull-request-reviewer", "copilot"})
 
 #: One page of a pull request's review threads, each with its first comment (sd:3098).
 REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -294,7 +295,7 @@ class GitHub:
                         raise Refusal("GitHub collaborator permissions are incomplete")
                     return people, ""
                 value = self.api(path)
-                if path == self.prefix:
+                if path == self.prefix and isinstance(value, dict):  # `null` or `[]` is no answer
                     metadata = value
                 return value, ""
             except Refusal as error:
@@ -528,7 +529,7 @@ class GitHub:
         does classic protection that only blocks force pushes. Classic-unseen passes only when the branch read
         names a required check it enforces (`classic_gates`), the one classic rule GitHub shows this token.
         """
-        declaration, where = self.declared_gap(head), sd_lib.ACKNOWLEDGEMENT_SOURCE
+        declaration, where = self.declared_gap(head), sd_workflow_files.ACKNOWLEDGEMENT_SOURCE
         read = self.rulesets_observed(base)
         if read["error"]:  # a 5xx is GitHub's fault, the lane's to retry, as under `gate` (sd:12215)
             raise Refusal(read["error"], **transient_fields(read["error"]),
@@ -612,12 +613,12 @@ class GitHub:
 
         Read from the row's `status` declaration at merge time (sd:5109): the
         operator dropped the audit trail that read it at the reviewed commit.
-        One parser, `sd_lib.parse_acknowledgements`, is what `sd-status` reads
+        One parser, `sd_workflow_files.parse_acknowledgements`, is what `sd-status` reads
         too. The entry must name the id *and* pin exactly the fact this branch
         state has, `{"branch_protection": false}`; an entry for another gap
         that pins the same fact accepts that gap, not this one.
         """
-        where = sd_lib.ACKNOWLEDGEMENT_SOURCE
+        where = sd_workflow_files.ACKNOWLEDGEMENT_SOURCE
         entries, problems = self.acceptances(head)
         if problems:
             self.declaration_faults = problems
@@ -635,7 +636,7 @@ class GitHub:
         `head` names nothing read any more; the row answers for every head. An
         unread row is a problem, so it accepts nothing.
         """
-        return sd_lib.load_acknowledgements(self.root)
+        return sd_workflow_files.load_acknowledgements(self.root)
 
     def accepted_gaps(self, head: str) -> list[dict]:
         """The row's `accepted_gaps`; a declaration with any fault accepts nothing."""
@@ -673,7 +674,7 @@ class GitHub:
             return self.push_gate(base, head)
         declaration = self.declared_gap(head)
         message = value.get("message") if isinstance(value, dict) else None
-        where = sd_lib.ACKNOWLEDGEMENT_SOURCE
+        where = sd_workflow_files.ACKNOWLEDGEMENT_SOURCE
         if status == 200:
             if declaration is not None:
                 raise Refusal(f"{where} declares main unprotected, "
@@ -746,17 +747,17 @@ class GitHub:
         for path in sorted(name for name in listing.split("\0") if name):
             if not path.endswith((".yml", ".yaml")):
                 continue
-            lines = sd_lib.yaml_lines(git(self.root, "show", f"{head}:{path}"))
-            triggers = sd_lib.workflow_triggers(lines)
-            block = sd_lib.workflow_trigger_block(lines)
-            unresolved = sorted(name for name in triggers if not sd_lib.EVENT_NAME_RE.match(name))
-            unresolved += sorted(line.strip() for line in sd_lib.yaml_unreadable(block or []))
+            lines = sd_workflow_files.yaml_lines(git(self.root, "show", f"{head}:{path}"))
+            triggers = sd_workflow_files.workflow_triggers(lines)
+            block = sd_workflow_files.workflow_trigger_block(lines)
+            unresolved = sorted(name for name in triggers if not sd_workflow_files.EVENT_NAME_RE.match(name))
+            unresolved += sorted(line.strip() for line in sd_workflow_files.yaml_unreadable(block or []))
             if not triggers or unresolved:
                 raise Refusal(f"{path} at {head[:12]}: could not read its triggers"
                               + (f" ({', '.join(repr(name) for name in unresolved)})" if unresolved else "")
                               + ", so whether it validates a pull request is unknown", code="ci_missing", boundary="ci")
             if "pull_request" in triggers:
-                expected.append((path, sd_lib.yaml_field(lines, "name") or path.rsplit("/", 1)[-1]))
+                expected.append((path, sd_workflow_files.yaml_field(lines, "name") or path.rsplit("/", 1)[-1]))
         return expected
 
     def every_check(self, head: str) -> None:

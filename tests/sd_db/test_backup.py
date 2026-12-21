@@ -30,6 +30,7 @@ from sd_db.backup import (
     BACKUP_MANIFEST,
     KEEP,
     _dated_directory,
+    _readable,
     backup_root,
     check_restorable,
     passed,
@@ -324,8 +325,10 @@ class TheRestoreAndCompare(BackupCase):
     def test_a_copy_from_another_run_is_refused_by_its_checkpoint(self):
         first = run(home=self.home)
         second = run(home=self.home)
-        with self.assertRaises(BackupError) as raised:
-            verify(first.directory / "sd.db", run_id=second.run_id, expected=second.counts)
+        # The second run compressed the first (sd:13607).
+        manifest = json.loads((first.directory / "backup-manifest.json").read_bytes())
+        with self.assertRaises(BackupError) as raised, _readable(first.directory, manifest) as copy:
+            verify(copy, run_id=second.run_id, expected=second.counts)
         self.assertIn("some other moment", str(raised.exception))
 
 
@@ -910,13 +913,14 @@ def one_migration_back(database):
     """
     raw = sqlite3.connect(database, isolation_level=None)
     try:
-        # The reverse of 061_repo_drop_pieces_source.sql, which its header carries as `--   ` lines:
-        # `repo.pieces_source` comes back, and the version goes to 60. The helper is rewritten with
-        # every migration: a migration that adds a table or a column would be refused if left in place.
-        text = (SCHEMA_DIR / "061_repo_drop_pieces_source.sql").read_text()
+        # The reverse of 065_cost_backfill_anthropic.sql, which its header carries as `--   ` lines:
+        # the version goes back to 64 and the tagged rows keep their bill, as 065 records none. The
+        # helper is rewritten with every migration: a migration that adds a table or a column would
+        # be refused if left in place.
+        text = (SCHEMA_DIR / "065_cost_backfill_anthropic.sql").read_text()
         script = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
-        assert "PRAGMA user_version = 60" in script, \
-            "061's reverse is not where this helper expects it"
+        assert "PRAGMA user_version = 64" in script, \
+            "065's reverse is not where this helper expects it"
         raw.executescript(script)
         assert raw.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION - 1
     finally:
@@ -1026,7 +1030,8 @@ class TheDatabaseWaitingForMigrate(BackupCase):
 
     def test_the_job_reports_the_read_only_copy_and_exits_zero_without_a_prune(self):
         self.older()
-        environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
+        environment = support.isolated_lanes(dict(os.environ, HOME=str(self.home), PYTHON=sys.executable),
+                                             Path(self.tmp.name))
         completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
@@ -1041,12 +1046,13 @@ class TheDatabaseWaitingForMigrate(BackupCase):
         first = datetime(2026, 9, 1, tzinfo=UTC)
         older = [run(home=self.home, when=first + timedelta(days=day)) for day in range(3)]
         self.older()
-        environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
+        environment = support.isolated_lanes(dict(os.environ, HOME=str(self.home), PYTHON=sys.executable),
+                                             Path(self.tmp.name))
         completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup", "--keep", "1"], capture_output=True,
                                    text=True, input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual([snapshot.directory.exists() for snapshot in older], [False, False, True])
-        self.assertIn("2 old snapshot(s) removed; row prune skipped", completed.stdout)
+        self.assertIn("2 old snapshot(s) removed, 1 compressed; row prune skipped", completed.stdout)
 
 
 class MigrateNeedsABackupOfThisStore(BackupCase):
@@ -1335,7 +1341,7 @@ class JobRun(BackupCase):
         shutil.copy2(self.stubs.bin / "local-notify", self.stubs.bin / "notify")
 
     def job(self, expect, *, notify=None, argv=()):
-        environment = self.stubs.environment(base=dict(os.environ))
+        environment = support.isolated_lanes(self.stubs.environment(base=dict(os.environ)), Path(self.tmp.name))
         environment["HOME"] = str(self.home)
         environment["PYTHON"] = sys.executable
         environment.pop("SD_NOTIFY", None)

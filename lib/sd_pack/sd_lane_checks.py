@@ -32,10 +32,10 @@ from sd_lane_base import (
     STALE_REVISION,
     TRAIN_SENT,
     UNRULED,
-    UNTABLED,
     LaneError,
     Queue,
     add_entry,
+    breaker_holds,
     enqueue_order,
     entry_id,
     hub_database,
@@ -53,6 +53,7 @@ from sd_lane_base import (
     this_host,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
+from sd_lane_owners import refuse_teammate, refuse_unowned_manual
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -101,6 +102,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     queue = queue_for(worktree, environ)
     # Read first: a hub that does not answer, or an item already queued, refuses before anything is pushed.
     queued = read_queue(queue)
+    if manual:  # after that read: a database that is down says so, whoever owns the repository (sd:14073)
+        refuse_unowned_manual(worktree)
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
     refuse_live(queued, item, branch, closes)
     body = body_file.read_text(encoding="utf-8")
@@ -150,8 +153,6 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
-        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
-        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -329,16 +330,6 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
 
 
-def refuse_untabled(connection: Any, items: Any, body: str) -> None:
-    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
-    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
-    require_sd_db()
-    from sd_db import build_run  # noqa: PLC0415
-    refused = build_run.untabled_rounds(connection, items, body)
-    if refused:
-        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
-
-
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
     """The head `item`'s newest ship receipt on `branch` last reviewed (`head` when none says), and whether an
     accepted adjudication binds that review: its head and its passes, as `sd-ship adjudicate` binds them, so
@@ -384,21 +375,6 @@ def refuse_ran(entries: list[dict[str, Any]], item: int, head: str) -> None:
                 and row.get("code") not in ("no_body", "no_branch")):
             raise LaneError(f"sd:{item} at {head} already ran in this lane: an earlier version's queue ended it "
                             f"{row.get('status')}; `sd-ship lane retry {item}` runs it again")
-
-
-def refuse_teammate(connection: Any, entry: dict[str, Any]) -> None:
-    """Refuse an entry delivering an item an open teammate run holds (`sd_ship_body.refuse_teammate_held`, pack sd:7221):
-    the claimed item, each `--item` and each cited close; `sd-ship merge` checks the set again before it publishes.
-    The set is `reads.lane_delivered`, which `teammate.start` reads the other way round (pack sd:7288)."""
-    import sd_ship_body  # noqa: PLC0415
-    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
-    from sd_db.reads import lane_delivered  # noqa: PLC0415
-    from sd_ship_remote import Refusal  # noqa: PLC0415
-    try:
-        sd_ship_body.refuse_teammate_held(connection, lane_delivered(entry))
-    except Refusal as error:
-        raise LaneError(f"{error}; {error.workflow['next_action']} Nothing was queued.",
-                        code=error.workflow["blocker"]["code"]) from None
 
 
 def forwarded_to(connection: Any, queue: Queue) -> str | None:
@@ -536,10 +512,13 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
     """
     commits = set(branch_parents(worktree, base, head))
     for row in entries:
-        if (row.get("status") in ("pending", "running") and row.get("branch") != branch
+        if (row.get("status") in ("pending", "running", "tripped") and row.get("branch") != branch
                 and row.get("expected_head") != head and row.get("expected_head") in commits):
+            # A breaker-held entry lands only once released: the way out names that step (pack sd:13602).
+            freed = f" It lands only once released: `sd-ship lane release {row.get('item')}`." \
+                if breaker_holds(row) else ""
             raise LaneError(f"{branch} is stacked on {row.get('branch')}, the open entry of sd:{row.get('item')}: "
-                            f"it holds {row.get('expected_head')}. Nothing was queued or pushed. Let that entry "
+                            f"it holds {row.get('expected_head')}. Nothing was queued or pushed.{freed} Let that entry "
                             f"land, then move {branch} with `git rebase --onto origin/{base} "
                             f"{row.get('expected_head')}` (a merge of origin/{base} can restore lines "
                             f"{branch} deleted) and enqueue again.", code=STACKED)
@@ -1006,6 +985,52 @@ def runs_as(entry: str | None, fix: str | None, at: str, name: str, script: bool
     return not entry or not fix or mode_holds(fix.split()[0], entry.split()[0], name, at, script)
 
 
+class ObjectReads:
+    """`unreverted`'s reads of commits and blobs in `worktree`. Each names a commit or a blob, which never
+    changes, so each is read once a check (pack sd:14252); a failed read is not kept, so the next asks again."""
+
+    def __init__(self, worktree: pathlib.Path) -> None:
+        self.worktree = worktree
+        self.trees: dict[str, dict[str, str | None]] = {}
+        self.texts: dict[str, list[bytes] | None] = {}
+
+    def fields(self, *args: str) -> list[str] | None:
+        # NUL-separated: git quotes a name with a tab or non-ASCII byte otherwise. Literal: a name such as
+        # `:(unknown)x` is pathspec magic to git, and a failed read keeps the commit (sd:10214 review).
+        done = publish_git(self.worktree, "--literal-pathspecs", *args)
+        return done.stdout.split("\0") if done and done.returncode == 0 else None
+
+    def blobs(self, rev: str, paths: list[str]) -> dict[str, str] | None:
+        """Each of `paths` that `rev` holds, with its mode and blob."""
+        known = self.trees.setdefault(rev, {})
+        unread = list(dict.fromkeys(path for path in paths if path not in known))
+        if unread:
+            listed = self.fields("ls-tree", "-z", rev, "--", *unread)
+            if listed is None:
+                return None
+            found = {path: entry for entry, _, path in (line.partition("\t") for line in listed if line)}
+            known.update({path: found.get(path) for path in unread})
+        return {path: entry for path in paths if (entry := known[path]) is not None}
+
+    def lines(self, entry: str | None) -> list[bytes] | None:
+        """The lines of a text entry (`blobs`), as bytes split at each newline alone: a decoded read would
+        join or split lines at other separators. None for an absent entry, a binary file or a failed read."""
+        if not entry:
+            return None
+        blob = entry.split()[-1]
+        if blob not in self.texts:
+            try:
+                done = subprocess.run(["git", "cat-file", "blob", blob], cwd=self.worktree, capture_output=True,
+                                      timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if done.returncode:
+                return None
+            self.texts[blob] = None if b"\0" in done.stdout else done.stdout.split(b"\n")
+        text = self.texts[blob]
+        return None if text is None else list(text)
+
+
 def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]],
                base: str = "") -> list[tuple[str, str]]:
     """`commits` (newest first), each cited one a later hand-written revert undid with its message emptied (sd:8373).
@@ -1064,17 +1089,8 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     fork = lane_git(worktree, "merge-base", f"refs/remotes/origin/{base}", head) if base else None
     listed, settled = side_pass(worktree, head, commits)
 
-    def fields(*args: str) -> list[str] | None:
-        # NUL-separated: git quotes a name with a tab or non-ASCII byte otherwise. Literal: a name such as
-        # `:(unknown)x` is pathspec magic to git, and a failed read keeps the commit (sd:10214 review).
-        done = publish_git(worktree, "--literal-pathspecs", *args)
-        return done.stdout.split("\0") if done and done.returncode == 0 else None
-
-    def blobs(rev: str, paths: list[str]) -> dict[str, str] | None:
-        """Each of `paths` that `rev` holds, with its mode and blob."""
-        listed = fields("ls-tree", "-z", rev, "--", *paths)
-        return None if listed is None else {path: entry for entry, _, path in
-                                            (line.partition("\t") for line in listed if line)}
+    reads = ObjectReads(worktree)
+    fields, blobs, lines = reads.fields, reads.blobs, reads.lines
 
     @functools.cache
     def script(blob: str, path: str) -> bool:
@@ -1093,9 +1109,13 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
             return True
         return done.returncode != 0 or done.stdout.startswith(b"#!")
 
+    renames: dict[tuple[str, str], dict[str, str]] = {}
+
     def renames_since(sha: str, rev: str) -> dict[str, str] | None:
         """Where `rev` holds each file of `sha` that a commit between them renamed. A pair whose new mode
         cannot hold the old one's work (`mode_holds`) is no rename (sd:10214 review)."""
+        if (sha, rev) in renames:
+            return dict(renames[sha, rev])
         status = fields("diff", "-M", "--raw", "-z", sha, rev)
         if status is None:
             return None
@@ -1107,19 +1127,8 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
                     mode_holds(meta[0][1:], meta[1], status[at + 1], status[at + 2], script(meta[2], status[at + 1])):
                 found[status[at + 1]] = status[at + 2]
             at += 1 + names
-        return found
-
-    def lines(entry: str | None) -> list[bytes] | None:
-        """The lines of a text entry (`blobs`), as bytes split at each newline alone: a decoded read would
-        join or split lines at other separators. None for an absent entry, a binary file or a failed read."""
-        if not entry:
-            return None
-        try:
-            done = subprocess.run(["git", "cat-file", "blob", entry.split()[-1]], cwd=worktree, capture_output=True,
-                                  timeout=PUBLISH_SECONDS, check=False, env=sd_lib.without_fsmonitor(os.environ))
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return done.stdout.split(b"\n") if done.returncode == 0 and b"\0" not in done.stdout else None
+        renames[sha, rev] = found
+        return dict(found)
 
     def keeps_fix(entry: str | None, fix: str | None, before: str | None, name: str) -> bool:
         """Whether `entry` holds the text the cited commit's `fix` changed in `before` (`holds_fix`), read
@@ -1277,7 +1286,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
         as the base again while that part ships. No text tells which part was the item's work, a value from
         its spacing or a tidy-up from the fix, so nothing is guessed: the base read counts, and a revert that
         keeps part of a fix cites the item itself (class passes 19 to 21)."""
-        # ponytail: one walk per file and read; cache reads per commit if a wide commit makes this slow.
+        # ponytail: one walk per file and read; `blobs` keeps each commit's reads (pack sd:14252).
         judged = []
         for name in names:
             verdicts = [undone(index, [name], before) for before in befores]
@@ -1502,7 +1511,11 @@ def queue_revision(entries: list[dict[str, Any]]) -> str:
     a revision it already holds still compares equal.
     """
     pending = [[row.get("item"), bool(row.get("held"))] for row in entries if row.get("status") == "pending"]
-    return hashlib.sha256(json.dumps(pending).encode()).hexdigest()[:16]
+    # A tripped entry by id and head: Release and Cancel pick it by item, so a read of an earlier trip must not
+    # match a newer one (lead review of pack sd:13602). With none, the digest is the one older readers hold.
+    tripped = [[row.get("item"), row.get("id"), row.get("expected_head")] for row in entries
+               if row.get("status") == "tripped"]
+    return hashlib.sha256(json.dumps([pending, tripped] if tripped else pending).encode()).hexdigest()[:16]
 
 
 def check_revision(entries: list[dict[str, Any]], expected: str | None) -> None:
@@ -1520,7 +1533,7 @@ def newest_entry(connection: Any, repository: str, item: int | None,
     sits above older finished ones.
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if row.get("item") == item
+    return max((row for row in stored(connection, repository, item) if row.get("item") == item
                 and row.get("status") not in skip),
                key=lambda row: order.get(row["id"], 0), default=None)
 #: A cancel or hold refused for a pending member the running lead's train is merging (review of sd:9923).

@@ -85,8 +85,8 @@ writes. A prose "Decision needed" comment is not listed (`sd_dashboard/decisions
 `products/system/` (`design.md`, `designs/pages/`), built one page at a time.
 `sd_dashboard/v2/` holds the ported shell, tokens and self-hosted IBM Plex
 under `static/`, served at `/ui/`; `shell.js` marks each change from the
-reference with `build:`. The assets take `/ui/` because the old screens own
-`/static/`, which serves exactly `dashboard.js`. Every
+reference with `build:`. The assets take `/ui/` because `/static/` serves
+the dashboard's icons; v1's script there went with its last page. Every
 v2 script builds markup with the `html` tag in `static/markup.js`, which
 escapes each value put in it, and puts it in the page with `put`, which takes
 only what `html` made; that file holds the one HTML sink criterion 12's grep
@@ -175,7 +175,7 @@ It was the Queue page.
 The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not; a repo with no row is not drawn.
 The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ.
 Today's Gate lamp shows the gate slots in use and the load.
-Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
+Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, the lane's early review verdict once one ran, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
 Blocked and cancelled entries show for three days; older ones drop off.
 Metrics' Lane times view (pack sd:7233, Queue's Last 7 days until then) shows each lane's median wait (enqueue to claim), median gate time (the speculative gate plus prepare) and slowest entry, enqueue to end, read from the entries' history rows.
 When a lane's median wait passes 30 min over at least 5 entries, two of them overlapping, the hosted lane run files the parallel-lanes question on that repository's `Decide: parallel lanes` item, once a week at most.
@@ -210,12 +210,11 @@ remains a separate reviewed operation; there is no generic publish button.
 Park sets a piece aside without changing its stage or files; revive brings it
 back to the active writing list.
 
-The page is `/writing`, the v2 Writing page: a board by stage with
-four gate lamps per piece, read from `GET /api/writing`
-(`writing_screen.document`). Its Stage, Correct, Park and Revive post the item
-routes above; Publish and Capture are copy only. The classic filtered list was
-retired in sd:3402; [`docs/pages/writing.md`](docs/pages/writing.md) names
-what the page does not read yet.
+The Writing page is the sdw plugin's, at `/sdw/writing` (pack sd:11262):
+its Stage, Correct, Park and Revive post the item routes above, and its bulk
+Decline posts the core's `/api/triage/decline`, which Today's page declares.
+Decide's Ideas shows the newsroom's inbox leads under News leads, from
+`/api/triage/leads`, with the same Decline at score 10 and 14 days.
 
 **Skills** is `/skills`, the v2 Skills page: the command pack's skill
 catalog with each skill's use in the last three weeks, read from
@@ -540,13 +539,9 @@ Every page and screenshot the ledger names passes `designs.resolve()`.
 
 ## Watches
 
-The page is `/watches`, the v2 Watches page. It reads
-`GET /api/watches` (`watches_screen.document`): every `sdw.market` row with
-its status and its last refresh date, read from its profile, and the
-`market-watch` job's state and last run. Refresh all runs that job now;
-Refresh and Add watch run `watch.refresh` and `watch.add` through
-`/api/actions/run`. [`docs/pages/watches.md`](docs/pages/watches.md) has
-the detail.
+Watches is the sdw plugin's page, at `/sdw/watches` (pack sd:11262). Its
+Refresh all posts the core's `/api/jobs/market-watch/retry`; Refresh and Add
+watch run `watch.refresh` and `watch.add` through `/api/actions/run`.
 
 ## Legacy collector reference
 

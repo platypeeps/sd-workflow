@@ -604,6 +604,29 @@ class Operations(unittest.TestCase):
         self.assertEqual(lane_state(self.db, item),
                          {"id": "c", "status": "cancelled", "reason": "handed back", "merge_commit": None})
 
+    def test_lane_state_names_a_breaker_hold_until_a_release(self):
+        """Lane review of pack sd:13602: `sd builds watch --until merged` read a breaker-held entry as a pending
+        one and polled it to the timeout. `lane_state` names the hold; a release (`held` false) ends it, and an
+        operator's own hold, with no breaker, names none."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+
+        def entry(ident, **body):
+            self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, 'now', ?)",
+                            (f"lane:v1:example/repo:{ident}", json.dumps({"id": ident, "item": item, **body})))
+
+        entry("a", status="tripped", breaker={"round": 6, "held": reason})
+        self.assertEqual((lane_state(self.db, item) or {}).get("breaker"), reason)
+        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+        entry("b", status="pending", released_trip={"round": 6, "held": reason})
+        self.assertNotIn("breaker", lane_state(self.db, item) or {})
+        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+        entry("c", status="pending", held=True)
+        self.assertNotIn("breaker", lane_state(self.db, item) or {})
+        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+        entry("d", status="pending", held=True, breaker={"round": 6, "held": reason})  # the earlier encoding
+        self.assertNotIn("breaker", lane_state(self.db, item) or {})
+
     def test_lane_state_since_a_build_start_skips_an_earlier_attempt(self):
         """Lead review of sd:11279: a teammate build ends before its lead enqueues it, so an earlier attempt's
         failed entry read as this build's end. With `since`, an entry enqueued before it does not count; an

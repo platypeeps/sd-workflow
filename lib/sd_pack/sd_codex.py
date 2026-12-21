@@ -62,7 +62,7 @@ NOT_INSTALLED = (
     "sd_db, then run this again."
 )
 
-#: The platform key, from the three `platform_homes` in `bin/sd_install.py` names.
+#: The platform key, from the `platform_homes` in `bin/sd_install.py` names.
 SURFACE = "codex"
 
 #: The `state` row this cursor lives in. `kind` is the schema's, `key` is ours.
@@ -81,6 +81,18 @@ OVERLAP_DAYS = 1
 #: is matched rather than a field read: Codex reaches a skill by shelling out,
 #: so the only place the name appears is inside a tool call's argument string.
 PATH_USE = re.compile(r"/\.codex/" + SKILLS_DIR + r"/([A-Za-z0-9][\w.-]*)/" + SKILL_FILE)
+
+
+#: A slash token that names a skill: a name, with an optional `plugin:` prefix (sd:13583). A file path
+#: (`/tmp/a.png`, `//x`) or any other shape is no skill.
+SLASH_SKILL = re.compile(r"/((?:[A-Za-z0-9][\w-]*:)?[A-Za-z0-9][\w-]*)", re.ASCII)
+
+
+def slash_skill(text: str) -> str | None:
+    """The skill a prompt opening `/<name>` names, or None; the Claude hook reads prompts by this too."""
+    first = text.strip().split(maxsplit=1)[:1]
+    found = SLASH_SKILL.fullmatch(first[0]) if first else None
+    return found.group(1) if found else None
 
 
 class CodexRefusal(Exception):
@@ -142,17 +154,17 @@ def read_cursor(sd_db, connection) -> str | None:
 def write_cursor(sd_db, connection, through: str, scanned: int) -> None:
     """Move the cursor, and mark it complete in the same breath.
 
-    Written with `record_state` and `resolve_state` rather than through
+    Written with `record_state(resolved=True)` rather than through
     `shadow_sync.write_watermark`, which is not exported and whose body is
     a tracker's collect window rather than a transcript position.
     """
-    row = sd_db.record_state(
+    sd_db.record_state(
         connection,
         WATERMARK,
         key=CURSOR_KEY,
         body={"collected_at": through, "files": scanned},
+        resolved=True,
     )
-    sd_db.resolve_state(connection, row)
 
 
 def rollouts(root: pathlib.Path, since: str | None) -> list[pathlib.Path]:
@@ -266,9 +278,8 @@ def uses_of(record: dict, line: str) -> set[tuple[str, str]]:
         text = "\n".join(parts) if parts else None
     if not isinstance(text, str):
         return found
-    first = text.strip().split(maxsplit=1)[:1]
-    if first and first[0].startswith("/") and len(first[0]) > 1:
-        found.add((first[0][1:], "direct"))
+    if skill := slash_skill(text):
+        found.add((skill, "direct"))
     return found
 
 

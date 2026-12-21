@@ -20,10 +20,10 @@ from datetime import datetime, timezone
 import sd_lib
 import sd_ship_dispositions
 from sd_ship_history import (
-    AUTOMATIC_CODE_REVIEW_PASSES,
     ItemHistory,
     digest,
     full_branch_coverage,
+    unrequested_below,
 )
 from sd_ship_identity import ReviewIdentity
 from sd_ship_remote import Refusal, git, slug
@@ -281,6 +281,16 @@ class GitFacts:
     base_tree: str = ""
 
 
+def base_on_remote(root: pathlib.Path, remote: str, branch: str) -> bool:
+    """Whether `remote` has `branch` now, by the remote's own answer and the exact ref.
+
+    A fetch prunes nothing, so `refs/remotes/<remote>/<branch>` outlives a branch deleted there and proves
+    nothing. A remote that does not answer raises, as the fetch before it does.
+    """
+    ref = f"refs/heads/{branch}"
+    return any(line.split("\t")[-1] == ref for line in git(root, "ls-remote", "--heads", remote, ref).splitlines())
+
+
 def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFacts:
     """Resolve canonical identity from Git alone, after refreshing the base.
 
@@ -290,6 +300,9 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     reopen and rebind still have to run on it. `require_diff=False` reads the
     identity without that rule, so a finished record can be closed and its
     branch alias released instead of staying active forever.
+
+    The base is the one publication reads (`sd_lib.policy_base`, the machine's store): a record is measured
+    against the branch its pull request targets, whatever `--database` the command opened.
     """
     # Canonical identity is the configured remote, never the URL a local
     # `insteadOf` rewrite resolves for transport.
@@ -310,6 +323,22 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
         raise Refusal("this checkout has uncommitted changes; allocation requires a clean checkout")
     remote, default = sd_lib.upstream(root)
     git(root, "fetch", "--quiet", remote)
+    # The branch the pull request targets (sd:12894, sd:13040). Allocating refuses an unread policy, as prepare
+    # does, and a base the remote lacks; reading a record's identity (close, reopen, rebind) falls back to the
+    # default branch for either, since a stale declaration must not strand a record.
+    try:
+        declared = sd_lib.policy_base(root)
+    except sd_lib.ConfigError:
+        if require_diff:
+            raise
+        declared = None
+    if declared and not base_on_remote(root, remote, declared):
+        if require_diff:
+            raise Refusal(f"the declared base {declared} is not a branch of {remote}; push it, or declare the "
+                          "branch pull requests target with `sd db repo declare PATH policy`, then allocate")
+        declared = None
+    if declared:
+        default = declared
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", head, f"refs/remotes/{remote}/{default}")
     commits = tuple(git(root, "rev-list", f"{base}..{head}").split())
@@ -623,9 +652,9 @@ class NoItemHistory(ItemHistory):
         """
         imported = len(state.get("historical_passes") or [])
         passes = self.native(state)
-        start = 0 if imported else AUTOMATIC_CODE_REVIEW_PASSES
         for index, entry in enumerate(passes):
             request = entry.get("additional_review_request")
+            start = 0 if imported else unrequested_below(entry)  # its own cap (pack sd:13602)
             # A request below `start` is not required, and is still read: a
             # receipt written under a lower cap carries one where today's cap
             # expects none, and skipping it would leave it unauthenticated.
@@ -683,8 +712,9 @@ def reconciles_from_default(root: pathlib.Path, args, state: dict) -> str | None
     if state.get("lifecycle") != "active":
         return None
     _remote, default = sd_lib.upstream(root)
+    landing, _unread = sd_lib.landing_branches(root, default)  # the declared base too (sd:13040)
     live = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
-    return live if live == default != state.get("branch") else None
+    return live if live in landing and live != state.get("branch") else None
 
 
 def publication_review(root: pathlib.Path, connection, database: pathlib.Path, args, store, runtime) -> SharedReview:

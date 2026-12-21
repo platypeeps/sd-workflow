@@ -90,9 +90,10 @@ without the prune, so no row is ever deleted:
   saves and restores. The client does not check any of this itself: a
   text `remote.statement` misses goes as a plain statement, and the
   refusal answers it.
-- A session silent for `IDLE_TIMEOUT` inside an open transaction is closed,
-  which rolls it back: below `database.BUSY_TIMEOUT`, so a hub writer
-  waiting behind an abandoned satellite gets the lock (gap (g)).
+- A session silent for `IDLE_TIMEOUT` inside an open transaction, or one
+  that takes no byte of an answer for as long, is closed, which rolls it
+  back: below `database.BUSY_TIMEOUT`, so a hub writer waiting behind an
+  abandoned satellite gets the lock (gap (g)).
 
 Step 7 keeps a session's SQL inside the served file, in the same
 authorizer. Besides ATTACH it refuses every VACUUM (SQLite authorizes one as
@@ -114,6 +115,7 @@ import sqlite3
 import sys
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -200,6 +202,17 @@ ROWS = frozenset({sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_D
 #: not an environment variable, for `database._opener`'s reason.
 _fault = None
 
+#: The most request ids `Owners` remembers that no `request_outcome` row refuses: ids rolled back, answered `absent`,
+#: or committed with nothing written (sd:13656). A committed id with a row leaves at once, since its row refuses it.
+#: About 100 bytes each, so a few MB at most.
+# ponytail: LRU bound; an id evicted after this many newer unsettled ids could be admitted again by a frame that
+# lands that late, which a frame in transit for seconds does not.
+SEEN_LIMIT = 65536
+#: The most sessions open at once (sd:13656); one past it is refused at `open` with `remote.HubBusy`, which the
+#: client retries. Each holds a hub-side SQLite connection and a thread. Not measured under load: the fleet opens a
+#: few dozen at its busiest, so 64 refuses only a runaway.
+MAX_SESSIONS = 64
+
 
 class Owners:
     """Which session owns each request id, with one lock per id.
@@ -207,14 +220,16 @@ class Owners:
     In memory: a hub that restarts has rolled back every transaction it held
     open, so an empty registry is the truth after a restart. Ids admitted
     since the server started stay in `seen`, so an id is used once; a
-    recorded id is refused from its row across restarts too.
+    recorded id is refused from its row across restarts too, so a committed
+    id leaves `seen` (`committed`), and the rest are kept to `SEEN_LIMIT`,
+    oldest out first (sd:13656). An owned id is refused whatever `seen` holds.
     """
 
     def __init__(self) -> None:
         self._guard = threading.Lock()
         self._owners: dict[str, int] = {}
         self._locks: dict[str, threading.RLock] = {}
-        self._seen: set[str] = set()
+        self._seen: OrderedDict[str, None] = OrderedDict()
 
     def lock(self, rid: str) -> threading.RLock:
         with self._guard:
@@ -223,11 +238,18 @@ class Owners:
     def admit(self, rid: str, session: int) -> bool:
         """Own `rid` for `session`, unless any session ever owned it."""
         with self._guard:
-            if rid in self._seen:
+            if rid in self._seen or rid in self._owners:
                 return False
-            self._seen.add(rid)
+            self._seen[rid] = None
+            while len(self._seen) > SEEN_LIMIT:
+                self._seen.popitem(last=False)
             self._owners[rid] = session
             return True
+
+    def committed(self, rid: str) -> None:
+        """`rid` committed with its `request_outcome` row, which refuses it from here on: forget it."""
+        with self._guard:
+            self._seen.pop(rid, None)
 
     def owner(self, rid: str) -> int | None:
         with self._guard:
@@ -538,12 +560,16 @@ class Session(socketserver.BaseRequestHandler):
                 # The row is looked for at each attempt, never remembered: a
                 # failed COMMIT leaves the transaction open, and a ROLLBACK TO
                 # may since have removed the row it inserted.
-                if (self.wrote or connection.total_changes != self.mark) and not self._recorded(connection, rid):
+                rowed = self.wrote or connection.total_changes != self.mark
+                if rowed and not self._recorded(connection, rid):
                     self._quiet(connection, "INSERT INTO main.request_outcome (id, committed_at) VALUES (?, ?)",
                                 (rid, now()))
                     self.hidden += 1
                 with self._routed():
                     answer = _answer(connection, run())
+                if rowed and not connection.in_transaction:
+                    # Committed with its row: the row refuses the id from here on (sd:13656).
+                    self.server.owners.committed(rid)  # type: ignore[attr-defined]
                 if _fault is not None:
                     _fault("after-commit", self)
                 self._settle(connection)
@@ -598,10 +624,19 @@ class Session(socketserver.BaseRequestHandler):
             return remote.ABSENT
 
     def handle(self) -> None:
+        server: Server = self.server  # type: ignore[assignment]
         with Session.counter_guard:
             Session.counter += 1
             self.number = Session.counter
-        server: Server = self.server  # type: ignore[assignment]
+        with server.sessions_guard:
+            server.sessions += 1
+        try:
+            self._serve(server)
+        finally:
+            with server.sessions_guard:
+                server.sessions -= 1
+
+    def _serve(self, server: Server) -> None:
         sock: socket.socket = self.request
         connection = None
         image = b""
@@ -663,6 +698,10 @@ class Session(socketserver.BaseRequestHandler):
                         if op != "open":
                             raise remote.RemoteError(f"the first frame must be open, not {op!r}")
                         server.admit(self.client_address, frame, self.number)
+                        if server.sessions > MAX_SESSIONS:
+                            # Before anything opens, so the client's retry repeats nothing (sd:13656).
+                            raise remote.HubBusy(f"the hub holds {MAX_SESSIONS} sessions, its cap; nothing opened, "
+                                                 f"so the client retries")
                         # Step 3: the same build on both sides, or nothing
                         # opens. The file's schema is still checked against
                         # this library by `open_local` below; this checks the
@@ -776,9 +815,9 @@ class Session(socketserver.BaseRequestHandler):
                     answer = {"ok": False, "error": remote.describe_error(error)}
                     if connection is not None:
                         answer["in_transaction"] = connection.in_transaction
-                    elif isinstance(error, (remote.BuildMismatch, remote.HubRestartNeeded, PeerRefused)):
+                    elif isinstance(error, (remote.BuildMismatch, remote.HubRestartNeeded, PeerRefused, remote.HubBusy)):
                         server.log.line(f"session {self.number} refused before open: {error}")
-                        hang_up = isinstance(error, PeerRefused)
+                        hang_up = isinstance(error, (PeerRefused, remote.HubBusy))
                         restart = isinstance(error, remote.HubRestartNeeded)
                     if isinstance(error, Fenced):
                         # Closing the connection rolls back what the session held.
@@ -797,9 +836,11 @@ class Session(socketserver.BaseRequestHandler):
                     server.log.transaction(self.number, frames, gap, time.monotonic() - opened_at, gap_before)
                     first_sql = ""
                 # A peer that stops reading the answer is as silent as one
-                # that stops sending: bounded inside a transaction (sd:8819).
+                # that stops sending: bounded inside a transaction (sd:8819),
+                # each time it takes bytes and not once for the answer (sd:14318).
                 held = connection is not None and connection.in_transaction
                 sock.settimeout(server.idle_timeout if held else None)
+                sending = time.monotonic()
                 try:
                     remote.send_frame(sock, answer)
                 except remote.RemoteError as error:
@@ -813,7 +854,12 @@ class Session(socketserver.BaseRequestHandler):
                         remote.send_frame(sock, refused)
                     except OSError:
                         return
-                except OSError:
+                except OSError as error:
+                    if held:
+                        server.log.line(
+                            f"session {self.number} {type(error).__name__}: {error}; sending an answer inside a "
+                            f"transaction: {'; '.join(error.__notes__)} in {time.monotonic() - sending:.1f} s; "
+                            f"closed and rolled back")
                     return
                 if hang_up:
                     # A refused peer gets one answer, not a second try.
@@ -843,6 +889,9 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
     restart_needed = False
+    #: The listen backlog: connections the kernel holds while every thread is busy accepting (sd:13656); 5, the
+    #: default, refused a burst of satellite sessions at the TCP layer, where no client retries.
+    request_queue_size = 64
 
     def __init__(self, port: int, database_path: Path, log: Log, token: str, token_file: Path,
                  node: tailnet.Node | None = None, idle_timeout: float = IDLE_TIMEOUT) -> None:
@@ -853,6 +902,9 @@ class Server(socketserver.ThreadingTCPServer):
         self.node = node
         self.idle_timeout = idle_timeout
         self.owners = Owners()
+        #: Sessions open now, for `MAX_SESSIONS`.
+        self.sessions = 0
+        self.sessions_guard = threading.Lock()
         #: The last fence answer, a `hub.Role`; see `fence`.
         self.fenced = hub.Held()
         super().__init__((LOOPBACK if node is None else str(node.address), port), Session)

@@ -1,7 +1,7 @@
 ---
 paths:
   - "skills/**"
-  - "bin/sd_research*.py"
+  - "lib/sd_pack/sd_research*.py"
 ---
 
 # Where a finished document goes

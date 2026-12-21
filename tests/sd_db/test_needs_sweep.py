@@ -1,6 +1,8 @@
 """The Needs you sweep (sd:9759): each close rule, and a row it cannot prove stays open."""
 
 import contextlib
+import random
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -327,15 +329,18 @@ class TheSweep(unittest.TestCase):
     def test_a_followup_on_a_done_item_stays_open(self):
         """Review round 2: a closed item proves nothing about a followup's own work; the sweep leaves followups alone.
 
-        `done` through `workflow` resolves what was owed (sd:3505); one open on a done item was written after, or
-        reached done another way, and nothing says it was addressed.
+        `done` through `workflow` resolves what was owed (sd:3505), and since sd:13586 any done move resolves
+        what no close kept; one written after the move stays open, and nothing says it was addressed.
         """
         before, after = self.task(), self.task("done")
-        early = add_note(self.db, before, "action", "send the summary", session="operator")
+        early = add_note(self.db, before, "action", "Build blocked: no commit", session=None)  # a build's own
+        owed = add_note(self.db, before, "action", "send the summary", session="operator")
         transition(self.db, before, "done", who="operator")
         late = add_note(self.db, after, "action", "send the summary", session="operator")
         out = self.sweep()
-        self.assertEqual((self.note(early)["resolved_at"], self.note(late)["resolved_at"]), (None, None))
+        self.assertIsNotNone(self.note(early)["resolved_at"])  # the done move's, not the sweep's (sd:13586)
+        self.assertIsNone(self.note(owed)["resolved_at"])  # the operator's own stays owed (ruling on note #146811)
+        self.assertIsNone(self.note(late)["resolved_at"])
         self.assertEqual([row for row in out["closed"] + out["kept"] if row["kind"] == "followup"], [])
 
     def racing(self, change):
@@ -381,6 +386,190 @@ class TheSweep(unittest.TestCase):
         self.assertEqual((self.status(item), self.note(asked)["resolved_at"]), ("planning", None))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note").fetchone()[0], before)
 
+
+#: A round-cap question with three blockers, as `FixSteps.capped_end` asks it.
+CAP = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
+       "1. a.py:1 one\n2. a.py:2 two\n3. a.py:3 three\nOption: Fix each blocker in the next build (Recommended)\n"
+       "Option: Reject each blocker and deliver")
+#: The same with two blockers.
+TWO = CAP.replace("3. a.py:3 three\n", "")
+#: One line of the one form, as a test reads it apart from the code (operator ruling, pack sd:13655).
+LINE = re.compile(r"[ \t]*([0-9]{1,6})[ \t]*:[ \t]*(fix|file|reject)[ \t]*[-\u2013\u2014][ \t]*\S.*", re.I)
+
+
+class TheCapReading(unittest.TestCase):
+    """The round-cap answer has one form, one `N: fix|file|reject - reason` line per blocker; anything else
+    rules nothing, is refused at write with an example, and the question waits (pack sd:13655). Two prose
+    parsers in a row read a reason's numbers as blockers (lane and lead reviews of build/sd-3759)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        initialise(Path(self.tmp.name) / "sd.db")
+        self.db = connect(Path(self.tmp.name) / "sd.db")
+        self.addCleanup(self.db.close)
+
+    def test_prose_rules_nothing(self):
+        """Lead review at 54cf05360: `REJECT 1, and 2,000 tests already cover this case` read 2 reject."""
+        for ruling in ("REJECT 1, and 2,000 tests already cover this case", "REJECT 1, and 2 tests cover it",
+                       "FIX 1; REJECT 2", "FIX 1 and 2", "fix each blocker"):
+            with self.subTest(ruling):
+                self.assertIsNone(needs_sweep.cap_reading(TWO, f"Ruling on note #9: {ruling}"))
+                self.assertIn("is not `N: fix|file|reject - reason`; answer one line per blocker, `N: fix|file|"
+                              "reject - reason`, for example: 1: fix - <reason> / 2: fix - <reason>",
+                              needs_sweep.cap_refusal(TWO, f"Ruling on note #9: {ruling}"))
+
+    def test_the_one_form_reads_each_blocker_once(self):
+        """Every shape the form takes and every way out of it, each with its reading or its refusal."""
+        stands = {
+            "1: fix - a\n2: reject - b\n3: file - c": {1: "fix", 2: "reject", 3: "file"},
+            "  1 : FIX \u2013 a, and 2,000 tests\n\n2:Reject\u2014 b \n3: File -c  ": {1: "fix", 2: "reject",
+                                                                               3: "file"},
+            "3: file - c: the reason holds 1: fix - x\n1: fix - a\n2: fix - b": {1: "fix", 2: "fix", 3: "file"},
+            "1: fix - \"quoted 'nested' reason\"\n2: fix - #2 v2 sd:123 a.py:2244\n3: fix - 2nd": {1: "fix", 2: "fix",
+                                                                                             3: "fix"},
+            "01: fix - a\n2: fix - b\n3: fix - c": {1: "fix", 2: "fix", 3: "fix"},
+        }
+        for ruling, read in stands.items():
+            with self.subTest(ruling):
+                self.assertEqual(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {ruling}"), read)
+                self.assertEqual(needs_sweep.cap_refusal(CAP, f"Ruling on note #9: {ruling}"), "")
+        refused = {
+            "1: fix - a\n2: reject - b": "blocker(s) 3 have no line",
+            "1: fix - a\n1: reject - a\n2: fix - b\n3: fix - c": "blocker 1 has two lines",
+            "1: fixed - a\n2: fix - b\n3: fix - c": "the line '1: fixed - a' is not",
+            "1: fix -\n2: fix - b\n3: fix - c": "the line '1: fix -' is not",
+            "1: fix\n2: fix - b\n3: fix - c": "the line '1: fix' is not",
+            "1: fix - a\n2: fix - b\n3: fix - c\n4: fix - d": "blocker 4 is not one of this question's blockers 1-3",
+            "0: fix - a\n1: fix - a\n2: fix - b\n3: fix - c": "blocker 0 is not one of",
+            "1: fix - a\n2: fix - b\n3: fix - c\nThanks.": "the line 'Thanks.' is not",
+            "1: fix - a; 2: reject - b; 3: file - c": "blocker(s) 2, 3 have no line",
+            "#1: fix - a\n2: fix - b\n3: fix - c": "the line '#1: fix - a' is not",
+            "1. fix - a\n2: fix - b\n3: fix - c": "the line '1. fix - a' is not",
+            "": "blocker(s) 1, 2, 3 have no line",
+            "9" * 5000 + ": fix - a": "is not",
+        }
+        for ruling, why in refused.items():
+            with self.subTest(ruling[:40]):
+                self.assertIsNone(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {ruling}"))
+                self.assertIn(why, needs_sweep.cap_refusal(CAP, f"Ruling on note #9: {ruling}"))
+        self.assertEqual(needs_sweep.cap_refusal(Q, "anything"), "", "another question takes any answer")
+
+    def test_the_reading_holds_each_blockers_own_reason(self):
+        """What a run records as the lead's reason, whatever its builder's copy says (pack sd:13655)."""
+        self.assertEqual(needs_sweep.cap_rulings(CAP, "2: REJECT \u2014 b: 3: fix - x \n1: fix - a\n3: file - c"),
+                         {1: ("fix", "a"), 2: ("reject", "b: 3: fix - x"), 3: ("file", "c")})
+        self.assertEqual(needs_sweep.cap_rulings(TWO, "Reject each blocker and deliver"),
+                         dict.fromkeys((1, 2), ("reject", "Reject each blocker and deliver")))
+        self.assertIsNone(needs_sweep.cap_rulings(CAP, "1: fix - a"))
+        self.assertIsNone(needs_sweep.cap_rulings(Q, "1: fix - a"))
+
+    def test_a_huge_line_number_in_the_question_counts_no_blocker(self):
+        asked = CAP.replace("3. a.py:3 three", f"{'9' * 5000}. a.py:3 three\n{'9' * 5000} more in the note")
+        self.assertEqual(needs_sweep.cap_reading(asked, "1: fix - a\n2: fix - b"), {1: "fix", 2: "fix"})
+
+    def test_a_button_writes_one_line_per_blocker(self):
+        """Decisions' two buttons stand for the form's lines, so a button answer is in the one form too."""
+        self.assertEqual(needs_sweep.cap_button(CAP, "Fix each blocker in the next build (Recommended)"),
+                         "1: fix - Fix each blocker in the next build\n2: fix - Fix each blocker in the next build"
+                         "\n3: fix - Fix each blocker in the next build")
+        self.assertEqual(needs_sweep.cap_reading(CAP, needs_sweep.cap_button(CAP, "Reject each blocker and deliver")),
+                         {1: "reject", 2: "reject", 3: "reject"})
+        self.assertEqual(needs_sweep.cap_button(CAP, "Maybe later"), "")
+        self.assertEqual(needs_sweep.cap_button(Q, "Fix each"), "")
+
+    def test_only_the_two_exact_button_texts_read_as_one_verb_for_every_blocker(self):
+        """An answer a button saved before the strict form: exact text or nothing, never a phrase like it."""
+        for text, verb in (("Fix each blocker in the next build (Recommended)", "fix"),
+                           ("Fix each blocker in the next build", "fix"),
+                           ("Reject each blocker and deliver", "reject")):
+            with self.subTest(text):
+                self.assertEqual(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {text}"),
+                                 {1: verb, 2: verb, 3: verb})
+        for text in ("Fix each blocker", "fix each blocker in the next build", "Fix each blocker in the next build: but 2",
+                     "Reject each blocker and deliver.", "File each blocker", "Fix each blocker in the next build\n2: file - b"):
+            with self.subTest(text):
+                self.assertIsNone(needs_sweep.cap_reading(CAP, f"Ruling on note #9: {text}"))
+                self.assertEqual(needs_sweep.cap_button(CAP, text), "")
+
+    def asked(self):
+        item = create_item(self.db, kind="task", title="a task", status="planning")
+        question = add_note(self.db, item, "question", CAP, session="build")
+        return item, question
+
+    def saved(self, item, question, answer):
+        """A ruling as an older version or a direct write left it, past today's write check."""
+        cursor = self.db.execute("INSERT INTO note (item, kind, body, timestamp, session) VALUES (?, 'decision', ?, "
+                                 "'2026-12-14T00:00:00+00:00', 'operator')",
+                                 (item, f"Ruling on note #{question}: {answer}"))
+        self.db.commit()
+        return cursor.lastrowid
+
+    def standing(self, question):
+        return needs_sweep.standing_ruling(self.db, self.db.execute(
+            "SELECT id, item, body FROM note WHERE id = ?", (question,)).fetchone())
+
+    def test_a_replacement_that_does_not_stand_holds_and_never_resurrects_the_older(self):
+        """Lane review at 295d907e2: a whole ruling, then one that rules nothing, left the first standing."""
+        for replacement in ("FIX 1, and 2, though I would reject 2; FILE 3", "1: fix - a", "", "FIX " + "9" * 5000):
+            with self.subTest(replacement[:40]):
+                item, question = self.asked()
+                first = self.saved(item, question, "1: reject - a\n2: reject - b\n3: reject - c")
+                self.assertEqual(self.standing(question), first)
+                second = self.saved(item, question, replacement)
+                self.assertIsNone(self.standing(question), "the older ruling stays replaced")
+                add_note(self.db, item, "decision", f"Reversed ruling #{second}", session="operator")
+                self.assertIsNone(self.standing(question), "taking back the replacement restores nothing")
+                third = self.saved(item, question, "1: fix - a\n2: fix - b\n3: fix - c")
+                self.assertEqual(self.standing(question), third, "a whole ruling stands again")
+
+    def test_the_write_check_refuses_prose_with_an_example_from_the_question(self):
+        """The Decisions box and `sd task note --answers` both reach `add_item_note`."""
+        item, question = self.asked()
+        with self.assertRaisesRegex(workflow.WorkflowError, r"is not `N: fix\|file\|reject - reason`; answer one "
+                                                           r"line per blocker, `N: fix\|file\|reject - reason`, for "
+                                                           r"example: 1: fix - <reason> / 2: fix - <reason> / 3: fix"):
+            workflow.add_item_note(self.db, item, kind="decision", who="operator",
+                                   body=f"Ruling on note #{question}: FIX 1 and 2 by one class rule; FILE 3")
+        workflow.add_item_note(self.db, item, kind="decision", who="operator",
+                               body=f"Ruling on note #{question}: 1: fix - one class rule\n2: fix - the same\n"
+                                    f"3: file - it predates")
+        self.assertIsNotNone(self.standing(question))
+
+    def test_any_answer_reads_one_disposition_per_blocker_or_refuses(self):
+        """Property over generated lines: valid lines, wrong and repeated numbers, huge numbers, mixed case,
+        each dash, nested quotes, prose, empty lines. An answer stands exactly when the write check accepts
+        it, and then its reading is the test's own reading of the lines: one disposition per blocker 1-3,
+        every non-blank line one form line. A replacement never leaves an older ruling standing."""
+        verbs = ["fix", "FIX", "File", "rEjEcT", "fixed", "ask", ""]
+        dashes = ["-", "\u2013", "\u2014", "", ":", "--"]
+        numbers = ["1", "2", "3", "1", "2", "3", "0", "4", "01", "9" * 7, "9" * 5000, "#1", "", "\u0661"]
+        reasons = ["why", "", "  ", "2,000 tests", '"fix 2"', "'reject \"1\"'", "1: fix - x", "and 2 tests"]
+        rng = random.Random(13655)
+
+        def line():
+            if rng.random() < 0.1:
+                return rng.choice(["", "   ", "FIX 1; REJECT 2", "Thanks.", "fix each blocker"])
+            return (f"{rng.choice(['', ' '])}{rng.choice(numbers)}{rng.choice([':', ' :', '.', ''])} "
+                    f"{rng.choice(verbs)} {rng.choice(dashes)} {rng.choice(reasons)}{rng.choice(['', ' '])}")
+        for _ in range(4000):
+            text = "\n".join(line() for _ in range(rng.randint(0, 5)))
+            read = needs_sweep.cap_reading(CAP, text)
+            self.assertEqual(read is None, needs_sweep.cap_refusal(CAP, text) != "", text)
+            lines = [each for each in text.splitlines() if each.strip()]
+            found = [match for each in lines if (match := LINE.fullmatch(each)) is not None]
+            mine = None
+            if lines and len(found) == len(lines) and sorted(int(each[1]) for each in found) == [1, 2, 3]:
+                mine = {int(each[1]): each[2].lower() for each in found}
+            self.assertEqual(read, mine, text)
+        item, question = self.asked()
+        newest = None
+        for _ in range(60):
+            if newest is not None and rng.random() < 0.2:
+                add_note(self.db, item, "decision", f"Reversed ruling #{newest}", session="operator")
+            else:
+                newest = self.saved(item, question, "\n".join(line() for _ in range(rng.randint(0, 4))))
+            self.assertIn(self.standing(question), (None, newest))
 
 if __name__ == "__main__":
     unittest.main()

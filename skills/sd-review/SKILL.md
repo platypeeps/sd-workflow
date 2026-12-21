@@ -64,6 +64,8 @@ Do not substitute another diff or copy a cap into this procedure.
    A finding at the floor blocks, cited or not; only a repeat of a finding rebutted on this branch needs `evidence` (a check run, or `path:line` and a quote of the current code), and one without posts as advisory, marked `[downgraded: repeats a rebutted finding, no evidence cited]`.
    A finding whose `trigger` is `synthetic`, input no caller or recorded data produces, posts as advisory, marked `[advisory: no caller or recorded data carries the failing input]`, outside planning reviews and the lane's own blockers.
    Input from outside the operator's control (a network reply, another person's file or text, user-typed text) and a data-loss or secret-leak path still block on a synthetic repro.
+   A finding whose `trigger` is `out_of_model` (an interrupt, a kill between two steps, rare timing, an odd setup, and no data loss and no secret leak) posts as advisory, marked `[advisory: outside the threat model: rare timing or an odd setup, no data loss, no secret leak]`, outside planning reviews and the lane's own blockers; the same corner that loses data or leaks a secret is `loss_or_leak` and blocks.
+   The report's `downgraded` counts the findings at the floor posted as advisory, `total` and `out_of_model`.
    A finding whose path and every instance is a work item's `docs/work/<item>/design.md` posts as advisory, marked `[advisory: a work item's design.md only; file it for the repo]`, outside planning reviews; skills, rules and code still block, as do its frontmatter, a copy that differs from HEAD and a data-loss or secret-leak finding.
    A finding takes the newest recorded disposition at its exact path, whole summary (case and spacing folded) and exact line; it posts as advisory only when that one is a listed rebuttal whose file is unchanged since its receipt's head (a failed diff counts as a change), so a finding that moved or whose file changed blocks again, and the lane's own blockers are never rebutted. The prompt lists the rebuttals recorded from 14 days before the base's commit on, at a receipt head that is the base or in base..head, at most 10, each with its line; a reused branch name inherits none, and a retry at the same head reads the receipt recorded after it.
    Preserve each provider's findings and attempt outcome.
@@ -73,15 +75,15 @@ Do not substitute another diff or copy a cap into this procedure.
    A blocking or incomplete review runs no gate and records `check.status: not_run`; no test passed.
    Branch and `pr` scope run it in a clean detached worktree at the reviewed head, so an edit in the checkout during the run is not what passes.
    A plain `--scope branch` review, the lead's, runs none and records `check.status: not_run`: the lane's prepare gate is the one full run.
-   Only that plain review, the one whose pass the lane can reuse, skips it. `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
+   Only that plain review, the one whose pass the lane can reuse, skips it, also when it runs as a fix verification (below). `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
    So does every option that keeps a pass unrecorded, such as `--provider`, `--base`, `--verify-report`, `--resume-report`, `--item`, `--draft`, `--lens` and `--reuse-check`; a `--reuse-check` miss runs the check.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
 
-Reviewing tiers ask two local reviews at once: the first two eligible entries on the reviewer order.
+Deep asks two local reviews at once, the first two eligible entries on the reviewer order; cheap and standard ask the first one.
 Depth is best effort: the readers that answer are the review; it passes when each one passes.
 The `claude-json` reader's prompt adds the ranked instruction: trace callers and config readers, findings in production-impact order.
-Skip requires none; planning, lens and challenge reviews ask the same two readers.
+Skip requires none; planning, lens and challenge reviews ask at least one reader at any tier.
 Enabled reviewers outside the order `sd providers list` shows require explicit `--provider NAME` selection and the same eligibility checks.
 Copilot never fills the local slot.
 Shipping may request it afterward through the configured `deep` tier or explicit task direction.
@@ -111,22 +113,6 @@ sd-review --scope branch > "$LOG/review-<item>-rN.log" 2>&1; echo "review exit $
 4. Run no `sd gate check` before the review: the lane's prepare gate is the one gate run.
    A pre-enqueue pass is reused only while main has not moved, so it doubles gate load.
 
-The chain adds no verb and no PR body check.
-
-### A blocking finding class
-
-Trigger: the first blocking round.
-Fix no single finding; run one class pass:
-
-1. Name the class.
-2. Enumerate every instance from the code, not from the findings.
-3. Put each instance in a table in `design.md` or the PR body: step, state moved, failure, recovery, test.
-4. Fix each row that lacks a recovery or a test, with a test that fails first.
-5. Send the next round with the table.
-
-Keep the pass within the change's own scope: a new reader, audit or entry kind becomes its own item.
-If the table shows the PR does too much, split it.
-
 ## Flags and results
 
 Read `skills/sd-review/references/flags-and-providers.md` in the sd-workflow checkout for the flags, the result fields, how local conventions reach the prompt, and the skill-suppression key.
@@ -143,9 +129,7 @@ A `codex-json` entry receives the exact `CODEX_HOME` that passed authentication 
 Environment filtering is not filesystem isolation.
 Providers still run as the operator and can read accessible files.
 
-The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode and no custom MCP servers.
-It saves no session.
-The `opencode-json` reader attaches that review file with `--file`, runs as a private agent whose permission map is default-deny with a read-only allow-list, so inherited MCP tools and every write, command and fetch are refused without being named, and takes its model from the registry entry, which must pin one.
+The `claude-json` reader permits only Read, Grep, and Glob tools, with safe mode, no custom MCP servers and no saved session.
 Its temporary review file contains the exact diff and required untracked or planning contents.
 URL providers receive equivalent material in the request.
 Neither these arguments nor protocol fixtures prove OS read confinement.
@@ -182,6 +166,13 @@ Each prior blocker gets an id (`B1`, ...); it clears only when every completed r
 The report must name that exact base.
 Changed default-branch code remains within the reviewed tree diff.
 This evidence does not authorize replacing a ship receipt with a claimed reviewed head.
+
+A plain `--scope branch` review after fix commits runs that fix verification itself.
+It verifies from the branch's last recorded lead pass when each file changed since is a file its blockers name, or a test.
+It runs no gate, and it records a pass of the new head that lane prepare reuses.
+Any other file, any merge of main since, a moved review binding, or no lead pass gets the full review.
+So does a lead pass that rests on a ruling, a rebuttal or a held repeat, and one the lane's early review or its own review came after.
+Its stderr names the files it verifies, or why the review stays full.
 
 ## Never
 

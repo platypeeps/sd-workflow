@@ -154,7 +154,7 @@ RUNNING = 3600
 SETTLE = 60
 #: The pane a start note names; "unknown" when the launch did not report one.
 PANE = re.compile(r", pane ([^,\s]+), at ")
-DEBUG = ("Use the sd-debug skill on report sd:{id}: read `sd task show {id}` and the job's log, find the root cause "
+DEBUG = ("Debug report sd:{id}: read `sd task show {id}` and the job's log, reproduce the failure, find the root cause "
          "and fix it. Acknowledge the report (`sd reports acknowledge {id}`) only after a clean run.")
 
 

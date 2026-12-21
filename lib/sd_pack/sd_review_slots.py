@@ -5,9 +5,12 @@ On the 2026-10-02 overnight run, lanes in several repositories each ran
 limit, so load and the account's quota spiked together. A review now holds a
 slot from its first reviewer to its last; the gate after it has its own pool.
 
-A slot is a kernel `flock` on `<dir>/slot.N.lock`, the shape of `sd_gate_slots`
-in its own directory: a holder that dies frees its slot, and no waiter judges a
-holder dead. `slot.N.info` names the holder for the waiting line.
+A slot is a kernel `flock` on `<dir>/slot.N.lock`, taken through `sd_slot_pool`,
+the helper `sd_gate_slots` takes its slots through too (sd:13645), in its own
+directory: a holder that dies frees its slot, and no waiter judges a holder
+dead. The lock file and `slot.N.info` name the holder for the waiting line.
+A review writes no slot mirror: it resolves its providers read-only, and the
+gate's mirror carries this pool too (sd:13645).
 
 The cap is `SD_REVIEW_SLOTS`, then `sd.review_slots`, then 2; `0` is no cap.
 Flat, not a share of the cores as the gate's is: a reviewer spends one model
@@ -17,7 +20,6 @@ account's quota and mostly waits on the network, and neither scales with cores.
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import sys
 import time
@@ -25,7 +27,14 @@ from typing import Any, Callable, Mapping, TextIO
 
 import sd_lib
 import sd_review_readiness
-from sd_gate_slots import parse_count, try_lock, utc_stamp, write_info
+from sd_gate_slots import parse_count
+from sd_slot_pool import (
+    claim_slot,
+    keep_taken_slot,
+    open_slot_files,
+    try_lock,
+    utc_stamp,
+)
 
 SLOTS_VARIABLE = "SD_REVIEW_SLOTS"
 DIRECTORY_VARIABLE = "SD_REVIEW_SLOTS_DIR"
@@ -96,9 +105,7 @@ def take_review_slot(environ: Mapping[str, str], setting: Callable[[], str | Non
     report = {"slots": slots, "source": source, "waited_seconds": 0}
     where = review_slot_directory(environ)
     try:
-        if slots > 0:
-            where.mkdir(parents=True, exist_ok=True)
-        handles = [open(where / f"slot.{number}.lock", "a") for number in range(1, slots + 1)]
+        handles = open_slot_files(where, slots) if slots > 0 else []
     except OSError as error:
         stream.write(f"warning: cannot use {where} ({error}); reviewing without the review cap\n")
         handles = []
@@ -116,12 +123,11 @@ def take_review_slot(environ: Mapping[str, str], setting: Callable[[], str | Non
                 handle.close()
             return None
         time.sleep(poll if deadline is None else max(0.0, min(poll, deadline - clock())))
-    for index, handle in enumerate(handles):
-        if index != taken:
-            handle.close()
-    write_info(where / f"slot.{taken + 1}.lock", os.getpid(), label, os.getcwd())
+    held = keep_taken_slot(handles, taken)
+    assert held is not None  # the loop above ends only with a slot taken
+    claim_slot(held, where / f"slot.{taken + 1}.lock", label)
     report.update(slot=taken + 1, waited_seconds=round(clock() - started))
-    return Slot(handles[taken], report)
+    return Slot(held, report)
 
 
 def hold_review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathlib.Path,

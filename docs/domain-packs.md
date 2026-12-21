@@ -65,7 +65,7 @@ run — `sd config get <prefix>.<key>`.
 
 | Key | Required | What it buys | Validator |
 |---|---|---|---|
-| `prefix` | yes | two to five lowercase letters, unique across registered plugins; `sd` and `se` are reserved | `validate_prefix` |
+| `prefix` | yes | two to eight lowercase letters, unique across registered plugins; `sd`, `se` and the core settings namespaces are reserved | `validate_prefix` |
 | `interface` | no | the integer `sd plugin lock` pins alongside the manifest digest | `compute_lock` |
 | `kinds` | no | notes this plugin stores, their fields and their status ladders | `validate_kinds` |
 | `store` | no | which driver holds those kinds, and where | `validate_store` |
@@ -74,6 +74,7 @@ run — `sd config get <prefix>.<key>`.
 | `dashboard` | no | `pages`, a folder of page modules, and `actions` the dashboard may offer | `validate_pages`, `validate_actions` |
 | `vendor` | no | upstream content this checkout carries a copy of, named and hashed | `validate_vendor` |
 | `workflow` | no | the kinds kept as rows, each ladder word mapped to a row status | `validate_workflow` |
+| `skills`, `agents`, `bin` | no | names under `skills/<name>/SKILL.md` and `agents/<name>.md` that `sd_install.py --user` copies into `~/.claude` beside the pack's, and executables under `bin/<name>` it links onto PATH beside the pack's commands; a name the pack or another plugin installs refuses | `validate_payload` |
 
 All validators are in `lib/sd_pack/sd_main_manifest.py`. An empty block is refused rather than treated as
 absent — `"kinds": {}` is a block somebody meant to fill.
@@ -89,7 +90,7 @@ other six are optional and the verb that needs one refuses at use time.
 | `fields` | the frontmatter keys the note carries, each `^[A-Za-z0-9_-]+$` — **no spaces**, so "care interval" is `care-interval` |
 | `initial-status` | the status `sd store add` creates the note in |
 | `transitions` | the status graph, as `{from: [to, …]}`. A self-transition refuses: it is a move that reads as a state change and does nothing |
-| `human-only` | `{action: status}` for transitions a machine may not make. `sd store set` refuses them and says so |
+| `human-only` | `{action: status}` for transitions a machine may not make. `sd store set` refuses them and says so, unless `--approval` names a list the operator approved (below) |
 | `protected-fields` | fields no machine may ever write. For a human judgement — `acmew` protects `my-rating` — not for a fact an agent should be able to record |
 | `unique-fields` | fields whose value may not repeat across notes of the kind |
 | `floor` | a numeric minimum per field |
@@ -117,6 +118,27 @@ Under `db` the database rows are the only home; nothing is written to the vault.
 `human-only` moves and `protected-fields` writes; the
 operator makes them on the dashboard. `sd plugin list --json` reports each
 kind's checked rules under `rules`, which is where the library reads them.
+
+For many rows at once, the agent asks and the operator approves the list. File
+one question note with `sd task note N "<question>" --kind question`:
+
+```text
+Decline these old tips? They scored under 7.
+Move to declined: 4591@0f3a9c5d7e1b2468, 4592@8c1d2e3f4a5b6978
+Option: Approve (Recommended)
+Option: Leave them
+```
+
+After each id comes `@` and the first 16 digits of the `revision` that
+`sd store get <kind> <title> --json` or `sd task show <id> --json` reports. File
+the question on an item that is not in the list: a note changes its item.
+
+Once the operator picks `Approve` on the dashboard, run
+`sd store set <prefix>.<kind> 4591,4592 status declined --approval <note>`.
+Every row moves, or none does. It refuses an answer that is not the operator's
+dashboard answer, a row or a stage outside the list, a row no longer at its
+listed revision (any edit, note or resolved note), and a row this approval
+already moved.
 
 ### `config`
 
@@ -162,7 +184,13 @@ one of the kind's `fields`. A plugin without the block imports nothing.
   `PAGE`, as the core pages in `dashboard/sd_dashboard/v2/pages/` do, beside
   their HTML and a `static/` folder. Routes sit under `/<prefix>` and
   `/api/<prefix>/`; static files serve at `/ui/<prefix>/`. A page that fails
-  to load is skipped and named on Health. `tile` and `tabs` refuse: nothing
+  to load is skipped and named on Health. `PAGE` also declares what the core
+  does for the page: `commands`, the POSTs the execution journal records, each
+  with the reader that says how its run ended; `uploads`, its raw upload
+  routes with their suffixes and byte limit; and `settings`, the
+  `<prefix>.<name>` or `dashboard.<name>` rows Settings lists and saves
+  (`source:dashboard/sd_dashboard/v2/pages/__init__.py::Page`). One that does
+  not check skips the plugin. `tile` and `tabs` refuse: nothing
   reads them (sd:12087). `dashboard.actions` are
   `{id, label, run}` the dashboard may offer. `acmeops` declares four. **Check
   before declaring one:** the local dashboard finds document roots on disk and
@@ -188,7 +216,14 @@ directory each: seven in `acme-club`, none in `acme-writing`. They are the
 domain's own verbs and the pack never installs, renders or lists them —
 `skills/paths.json` governs this repository's `sd-*` skills and says nothing
 about a domain repo's. Name them `<prefix>-<verb>` so a reader of the directory
-can tell them from the machine-wide ones.
+can tell them from the machine-wide ones. A skill the plugin wants on every
+session goes under its manifest's `skills` instead.
+
+**Library modules.** A module in the plugin's `lib/` named `sd_<prefix>` or
+`sd_<prefix>_<rest>` is one core can call: the dashboard's `pack_module` looks
+in core first, then in the `lib/` of the plugin registered under that prefix,
+and names the plugin when it is not registered. A running dashboard reads an
+updated module at its next restart.
 
 **Templates.** One file per kind with `sections`, anywhere inside the checkout;
 `acme-writing` keeps them in `templates/`. The path is checked at

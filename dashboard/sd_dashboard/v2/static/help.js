@@ -28,7 +28,16 @@
     put($('runs'), rows.length ? html`${rows.map(r => html`<tr><td><b>"${r.phrase}"</b></td><td>${r.does}</td><td>${r.budget}</td><td>${r.mode}</td></tr>`)}`
       : html`<tr><td colspan="4">No phrase read.</td></tr>`);
     // help-sections, not sections: that id is the shell's nav, so drawing into it replaced the nav.
-    put($('help-sections'), html`${(doc.sections || []).map((s, i) => html`<section aria-labelledby="${`help-${i}`}"><div class="sec-head"><h2 id="${`help-${i}`}">${s.title}</h2></div>${blocks(s.blocks)}</section>`)}`);
+    // sd:12649: a section under a group draws as an h3 after the group's h2; one with no group stays an h2.
+    const drawn = [];
+    let group;
+    (doc.sections || []).forEach((s, i) => {
+      if (s.group && s.group !== group) drawn.push(html`<h2 class="help-group" id="${`help-group-${i}`}">${s.group}</h2>`);
+      group = s.group;
+      const title = s.group ? html`<h3 id="${`help-${i}`}">${s.title}</h3>` : html`<h2 id="${`help-${i}`}">${s.title}</h2>`;
+      drawn.push(html`<section aria-labelledby="${`help-${i}`}"><div class="sec-head">${title}</div>${blocks(s.blocks)}</section>`);
+    });
+    put($('help-sections'), html`${drawn}`);
     const problems = doc.error ? [`The help did not read: ${doc.error}`] : (doc.problems || []);
     $('problems').hidden = !problems.length;
     put($('problems'), html`${problems.map(p => html`${p} `)}`);

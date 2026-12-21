@@ -18,7 +18,9 @@ from pathlib import Path
 from tests.clean_env import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCOPE = ("skills", "agents", "WORKFLOW.md", "README.md", "docs/workflow-reference.md", "docs/pack-reference.md")
+#: Help (`dashboard/sd_dashboard/v2/help.md`), which took the workflow and pack references, cites the item
+#: behind a line on purpose: it is the operator's map, read beside the database.
+SCOPE = ("skills", "agents", "WORKFLOW.md", "README.md")
 CITATION = re.compile(r"\(sd:[0-9]+|operator 20[0-9]{2}-")
 
 

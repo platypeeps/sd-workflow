@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
+from sd_db.repos import set_declaration
 from sd_db.testing.family import patch_family  # noqa: E402
-from sd_db.testing.remote import _git
+from sd_db.testing.remote import RemoteRefusal, _git
 
 from tests import test_sd_ship as fixture
 from tests import test_sd_ship_no_item as review_fixture
@@ -25,6 +26,8 @@ no_item = review_fixture.no_item
 class NoItemPublication(unittest.TestCase):
     #: A commit message to add on the branch before the record is made.
     extra_commit: str | None = None
+    #: A branch, at the commit under the head, that the `--database` store alone declares as `policy.base`.
+    opened_store_base: str | None = None
 
     def setUp(self):
         fixture.ShipCase.setUp(self)
@@ -37,6 +40,10 @@ class NoItemPublication(unittest.TestCase):
         self.addCleanup(self.connection.close)
         self.head = _git(self.root, "rev-parse", "HEAD")
         self.base = _git(self.root, "rev-parse", "origin/main")
+        if getattr(self, "opened_store_base", None):
+            _git(self.root, "push", "-q", str(self.remote.path), f"HEAD~1:refs/heads/{self.opened_store_base}")
+            upsert_repo(self.connection, str(self.root), remote=self.remote_url, managed=1)
+            set_declaration(self.connection, str(self.root), "policy", {"base": self.opened_store_base})
         result = self.invoke("review", "--create-record", "--assert-new-work")
         self.review_id = result["review_id"]
         self.key = no_item.review_key("fixture/repo", self.review_id)
@@ -161,6 +168,30 @@ class NoItemPublication(unittest.TestCase):
         self.assertEqual(self.invoke("review", "--close-record", "fixture work merged")["lifecycle"], "closed")
         self.assertRegex(self.invoke("reconcile", code=3)["error"], "is closed; reopen it")
         self.assertEqual(no_item.combined_digest(receipts.read(self.connection, self.key)[1]), self.initial_history)
+
+    def test_an_unlanded_merge_prepares_again_only_from_its_own_branch(self):
+        """Review of sd:14616: a merge GitHub did not land sends prepare back to `ci_passed`, but a no-item
+        record at `merge_dispatch` validates from the default branch once its branch is gone. Prepared from
+        there, it caught main up and pushed main's head as the record's branch. From main it leaves the
+        phase alone and refuses, as reconcile did; from its own branch it prepares and merges again."""
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Base branch was modified")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.merge(code=3)
+        self.double.fail_merge = None
+        _git(self.root, "checkout", "-q", "main")
+        main, pushes = _git(self.root, "rev-parse", "main"), len(self.remote.calls)
+        with contextlib.redirect_stderr(io.StringIO()):
+            refused = self.invoke("prepare", code=3)
+        self.assertIn("has not confirmed this pull request merged", refused["error"])
+        self.assertEqual(receipts.read(self.connection, self.key)[1]["phase"], "merge_dispatch")
+        self.assertEqual(_git(self.root, "rev-parse", "main"), main, "prepare moved the default branch")
+        self.assertEqual(_git(self.root, "rev-parse", "origin/topic"), self.head)
+        self.assertFalse([call for call in self.remote.calls[pushes:] if call.method != "GET"])
+        _git(self.root, "checkout", "-q", "topic")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(self.prepare()["phase"], "merge_dispatch")
+        self.assertEqual(self.merge()["phase"], "merged")
 
     def test_a_branch_switch_after_validation_is_refused_at_the_lock(self):
         """The lock compares the checkout with the branch the record validated.
@@ -312,6 +343,36 @@ class NoItemDeliversWarning(unittest.TestCase):
         [warning] = [line for line in prepared["warnings"] if "Delivers:" in line]
         self.assertEqual(warning, f"commit {self.head[:12]} carries `Delivers: sd:2005`, and a no-item squash "
                                   "does not carry it; ship with --item 2005 to record the delivery")
+
+
+class OneBaseUnderAnotherDatabase(unittest.TestCase):
+    """Review of the declared-base advisories. `--database` names another store than the machine's, and only
+    that store declares a base. Allocation read `policy.base` from the opened store and publication from the
+    machine's, so the record was measured against one branch and its pull request opened against another."""
+
+    extra_commit = "a second commit\n\nAuthored-with: human"
+    opened_store_base = "nightly"
+    setUp, invoke = NoItemPublication.setUp, NoItemPublication.invoke
+
+    def test_a_record_is_measured_against_the_branch_its_pull_request_targets(self):
+        _revision, state = receipts.read(self.connection, self.key)
+        self.assertEqual(self.invoke("prepare", "--title", "Second commit")["phase"], "ready_to_send")
+        target = self.remote.pull(1).base
+        self.assertEqual(state["allocation"]["merge_base"],
+                         _git(self.root, "merge-base", self.head, f"origin/{target}"),
+                         f"the record's base is not where it forks from {target}, its pull request's base")
+
+    def test_a_merged_record_reconciles_only_from_a_branch_its_pull_request_could_target(self):
+        """The same split in the landing branches of a merged record: `nightly`, which the opened store alone
+        declares, let a reconcile run from a branch publication never read as a base."""
+        self.invoke("prepare", "--title", "Second commit")
+        merged = self.invoke("merge", "--manual", "--expected-head", self.head)
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "checkout", "-q", "-B", "nightly", "origin/nightly")
+        self.assertIn("bound to branch topic, not nightly", self.invoke("reconcile", code=3)["error"])
+        _git(self.root, "checkout", "-q", "main")
+        _git(self.root, "reset", "-q", "--hard", "origin/main")
+        self.assertEqual(self.invoke("reconcile")["merge_commit"], merged["merge_commit"])
 
 
 if __name__ == "__main__":

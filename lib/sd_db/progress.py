@@ -165,7 +165,8 @@ def completion_record(row) -> dict | None:
     (sd:11392), and a task may have no repository (sd:1005). A `delivered`
     receipt is the retired `work` kind's (sd:11977): migration 060 made those
     rows tasks, and a task with a repository still reads one, so a delivered
-    folder raises no `unmarked` finding in `sd-status`. The receipt's
+    folder raises no `unmarked` finding in `sd-status`; one a reopen marked
+    `reopened` proves no later done (sd:13589). The receipt's
     repository is compared in the row's keyed form, so a receipt written
     before migration 014 still binds; the stored receipt is returned unchanged.
     """
@@ -182,7 +183,7 @@ def completion_record(row) -> dict | None:
             return None
         if cancelled:
             return value if isinstance(value.get("reason"), str) and value["reason"].strip() and row["shipped_at"] is None else None
-        if value.get("outcome") != "delivered" or row["kind"] != "task":
+        if value.get("outcome") != "delivered" or row["kind"] != "task" or "reopened" in value:
             return None
         if any(not isinstance(value.get(key), str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value[key]) is None
                for key in ("commit", "verified_tip")):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,23 +35,36 @@ PAGE = Page(section="{section}", routes=("{route}",), html="{prefix}.html", item
 class ThePluginPages(BrowserSession):
     def setUp(self):
         super().setUp()
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
-        sd = pack_library().parent / "bin" / "sd"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"),
+                                                       "XDG_CONFIG_HOME": str(self.tmp / "config")}))
         for prefix, section, route, body in (("ex", "Example", "/ex", None), ("bad", "Bad", "/bad", "raise RuntimeError('boom')\n"),
-                                             ("hoa", "Plugin HOA", "/hoa", None)):
-            root = tmp / prefix
-            (root / "pages" / "static").mkdir(parents=True)
-            (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
-            (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
-                                                         encoding="utf-8")
-            (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
-                                                           encoding="utf-8")
-            (root / "pages" / "static" / f"{prefix}.js").write_text(f"window.{prefix} = 1;\n", encoding="utf-8")
-            added = subprocess.run([str(sd), "plugin", "add", str(root)], capture_output=True, text=True)
-            self.assertEqual(added.returncode, 0, added.stderr)
+                                             ("help", "Plugin Help", "/help", None)):
+            self.register(prefix, section, route, body)
         self.addCleanup(plugins.install, [])
         plugins.install()
+
+    def register(self, prefix, section, route, body=None):
+        """A fixture plugin `prefix` serving `route`, registered through the real `sd plugin add`."""
+        root = self.tmp / prefix
+        (root / "pages" / "static").mkdir(parents=True)
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
+        (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
+                                                     encoding="utf-8")
+        (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
+                                                       encoding="utf-8")
+        (root / "pages" / "static" / f"{prefix}.js").write_text(f"window.{prefix} = 1;\n", encoding="utf-8")
+        added = subprocess.run([str(pack_library().parent / "bin" / "sd"), "plugin", "add", str(root)],
+                               capture_output=True, text=True)
+        self.assertEqual(added.returncode, 0, added.stderr)
+
+    def test_an_eight_letter_prefix_serves_its_page(self):
+        """sd:15114: the research plugin keeps `/research`; an eight-letter prefix loads, as `sd plugin add` takes it."""
+        self.register("examples", "Examples", "/examples")
+        plugins.install()
+        self.assertNotIn("examples", [p["prefix"] for p in plugins.SKIPPED])
+        status, _, body = self.request("/api/examples/x", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)), (200, {"hello": "examples"}))
 
     def test_a_plugin_page_and_its_api_serve_from_its_manifest(self):
         status, _, body = self.request("/ex", headers={"Cookie": self.cookie})
@@ -62,6 +76,52 @@ class ThePluginPages(BrowserSession):
         status, _, body = self.request("/ui/ex/ex.js")
         self.assertEqual((status, body), (200, "window.ex = 1;\n"))
         self.assertEqual(v2.SECTIONS["Example"], "/ex")
+
+    def test_a_plugin_read_answers_in_process_without_a_session(self):
+        """sd:14782: `/api/<plugin>` refuses without a browser session; `plugins.read` runs the page's read itself."""
+        self.assertEqual(self.request("/api/ex/x")[0], 403, "the server still wants a session")
+        self.assertEqual(plugins.read(self.connection, "/api/ex/x", now="2026-09-06T12:00:00Z"), (200, {"hello": "ex"}))
+        for target, why in (("/api/ex/x?a=1", "Example does not accept query parameters"),
+                            ("/api/now", "no plugin page reads /api/now"),
+                            ("/api/tasks", "no plugin page reads /api/tasks"),
+                            ("/api/bad/x", "no plugin page reads /api/bad/x: a page module did not import"),
+                            ("/ex", "is not an /api/ path"), ("//example.test/api/ex/x", "is not an /api/ path"),
+                            ("/api/ex/x#top", "is not an /api/ path")):
+            with self.subTest(target), self.assertRaisesRegex(ValueError, re.escape(why)):
+                plugins.read(self.connection, target, now="2026-09-06T12:00:00Z")
+
+    def test_sd_plugin_api_prints_a_plugin_read_as_json(self):
+        """sd:14782: the CLI path a session uses, against the plugins `sd plugin add` registered here."""
+        import sd_db
+
+        sd_db.initialise(home=Path(os.environ["HOME"]))
+        sd = pack_library().parent / "bin" / "sd"
+        done = subprocess.run([sys.executable, str(sd), "plugin", "api", "/api/ex/x"], capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual((done.returncode, json.loads(done.stdout or "null")), (0, {"hello": "ex"}), done.stderr)
+        done = subprocess.run([sys.executable, str(sd), "plugin", "api", "/api/tasks"], capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("sd: no plugin page reads /api/tasks", done.stderr)
+
+    def test_sections_js_names_each_plugin_page_for_the_rail_and_no_core_page(self):
+        """sd:12383: the rail and the palette are built from shell.js's GROUPS, which had no plugin entry, so a plugin
+        page was reachable by URL alone. `/ui/sections.js` names each plugin page as `SHELL_PLUGINS`."""
+        status, _, body = self.request("/ui/sections.js", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn('window.SHELL_PLUGINS = [{"label": "Example", "route": "/ex"}];', body)
+        plugins.install([])
+        self.assertIn("window.SHELL_PLUGINS = [];", v2.sections().decode())
+
+    def test_a_static_name_with_a_space_or_non_ascii_serves_at_its_encoded_address(self):
+        """sd:12382: the browser asks for `/ui/<name>` percent-encoded, and the lookup took it raw, so it 404ed."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages" / "static"
+        (folder / "a b\u00e9.js").write_text("window.spaced = 1;\n", encoding="utf-8")
+        plugins.install()
+        status, _, body = self.request("/ui/ex/a%20b%C3%A9.js")
+        self.assertEqual((status, body), (200, "window.spaced = 1;\n"))
+        status, _, _ = self.request("/ui/ex/a%20b%FF.js")
+        self.assertEqual(status, 404, "bytes that are not UTF-8 name no file")
 
     def test_loading_a_plugin_writes_no_bytecode_into_its_checkout(self):
         """Lead review of build/sd-3014: importing a plugin page wrote `__pycache__` into its checkout, and
@@ -86,16 +146,16 @@ class ThePluginPages(BrowserSession):
 
     def test_a_raising_module_and_a_core_route_are_skipped_and_named_on_health(self):
         skipped = {p["prefix"]: p["why"] for p in plugins.SKIPPED}
-        self.assertEqual(sorted(skipped), ["bad", "hoa"])
+        self.assertEqual(sorted(skipped), ["bad", "help"])
         self.assertIn("a page module did not import: RuntimeError: boom", skipped["bad"])
-        self.assertEqual(skipped["hoa"], "route /hoa collides with a core page")
-        self.assertNotEqual(v2.page("/hoa"), None, "the core HOA page keeps serving")
+        self.assertEqual(skipped["help"], "route /help collides with a core page")
+        self.assertNotEqual(v2.page("/help"), None, "the core Help page keeps serving")
         self.assertNotIn("Plugin HOA", v2.SECTIONS)
         self.assertIsNone(v2.page("/bad"))
         heads, rows = health_screen._plugin_rows(plugins.LOADED, plugins.SKIPPED)
         self.assertEqual(heads, "ex at no commit")
         self.assertEqual([(r["id"], r["state"], r["detail"]) for r in rows],
-                         [("plugin:bad", "warning", skipped["bad"]), ("plugin:hoa", "warning", skipped["hoa"])])
+                         [("plugin:bad", "warning", skipped["bad"]), ("plugin:help", "warning", skipped["help"])])
 
     def test_a_route_or_api_outside_the_prefix_is_skipped(self):
         folder = Path(plugins.LOADED[0]["root"]) / "pages"
@@ -225,3 +285,46 @@ class ThePluginPages(BrowserSession):
             plugins.install()
         self.assertEqual(plugins.SKIPPED, [{"prefix": "", "root": "", "why": "sd plugin list exited 1: no"}])
         self.assertIsNotNone(v2.page("/tasks"))
+
+
+    # sd:14980: a plugin's static `.html` (an Archify diagram) serves at `/ui/<prefix>/<name>.html` under the
+    # documents policy. v2's TYPES skipped `.html`, so the address 404ed, and the pin named one of the as-deployed
+    # diagram's two inline scripts, so its runtime did not run.
+
+    #: The two inline scripts of an as-deployed Archify diagram (the on-call plugin's architecture page, archify
+    #: 3.3.x): its loader and its runtime. The JSON data block between them is not script, so it needs no hash.
+    DEPLOYED = ("sha256-2bHRpy6NCJnBMLP1uWLpzCNclUMg79W5Fzj8fNLlOAI=",
+                "sha256-Owbh/RlxsQsy7nJtV52x22MhJo8hs8yQjADn4emtKbk=")
+
+    def _serve(self, text: str):
+        folder = Path(plugins.LOADED[0]["root"]) / "pages" / "static"
+        (folder / "diagram.html").write_text(text, encoding="utf-8")
+        plugins.install()
+        return self.request("/ui/ex/diagram.html")
+
+    def test_a_static_html_serves_with_the_documents_policy(self):
+        from sd_dashboard import documents
+
+        status, headers, body = self._serve("<!doctype html><title>diagram</title>")
+        self.assertEqual((status, body), (200, "<!doctype html><title>diagram</title>"))
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Security-Policy"], documents.POLICY)
+
+    def test_both_inline_scripts_of_the_deployed_diagram_are_pinned(self):
+        from sd_dashboard import documents
+
+        _, headers, _ = self._serve("<!doctype html><title>diagram</title>")
+        script_src = next(part.split()[1:] for part in headers["Content-Security-Policy"].split(";")
+                          if part.strip().startswith("script-src "))
+        for digest in self.DEPLOYED:
+            self.assertIn(digest, documents.DIAGRAM_SCRIPTS)
+            self.assertIn(f"'{digest}'", script_src)
+
+    def test_an_unpinned_inline_script_gets_no_hash(self):
+        from sd_dashboard import documents
+
+        script = b"window.unpinned = 1;"
+        status, headers, _ = self._serve(f"<!doctype html><script>{script.decode()}</script>")
+        self.assertEqual(status, 200)
+        self.assertNotIn(documents._digest(script), headers["Content-Security-Policy"])
+        self.assertNotIn("'unsafe-inline' ", headers["Content-Security-Policy"].split("script-src")[1].split(";")[0])

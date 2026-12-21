@@ -97,13 +97,23 @@ class TheBadge(ReportsCase):
         self.base_row("tip", "inbox", "A tip")
         self.base_row("market", "candidate", "Example Co")
         self.base_row("market", "active", "Watched Co")
+        self.base_row("lead", "inbox", "A lead")
         rows = [row for row in self.today()["needs"] if row["id"] == "triage"]
         self.assertEqual([(row["band"], row["what"], row["detail"]) for row in rows],
-                         [("queued", "4 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1")])
+                         [("queued", "5 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1 · News leads 1")])
         self.assertEqual(rows[0]["links"], [
-            {"label": "Blog Ideas", "n": 2, "href": "/writing#ideas"},
-            {"label": "Tips", "n": 1, "href": "/writing#tips"},
-            {"label": "Market Watch", "n": 1, "href": "/watches?stage=candidate"}])
+            {"label": "Blog Ideas", "n": 2, "href": "/sdw/writing#ideas"},
+            {"label": "Tips", "n": 1, "href": "/sdw/writing#tips"},
+            {"label": "Market Watch", "n": 1, "href": "/sdw/watches?stage=candidate"},
+            {"label": "News leads", "n": 1, "href": "/decide#view=ideas"}])
+
+    def test_today_links_no_page_the_sdw_plugin_took(self):
+        """pack sd:11262: Writing, Watches and Studio serve under /sdw from the plugin; core has no /writing."""
+        from pathlib import Path
+
+        js = (Path(now_screen.__file__).parent / "v2" / "static" / "today.js").read_text(encoding="utf-8")
+        self.assertNotRegex(js, r"['`]/(?:writing|watches|studio)\b")
+        self.assertIn("'/sdw/writing'", js)
 
     def test_no_decision_waiting_raises_no_row_and_a_failed_read_is_dark(self):
         self.assertNotIn("triage", [row["id"] for row in self.today()["needs"]])
@@ -395,6 +405,57 @@ class TheUnread(ReportsCase):
 
         doc = self.today(lanes=odd)
         self.assertEqual(self.dark(doc), {"dark:lane": ("broken", "lane", "lane not read for pack", "pack: no reason given")})
+
+
+class ThePullAttentionGroup(ReportsCase):
+    """sd:14703: the open pr-attention reports fold into one look group row, as the flaky heads do; one stays a row."""
+
+    def pull(self, repo, number):
+        return self.report("pr-attention", f"r{repo}{number}",
+                           basis=f"review_requested https://github.com/{repo}/pull/{number}")
+
+    def test_three_pull_reports_are_one_group_and_another_report_stays_a_row(self):
+        pulls = [self.pull("example/alpha", 1), self.pull("example/beta", 2), self.pull("example/alpha", 3)]
+        other = self.report("nas-prune", "r1")
+        doc = self.today()
+        reports = [row for row in doc["needs"] if row.get("source") == "reports"]
+        self.assertEqual(sorted(row["id"] for row in reports), sorted(["group:pr-attention", f"report:{other}"]))
+        [group] = [row for row in reports if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["kind"], group["band"], group["lamp"], group["what"], group["detail"]),
+                         ("group", "look", "reports", "3 pull requests need attention",
+                          "example/alpha 2 · example/beta 1"))
+        self.assertEqual(sorted(m["id"] for m in group["members"]), sorted(f"report:{n}" for n in pulls))
+        self.assertTrue(all(m["pr_url"] and m["kind"] == "report" for m in group["members"]))
+        # The badge counts a group as one row, as the flaky group does.
+        self.assertEqual(doc["attention"], {"state": "caution", "n": 2, "what": "rows to look at"})
+
+    def test_reports_on_one_pull_count_as_one_pull_request(self):
+        """Review of sd:14703: two reports on one pull (another basis, or the URL in another case) counted as two pulls in
+        the headline and the repo totals. A report whose basis names no pull counts as one pull of no known repo."""
+        url = "https://github.com/example/alpha/pull/1"
+        self.report("pr-attention", "r1", basis=f"review_requested {url}")
+        self.report("pr-attention", "r2", basis=f"changes_requested {url}")
+        self.report("pr-attention", "r3", basis="review_requested https://github.com/Example/Alpha/pull/1")
+        self.pull("example/beta", 2)
+        [group] = [row for row in self.today()["needs"] if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["what"], group["detail"], len(group["members"])),
+                         ("2 pull requests need attention", "example/alpha 1 · example/beta 1", 4))
+        self.report("pr-attention", "r4", basis="review_requested a pull with no address")
+        [group] = [row for row in self.today()["needs"] if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["what"], group["detail"], len(group["members"])),
+                         ("3 pull requests need attention", "example/alpha 1 · example/beta 1", 5))
+
+    def test_two_reports_on_one_pull_are_one_pull_request(self):
+        url = "https://github.com/example/alpha/pull/1"
+        self.report("pr-attention", "r1", basis=f"review_requested {url}")
+        self.report("pr-attention", "r2", basis=f"changes_requested {url}")
+        [group] = [row for row in self.today()["needs"] if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["what"], group["detail"]), ("1 pull request needs attention", "example/alpha 1"))
+
+    def test_one_pull_report_is_its_own_row(self):
+        item = self.pull("example/alpha", 1)
+        reports = [row["id"] for row in self.today()["needs"] if row.get("source") == "reports"]
+        self.assertEqual(reports, [f"report:{item}"])
 
 
 class TheFlakyHeads(ReportsCase):

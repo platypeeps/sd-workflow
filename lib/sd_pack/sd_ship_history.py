@@ -12,7 +12,19 @@ from sd_ship_remote import Refusal
 #: The *Development / Code, before merge* row of the review table in
 #: `.claude/rules/sd-planning-adversarial-review.md` states this cap, and
 #: every site that counts passes reads it here rather than spelling a number.
-AUTOMATIC_CODE_REVIEW_PASSES = 15
+AUTOMATIC_CODE_REVIEW_PASSES = 8
+#: The cap before pack sd:13602 lowered it, which a pass that records no
+#: `automatic_cap` was dispatched under (`unrequested_below`).
+EARLIER_AUTOMATIC_PASSES = 15
+
+
+def unrequested_below(entry: dict) -> int:
+    """The index below which `entry` may carry no request: the cap it was
+    dispatched under. A pass records it (`automatic_cap`, pack sd:13602); one
+    from before records none and ran under the earlier cap, so a receipt an
+    item was mid-review on still validates."""
+    cap = entry.get("automatic_cap")
+    return cap if type(cap) is int else EARLIER_AUTOMATIC_PASSES
 
 
 def digest(value) -> str:
@@ -82,7 +94,7 @@ def verified_index(passes: list[dict]) -> int | None:
         if not reservation(entry):
             return index
         if ((entry.get("report") or {}).get("findings") or timeout_evidence(entry) is not None
-                or entry.get("review_binding_change")):
+                or entry.get("review_binding_change") or entry.get("review_kind_switch")):
             return None
     return None
 
@@ -123,7 +135,7 @@ def validate_additional_requests(passes: list[dict]) -> None:
     """
     for index, entry in enumerate(passes):
         request = entry.get("additional_review_request")
-        if request is None and index < AUTOMATIC_CODE_REVIEW_PASSES:
+        if request is None and index < unrequested_below(entry):
             continue
         if (not isinstance(request, dict) or request.get("head") != entry.get("head")
                 or not isinstance(request.get("reason"), str) or not request["reason"].strip()
@@ -135,9 +147,10 @@ def validate_additional_requests(passes: list[dict]) -> None:
 def full_branch_pass(entry: dict) -> bool:
     """A pass that reviews the whole branch again rather than a fix delta.
 
-    Three things put a pass in this shape: an explicit post-cap request that
+    Four things put a pass in this shape: an explicit post-cap request that
     dispatched with no `--base`, a review binding that moved out from under a
-    completed receipt, and a `--catch-up` merge of the base (sd:2023). All
+    completed receipt, a `--catch-up` merge of the base (sd:2023), and a switch
+    of review kind, plain to a lens or back (`review_kind_switch`). All
     dispatch with no `--base` and resume the complete prior history, so all
     are checked by `full_branch_coverage` and all supersede what came before
     them. A request that verified the fix since the last head (sd:2147) stored
@@ -154,13 +167,18 @@ def full_branch_pass(entry: dict) -> bool:
     report without a resume digest fails.
     """
     request = entry.get("additional_review_request") and entry.get("base") is None
-    return bool(request or entry.get("review_binding_change") or entry.get("catch_up"))
+    return bool(request or entry.get("review_binding_change") or entry.get("catch_up")
+                or entry.get("review_kind_switch"))  # plain to a lens or back (review of build/sd-3728)
 
 
 def verification_link(previous: dict, report: dict) -> bool:
-    """`report` verifies `previous`: same head reviewed, same evidence carried."""
+    """`report` verifies `previous`: same head reviewed, same evidence carried, one review kind (plain or one
+    lens): a pass of another kind is full (`switches_kind`, round 5 of build/sd-3728)."""
+    earlier = previous.get("report") or {}
     return (report.get("subject", {}).get("base") == previous.get("head")
-            and report.get("verification_report_digest") == digest(previous.get("report") or {}))
+            and report.get("verification_report_digest") == digest(earlier)
+            and (report.get("lens") if isinstance(report, dict) else None)
+            == (earlier.get("lens") if isinstance(earlier, dict) else None))
 
 
 def carries(stored, prior: dict) -> bool:
@@ -221,6 +239,15 @@ class ReviewHistory:
         # Passes a `--restart-review` set aside still count (sd:2600): a restart
         # is a fresh review, not a fresh budget.
         return len(self._records(state)) + set_aside(state)
+
+    def cap(self, state: dict) -> int:
+        """The automatic cap this receipt runs under: its first pass's (`unrequested_below`), a set-aside one
+        too, so a receipt begun under the cap of 15 keeps it, `--restart-review` included (lead review of pack
+        sd:13602); a receipt with no pass, today's `AUTOMATIC_CODE_REVIEW_PASSES`."""
+        restarts = [restart for restart in state.get("superseded_reviews") or [] if isinstance(restart, dict)]
+        first = next((entry for entry in [*(entry for restart in restarts for entry in restart.get("passes") or []),
+                                          *self.native(state)] if isinstance(entry, dict)), None)
+        return AUTOMATIC_CODE_REVIEW_PASSES if first is None else unrequested_below(first)
 
     def history_digest(self, state: dict) -> str:
         return self._digest(state)

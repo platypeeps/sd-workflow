@@ -143,80 +143,12 @@ SERVE_SKIP = $(if $(filter undefined,$(origin SERVE)),$(shell \
 
 .PHONY: setup hooks fonts test lint precheck audit docs-lint check gate-env post-merge
 
-# The record BORROWED reads lives inside the environment, so `rm -rf .venv`
-# takes both and a record can never outlive what it describes. The rest of
-# this recipe is about the two moments where that is not enough.
-#
-# It is removed before the first mutation and published after the last, not
-# merely written last. Written last is right for a fresh environment and wrong
-# for a re-provision: the previous run's record sat there while pip
-# changed the packages under it, so a failing step after it
-# aborted `make` and left a record that still matched
-# requirements the environment no longer held. A worktree comparing against it
-# passed the borrow check and ran the wrong versions in silence -- the exact
-# failure the record exists to prevent, reached by the record itself.
-# Publication is a rename of a directory built beside it, so a record that
-# exists is a record that is complete.
-#
-# The symlink is detached first, and out loud. `python -m venv` refuses a path
-# that is a symlink -- `Error: Unable to create directory '<path>'`, exit 1,
-# pinned against the real interpreter in tests/test_sd_lib.py -- so
-# `make setup VENV=.venv`, which is what the borrow refusal above tells a
-# reader to run, failed in precisely the configuration that produced the
-# refusal: a worktree whose `.venv` is an sd:1020 link. Detaching removes the
-# link and never what it points at, and it says what it detached, because
-# replacing somebody's deliberate link in silence is worse than the error it
-# repairs. It has to come before the record is removed, too: through a link,
-# `$(SETUP_VENV)/sd-requirements` is the *other* checkout's record.
-# Every command in this block carries `|| exit 1`, and that is not belt and
-# braces. A recipe line is one shell and `;` between commands, with no
-# `set -e`: a command that fails is stepped over, and the line's status is the
-# last command's. Both defects found in review were that. The redirection
-# writing the marker could fail and the `rm -rf` below would run anyway, on a
-# line that then exits 0 -- record gone, no marker, and the borrow paths read
-# the absence as legacy, which is the state the marker exists to end. And `rm`
-# on the link could fail while `mkdir -p` on a symlink to an existing
-# directory succeeds silently, so the marker would be written *through* the
-# surviving link and the `rm -rf` would take the record out of the environment
-# every other worktree borrows from. That one leaves this checkout and is why
-# the detach also asserts its own result rather than trusting an exit code:
-# the invariant is that nothing is provisioned through a link, and a race that
-# recreates one does not announce itself in `rm`'s status.
-#
-# The marker goes in with one write, before anything is touched: `mkdir -p`
-# then the file, and only then the `rm -rf` and the `python -m venv`. That
-# covers both windows at once. On a fresh provision the directory holds no
-# `bin/python` until `venv` runs, so nothing can borrow it before the marker
-# exists; on a re-provision `bin/python` is there from the start, but the
-# first mutation is the `rm -rf` below and the marker precedes it. CPython's
-# `venv` accepts a directory that already exists and leaves files it did not
-# write alone -- measured, not assumed -- which is why the marker survives
-# the step that rebuilds the interpreter around it.
-#
-# An environment another Python built is emptied, all but the marker, before
-# `venv` runs (sd:5254). venv keeps a `bin/python` it finds, so over a 3.14
-# environment python3.15 rewrote `pyvenv.cfg` and pip still ran 3.14, into
-# `lib/python3.14`. The version is asked of each interpreter, not read from
-# `pyvenv.cfg`, which that run had already made lie; an interpreter that does
-# not answer is a mismatch, and a PYTHON that does not answer stops the run
-# before anything moves. `bin/` goes last, so a run stopped mid-wipe leaves
-# the old interpreter there for the next run to find and finish. Three
-# refusals come before any mutation: a PYTHON inside the environment, which
-# the wipe would delete before `venv` ran it, or inside the target of a link
-# the detach would cut it off from, both compared as physical paths; and a
-# non-empty directory with neither `pyvenv.cfg` nor the
-# marker, such as `/usr/local`, which is not ours to empty. The marker counts
-# because a stopped wipe may already have taken `pyvenv.cfg`.
-#
-# Every guard and the wipe act on one resolved path, never on VENV as typed:
-# `[ -L env/. ]` is false while `env` is a link, so a lexical check let the
-# wipe reach another checkout's environment (sd:5254, second round). The leaf
-# must be a name, not `.` or `..`; the directory holding it is resolved once
-# with `cd -P`, so a symlinked parent, `..`, `//` and a relative or outside
-# path all land on the directory the kernel would open, and `[ -L ]` then sees
-# the leaf itself. A parent that does not exist holds nothing to delete. The
-# recipe lines after this one open `$(SETUP_VENV)` through the same kernel
-# walk, and by then the leaf is a real directory, so they reach the same one.
+# `.github/scripts/prepare-venv.py` holds setup's guards and its first
+# mutations: the marker before the record goes, the link detach, the wipe of an
+# environment another Python built (sd:5254); its docstring says why each is
+# there. It runs under the `python3` on PATH, since PYTHON may not run, and
+# that is one of its refusals (sd:13616). The record is published by rename
+# after the last pip step, so a record that exists is a complete one.
 #
 # No `sd_db` goes into the environment: `bin/` reads this checkout's `lib/`
 # (sd:3280). The uninstall takes out a copy an older `make setup` or a
@@ -231,46 +163,7 @@ SERVE_SKIP = $(if $(filter undefined,$(origin SERVE)),$(shell \
 # is set (sd:5551): its HEAD is unmerged work. README "A dedicated serving
 # tree" has the rest.
 setup:
-	@venv="$(SETUP_VENV)"; name="$$venv"; \
-	  [ -n "$$venv" ] || { printf '%s\n' "error: VENV is empty; there is no path to provision" >&2; exit 1; }; \
-	  case "$${venv##*/}" in .|..) printf '%s\n' "error: VENV=$$name ends in '$${venv##*/}'; name the environment's own directory; nothing was changed" >&2; exit 1;; esac; \
-	  parent=$$(dirname "$$venv"); \
-	  if [ -e "$$parent" ] || [ -L "$$parent" ]; then \
-	    parent=$$(cd -P "$$parent" && pwd -P) \
-	      || { printf '%s\n' "error: cannot resolve the directory that holds $$name; nothing was changed" >&2; exit 1; }; \
-	    venv="$${parent%/}/$${venv##*/}"; \
-	  fi; \
-	  probe='import sys; print("%d.%d" % sys.version_info[:2])'; \
-	  want=$$("$(PYTHON)" -c "$$probe") && [ -n "$$want" ] \
-	    || { printf '%s\n' "error: $(PYTHON) did not report its version; nothing was changed" >&2; exit 1; }; \
-	  python="$(PYTHON)"; case "$$python" in */*) ;; *) python=$$(command -v "$$python") \
-	    || { printf '%s\n' "error: $(PYTHON) is not on PATH; nothing was changed" >&2; exit 1; };; esac; \
-	  if [ -d "$$venv" ]; then \
-	    dir=$$(cd -P "$$(dirname "$$python")" && pwd -P) && root=$$(cd -P "$$venv" && pwd -P) \
-	      || { printf '%s\n' "error: cannot tell whether $(PYTHON) lives in $$name; nothing was changed" >&2; exit 1; }; \
-	    case "$$dir/" in "$$root"/*) printf '%s\n' "error: $(PYTHON) lives in $$name, which setup may rebuild or detach; pass a PYTHON from outside it" >&2; exit 1;; esac; \
-	  fi; \
-	  have=; if [ ! -L "$$venv" ] && { [ -e "$$venv/bin/python" ] || [ -L "$$venv/bin/python" ]; }; then \
-	    have=$$("$$venv/bin/python" -c "$$probe" 2>/dev/null) || have=; [ -n "$$have" ] || have="unknown (it does not run)"; \
-	  fi; \
-	  if [ ! -L "$$venv" ] && [ -d "$$venv" ] && [ ! -f "$$venv/pyvenv.cfg" ] && [ ! -f "$$venv/sd-provisioning" ]; then \
-	    entries=$$(ls -A "$$venv") || { printf '%s\n' "error: cannot list $$name; nothing was changed" >&2; exit 1; }; \
-	    [ -z "$$entries" ] || { printf '%s\n' "error: $$name is not a virtualenv (no pyvenv.cfg) and is not empty; nothing was changed. Pick another VENV" >&2; exit 1; }; \
-	  fi; \
-	  if [ -L "$$venv" ]; then \
-	    target=$$(readlink "$$venv") || exit 1; \
-	    printf '%s\n' "detaching $$name, a link to $$target; the environment it points at is left alone" >&2 || exit 1; \
-	    rm "$$venv" || exit 1; \
-	    [ ! -L "$$venv" ] || { printf '%s\n' "error: $$name is still a link; refusing to provision through it" >&2; exit 1; }; \
-	  fi; \
-	  mkdir -p "$$venv" || exit 1; \
-	  printf '%s\n' "make setup is building this environment; nothing may be taken out of it until this file is gone" > "$$venv/sd-provisioning" || exit 1; \
-	  rm -rf "$$venv/sd-requirements" "$$venv/.sd-requirements.new"; \
-	  if [ -n "$$have" ] && [ "$$have" != "$$want" ]; then \
-	    printf '%s\n' "recreating $$name: its bin/python is Python $$have and $(PYTHON) is $$want" >&2 || exit 1; \
-	    find "$$venv" -mindepth 1 -maxdepth 1 ! -name sd-provisioning ! -name bin -exec rm -rf {} + || exit 1; \
-	    rm -rf "$$venv/bin" || exit 1; \
-	  fi
+	@python3 .github/scripts/prepare-venv.py "$(SETUP_VENV)" "$(PYTHON)"
 	"$(PYTHON)" -m venv "$(SETUP_VENV)"
 	"$(SETUP_PYTHON)" -m pip install --require-hashes -r requirements-dev.txt -r requirements-security.txt
 	"$(SETUP_PYTHON)" -m pip uninstall --yes --quiet sd-db
@@ -282,53 +175,12 @@ ifneq ($(SERVE),no)
 	$(if $(SERVE_SKIP),@printf '%s\n' "not serving the machine: $(SERVE_SKIP); SERVE=yes serves its HEAD" >&2,"$(SETUP_PYTHON)" bin/sd_install.py --serve)
 endif
 
-# The pre-commit tier of sd:431. `hooks/pre-commit` runs Ruff over the staged
-# Python and the two whole-tree test passes that walk the tree, with a
-# wall-time budget in its header. `hooks/commit-msg` (sd:1931) refuses a
-# trailer line git will not read, and is linked the same way beside it; both
-# paths are checked before either link is made. The install is one relative symlink,
-# <common .git>/hooks/pre-commit -> ../../hooks/pre-commit, in the clone's
-# common git directory: one hook per clone, read from the main checkout's
-# tracked file, shared by every linked worktree, whichever worktree ran
-# `make hooks` (a worktree's own copy is never linked, so no worktree's
-# branch becomes every other worktree's policy). Not
-# `.githooks/` and not `core.hooksPath`: those are the retired gate stack's
-# signatures, so the pack's own hook must not wear them. A clone that still
-# carries `core.hooksPath` is refused first, since `git rev-parse --git-path
-# hooks` would honour it and place the link under the retired directory. A
-# file already at the path that is not this link is refused by name and left
-# alone; a dangling link is replaced, as 19 clones linked a retired pack path
-# and git skipped the hook silently (pack sd:10212). A clone whose common git directory is not `<main checkout>/.git`, such
-# as a `--separate-git-dir` clone, is refused too: the relative link would
-# dangle there (sd:3136). This is a
-# setting of the clone, not a render: the installer does not make it, and
-# folding it into `--user` is the owner's call. `SD_SKIP_HOOKS=1 git commit`
-# skips the hook with a notice.
+# The pre-commit tier of sd:431 and the commit-msg tier of sd:1931, linked
+# into the clone's common git directory by `.github/scripts/install-hooks.py`,
+# whose docstring has the refusals (sd:13616). This is a setting of the clone,
+# not a render: the installer does not make it.
 hooks:
-	@if set="$$(git config --get core.hooksPath)"; then \
-		printf '%s\n' "error: core.hooksPath is set to $$set; the pack's hook lives in .git/hooks -- run 'git config --unset core.hooksPath' and retry" >&2; \
-		exit 1; \
-	fi; \
-	common="$$(git rev-parse --path-format=absolute --git-common-dir)" || { \
-		printf '%s\n' "error: $$(pwd) is not a git checkout; run 'make hooks' from the pack's clone" >&2; \
-		exit 1; \
-	}; \
-	top="$$(git rev-parse --show-toplevel)"; gitdir="$$(git rev-parse --path-format=absolute --git-dir)"; \
-	dir="$$common/hooks"; \
-	for hook in pre-commit commit-msg; do \
-		link="$$dir/$$hook"; target="../../hooks/$$hook"; \
-		if ! [ -f "$$common/../hooks/$$hook" ] || { [ "$$gitdir" = "$$common" ] && ! [ "$$top/hooks/$$hook" -ef "$$common/../hooks/$$hook" ]; }; then \
-			printf '%s\n' "error: the git directory $$common is not <checkout>/.git (a --separate-git-dir clone?), so $$link -> $$target would not reach the checkout's hooks/$$hook; link it by hand" >&2; \
-			exit 1; \
-		fi; \
-		if [ -e "$$link" ] && [ "$$(readlink "$$link")" != "$$target" ]; then \
-			printf '%s\n' "error: $$link exists and is not the link to hooks/$$hook; move it aside first" >&2; \
-			exit 1; \
-		fi; \
-	done; \
-	mkdir -p "$$dir" && for hook in pre-commit commit-msg; do \
-		ln -sfn "../../hooks/$$hook" "$$dir/$$hook" && printf '%s\n' "git hooks: $$dir/$$hook -> $$(readlink "$$dir/$$hook")" || exit 1; \
-	done
+	@python3 .github/scripts/install-hooks.py
 
 # `generate` and `surface-check` are gone with step 3e. They regenerated the
 # committed per-platform copies under templates/ from .github/command-sources/,
@@ -373,7 +225,8 @@ hooks:
 # changed shows no net diff for it; the commits from the older fork still name
 # it, so a stale base widens the run and never narrows it (sd:11313 review).
 # A narrowed gate run exits 0 and says so; the
-# selector widens to the full suite on lib/, lib/sd_pack/sd_lib.py, this Makefile,
+# selector widens to the full suite on the core of lib/sd_db/ (pack sd:13588),
+# lib/sd_pack/sd_lib.py, this Makefile,
 # .github/ and an empty or failed diff, and the nightly full run
 # (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
 # The fork reaches git as a variable, never as shell text, and only as hex:
@@ -391,6 +244,10 @@ ifneq ($(and $(GATE_ENV),$(SD_CHECK_FORK)),)
 ifeq ($(NIGHTLY_FRESH),)
 $(warning lane gate: no passing nightly full run in the last 48 h, so the full suite runs)
 endif
+endif
+# sd:14821. One suite cannot pass `make check`: it skips the full test and coverage gates.
+ifneq ($(and $(filter check,$(MAKECMDGOALS)),$(filter command line,$(origin SUITE))),)
+$(error make check runs every suite: drop SUITE, or run make test SUITE=$(SUITE))
 endif
 ifeq ($(origin CHANGED),command line)
 export TEST_CHANGED_FILES := $(CHANGED)
@@ -411,10 +268,14 @@ endif
 SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count 2>/dev/null || echo 1)
 
 # sd:2523. A test review must not wait on this machine's real reviews for a review slot.
+# sd:14781. `make test SUITE=<module>` runs that module alone, as the system
+# repo's does; SUITE counts only from the command line.
 test:
-	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) bash .github/scripts/run-tests.sh
+	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) TEST_SUITE="$(if $(filter command line,$(origin SUITE)),$(SUITE))" bash .github/scripts/run-tests.sh
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
-	@if head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
+	@if head -n 1 unittest-output.log | grep -q '^test selection: suite '; then \
+		printf '%s\n' "One suite ran: coverage combine and the installer gate were not run; make check runs them."; \
+	elif head -n 1 unittest-output.log | grep -q '^test selection: changed files'; then \
 		if [ "$(GATE_SCOPED)" = 1 ]; then \
 			if [ -z "$$("$(PYTHON)" .github/scripts/nightly-full-run.py --fresh 2>/dev/null)" ]; then \
 				printf '%s\n' "Lane gate: the nightly full run stopped passing during this scoped run, so it answers nothing; run the gate again for the full suite."; \
@@ -440,7 +301,7 @@ test:
 # tests/test_code_health.py enumerates: a hand-written list cannot see the file
 # somebody adds next month, and that file is then lint-clean by never having
 # been linted. The list here was that trap in miniature until 2026-08-31, and
-# tests/test_loc_caps.py's docstring had already named it as one.
+# tests/test_loc_caps.py's docstring (deleted since) had named it as one.
 # Everything tracked under `bin/`
 # is Python (tests/test_no_shipped_shell.py enforces it), so a non-Python file
 # arriving there fails lint loudly, which is the right direction to fail.
@@ -488,7 +349,7 @@ lint-mypy-paths:
 lint:
 	"$(VENV_PYTHON)" -m ruff check $(LINT_RUFF_PATHS)
 	"$(VENV_PYTHON)" -m mypy $(LINT_MYPY_PATHS)
-	"$(VENV_PYTHON)" -m unittest tests.test_code_health.MypyRatchet
+	SD_GATE_SLOTS=0 "$(VENV_PYTHON)" -m unittest tests.test_code_health.MypyRatchet
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		git ls-files -z --deduplicate '*.sh' | xargs -0 shellcheck -S warning; \
 	elif [ "$(STRICT)" = "1" ]; then \
@@ -512,7 +373,7 @@ lint:
 # `precheck`: under `sd-check` it has already run, and `check` still runs
 # `lint` first and every module in `test`.
 precheck: lint audit docs-lint
-	"$(VENV_PYTHON)" .github/scripts/run-precheck.py
+	SD_GATE_SLOTS=0 "$(VENV_PYTHON)" .github/scripts/run-precheck.py
 
 # A scanner found on PATH is whatever version happens to be installed, while
 # `make setup` installs the requirements-security.txt pin under
@@ -525,34 +386,24 @@ precheck: lint audit docs-lint
 # `make audit` reports success having audited nothing. STRICT=1 makes that
 # fatal, matching the node and shellcheck lanes above, so the local gate or a
 # release gate can demand the audit actually ran.
-# The zizmor lane audits `.github/workflows/` when the directory exists.
-# This repository gates locally (`repo.ci = local`) and carries no workflow,
-# so the lane says it has nothing to audit. A present directory is audited;
-# an absent one is not a pass that looks like an audit.
+#
+# sd:13609: bandit covers lib/sd_db and the dashboard package too. B608 is
+# skipped in lib/sd_db alone: its SQL takes values as parameters, and what
+# it interpolates are column and table names from constants.
+BANDIT_PATHS = bin $(LINT_PACK) lib/_build.py dashboard/sd_dashboard
 audit:
 	@if [ -x "$(VENV_BIN)/bandit" ]; then \
-		"$(VENV_BIN)/bandit" -q -r --severity-level medium bin $(LINT_PACK); \
+		"$(VENV_BIN)/bandit" -q -r --severity-level medium $(BANDIT_PATHS) \
+		&& "$(VENV_BIN)/bandit" -q -r --severity-level medium --skip B608 lib/sd_db; \
 	elif command -v bandit >/dev/null 2>&1; then \
 		printf '%s\n' "warning: $(VENV_BIN)/bandit is missing; using an UNPINNED bandit from PATH ($$(bandit --version 2>&1 | head -1 | tr -d '\r')). requirements-security.txt holds the pin; run 'make setup' to match it."; \
-		bandit -q -r --severity-level medium bin $(LINT_PACK); \
+		bandit -q -r --severity-level medium $(BANDIT_PATHS) \
+		&& bandit -q -r --severity-level medium --skip B608 lib/sd_db; \
 	elif [ "$(STRICT)" = "1" ]; then \
 		printf '%s\n' "error: bandit not found and STRICT=1; the Python security audit is required." >&2; \
 		exit 1; \
 	else \
 		printf '%s\n' "warning: bandit not found; skipping Python security audit."; \
-	fi
-	@if [ ! -d .github/workflows ]; then \
-		printf '%s\n' "audit: no .github/workflows; no workflow to audit with zizmor."; \
-	elif [ -x "$(VENV_BIN)/zizmor" ]; then \
-		"$(VENV_BIN)/zizmor" --offline .github/workflows/; \
-	elif command -v zizmor >/dev/null 2>&1; then \
-		printf '%s\n' "warning: $(VENV_BIN)/zizmor is missing; using an UNPINNED zizmor from PATH ($$(zizmor --version 2>&1 | head -1 | tr -d '\r')). requirements-security.txt holds the pin; run 'make setup' to match it."; \
-		zizmor --offline .github/workflows/; \
-	elif [ "$(STRICT)" = "1" ]; then \
-		printf '%s\n' "error: zizmor not found and STRICT=1; the workflow security audit is required." >&2; \
-		exit 1; \
-	else \
-		printf '%s\n' "warning: zizmor not found; skipping workflow security audit."; \
 	fi
 
 # WORKFLOW.md said `make check` ran `sd-docs-lint`, and nothing did:

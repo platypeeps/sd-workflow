@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import sd_db
 from sd_db import workflow
@@ -51,8 +51,8 @@ from sd_db.database import schema_version
 from sd_db.errors import SdDbError
 from sd_db.schema import SCHEMA_VERSION
 
-from . import auth, caching, runtime, screens
-from .pages import error_page
+from . import auth, caching, documents, runtime
+from .markup import escape
 
 __all__ = ["CSP", "Dashboard", "SECURITY_HEADERS", "build", "capture_followup", "main", "route"]
 
@@ -73,7 +73,7 @@ SECURITY_HEADERS = (
 
 STATIC = caching.STATIC
 
-#: The one CSS file and the one JavaScript file, and no third. Criterion 12
+#: The dashboard's icons, and nothing else: v1's script went with its last page (sd:13654). Criterion 12
 #: reads this tuple and the directory listing and asserts they agree.
 STATIC_FILES = caching.STATIC_FILES
 
@@ -92,6 +92,20 @@ READ_WAIT = 20.0
 
 class NotFound(Exception):
     """A path with no screen behind it."""
+
+
+class Moved(Exception):
+    """An old address whose page lives at `location` now: the server answers 308 (sd:13654)."""
+
+    def __init__(self, location: str):
+        super().__init__(location)
+        self.location = location
+
+
+def error_page(status: int, message: str) -> str:
+    """A plain page for a browser's failed read, linking back to Today; `message` is escaped (sd:13654)."""
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{status} · system</title></head>'
+            f'<body><h1>{status}</h1><p>{escape(message)}</p><p><a href="/">Back to Today</a></p></body></html>')
 
 
 BUSY = f"The dashboard is busy: {READ_SLOTS} reads held the store for {READ_WAIT:g} seconds. Try again shortly."
@@ -137,9 +151,9 @@ def _usage_kept(database):
     return Snapshot(read)
 
 
-def _warm(database, kept) -> None:
+def _warm(database, kept, served_commit) -> None:
     """Start the slow reads in the background so the first page after a start finds them (sd:5064): each kept read, and
-    Health's walkers and doctor, as `health_screen.summary` starts them."""
+    Health's walkers and doctor, with the served commit each request passes: without it Services kept a stale row."""
     from . import health_screen
 
     for one in kept:
@@ -149,7 +163,7 @@ def _warm(database, kept) -> None:
         try:
             connection = sd_db.connect(database, write=False)
             try:
-                health_screen.summary(connection, now=_now(), fleet=kept[0])
+                health_screen.summary(connection, now=_now(), fleet=kept[0], served_commit=served_commit)
             finally:
                 connection.close()
         except Exception as failure:  # noqa: BLE001 - a warm-up that fails leaves the first page to read as before
@@ -190,19 +204,17 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     """
     from . import v2
 
-    # The new design is the default (sd:2163): each registered page serves its routes. The old screens that are left
-    # keep their paths; a retired address answers 404 (sd:11236).
+    # The new design is the default (sd:2163): each registered page serves its routes; a retired address answers 404
+    # (sd:11236). v1's /item/<id> moved to the v2 item page, /items/<id>, the address old links and notes still name
+    # (sd:13654).
     found = v2.page(path)
     if found is not None:
         return found
     if path.startswith("/item/"):
-        tail = path[len("/item/") :].strip("/")
-        if not tail.isdigit():
-            raise NotFound(f"no item {tail!r}")
-        rendered = screens.item(connection, int(tail), now=now, parameters=parameters)
-        if rendered is None:
-            raise NotFound(f"no item {tail}")
-        return rendered
+        tail = re.fullmatch(r"/item/([1-9][0-9]{0,18})/?", path)
+        if tail is None:
+            raise NotFound(f"no item {path[len('/item/'):]!r}")
+        raise Moved(f"/items/{tail[1]}")
     raise NotFound(path)
 
 
@@ -690,8 +702,8 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
             raise ValueError("Choose a valid item for the followup to follow up.")
         return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
-    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
-    if not match:
+    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
+    if not match or int(match.group(2)) > 9223372036854775807:  # past SQLite's 64-bit ids: no row, not a 500
         raise NotFound(path)
     entity, number, suffix = match.groups()
     revision = values.pop("revision", None)
@@ -726,6 +738,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         return lambda connection: workflow.add_item_note(connection, number, **values, **options)
     if entity == "notes" and suffix == "/resolve" and not values:
         return lambda connection: workflow.resolve_item_note(connection, number, **options)
+    if entity == "notes" and suffix == "/answer" and not values:
+        from sd_db import contributions
+
+        return lambda connection: contributions.answer_item_note(connection, number, **options)
     if entity == "items" and suffix in ("/park", "/revive"):
         from sd_db import writing
 
@@ -918,6 +934,10 @@ class Dashboard(BaseHTTPRequestHandler):
         """An error answer in the shape its caller reads: JSON for a script on `/api/`, the error page for a browser."""
         if path.startswith("/api/"):
             return self._json(status, {"error": message})
+        self._page(status, message)
+
+    def _page(self, status: int, message: str) -> None:
+        """The error page for a browser's failed read."""
         self._send(status, error_page(status, message).encode("utf-8"), "text/html; charset=utf-8")
 
     def _send(self, status: int, body: bytes, content_type: str, *, cookie=None,
@@ -975,7 +995,9 @@ class Dashboard(BaseHTTPRequestHandler):
         if path == "/ui/sections.js":
             return self._sections(context)
         if path.startswith("/ui/"):
-            return self._v2_asset(path[len("/ui/") :], split.query)
+            # sd:12382: a browser percent-encodes a name with a space or non-ASCII; the lookup is by the exact name.
+            # Bytes that are not UTF-8 decode to U+FFFD, which names no file: a 404.
+            return self._v2_asset(unquote(path[len("/ui/") :]), split.query)
         if path.startswith("/documents/"):
             return self._document(path[len("/documents/") :])
         if path.startswith("/designs/"):
@@ -986,8 +1008,6 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._research_deck(context, path[len("/research/deck/") :])
         if path.startswith("/research/source/"):
             return self._research_source(context, path[len("/research/source/") :], split.query)
-        if path == "/home/assistant":
-            return self._home_assistant(context)
         if path.startswith("/api/adversarial/") and not split.query:
             from . import adversarial
 
@@ -1013,10 +1033,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.reads.release()
             if self._session(context):
                 self.badges.remember(path, None, self.clock())  # a counted read that could not run is unknown (sd:3446)
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         except BaseException:
             self.reads.release()
             raise
@@ -1030,9 +1047,9 @@ class Dashboard(BaseHTTPRequestHandler):
         try:
             if path.startswith("/studio/files/"):
                 return self._studio_file(context, connection, path[len("/studio/files/"):])
-            if path.startswith("/api/"):
-                from . import v2
+            from . import v2
 
+            if path.startswith("/api/"):
                 registered = v2.api(path)
                 if registered is not None:
                     return self._api(context, connection, split, parameters, *registered, release)
@@ -1131,17 +1148,18 @@ class Dashboard(BaseHTTPRequestHandler):
                              for key in ("id", "title", "kind", "status", "repo")},
                     "revision": state["revision"],
                 })
+            raw = v2.raw(path)
+            if raw is not None:
+                return self._raw(context, connection, split, parameters, *raw, release)
             body = route(connection, path, parameters, now=self.clock())
         except workflow.MissingItem:
             return self._error(404, "The related item no longer exists. Choose another item.", path)
+        except Moved as moved:
+            return self._send(308, b"", "text/plain; charset=utf-8", overrides={"Location": moved.location})
         except NotFound as missing:
-            return self._send(
-                404, error_page(404, f"Nothing at {missing}.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, f"Nothing at {missing}.")
         except (SdDbError, sqlite3.Error) as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         finally:
             release()
         session = self._session(context) or self._new_session(context)
@@ -1272,7 +1290,7 @@ class Dashboard(BaseHTTPRequestHandler):
         Unversioned and never cached, since the badges change. A request without a session gets the map alone: the
         badges are workflow state, and a page on another site that loads this script sends no cookie (SameSite).
         """
-        from . import places, v2
+        from . import documents, places, v2
 
         badges, realms = {}, []
         if self._session(context):
@@ -1293,7 +1311,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms), "text/javascript; charset=utf-8")
+        self._send(200, v2.sections(badges, realms, documents.pinned() if self._session(context) else []), "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
         """The live pages' rail badges, read on the `Badges` thread (sd:9310). It takes no read slot: `refresh_later`
@@ -1333,12 +1351,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not session or not re.fullmatch(r"[a-f0-9]{64}", csrf)
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
-        if urlsplit(self.path).path in ("/api/research/intake/file", "/api/hoa/attach/file", "/api/home/attach/file") and not urlsplit(self.path).query:
-            from . import hoa_attach, source_intake
+        from . import v2
 
-            # sd:6690, sd:8112: HOA's and Home's Upload stage the same way, with their own suffixes and cap.
-            bounds = ({"suffixes": hoa_attach.SUFFIXES, "limit": hoa_attach.UPLOAD_BYTES}
-                      if urlsplit(self.path).path != "/api/research/intake/file" else {})
+        split = urlsplit(self.path)
+        upload = v2.upload(split.path) if not split.query else None
+        if upload is not None:
+            from . import source_intake
 
             # sd:5112: a dropped file's raw bytes, past the JSON bound; the intake request names it by its hash.
             if self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
@@ -1346,7 +1364,8 @@ class Dashboard(BaseHTTPRequestHandler):
             try:
                 self.connection.settimeout(source_intake.STAGE_READ_SECONDS)  # one wait; stage bounds the whole upload
                 return self._json(*source_intake.stage(self.headers.get("X-SD-File-Name", ""),
-                                                        self.headers.get("Content-Length", ""), self.rfile, **bounds))
+                                                        self.headers.get("Content-Length", ""), self.rfile,
+                                                        suffixes=upload.suffixes, limit=upload.limit))
             except OSError as problem:
                 return self._json(503, {"error": f"The file was not staged: {problem}"})
         if self.headers.get_content_type() != "application/json":
@@ -1421,7 +1440,7 @@ class Dashboard(BaseHTTPRequestHandler):
         rather than fought: the document gets its own address and its own,
         tighter policy.
         """
-        from .documents import located, policy
+        from .documents import frame_headers, located, policy
 
         key, _, name = tail.partition("/")
         found = located(key, name)
@@ -1429,32 +1448,24 @@ class Dashboard(BaseHTTPRequestHandler):
             # One answer for every way of missing. Telling a prober which of
             # "no such root" and "outside the root" they reached is telling
             # them how the check works.
-            return self._send(
-                404, error_page(404, "No such document.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such document.")
         root, target = found
         try:
             body = target.read_bytes()
         except OSError as problem:
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
-        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502).
-        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body))
+            return self._page(503, str(problem))
+        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502); a pinned one may be framed (sd:14637).
+        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body), overrides=frame_headers(root, name, target))
 
-    def _home_assistant(self, context) -> None:
-        """Home's web UI tile (sd:6163): a 302 to Home Assistant from local-ha-mcp's settings, or a 503 naming why not."""
-        from .home_screen import web
-
+    def _raw(self, context, connection, split, parameters, page, entry, release) -> None:
+        """A page's raw GET (sd:14967): its own bytes, type and headers, or its status and text as the error page."""
+        from . import v2
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open Home Assistant: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
-        location, why = web()
-        if location is None:
-            return self._send(503, error_page(503, f"Home Assistant cannot open: {why}.").encode("utf-8"), "text/html; charset=utf-8")
-        return self._send(302, b"", "text/plain; charset=utf-8", overrides={"Location": location})
+            return self._page(403, f"Reload the page to open {page.section}: {SESSION_ENDED}")
+        if split.query and not entry.query:
+            return self._page(400, f"{page.section} does not accept query parameters.")
+        status, body, *sent = v2.raw_answer(entry, self._read(connection, split.path, parameters, release=release))
+        return self._send(status, body, sent[0], overrides=sent[1]) if sent else self._page(status, body)
 
     def _research_source(self, context, key: str, query: str) -> None:
         """A ledger row's stored file, from its checkout or the bulk root, opened in its own tab (sd:11630)."""
@@ -1463,17 +1474,15 @@ class Dashboard(BaseHTTPRequestHandler):
         from .source_intake import _bulk_root
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open a source: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open a source: {SESSION_ENDED}")
         file = (parse_qs(query).get("file") or [""])[0]
         try:
             found = research_screen.source_file(_root(), key, file, _bulk_root() if file.startswith("/") else None)
             if found is None:
-                return self._send(404, error_page(404, "No stored source at this address.").encode("utf-8"),
-                                  "text/html; charset=utf-8")
+                return self._page(404, "No stored source at this address.")
             body = found.read_bytes()
         except (OSError, subprocess.SubprocessError) as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         kind = research_screen.SOURCE_TYPES[found.suffix.lower()]
         # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.
         policy = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
@@ -1486,15 +1495,14 @@ class Dashboard(BaseHTTPRequestHandler):
         from .research_deck import built
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to download a deck: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to download a deck: {SESSION_ENDED}")
         found = built(key)
         try:
             body = found.read_bytes() if found is not None else None
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         if body is None:
-            return self._send(404, error_page(404, "No built deck at this address.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No built deck at this address.")
         name = key.replace("/", "-") + "-deck.pptx"
         self._send(200, body, "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                    overrides={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -1509,18 +1517,12 @@ class Dashboard(BaseHTTPRequestHandler):
 
         found = resolve(tail)
         if found is None:
-            return self._send(
-                404, error_page(404, "No such design file.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such design file.")
         target, kind = found
         try:
             body = read(target)
         except OSError as problem:
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         if kind.startswith("text/html"):
             return self._send(200, body, kind, policy=POLICY)
         self._send(200, body, kind, overrides=FONT_HEADERS if kind.startswith("font/") else ASSET_HEADERS)
@@ -1531,16 +1533,15 @@ class Dashboard(BaseHTTPRequestHandler):
         from . import studio
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open a Studio file: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open a Studio file: {SESSION_ENDED}")
         found = studio.located(connection, tail)
         if found is None:
-            return self._send(404, error_page(404, "No such Studio file.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such Studio file.")
         target, kind = found
         try:
             handle = open(target, "rb")  # noqa: SIM115 - closed below, after the answer streams
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         with handle:
             size = os.fstat(handle.fileno()).st_size
             ranged = target.suffix.lower() in studio.RANGED
@@ -1582,11 +1583,11 @@ class Dashboard(BaseHTTPRequestHandler):
         shape = re.fullmatch(r"[^/]+/lane/logs/shots-[^/]+/[^/]+\.png", tail)
         found = resolve(tail, root) if root is not None and shape else None
         if found is None:
-            return self._send(404, error_page(404, "No such screenshot.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such screenshot.")
         try:
             body = read(found[0])
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         self._send(200, body, found[1], overrides=ASSET_HEADERS)
 
     def _v2_asset(self, name: str, query: str = "") -> None:
@@ -1594,16 +1595,13 @@ class Dashboard(BaseHTTPRequestHandler):
 
         found = asset(name)
         if found is None:
-            return self._send(404, error_page(404, "No such file.").encode("utf-8"), "text/html; charset=utf-8")
-        body, kind = found
-        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True)
+            return self._page(404, "No such file.")
+        body, kind = found  # a static page, such as a plugin's diagram, answers under a document's policy (sd:14980)
+        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True, policy=documents.POLICY if kind.startswith("text/html") else None)
 
     def _static(self, name: str, query: str = "") -> None:
         if name not in STATIC_FILES:
-            return self._send(
-                404, error_page(404, "No such file.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such file.")
         body = (STATIC / name).read_bytes()
         guessed = mimetypes.guess_type(name)[0] or "application/octet-stream"
         kind = f"{guessed}; charset=utf-8" if guessed.startswith("text/") or guessed.endswith("+xml") else guessed
@@ -1854,7 +1852,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
         server.server_close()
         return 0
     kept = (options["fleet_backend"], options["metrics_backend"], options["usage_backend"])
-    server.warm_up = lambda: _warm(arguments.database, kept)
+    server.warm_up = lambda: _warm(arguments.database, kept, getattr(server.RequestHandlerClass, "served_commit", None))
     server.piece_sweep = lambda: _piece_sweep(arguments.database)
     # A run a command started before the last stop is watched again, so its journal record ends (sd:5541).
     from . import command_journal

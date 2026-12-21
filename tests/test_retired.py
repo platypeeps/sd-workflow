@@ -40,6 +40,8 @@ ALL = (".", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: `lib/sd_pack/` stays in: the helpers moved there from bin/ (sd:11310).
 CODE = (*GOVERNED, ":(exclude)lib/sd_db", ":(exclude)lib/_build.py", ":(exclude)lib/pyproject.toml",
         ":(exclude)lib/.gitignore", ":(exclude)tests/sd_db", ":(exclude)dashboard")
+#: The live prose: the design pages, skills and top-level documents, less history.
+PROSE = ("docs", "skills", "*.md", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: The pages that once prescribed a gate run before review (sd:5800, sd:8843).
 GATE_PAGES = ("WORKFLOW.md", "skills/sd-review/SKILL.md",
               "skills/sd-ship/SKILL.md", "skills/sd-check/SKILL.md")
@@ -84,7 +86,7 @@ DENIED = (
     ("a read of the cut `parked` item field (sd:10 31a)",
      r"""\.parked(?![\w])|\[["']parked["']\]|\.get\(["']parked["']"""
      r"""|getattr\([^,]+,\s*["']parked["']""",
-     ("bin",), 'if entry.get("parked"):'),
+     ("bin", "lib/sd_pack"), 'if entry.get("parked"):'),
     ("sd-review-ack (sd:3098)",
      r"sd-review-ack|sd_review_ack|review_findings_open|answer_review"
      r"|merged_review_count|pr-review-unacknowledged|expired_reviews|late_reviews",
@@ -109,6 +111,18 @@ DENIED = (
     ("the `authors` policy key (sd:10 31b2)",
      r'"authors"[^:]|"authors":\s*[^"\s]', CODE, '    "authors": [],'),
     ("the constant `posted` key (sd:10 31c)", r'"posted"', CODE, '"posted": False,'),
+    # sd:3015 made a row with `sd task add`; the register verb left with it (sd:13545 review).
+    ("the retired `sd work register` (sd:3015)", phrase("work register"), PROSE,
+     "$SD_PACK_ROOT/bin/sd-db work register docs/work/x/prd.md"),
+    # `sd db VERB` is the command; the shim is gone (sd:13764). Output prefixes (`sd-db: `) and the
+    # distribution name stay: system's machine-setup parses the first.
+    ("the `sd-db` command (sd:13764)", r"(?:bin/|`)sd-db(?=[ `])", (*PROSE, *CODE), "run `sd-db repo list`"),
+    # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
+    ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
+     "- **`repo.merge_policy`** is the runner's switch"),
+    # sd:13612: no code read them; `sd.fleet_owners` names the baseline owners.
+    ("a retired SD_* variable (sd:13612)", r"(?<![A-Za-z0-9_])SD_(BASELINE_OWNERS|HOME|STATE)(?![A-Za-z0-9_])",
+     ALL, 'export SD_HOME="$HOME"'),
     ("a gate run before review (sd:5800, sd:8843)",
      "|".join(phrase(text) for text in (
          "--gate-check main", "gate check --base",
@@ -122,6 +136,8 @@ GONE = (
     *(f"{folder}/{name}" for name in RETIRED_SKILLS for folder in ("skills", "contrib")),
     "bin/sd_sweep.py", "tests/test_sd_sweep.py",
     "bin/sd-review-ack", "tests/test_sd_review_ack.py",
+    # The old name of `sd db`, a shim until every caller moved (sd:11278, sd:13764).
+    "bin/sd-db",
     "tests/test_sd_review_ack_carried.py", "tests/test_sd_review_ack_hub.py",
     # The old pack dashboard (sd:719); `dashboard/` itself is back (sd:5987).
     "bin/sd-dashboard", "bin/sd-trackers", "tests/test_sd_dashboard.py",

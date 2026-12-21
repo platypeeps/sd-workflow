@@ -41,6 +41,22 @@ def _tmpdisk() -> types.ModuleType:
     return sys.modules["sd_tmpdisk"]
 
 
+def _gate_slots() -> types.ModuleType:
+    """`lib/sd_pack/sd_gate_slots.py`, loaded by path as `_tmpdisk` loads its module."""
+    if "sd_gate_slots" not in sys.modules:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "sd_pack",
+                            "sd_gate_slots.py")
+        spec = importlib.util.spec_from_file_location("sd_gate_slots", path)
+        assert spec is not None and spec.loader is not None, path
+        sys.modules["sd_gate_slots"] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return sys.modules["sd_gate_slots"]
+
+
+# A run no holder started takes a gate slot for its whole life, before `HOME` moves, so it queues in the
+# machine's own slot folder (sd:13991); its children inherit the holder's `SD_GATE_SLOTS=0`.
+_GATE_SLOT = _gate_slots().hold_for_tests(os.environ, sys.stderr, "tests: " + " ".join(sys.argv)[:200])
+
 # On the hub's RAM disk when it is ready, else the inherited temp dir, as before (sd:7557); off it when the
 # disk refuses the folder after the probe (sd:11002).
 os.environ["TMPDIR"] = _tmpdisk().placed(lambda place: tempfile.mkdtemp(prefix=f"sd-tests-{os.getpid()}-", dir=place),

@@ -134,6 +134,9 @@ class Start(Case):
                 self.start(items)
         with self.assertRaisesRegex(teammate.TeammateRefused, "positive number"):
             self.start([record], budget=0)
+        # sd:13890: 21600 read as seconds set a 15-day run; past a day is refused, naming the unit.
+        with self.assertRaisesRegex(teammate.TeammateRefused, "21600 minutes is 15.0 days; at most 1440"):
+            self.start([record], budget=21600)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
 
     def test_a_start_refuses_an_item_a_build_holds(self):
@@ -191,6 +194,49 @@ class Start(Case):
                 self.start([self.item(status="ready"), item])
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
         self.start([paid, associated, failed])
+
+    def test_a_second_delivery_pays_its_lane_entry(self):
+        """Lead review of sd:13776: an item already done records a later merge as a comment, and the lane still read
+        that merge's close as owed, so a reopened item took no build. Another commit's record pays nothing."""
+        from sd_db.writes import add_note
+        first, second, other = "a" * 40, "b" * 40, "c" * 40
+        paid, owed, quoted = (self.item(status="ready") for _ in range(3))
+        for item in (paid, owed, quoted):
+            self.lane(f"t{item}", {"id": f"t{item}", "item": item, "status": "merged", "claim": "deliver", "closes": [],
+                                   "merge_commit": second})
+            transition(self.db, item, "done", who="sd-ship", reason=f"delivered at {first} on origin/main")
+        add_note(self.db, paid, "comment", f"Delivered again at {second} on origin/main: sd:{paid} was already done",
+                 session="sd-ship")
+        add_note(self.db, owed, "comment", f"Delivered again at {other} on origin/main: sd:{owed} was already done",
+                 session="sd-ship")
+        add_note(self.db, quoted, "comment", f"Is it true: Delivered again at {second} on origin/main?")
+        self.assertIsNone(teammate.lane_holding(self.db, paid))
+        for item in (owed, quoted):
+            self.assertIn(f"close owed by merged lane entry t{item}", teammate.lane_holding(self.db, item) or "")
+
+    def test_only_sd_ships_exact_receipt_pays_a_lane_entry(self):
+        """Lane review of build/sd-13732-split at e4ea441f2: a comment that starts like the receipt, or the exact
+        line from another session, or a status note that names the commit inside its reason, paid the close."""
+        from sd_db.writes import add_note
+        first, second = "a" * 40, "b" * 40
+        items = [self.item(status="ready") for _ in range(4)]
+        for item in items:
+            self.lane(f"t{item}", {"id": f"t{item}", "item": item, "status": "merged", "claim": "deliver",
+                                   "closes": [], "merge_commit": second})
+            transition(self.db, item, "done", who="sd-ship", reason=f"delivered at {first} on origin/main")
+        prefixed, by_hand, in_reason, receipt = items
+        add_note(self.db, prefixed, "comment",
+                 f"Delivered again at {second} on origin/main? Reconcile still pending.", session="sd-ship")
+        add_note(self.db, by_hand, "comment",
+                 f"Delivered again at {second} on origin/main: sd:{by_hand} was already done", session="operator")
+        transition(self.db, in_reason, "ready", who="operator", reason="reopen")
+        transition(self.db, in_reason, "done", who="operator", reason=f"duplicate, never delivered at {second}")
+        add_note(self.db, receipt, "comment",
+                 f"Delivered again at {second} on origin/main: sd:{receipt} was already done", session="sd-ship")
+        for item in (prefixed, by_hand, in_reason):
+            with self.subTest(item=item):
+                self.assertIn(f"close owed by merged lane entry t{item}", teammate.lane_holding(self.db, item) or "")
+        self.assertIsNone(teammate.lane_holding(self.db, receipt))
 
     def test_a_start_refuses_an_item_a_prepared_lane_entry_delivers(self):
         """A prepared entry waits for a hand merge: still a delivery in flight, item and closes (pack sd:7288)."""
@@ -577,6 +623,38 @@ class Release(Case):
     def tick(self):
         return build_run.dispatch(self.db, owner="fixture", load=None, load_cap=None, interactive=None,
                                   spawn=lambda ident: None, lane=lambda row, items: None, why="fixture")
+
+
+class LatestDelivery(unittest.TestCase):
+    """Lead ruling #137880 on sd:13776: a receipt reader took one delivery, the first, not the latest."""
+
+    FIRST, SECOND = "a" * 40, "b" * 40
+
+    def notes(self, *extra):
+        done = {"kind": "status_change", "body": f"in_progress -> done by sd-ship: delivered at {self.FIRST} on origin/main",
+                "session": "sd-ship"}
+        again = {"kind": "comment", "body": f"Delivered again at {self.SECOND} on origin/main: sd:7 was already done",
+                 "session": "sd-ship"}
+        return [done, again, *extra]
+
+    def test_a_second_delivery_is_the_latest_and_the_first_still_counts(self):
+        reads = import_module("sd_db.reads")
+        self.assertEqual(reads.deliveries(self.notes()), [self.SECOND, self.FIRST])
+
+    def test_the_status_reader_names_the_second_delivery(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
+        sd_lib = import_module("sd_lib")
+        self.assertEqual(sd_lib.delivery_receipt(self.notes()), self.SECOND)
+
+    def test_a_copy_from_another_session_or_a_later_hand_close_is_no_delivery(self):
+        reads = import_module("sd_db.reads")
+        copy = {"kind": "comment", "session": "operator",
+                "body": f"Delivered again at {'c' * 40} on origin/main: sd:7 was already done"}
+        self.assertEqual(reads.deliveries(self.notes(copy)), [self.SECOND, self.FIRST])
+        reopen = {"kind": "status_change", "body": "done -> ready by operator", "session": "operator"}
+        close = {"kind": "status_change", "body": "ready -> done by operator: closed by hand", "session": "operator"}
+        self.assertEqual(reads.deliveries(self.notes(reopen, close)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

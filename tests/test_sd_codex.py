@@ -229,6 +229,14 @@ class WhatDoesNot(CodexCase):
         self.scan()
         self.assertEqual(self.rows(), [])
 
+    def test_a_pasted_path_names_no_skill(self):
+        """sd:13583: a turn opening with a file path is no slash command."""
+        texts = ("/tmp/a/b.jpg", "/private/tmp/x.sh run it", "//bad", "/a:b:c", "/-x", "/sd-é")
+        self.transcript("2026-09-01", "aaa", meta("/a"),
+                        *(typed(text, "2026-09-01T09:01:00.000Z") for text in texts))
+        self.scan()
+        self.assertEqual(self.rows(), [])
+
     def test_a_skill_path_that_is_not_under_codex_is_not_a_codex_use(self):
         """`~/.claude/skills/<name>/SKILL.md` in a transcript is Claude's row.
 

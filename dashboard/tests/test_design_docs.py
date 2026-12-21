@@ -15,6 +15,7 @@ fails CI in this repository.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import re
 import tempfile
@@ -484,6 +485,31 @@ class Hashes(unittest.TestCase):
         """Stand in for `documents.DIAGRAM_SCRIPTS`, which is what `--hashes` answers to."""
         return mock.patch.object(documents, "DIAGRAM_SCRIPTS",
                                  tuple(self.digest(b) for b in bodies))
+
+    def builds(self, *builds):
+        """Stand in for `documents.DIAGRAM_BUILDS`, each build's scripts, and the pin they make."""
+        digests = tuple(tuple(self.digest(b) for b in build) for build in builds)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(documents, "DIAGRAM_BUILDS", digests, create=True))
+        stack.enter_context(mock.patch.object(documents, "DIAGRAM_SCRIPTS",
+                                              tuple(dict.fromkeys(d for build in digests for d in build))))
+        return stack
+
+    def test_pages_of_one_pinned_build_pass_beside_another_build(self):
+        """sd:14980 review: two Archify builds are pinned while served diagrams carry both. Pages of one
+        build named the other build's runtime as "pinned and on no page" and exited 1."""
+        self.page("diagram-a.html", "let x=1;", "let y=2;")
+        self.page("diagram-b.html", "let x=1;", "let y=2;")
+        with self.builds(("let x=1;", "let y=2;"), ("let x=1;", "let z=3;")), self.captured() as printed:
+            self.assertEqual(design_docs.hashes(self.root), 0, printed.text)
+
+    def test_pages_that_match_no_whole_build_still_fail(self):
+        # One script of a build is no build: archify dropped one, and the other pin matches nothing.
+        self.page("diagram-a.html", "let x=1;")
+        self.page("diagram-b.html", "let x=1;")
+        with self.builds(("let x=1;", "let y=2;"), ("let x=1;", "let z=3;")), self.captured() as printed:
+            self.assertEqual(design_docs.hashes(self.root), 1)
+        self.assertIn(self.digest("let y=2;"), printed.text)
 
     def test_the_pinned_scripts_on_every_page_exit_zero(self):
         self.page("diagram-a.html", "let x=1;", "let y=2;")
@@ -1383,6 +1409,189 @@ class ABrokenSpecKeepsBothModesRed(unittest.TestCase):
         self.spec.write_text("{ not json")
         self.assertEqual(design_docs.render(self.root), 1)
         self.assertEqual(design_docs.render(self.root, check=True), 1)
+
+
+# -- the documents this repository ships (sd:13545, moved from the system checkout with its checks)
+
+def tree_sources(root):
+    return sorted((root / design_docs.SOURCES).glob("*.md"))
+
+
+def title_problems(root):
+    return [f"{path.name} has no title" for path in tree_sources(root)
+            if not design_docs.frontmatter(path.read_text())[0].get("title")]
+
+
+def status_problems(root):
+    return [f"{path.name} states nothing about what was verified" for path in tree_sources(root)
+            if "## Status" not in design_docs.frontmatter(path.read_text())[1]]
+
+
+#: A construct the converter's subset does not support, reaching a page as literal punctuation.
+LEAKS = ((r"\*\*", "bold markers"), (r"^\s*[-*] ", "a list marker"),
+         (r"^\s*\|", "a table row"), (r"^#{1,6} ", "a heading marker"))
+
+
+def leak_problems(root):
+    found = []
+    for path in tree_sources(root):
+        body = design_docs.frontmatter(path.read_text())[1]
+        # The `@jobs` table is the system checkout's; a placeholder row keeps the check off the machine.
+        body = re.sub(r"^@jobs\s*$", "| `job` | `0 2 * * *` | shell | Runs. |", body, flags=re.M)
+        body = design_docs.expand_diagrams(body, {}, [], root, [])
+        html, _ = design_docs.markdown_to_html(body)
+        outside = re.sub(r"<pre><code.*?</code></pre>", "", html, flags=re.S)
+        outside = re.sub(r"<code>.*?</code>", "", outside, flags=re.S)
+        found += [f"{path.name} leaks {what} into the rendered page"
+                  for pattern, what in LEAKS if re.search(pattern, outside, re.M)]
+    return found
+
+
+def diagram_problems(root):
+    diagrams = root / design_docs.SOURCES / "diagrams"
+    return [f"{path.name} names diagram {match.group(1)}, which has no json"
+            for path in tree_sources(root)
+            for line in design_docs.frontmatter(path.read_text())[1].split("\n")
+            if (match := design_docs.DIAGRAM.match(line))
+            and not (diagrams / f"{match.group(1)}.json").is_file()]
+
+
+def link_problems(root):
+    stems = {path.stem for path in tree_sources(root)}
+    return [f"{path.name} links {target}.html, which no source produces"
+            for path in tree_sources(root)
+            for target in re.findall(r"\]\(([A-Za-z0-9._-]+)\.html\)", path.read_text())
+            if target not in stems]
+
+
+def citation_problems(root):
+    return [f"{path.name} cites {hit}; cite an anchor instead"
+            for path in tree_sources(root)
+            for hit in re.findall(r"[\w./-]+\.(?:py|sh|js|yml):\d+", path.read_text())]
+
+
+def paragraphs(path):
+    """Each paragraph of a source with its first line number; a fenced block is one paragraph."""
+    found: list[tuple[int, str]] = []
+    lines: list[str] = []
+    start, fenced = 1, False
+    for number, line in enumerate(path.read_text().split("\n") + [""], 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if line.strip() or fenced:
+            if not lines:
+                start = number
+            lines.append(line)
+        elif lines:
+            found.append((start, "\n".join(lines)))
+            lines = []
+    return found
+
+
+#: The checkout the documents came from, whose tools they still describe (sd:13545).
+ELSEWHERE = "system checkout"
+#: A backticked repo-relative file or folder: a slash, then a name with an extension, or a trailing slash.
+PATH_SPAN = re.compile(r"`((?:\.?[\w-]+/)+(?:[\w.-]+\.[a-z]+|))[`\s]")
+
+
+def command_problems(root):
+    """A work-item filing the reader copies must run: `sd task add` refuses a task with no priority."""
+    return [f"{path.name}:{start} files a work item with no --priority"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            for line in text.split("\n")
+            if re.search(r"sd task add [\"<-]", line) and "--kind idea" not in line
+            and not re.search(r"--priority [1-4N]\b", line)]
+
+
+def path_problems(root):
+    """A path this checkout does not hold is named with the checkout that does; a research repo's numbered
+    folder (`10-sources/`) is no path of this checkout."""
+    return [f"{path.name}:{start} names {span}, which this checkout does not hold"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            for span in PATH_SPAN.findall(text)
+            if not (root / span).exists() and not span.startswith(("docs/dashboard/", "docs/work/"))
+            and not re.match(r"(\d\d|NN)-", span)
+            and ELSEWHERE not in " ".join(text.split())]
+
+
+def place_problems(root):
+    """`this repository` is this pack: a paragraph about a system tool names the system checkout."""
+    return [f"{path.name}:{start} says this repository beside a system checkout tool"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            if re.search(r"[Tt]his\s+repository", text) and re.search(r"local-[a-z]|adversarial-gate", text)]
+
+
+CHECKS = (title_problems, status_problems, leak_problems, diagram_problems, link_problems,
+          citation_problems, command_problems, path_problems, place_problems)
+
+
+class TheShippedDocuments(unittest.TestCase):
+    """What this repository ships, rendered from this checkout (sd:13545)."""
+
+    def test_the_renderer_reads_this_checkout(self):
+        self.assertEqual(design_docs.repo_root(), design_docs.PACK_ROOT)
+        names = {path.name for path in tree_sources(design_docs.PACK_ROOT)}
+        self.assertTrue({"overview.md", "jobs.md", "coding-workflow.md"} <= names, names)
+        self.assertTrue(list((design_docs.PACK_ROOT / design_docs.SOURCES / "diagrams").glob("*.json")))
+
+    def test_the_jobs_table_still_reads_the_system_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"SYSTEM_TOOLS_ROOT": tmp}):
+            self.assertEqual(design_docs.jobs_dir(design_docs.PACK_ROOT),
+                             Path(tmp) / "local-cron-jobs" / "examples")
+            self.assertEqual(design_docs.jobs_dir(Path(tmp) / "fixture"),
+                             Path(tmp) / "fixture" / "local-cron-jobs" / "examples")
+
+    def test_every_check_passes(self):
+        for check in CHECKS:
+            with self.subTest(check=check.__name__):
+                self.assertEqual(check(design_docs.PACK_ROOT), [])
+
+
+class PlantedDocumentFaults(unittest.TestCase):
+    """Each check names a fault planted in a temporary tree, so one that stopped looking fails here."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.design = self.root / design_docs.SOURCES
+        (self.design / "diagrams").mkdir(parents=True)
+
+    def doc(self, name, text):
+        (self.design / name).write_text(text)
+
+    def test_a_clean_tree_has_no_problem(self):
+        self.doc("good.md", "---\ntitle: Good\n---\n\n# Good\n\nProse.\n\n@jobs\n\n"
+                 "Run `sd task add \"<title>\" --priority 3`; `sd task add` files it.\n\n"
+                 "The system checkout runs `tests/gone.sh`.\n\n## Status\n\nChecked.\n")
+        for check in CHECKS:
+            with self.subTest(check=check.__name__):
+                self.assertEqual(check(self.root), [])
+
+    def test_each_fault_is_named(self):
+        for name, text, check, problem in (
+                ("bare.md", "---\ntitle: Bare\n---\n\nProse only.\n", status_problems,
+                 "bare.md states nothing about what was verified"),
+                ("untitled.md", "# Untitled\n\n## Status\n", title_problems, "untitled.md has no title"),
+                ("d.md", "---\ntitle: D\n---\n\n@diagram nowhere\n\n## Status\n", diagram_problems,
+                 "d.md names diagram nowhere, which has no json"),
+                ("l.md", "---\ntitle: L\n---\n\nSee [it](gone.html).\n\n## Status\n", link_problems,
+                 "l.md links gone.html, which no source produces"),
+                ("c.md", "---\ntitle: C\n---\n\nSee tool.sh:42 for it.\n\n## Status\n", citation_problems,
+                 "c.md cites tool.sh:42; cite an anchor instead"),
+                ("m.md", "---\ntitle: M\n---\n\nA **never closed.\n\n## Status\n", leak_problems,
+                 "m.md leaks bold markers into the rendered page"),
+                ("a.md", "---\ntitle: A\n---\n\n```sh\nsd task add \"<title>\"\n```\n\n## Status\n",
+                 command_problems, "a.md:5 files a work item with no --priority"),
+                ("p.md", "---\ntitle: P\n---\n\nIt runs `tests/gone.sh` first.\n\n## Status\n",
+                 path_problems, "p.md:5 names tests/gone.sh, which this checkout does not hold"),
+                ("w.md", "---\ntitle: W\n---\n\n`local-bin-links` links this\nrepository's tools.\n",
+                 place_problems, "w.md:5 says this repository beside a system checkout tool")):
+            with self.subTest(name=name):
+                for old in self.design.glob("*.md"):
+                    old.unlink()
+                self.doc(name, text)
+                self.assertEqual(check(self.root), [problem])
 
 
 if __name__ == "__main__":

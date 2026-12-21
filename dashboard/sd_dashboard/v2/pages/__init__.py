@@ -7,7 +7,8 @@ shared line: `v2.PAGES`, `v2.SECTIONS`, `/ui/sections.js`, the server's API
 dispatch are all built from `PAGES`.
 
 A module imports its screen on first use, inside the function that reads it,
-as `server.py` did: enumerating the pages loads no collector.
+as `server.py` did: enumerating the pages runs no collector. What `PAGE` itself names (a `Command`, an upload's bounds)
+is imported at the top.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
-__all__ = ["Api", "PAGES", "Page", "Read", "attention", "collect", "place_views"]
+__all__ = ["Action", "Api", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,42 @@ class Api:
 
 
 @dataclass(frozen=True)
+class Upload:
+    """A raw upload route (sd:13737): the server stages a POST's bytes at `path` (`source_intake.stage`), under its hash,
+    when the file's suffix is one of `suffixes` (lower case, with the dot) and it holds at most `limit` bytes."""
+
+    path: str
+    suffixes: tuple[str, ...]
+    limit: int
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A setting row the page reads (sd:13737), which Settings' Dashboard section lists with `text` and saves.
+
+    `lines` is a list, saved whole with its digest; any other row is one value. `pattern` is a value's full-match regex
+    (a list of words gives a select) and `problems(text)` names what else is wrong with a text, none when it parses.
+    """
+
+    key: str
+    text: str
+    pattern: str = ""
+    lines: bool = False
+    problems: Callable[[str], list[str]] | None = None
+
+
+@dataclass(frozen=True)
+class Action:
+    """A Run action of a page (sd:14967): `POST /api/actions/run` with `{"action": name, ...fields}` runs the
+    `run_actions.Step` that `check(connection, values, jobs)` answers, as it runs a core action. `name` is
+    `<prefix>.<verb>`, and the check refuses with a `ValueError` before anything ran."""
+
+    name: str
+    label: str
+    check: Callable
+
+
+@dataclass(frozen=True)
 class Page:
     """One v2 page. `routes[0]` is the address the rail opens."""
 
@@ -80,6 +117,15 @@ class Page:
     name: str = ""
     #: Further addresses the page serves with another file, each `(full-match regex, html)`: a row's own page (sd:11214).
     more: tuple[tuple[str, str], ...] = ()
+    #: What the core does for the page beyond its routes (sd:13737): the POSTs the execution journal records
+    #: (`command_journal.Command`), its raw upload routes, and the setting rows Settings edits for it.
+    commands: tuple[Any, ...] = ()
+    uploads: tuple[Upload, ...] = ()
+    settings: tuple[Setting, ...] = ()
+    #: Its Run actions, and its GETs outside `/api/` (sd:14967), under `/<prefix>/`, for a page's session alone. A raw read
+    #: answers `(status, bytes, type, headers)`, such as a redirect or a download, or `(status, text)` for the error page.
+    actions: tuple[Action, ...] = ()
+    raw: tuple[Api, ...] = ()
 
 
 def attention(states, what: dict[str, str]) -> dict:

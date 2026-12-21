@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -53,7 +54,7 @@ from sd_db.protection import github_slug
 from sd_db.records import DOCUMENT_VIEWS
 from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
-from sd_db.writes import parked_since
+from sd_db.writes import parked_since, status_under_park
 
 from . import issue_filing, sweep
 from .markup import href
@@ -63,6 +64,21 @@ __all__ = ["details", "document"]
 
 #: The board's columns, in order: `workflow.TASK_STATUSES`. Keys 1-5 follow it.
 STATUSES = workflow.TASK_STATUSES
+
+
+def repo_labels(paths):
+    """Each path's shortest distinct suffix, as a function of the path; full paths remain in filters and Details."""
+    parts = {path: Path(path).parts for path in set(paths) if path}
+    labels = {}
+    for path, components in parts.items():
+        for depth in range(1, len(components) + 1):
+            suffix = components[-depth:]
+            if sum(other[-depth:] == suffix for other in parts.values()) == 1:
+                labels[path] = path if suffix[0] == "/" else "/".join(suffix)
+                break
+        else:
+            labels[path] = path
+    return lambda path: labels.get(path, "—")
 
 
 def _build_states(connection, *, now: str) -> dict[int, str]:
@@ -132,7 +148,7 @@ def _document(connection, *, now: str) -> dict:
             "ideas": list(reads.IDEA_KINDS),
             "realms": {key: found[key] for key in ("state", "source", "problems")},
             # The Personal and Work views' Run sweep (sd:5096, sd:5097): each realm's last run, and whether one runs now.
-            "sweeps": {realm: sweep.status(None, realm) for realm in sweep.REALMS[1:]}}
+            "sweeps": {realm: sweep.status(realm) for realm in sweep.REALMS}}
 
 
 #: The followup `fields.owed_by` value of a followup someone else owes the operator (sd:11216); any other is the
@@ -224,6 +240,56 @@ def _owed_by(item) -> str | None:
     return OWED_BY_OTHERS if isinstance(fields, dict) and fields.get("owed_by") == OWED_BY_OTHERS else None
 
 
+#: What a Jira or GitHub issue row says for a person no shadow row names (sd:13784, ruling #127200).
+UNKNOWN = "unknown"
+#: `_issue_people`'s value for a GitHub ref only pull request rows name: no issue (sd:13784 re-review).
+PULL = "pull"
+
+
+def _issue_people(connection) -> dict:
+    """Each shadow issue's creator and owner by the ref that names it (sd:13784): `("github", "owner/repo#N")`, the
+    repository lowercased as GitHub matches it, or `("jira", "KEY-N")` from the url's `/browse/KEY-N`. A ref two
+    rows share is None: neither is known to be its issue. A GitHub ref only pull request rows name is PULL: GitHub
+    Merge files a pull request's task under the same `github:owner/repo#N` form (pr_merge), and it is no issue."""
+    from urllib.parse import urlsplit
+
+    issues: dict = {}
+    pulls: set = set()
+    for row in reads.issue_shadows(connection):
+        if row["tracker"] == "github":
+            if not isinstance(row["repo"], str) or not isinstance(row["number"], int):
+                continue
+            key = ("github", f"{row['repo'].lower()}#{row['number']}")
+        else:
+            try:
+                found = re.fullmatch(r".*/browse/([A-Z][A-Z0-9_]+-[1-9][0-9]*)", urlsplit(str(row["url"])).path)
+            except ValueError:
+                continue
+            if not found:
+                continue
+            key = ("jira", found[1])
+        if row["tracker"] == "github" and row["kind"] == "pull":
+            pulls.add(key)
+            continue
+        person = lambda value: value.strip() if isinstance(value, str) and value.strip() else UNKNOWN  # noqa: E731
+        issues.setdefault(key, []).append({"by": person(row["author"]), "owner": person(row["assignee"])})
+    out: dict = {key: PULL for key in pulls - issues.keys()}
+    # A ref an issue row and a pull request row both name is still an issue, but neither row is known to be it.
+    out.update({key: rows[0] if len(rows) == 1 and key not in pulls else None for key, rows in issues.items()})
+    return out
+
+
+def issue_people(people: dict, item) -> dict | None:
+    """A Jira or GitHub issue item's creator and owner (`by`, `owner`), "unknown" where no one shadow row says;
+    None for an item whose ref names no such issue, or a pull request only (sd:13784 re-review)."""
+    ref = issue_filing.ref_of(item)
+    if ref is None:
+        return None
+    key = ("github", ref[1].lower()) if ref[0] == "github" else ref
+    found = people.get(key)
+    return None if found == PULL else found or {"by": UNKNOWN, "owner": UNKNOWN}
+
+
 def _rows(connection, rows, found, *, now: str) -> list[dict]:
     """One Tasks row per item row, in order: the shape `/api/tasks` lists and `details` gives an item it leaves out.
 
@@ -233,11 +299,9 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db.today import landing_ids
 
     from .email_draft import _swept_by
-    from .hoa_screen import checkout
-    from .places import area_of, realm_of, report_realm
-    from .screens import _repo_labels
+    from .places import area_of, checkout, placed_repo, realm_of, report_realm
 
-    label = _repo_labels(row["repo"] for row in rows)
+    label = repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
     # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
     landing = landing_ids(connection, rows)
@@ -245,6 +309,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     rules = found["list"] if found["state"] in ("read", "partial") else None
     out = []
     filing = {}
+    people = _issue_people(connection)
     sources = None
     lane = None  # `reads.lane_entries_by_item`, read once for the page's split rows (sd:12761)
     for row in rows:
@@ -276,6 +341,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "allowed": workflow.allowed_statuses(connection, row["id"], state=state),
             "edit": _edit_capability(row),
             "parked": parked_since(row),
+            # The status a park left (`park.from`), which a Parked row names (sd:12744); `parked` when unread.
+            "park_from": status_under_park(row) if row["status"] == "parked" else None,
             # Build takes a blocked item whose bundle a split holds (pack sd:9581); its Retry refuses. And one
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
@@ -293,17 +360,21 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # The place Tasks' Realm HOA and Home filter on: the HOA and Home pages' Tasks rule (`places.area_of`).
             # pack sd:8010: an item's own area (`fields.area`) wins, and `area_set` says so: such a row sits in its
             # area's tab alone, not in Personal or a realm tab.
-            "area": area_of(row["repo"], row["kind"], hoa, own := workflow.item_area(state["item"])),
+            "area": area_of(placed := placed_repo(row["repo"], state["item"]), row["kind"], hoa,
+                            own := workflow.item_area(state["item"])),
             "area_set": bool(own) and row["kind"] != "report",
             # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
             "hotfix": workflow.item_hotfix(state["item"]) or "off",
             "hotfix_off": hotfix_unread(state["item"]),
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
             "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
-                      else realm_of(row["repo"], row["kind"], rules, hoa)),
+                      else realm_of(placed, row["kind"], rules, hoa)),
             # File GitHub issue and File Jira issue (sd:5103): where each would file, or why it is off; and the
             # issue the item's ref names, for the row's link icon.
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
+            # sd:13784: a Jira or GitHub issue item's creator and owner from its shadow row; the Queue's External
+            # filter hides the rows that have one.
+            "external": issue_people(people, state["item"]),
             # sd:10915: an advisory item, so a refresh hides one filed after /api/now's `advisories.ids` read.
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
             # sd:11977: a converted work row keeps its folder's repository, as edit_item refuses the move.
@@ -437,7 +508,7 @@ def _note(note) -> dict:
 
 
 def _external(connection, row, *, now: str) -> dict | None:
-    """v1's External context (`screens.external_context`) as data: None when the item has no tracker reference."""
+    """The item's External context as data: None when the item has no tracker reference."""
     from sd_db import progress
 
     shadow = reads.item_shadow(connection, row["id"])
@@ -566,13 +637,106 @@ def _brief(item) -> dict | None:
             "sha256": sha if isinstance(sha, str) else None}
 
 
+PROPOSAL_KEYS = frozenset({"path", "line_start", "line_end", "body"})
+
+
+def _proposals(state) -> list[dict]:
+    """A skill review's open proposal notes, which Details' Apply proposals sends (sd:13654: the item page's form went);
+    [] for any other item. A note whose body is not a proposal's object is left out, as the form left it out."""
+    from sd_db import skills_catalog
+
+    if not skills_catalog.is_review(state["item"]):
+        return []
+    out = []
+    for note in state["notes"]:
+        if note["kind"] != "proposal" or note["resolved_at"]:
+            continue
+        try:
+            detail = json.loads(note["body"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(detail, dict) and PROPOSAL_KEYS <= set(detail):
+            out.append({"note": note["id"], "path": str(detail["path"]),
+                        "lines": f"{detail['line_start']}–{detail['line_end']}", "body": str(detail["body"])})
+    return out
+
+
+def _fields(connection, item) -> dict | None:
+    """The item's fields as an object, or None when they do not read (sd:13654 blocker 1). A report's verdict is
+    `reporting.fields_document`'s, so NULL and '' do not read there, as retention reads them (sd:873); any other item's
+    NULL or '' is empty."""
+    from sd_db import reporting
+
+    if item["kind"] != "report" and not item["fields"]:
+        return {}
+    try:
+        fields = reporting.fields_document(connection, item["fields"])
+    except reporting.UnreadableFields:
+        return None
+    return fields if isinstance(fields, dict) else None
+
+
+#: A recorded commit `git show` may take: a hex id, never text git would read as an option.
+COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def _artifact(item) -> dict | None:
+    """A `docs/work` row's file at its recorded commit (HEAD when none is recorded), as v1's item page read it
+    (sd:13654 blocker 2); `text` is None when git cannot read it there. None for any other item."""
+    if item["source"] != "docs/work" or not item["repo"] or not item["path"]:
+        return None
+    from sd_db.paths import disk
+
+    commit = item["source_commit"] or "HEAD"
+    out = {"path": item["path"], "commit": commit, "text": None}
+    if commit != "HEAD" and not COMMIT.fullmatch(commit):
+        return out
+    try:
+        done = subprocess.run(["git", "-C", str(disk(item["repo"])), "show", f"{commit}:{item['path']}"],
+                              capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    return {**out, "text": done.stdout} if done.returncode == 0 else out
+
+
+def _writing(connection, item) -> dict | None:
+    """A writing piece's current draft and its review checks, read from one snapshot as v1's item page read them
+    (sd:14818). `draft` is None when the file does not read (item-view.js's `markdown` drops its frontmatter), and
+    `problems` names a read that failed. None for any other item."""
+    if item["kind"] != "idea" or item["piece"] is None:
+        return None
+    from sd_db import writing
+
+    try:
+        detail = writing.piece_state(connection, item["id"])["writing"]
+    except (WorkflowError, ValueError, KeyError) as error:
+        # The page still opens, and says the checks were not read rather than that they pass.
+        return {"stage": item["stage"], "ok": False, "problems": [f"not read: {error}"], "draft": None}
+    return {"stage": detail["stage"], "ok": detail["gates"]["ok"], "problems": detail["gates"]["problems"],
+            "draft": detail["document"]}
+
+
+def _report_truncated(item, fields: dict | None) -> bool | None:
+    """Whether a report's kept output is cut, for the item page's notice (sd:14819); None for any other item."""
+    from .reports_screen import _cut
+
+    if item["kind"] != "report":
+        return None
+    fields = fields or {}
+    report, repeats = fields.get("report"), fields.get("repeats")
+    return _cut(report if isinstance(report, dict) else {}, repeats)
+
+
 def _details(connection, item: int, *, now: str) -> dict:
-    from sd_db import build, operations
+    from sd_db import build, contributions, operations
 
     from .places import realms
 
     state = workflow.item_state(connection, item)
+    fields = _fields(connection, state["item"])
     row = reads.item_by_id(connection, item)
+    # A contribution followup still on the operator: Resolve answers it, and a closed one offers Acknowledge (sd:13740).
+    answerable = contributions.answerable_notes(connection, item)
     builds = []
     for build_row in reads.item_builds(connection, item):
         held = operations.build_state(connection, build_row["id"])
@@ -598,16 +762,23 @@ def _details(connection, item: int, *, now: str) -> dict:
     return {
         "read": now, "item": state["item"], "revision": state["revision"],
         "history": [_note(note) for note in state["notes"] if note["kind"] == "status_change"],
-        "notes": [_note(note) for note in state["notes"] if note["kind"] != "status_change"],
+        "notes": [{**_note(note), "answerable": note["id"] in answerable} for note in state["notes"]
+                  if note["kind"] != "status_change"],
         "builds": builds, "allowed": workflow.allowed_statuses(connection, item, state=state),
         "external": _external(connection, row, now=now),
         "pull": _pull(connection, state),
         "documents": _documents(connection, state),
-        "published": _published(connection, state),
+        "published": _published(connection, state, fields or {}),
+        # False when the fields do not read: Details says so and names the terminal's command, as v1's page did.
+        "fields_read": fields is not None,
+        "report_truncated": _report_truncated(state["item"], fields),
         "blocked_by": _blocked_by(connection, state),
         "base": _base(state),
         "brief": _brief(state["item"]),
-        "experiment": _experiment(connection, state),
+        "artifact": _artifact(state["item"]),
+        "writing": _writing(connection, state["item"]),
+        "proposals": _proposals(state),
+        "experiment": _experiment(connection, state, fields),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),
         # The item page (sd:11215) reads this alone: whether an edit writes the lead, as the list document says.
@@ -615,7 +786,7 @@ def _details(connection, item: int, *, now: str) -> dict:
     }
 
 
-def _published(connection, state) -> list[dict]:
+def _published(connection, state, fields: dict) -> list[dict]:
     """Where the item's work was published (sd:3465), in the design's order: each document in `fields.published`
     with its channel links, then `fields.writing.published_urls`, then each publication claim's url.
 
@@ -623,7 +794,6 @@ def _published(connection, state) -> list[dict]:
     """
     from sd_db.channels import CHANNELS
 
-    fields = json.loads(state["item"]["fields"] or "{}")
     link = lambda channel, url: {"channel": channel, "url": url, "href": href(url, ("https", "http", "obsidian"))}  # noqa: E731
     out = []
     published = fields.get("published")
@@ -676,7 +846,7 @@ def _blocked_by(connection, state) -> list[dict]:
     return out
 
 
-def _experiment(connection, state) -> dict:
+def _experiment(connection, state, fields: dict | None) -> dict:
     """The item's experiments designation (sd:4639, pack sd:3982), as `sd task edit --experiment` spells it.
 
     `value` is `yes`, `of:<m>`, `off` or None; `choices` are the `of:<m>` values for each other designated experiment,
@@ -689,7 +859,9 @@ def _experiment(connection, state) -> dict:
     except ImportError:
         return {"value": None, "row": None, "choices": [], "reason": "this sd_db has no projection; update the command pack"}
     try:
-        held = projection.designation(json.loads(item["fields"] or "{}"), item["id"])
+        if fields is None:
+            raise ValueError("the item's fields do not read")
+        held = projection.designation(fields, item["id"])
         designated = projection.designated_rows(connection)
     except (projection.ProjectionRefusal, ValueError) as error:
         return {"value": None, "row": None, "choices": [], "reason": f"the designation cannot be read: {error}"}

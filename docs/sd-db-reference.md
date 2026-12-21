@@ -114,7 +114,7 @@ The refusal of the hub's own addresses keeps a second account on the hub out.
 The hub refuses a satellite whose `sd_db` build differs, with `BuildMismatch`.
 Nothing installs a build: the pack's `lib/` is the one copy (sd:3280).
 The satellite stage reports the build as `DIFFERS`, with both sides' values.
-It names the `repo-sync.sh follow` verb that moves the pack to the hub's commit.
+It names the `repo-sync follow` verb that moves the pack to the hub's commit.
 
 ### A lost `COMMIT`: `request_outcome`
 
@@ -224,7 +224,7 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 
 `repo.channels` names the publish channels a repository uses, and the folder each one writes to (sd:3462).
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
-The design is `docs/work/2026-10-13-channels/design.md`.
+Its design page was removed when sd:3471 was done; git history keeps it.
 
     bin/sd db repo channels PATH                          # print: canonical JSON or none; no row exits 1
     bin/sd db repo channels PATH notion=Example drive=    # set; prints before -> after
@@ -239,7 +239,7 @@ A value stored before still reads, and publishes nothing to it: a setting that n
 The feed is inbound, not a channel: a setting naming only a feed publishes as no setting, and `channels.outbound` drops it for every publisher.
 `jira=KEY` and `github=OWNER/NAME` name the repo's issue sources (sd:3461), inbound like the feed: the `repo` value that tracker's `shadow` rows carry, a Jira project key or a GitHub `owner/name`.
 `repos.issue_sources` reads them for Today and Tasks; a managed repo refuses `github` and reads one set before as none, since managed repos use no GitHub issues.
-`email=LABEL,LABEL` names the mail aliases the repo owns (sd:4191), inbound too: one to eight labels of `alias|<label>|<address>` lines in `local-mail-intake`'s conf, lower-case names, stored sorted. The address stays in that file, so an `@` refuses. `repos.mail_aliases` reads them for Today. Before rolling the pack back past this key, or running `sd db` from an older checkout, clear it from each repo that names it: a build from before it refuses the whole setting, and its next set replaces the whole setting, every other key with it. This build refuses such a set instead: over a stored value it cannot read, a set with no `before` exits 1, and `none` then a set is the way through. Design: `docs/work/2026-10-14-email-slack-channels/design.md`.
+`email=LABEL,LABEL` names the mail aliases the repo owns (sd:4191), inbound too: one to eight labels of `alias|<label>|<address>` lines in `local-mail-intake`'s conf, lower-case names, stored sorted. The address stays in that file, so an `@` refuses. `repos.mail_aliases` reads them for Today. Before rolling the pack back past this key, or running `sd db` from an older checkout, clear it from each repo that names it: a build from before it refuses the whole setting, and its next set replaces the whole setting, every other key with it. This build refuses such a set instead: over a stored value it cannot read, a set with no `before` exits 1, and `none` then a set is the way through. Its design page was removed when sd:4191 was done; git history keeps it.
 `repos.mine_issues` reads each repo's open issues whose `shadow.reason` is `assigned` or `filed` (sd:4636); both collectors write the reason, `watched` rows stay synced and hidden, and a row synced before migration 34 reads unknown until a collect sees it again.
 A set naming any channel replaces the channels; one naming none keeps them, so the dashboard form never drops a source. Each inbound key (feed, jira, github, email) is set on its own: a set that leaves one out keeps it. `none` clears all of it; to drop one source, clear and set the rest again. The verb prints `before -> after`, as stored.
 A folder is a name, never an id or a URL: no leading `/`, no `.` or `..` segment, no control character.
@@ -334,7 +334,7 @@ Each key is a kind; each value is the object the old `.github/` file held, or fo
 | `check_scope` | `sd-check --base` docs-only scope | `.github/sd-check-scope.json` |
 | `status` | `sd-status` accepted gaps, `sd-ship merge` declared gap | `.github/sd-status.json` |
 | `experiment` | the system dashboard's research project link: `page` and `data_source`, Notion ids, and optional `url` and `title` (sd:5302) | none |
-| `policy` | the repository's rules for agents (`lib/sd_pack/sd_repo_policy.py`, sd:6715): `mode`, `commit`, `push`, `pr`, `merge_method`, `issues`, `issues_scope`, `review`, `commit_convention`, `base` (the branch pull requests open and merge against when not GitHub's default, such as `nightly`: `sd-ship`, the build and the lane all take it, sd:12894), `runtime_data` (globs of files code reads as data, by no name: a build's ruling round that changes one applies no reject or file ruling, sd:10906); an org or external repository never takes `auto`; no kind reads as today's managed defaults. `sd-ship merge` reads it at merge time: it merges by `merge_method` (sd:6790; under rebase, prepare folds `fixup!` commits, writes the trailers on the tip and force-pushes it with a lease), and `review.human` holds the merge until that many humans approve the head; `ci` `{provider: jenkins, url, job}` makes the merge wait for a green Jenkins build of the head (`{pr}` in `job` is the PR number), and an unreachable Jenkins holds it as `ci_unreachable`; `test` `{setup, env, teardown}` is the recipe `sd-check` runs around the checks: unset `env` names or a failed `setup` fail them unrun, and `teardown` runs after them; `release` `{deploy_repo, file, key, verify}` is the chain the lane runs after a merge (`lib/sd_pack/sd_release.py`, sd:6881, sd:7014): it pushes the next semver tag from `commit_convention.release_types` (default `feat`, `fix`; an empty list releases nothing) on origin's main; with `deploy_repo`, `file` and `key`, declared together, it opens a PR in the deploy repository setting `key` in `file` to the version, in the deployed value's form, and merges it with `gh pr merge --match-head-commit` once the deploy repository's own policy gates pass (green checks, `review.human`, a Jenkins `ci`), staying at merge until GitHub reads it `MERGED`; then it runs `verify` in a detached worktree at the merged deploy commit, or at the tagged commit when no deploy is declared, with `SD_RELEASE_TAG` and `SD_RELEASE_VERSION`; each act a policy holds at ask files one question on the item and waits for a ruling that starts with `go`, a freeze window holds the tag and the merge, and a failed `verify` reports and rolls nothing back | none |
+| `policy` | the repository's rules for agents (`lib/sd_pack/sd_repo_policy.py`, sd:6715): `mode`, `commit`, `push`, `pr`, `merge_method`, `issues`, `issues_scope`, `review`, `commit_convention`, `base` (the branch pull requests open and merge against when not GitHub's default, such as `nightly`: `sd-ship`, the build and the lane all take it, sd:12894), `runtime_data` (globs of files code reads as data, by no name: a build's ruling round that changes one applies no reject or file ruling, sd:10906); an org or external repository never takes `auto`; no kind reads as today's managed defaults. `sd-ship merge` reads it at merge time: it merges by `merge_method`, which prepare and `sd fleet standard` declare from what GitHub lands on the base when the policy and its owner's preset name none (sd:6790; under rebase, prepare folds `fixup!` commits, writes the trailers on the tip and force-pushes it with a lease), and `review.human` holds the merge until that many humans approve the head; `ci` `{provider: jenkins, url, job}` makes the merge wait for a green Jenkins build of the head (`{pr}` in `job` is the PR number), and an unreachable Jenkins holds it as `ci_unreachable`; `test` `{setup, env, teardown}` is the recipe `sd-check` runs around the checks: unset `env` names or a failed `setup` fail them unrun, and `teardown` runs after them; `release` `{deploy_repo, file, key, verify}` is the chain the lane runs after a merge (`lib/sd_pack/sd_release.py`, sd:6881, sd:7014): it pushes the next semver tag from `commit_convention.release_types` (default `feat`, `fix`; an empty list releases nothing) on origin's main; with `deploy_repo`, `file` and `key`, declared together, it opens a PR in the deploy repository setting `key` in `file` to the version, in the deployed value's form, and merges it with `gh pr merge --match-head-commit` once the deploy repository's own policy gates pass (green checks, `review.human`, a Jenkins `ci`), staying at merge until GitHub reads it `MERGED`; then it runs `verify` in a detached worktree at the merged deploy commit, or at the tagged commit when no deploy is declared, with `SD_RELEASE_TAG` and `SD_RELEASE_VERSION`; each act a policy holds at ask files one question on the item and waits for a ruling that starts with `go`, a freeze window holds the tag and the merge, and a failed `verify` reports and rolls nothing back | none |
 
     bin/sd db repo declare PATH                     # every kind, as JSON
     bin/sd db repo declare PATH review              # one kind
@@ -350,10 +350,14 @@ The `.github/` files are no longer read.
 
     bin/sd db repo freeze PATH                      # the open window, or not frozen
     bin/sd db repo freeze PATH UNTIL 'reason'       # freeze until UNTIL, at most 31 days
+    bin/sd db repo freeze PATH UNTIL 'reason' --except ITEM  # let ITEM's entry run alone
     bin/sd db repo freeze PATH off                  # lift it
 
 A freeze window is a `freeze` state row keyed by the repository's GitHub `owner/name`, not a declaration: it is short-lived (sd:6879).
 Inside a window the lane claims no entry, so every entry stays pending in order, `sd-ship merge` refuses with `freeze_window`, and the release chain holds its tag and its deploy merge.
+With `--except ITEM` the lane claims only that item's entry, with no train or speculative gate beside it, and `sd-ship merge` lets that item land; every other entry, auto-enqueued ones included, waits pending in order. The window ends at UNTIL or at that item's verified merge inside it, by the lane or by hand, and no train or speculative gate runs while it is open (sd:13166).
+`sd-ship merge` and `sd-ship reconcile` end it, by the pull request's own merge time: a merge dated before the window was stored, or one whose time does not read, leaves the window up until UNTIL or `off`. A lane row ends no window.
+ITEM is one item id, 1 to 2**63 - 1; a larger one is refused.
 
 ## `judgments`: what the judgment models cost, by stage
 
@@ -455,7 +459,7 @@ A different label is refused unless `--replace` says to overwrite it.
 A `kev` or `haiku` comparison row is refused: a pair's label lives on its Jev row.
 A choice is labelled with a whole position from 1.
 
-    bin/sd db judgments unlabelled --stage JEV_SD_REVIEW_TRIAGE --prefix sd-review-triage: --json
+    bin/sd db judgments unlabelled --stage JEV_EXAMPLE --prefix example: --json
     bin/sd db judgments label --row 42 --override 3 --source outcome.example
 
 No labeller writes this table yet.

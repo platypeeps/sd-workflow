@@ -78,6 +78,15 @@ stands behind, it takes a fresh ticket behind that one (`yield_place`). The
 order itself stays by ticket alone, so a waiter on older code, which never
 reads the mark, agrees on the head. A gate already holding a slot keeps it.
 
+A gate that runs out of budget keeps its place for the next runner (sd:14043).
+A lane gate waited 1133 s at place 1 while two builders' gates held both
+slots, gave up at the run's budget, and the next runner's gate queued at the
+back. The gate's caller names the entry in `SD_GATE_PLACE_KEY` (its
+worktree); a waiter with a key that gives up at its deadline records its
+seq under that key in `queue.state`, and the next waiter with the same key
+takes that seq back within `KEEP_PLACE_SECONDS`. Until then nobody holds the
+place, so it delays no one.
+
 Stdlib only: the harness runs this file from a bare fixture copy.
 """
 
@@ -106,9 +115,25 @@ DIRECTORY_VARIABLE = "SD_GATE_SLOTS_DIR"
 #: "1" queues the waiter behind every other: a speculative gate's work is optional (sd:13046).
 SPECULATIVE_VARIABLE = "SD_GATE_SPECULATIVE"
 POLL_VARIABLE = "SD_GATE_SLOT_POLL"
+#: Names the entry a gate runs for: a waiter that gives up at its deadline keeps its place under it (sd:14043).
+PLACE_VARIABLE = "SD_GATE_PLACE_KEY"
+#: How long a kept place waits for the next gate with its key: a lane runner starts every few minutes.
+KEEP_PLACE_SECONDS = 1800.0
 DEFAULT_POLL_SECONDS = 5.0
+
+
+def queue_mark(root: pathlib.Path, speculative: bool) -> dict[str, str]:
+    """A gate's queue variables: a speculative one queues last; any other keeps
+    its place for this worktree's next gate (sd:14043)."""
+    return {SPECULATIVE_VARIABLE: "1"} if speculative else {PLACE_VARIABLE: str(root.resolve())}
+
+
 #: How often a queued gate says it is still queued, so it does not look hung.
 REPORT_EVERY_SECONDS = 60.0
+#: The longest a hand run, `make test` or a bare test run, waits for a slot: a builder's foreground run has
+#: 10 minutes, and one waited 4 x 240 s behind two lane gates (sd:13887). Past it the run refuses, with who
+#: holds the slots, and runs nothing.
+HAND_RUN_WAIT_SECONDS = 300
 #: Cores per default slot. A repository gate runs a test worker on nearly every
 #: core, so a quarter of the cores in gates keeps the load near four per core.
 CORES_PER_SLOT = 4
@@ -144,6 +169,171 @@ LANE_MARKER = re.compile(r"slot\.([0-9]+)\.lane")
 NUMBER = re.compile(r"[0-9]+(\.[0-9]+)?")
 
 
+# -- the flock pool (sd:13645) -----------------------------------------------------------------------------
+# One definition, here, so this file stays stdlib only (`run-tests.sh` fixtures copy it alone); `sd_slot_pool`
+# re-exports these for `sd_review_slots` and adds the mirror.
+
+
+def utc_stamp(seconds: float) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def as_time(value: object) -> float | None:
+    """`value` as a time when it is a number a float holds, else None: float() of an int past 308 digits raises."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
+def try_lock(fd: int) -> bool:
+    """True when this call took the lock on `fd`'s open file without waiting."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def slot_repo(cwd: str) -> str:
+    """The repository a holder's `cwd` belongs to: the main checkout of the worktree it is in, or "" outside
+    git (sd:13836). A gate's `tree` is a worktree of the repository it checks, so its common git dir names that."""
+    common = git_text(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
+    if not common:
+        return ""
+    path = pathlib.Path(common)
+    return str(path.parent if path.name == ".git" else path)
+
+
+def placement_of(cwd: str) -> str:
+    """Where a gate's folder sits (sd:13836): `ram disk`, or `off disk`, which names a Docker head that kept it off
+    the disk (sd:13435); "" when `cwd` is in no gate folder. Read from the folder, so it says where it is."""
+    try:  # here, not at the top: sd_gate_cache imports this module
+        import sd_gate_cache
+        import sd_tmpdisk
+    except ImportError:  # a lone copy of this file, as the harness fixtures make: a hint, so unknown
+        return ""
+    path = pathlib.Path(cwd)
+    folder = next((p for p in (path, *path.parents) if sd_gate_cache.GATE_FOLDER.fullmatch(p.name)), None)
+    if folder is None:
+        return ""
+    if sd_tmpdisk.within(folder):
+        return "ram disk"
+    names = (git_text(["ls-tree", "-r", "-z", "--name-only", "HEAD"], cwd) or "").split("\0")
+    docker = any(sd_gate_cache.DOCKER_FILE.fullmatch(pathlib.PurePosixPath(name).name) for name in names if name)
+    return "off disk: a Docker head (sd:13435)" if docker else "off disk"
+
+
+def git_text(argv: list[str], cwd: str) -> str | None:
+    """Git's stripped output in `cwd` through the one git policy, `sd_lib.git_output`, or None when it fails or
+    a lone copy of this file has no `sd_lib` beside it: a slot's info is only a hint."""
+    try:
+        import sd_lib
+    except ImportError:
+        return None
+    return sd_lib.git_output(argv, pathlib.Path(cwd))
+
+
+def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
+    """`slot.N.info` beside the lock: who holds it, its repository and its folder's placement (sd:13836), for
+    `status`. Only a hint, as the pid is."""
+    info = lock.with_suffix(".info")
+    try:
+        partial = info.with_name(f"{info.name}.{os.getpid()}")
+        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "repo": slot_repo(cwd),
+                                       "placement": placement_of(cwd), "since": time.time()}),
+                           encoding="utf-8")
+        os.replace(partial, info)
+    except OSError:
+        pass
+
+
+def open_slot_files(where: pathlib.Path, slots: int) -> list[TextIO]:
+    """`slot.1.lock` to `slot.<slots>.lock` under `where`, opened; raises `OSError` with none left open."""
+    where.mkdir(parents=True, exist_ok=True)
+    handles: list[TextIO] = []
+    try:
+        for number in range(1, slots + 1):
+            handles.append(open(where / f"slot.{number}.lock", "a"))
+    except OSError:
+        for handle in handles:
+            handle.close()
+        raise
+    return handles
+
+
+def keep_taken_slot(handles: list[TextIO], taken: int | None) -> TextIO | None:
+    """Close every handle but the taken one, and return that one."""
+    for index, handle in enumerate(handles):
+        if index != taken:
+            handle.close()
+    return handles[taken] if taken is not None else None
+
+
+def claim_slot(handle: TextIO, lock: pathlib.Path, label: str) -> None:
+    """Name this process as the holder: its pid in the lock file, its label in `slot.N.info`."""
+    try:
+        handle.truncate(0)
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+    except OSError:
+        pass
+    write_info(lock, os.getpid(), label, os.getcwd())
+
+
+def read_holders(where: pathlib.Path) -> list[dict]:
+    """Who holds each slot under `where`; the gate calls it under `queue.lock`, so no admission races the probe.
+
+    A slot is held exactly when this process cannot lock it. Its label shows
+    only when `slot.N.info` names the pid the lock file names, so a holder
+    that wrote no info never shows an earlier holder's label.
+    """
+    holders = []
+    numbers = {int(match.group(1)) for path in where.glob("slot.*.lock")
+               if (match := re.fullmatch(r"slot\.([0-9]+)\.lock", path.name))}
+    for number in sorted(numbers):
+        lock = where / f"slot.{number}.lock"
+        try:
+            fd = os.open(lock, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            if try_lock(fd):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                continue
+            text = lock.read_text(encoding="utf-8", errors="replace").split()
+            pid = (int(text[0].lstrip("0") or "0") if text and text[0].isascii() and text[0].isdigit()
+                   and len(text[0].lstrip("0")) <= MAX_DIGITS else None)
+            try:
+                info = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            if not isinstance(info, dict) or info.get("pid") != pid:
+                info = {}
+            since = as_time(info.get("since"))
+            if since is None:
+                since = lock.stat().st_mtime
+            holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
+                            "cwd": info.get("cwd", ""), "repo": slot_text(info.get("repo")),
+                            "placement": slot_text(info.get("placement")), "since": utc_stamp(since)})
+        finally:
+            os.close(fd)
+    return holders
+
+
+def slot_text(value: object) -> str:
+    """An info record's text field on one line, or "" for one missing or not text."""
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def where_text(entry: dict) -> str:
+    """A holder's repository and placement, as a clause, or ""."""
+    parts = [f"repo {entry['repo']}" if entry.get("repo") else "", entry.get("placement") or ""]
+    return f" ({', '.join(p for p in parts if p)})" if any(parts) else ""
+
+
 class LauncherExited(Exception):
     """The process that started the waiter exited: an orphan must not take a slot."""
 
@@ -173,16 +363,6 @@ def parse_count(text: str, source: str) -> int:
         shown = text if len(text) <= 40 else f"{text[:40]}... ({len(text)} characters)"
         raise ValueError(f"{source} must be a non-negative integer of at most {MAX_DIGITS} digits (got '{shown}')")
     return int(text.lstrip("0") or "0")
-
-
-def as_time(value: object) -> float | None:
-    """`value` as a time when it is a number a float holds, else None: float() of an int past 308 digits raises."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        return float(value)
-    except OverflowError:
-        return None
 
 
 def configured(environ: Mapping[str, str], setting: str | None) -> tuple[int, str]:
@@ -413,10 +593,6 @@ def machine_rule(environ: Mapping[str, str], *, stream: TextIO | None = None) ->
     return load_rule(environ, values["gate_load_max"], values["gate_settle_seconds"])
 
 
-def utc_stamp(seconds: float) -> str:
-    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 class Ticket:
     """One waiter's place: its sequence number, the locked ticket file, and its place as the last `admit` read it.
 
@@ -424,9 +600,10 @@ class Ticket:
     """
 
     def __init__(self, seq: int, path: pathlib.Path, fd: int | None, *, label: str = "", cwd: str = "",
-                 lane: bool = False, speculative: bool = False) -> None:
+                 lane: bool = False, speculative: bool = False, key: str = "") -> None:
         self.seq, self.path, self.fd = seq, path, fd
         self.label, self.cwd, self.lane, self.speculative = label, cwd, lane, speculative
+        self.key = key
         self.place: tuple[int, int] | None = None
 
     def drop(self) -> None:
@@ -470,24 +647,73 @@ class Queue:
         os.replace(partial, target)
 
     def enter(self, label: str, cwd: str, *, wall: Callable[[], float] = time.time, lane: bool = False,
-              speculative: bool = False) -> Ticket:
-        """Take the next place in the queue, held by this process until `leave` or death."""
+              speculative: bool = False, key: str = "") -> Ticket:
+        """Take the next place in the queue, or the one kept under `key` (sd:14043), held until `leave` or death."""
         self.tickets.mkdir(parents=True, exist_ok=True)
+        key = "" if speculative else key  # a speculative gate moves itself back; it keeps nothing
         with self.admission_lock():
-            seq, path, fd = self.new_ticket(label, cwd, wall(), lane, speculative, os.O_TRUNC)
-        return Ticket(seq, path, fd, label=label, cwd=cwd, lane=lane, speculative=speculative)
+            kept = self.take_kept(key, wall()) if key else None
+            try:
+                if kept is None:
+                    raise FileExistsError
+                seq, path, fd = self.new_ticket(label, cwd, wall(), lane, speculative, os.O_EXCL, seq=kept)
+            except OSError:  # no kept place, or its name is taken: the next place, as before
+                seq, path, fd = self.new_ticket(label, cwd, wall(), lane, speculative, os.O_TRUNC)
+        return Ticket(seq, path, fd, label=label, cwd=cwd, lane=lane, speculative=speculative, key=key)
+
+    def kept_places(self, state: dict, now: float) -> dict[str, int]:
+        """`state`'s kept places still within `KEEP_PLACE_SECONDS` of `now`, by key; a damaged record counts as none.
+
+        A seq at or past `next` is refused: a later `enter` would truncate that name under a live waiter."""
+        kept, stored = state.get("kept"), state.get("next")
+        limit = stored if isinstance(stored, int) and not isinstance(stored, bool) else 0
+        found: dict[str, int] = {}
+        for key, record in (kept.items() if isinstance(kept, dict) else ()):
+            seq = record.get("seq") if isinstance(record, dict) else None
+            at = as_time(record.get("at")) if isinstance(record, dict) else None
+            if (isinstance(seq, int) and not isinstance(seq, bool) and 0 < seq < limit and at is not None
+                    and 0 <= now - at <= KEEP_PLACE_SECONDS):
+                found[key] = seq
+        return found
+
+    def take_kept(self, key: str, now: float) -> int | None:
+        """The seq kept under `key`, removed so it serves one gate; expired places go too. Call under `admission_lock`."""
+        state = self.state()
+        places = self.kept_places(state, now)
+        seq = places.pop(key, None)
+        if "kept" in state:
+            state["kept"] = {name: {"seq": number, "at": state["kept"][name]["at"]} for name, number in places.items()}
+            self.write_state(state)
+        return seq
+
+    def keep_place(self, ticket: Ticket, now: float) -> bool:
+        """Leave the queue, keeping `ticket`'s seq under its key for the next gate with that key (sd:14043)."""
+        if not ticket.key or ticket.speculative or ticket.fd is None:
+            return False
+        with self.admission_lock():
+            state = self.state()
+            places = self.kept_places(state, now)
+            kept = state["kept"] if isinstance(state.get("kept"), dict) else {}
+            state["kept"] = {**{name: {"seq": number, "at": kept[name]["at"]} for name, number in places.items()},
+                             ticket.key: {"seq": ticket.seq, "at": now}}
+            self.write_state(state)
+            ticket.path.unlink(missing_ok=True)
+            ticket.drop()
+        return True
 
     def new_ticket(self, label: str, cwd: str, since: float, lane: bool, speculative: bool,
-             mode: int) -> tuple[int, pathlib.Path, int]:
-        """The next ticket's seq, path and locked descriptor; `mode` is `O_TRUNC` or `O_EXCL`. Call under `admission_lock`.
+             mode: int, *, seq: int | None = None) -> tuple[int, pathlib.Path, int]:
+        """The next ticket's seq, or `seq`, its path and locked descriptor; `mode` is `O_TRUNC` or `O_EXCL`.
 
-        A file this call did not make is never removed: under `O_EXCL` a taken name raises first."""
-        state = self.state()
-        stored = state.get("next")
-        seq = stored if isinstance(stored, int) and stored > 0 else 1 + max(
-            (int(path.stem) for path in self.tickets.glob("*.ticket") if path.stem.isdigit()), default=0)
-        state["next"] = seq + 1
-        self.write_state(state)
+        Call under `admission_lock`. A file this call did not make is never removed: under `O_EXCL` a taken
+        name raises first. A given `seq` is a kept place (sd:14043) and leaves `next` as it is."""
+        if seq is None:
+            state = self.state()
+            stored = state.get("next")
+            seq = stored if isinstance(stored, int) and stored > 0 else 1 + max(
+                (int(path.stem) for path in self.tickets.glob("*.ticket") if path.stem.isdigit()), default=0)
+            state["next"] = seq + 1
+            self.write_state(state)
         path = self.tickets / f"{seq:012d}.ticket"
         fd = os.open(path, os.O_RDWR | os.O_CREAT | mode, 0o644)
         try:
@@ -751,15 +977,6 @@ def poll_seconds(environ: Mapping[str, str]) -> float:
     return seconds if seconds > 0 else DEFAULT_POLL_SECONDS
 
 
-def try_lock(fd: int) -> bool:
-    """True when this call took the lock on `fd`'s open file without waiting."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
 def parent_of(pid: int) -> int | None:
     """`pid`'s parent as `ps` reads it, or None when `ps` cannot say."""
     if pid == os.getpid():
@@ -798,8 +1015,11 @@ def wait_for_slot(fds: Sequence[int], where: pathlib.Path, *, poll: float, strea
                   clock: Callable[[], float] = time.monotonic, rule: LoadRule | None = None,
                   loadavg: Callable[[], Sequence[float]] = os.getloadavg, wall: Callable[[], float] = time.time,
                   label: str = "", lane: bool = False, markers: Sequence[int] = (),
-                  room: Callable[[str, list[str]], str] | None = None, speculative: bool = False) -> int | None:
+                  room: Callable[[str, list[str]], str] | None = None, speculative: bool = False,
+                  key: str = "") -> int | None:
     """Queue, then lock one of `fds` and return its index; None once `deadline` passes; `room` is `Queue.admit`'s.
+
+    With a `key`, a wait that gives up at `deadline` keeps its place for the next waiter with that key (sd:14043).
 
     `lane` queues as a lane gate, which locks `markers[i]` with slot i (sd:5078);
     `speculative` queues behind every other waiter (sd:13046).
@@ -816,7 +1036,7 @@ def wait_for_slot(fds: Sequence[int], where: pathlib.Path, *, poll: float, strea
     queue = Queue(where)
     try:
         ticket: Ticket | None = queue.enter(label or f"pid {os.getpid()}", os.getcwd(), wall=wall, lane=lane,
-                                            speculative=speculative)
+                                            speculative=speculative, key=key)
     except OSError as error:
         stream.write(f"warning: cannot queue under {where} ({error}); taking any free slot\n")
         ticket = None
@@ -845,8 +1065,11 @@ def wait_for_slot(fds: Sequence[int], where: pathlib.Path, *, poll: float, strea
                 stream.flush()
                 reported = now
             if deadline is not None and now >= deadline:
+                kept = ticket is not None and queue.keep_place(ticket, wall())
                 stream.write(f"gave up waiting for a gate slot after {now - started:.0f}s at "
-                             f"{place_line(ticket, reason)}{held_by(queue)}\n")
+                             f"{place_line(ticket, reason)}{held_by(queue)}\n"
+                             + (f"kept its place for the next gate of {key} ({KEEP_PLACE_SECONDS:.0f}s)\n"
+                                if kept else ""))
                 stream.flush()
                 return None
             time.sleep(poll if deadline is None else max(0.0, min(poll, deadline - now)))
@@ -863,8 +1086,9 @@ class Slot:
     """
 
     def __init__(self, handle: TextIO | None, path: pathlib.Path | None, waited: float,
-                 marker: TextIO | None = None) -> None:
+                 marker: TextIO | None = None, environ: Mapping[str, str] | None = None) -> None:
         self.handle, self.path, self.waited, self.marker = handle, path, waited, marker
+        self.environ = environ
 
     def release(self) -> None:
         if self.marker is not None:
@@ -873,18 +1097,8 @@ class Slot:
         if self.handle is not None:
             self.handle.close()
             self.handle = None
-
-
-def write_info(lock: pathlib.Path, pid: int, label: str, cwd: str) -> None:
-    """`slot.N.info` beside the lock: who holds it, for `status`. Only a hint, as the pid is."""
-    info = lock.with_suffix(".info")
-    try:
-        partial = info.with_name(f"{info.name}.{os.getpid()}")
-        partial.write_text(json.dumps({"pid": pid, "label": label, "cwd": cwd, "since": time.time()}),
-                           encoding="utf-8")
-        os.replace(partial, info)
-    except OSError:
-        pass
+            if self.environ is not None:
+                _mirror(self.environ)  # best effort, bounded (sd:13645)
 
 
 def open_markers(where: pathlib.Path, slots: int, stream: TextIO) -> list[TextIO]:
@@ -917,8 +1131,11 @@ def kept_marker(markers: list[TextIO], taken: int | None) -> TextIO | None:
 
 def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: float | None = None,
             rule: LoadRule | None = None, label: str = "", lane: bool = False,
-            room: Callable[[str, list[str]], str] | None = None) -> Slot | None:
+            room: Callable[[str, list[str]], str] | None = None, mirrored: bool = True) -> Slot | None:
     """Take one of `slots` slots for this process, or None when `timeout` passed first.
+
+    `mirrored` copies the pools to the slot mirror when the slot is taken and given back (sd:13645); a test run's
+    own slot does not, so no test process writes the operator's live heartbeat.
 
     `lane` is `wait_for_slot`'s: `sd-check` waits as the lane gate (sd:5078). `SPECULATIVE_VARIABLE`
     set to "1" in `environ` queues it behind every other waiter (sd:13046).
@@ -933,8 +1150,7 @@ def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: 
         return Slot(None, None, 0.0)
     where = directory(environ)
     try:
-        where.mkdir(parents=True, exist_ok=True)
-        handles = [open(where / f"slot.{index}.lock", "a") for index in range(1, slots + 1)]
+        handles = open_slot_files(where, slots)
     except OSError as error:
         stream.write(f"warning: cannot use {where} ({error}); running without the gate cap\n")
         return Slot(None, None, 0.0)
@@ -946,27 +1162,33 @@ def acquire(slots: int, environ: Mapping[str, str], *, stream: TextIO, timeout: 
                               deadline=None if timeout is None else started + timeout,
                               rule=rule if rule is not None else load_rule(environ), label=label, lane=lane,
                               markers=[marker.fileno() for marker in markers], room=room,
-                              speculative=environ.get(SPECULATIVE_VARIABLE) == "1")
+                              speculative=environ.get(SPECULATIVE_VARIABLE) == "1",
+                              key=environ.get(PLACE_VARIABLE, ""))
     except BaseException:
         for handle in [*markers, *handles]:
             handle.close()
         raise
-    for index, handle in enumerate(handles):
-        if index != taken:
-            handle.close()
+    held = keep_taken_slot(handles, taken)
     marker = kept_marker(markers, taken)
-    if taken is None:
+    if taken is None or held is None:
         return None
-    held = handles[taken]
     lock = where / f"slot.{taken + 1}.lock"
+    claim_slot(held, lock, label or f"pid {os.getpid()}")
+    if not mirrored:
+        return Slot(held, lock, time.monotonic() - started, marker)
+    _mirror(environ)
+    return Slot(held, lock, time.monotonic() - started, marker, environ)
+
+
+def _mirror(environ: Mapping[str, str]) -> None:
+    """`sd_slot_pool.mirror_slots`, best effort; a standalone copy of this file has no `sd_slot_pool`, and no mirror."""
     try:
-        held.truncate(0)
-        held.write(f"{os.getpid()}\n")
-        held.flush()
-    except OSError:
-        pass
-    write_info(lock, os.getpid(), label or f"pid {os.getpid()}", os.getcwd())
-    return Slot(held, lock, time.monotonic() - started, marker)
+        import sd_slot_pool  # noqa: PLC0415 - optional: this file is stdlib only
+    except ModuleNotFoundError as error:
+        if error.name != "sd_slot_pool":
+            raise
+        return
+    sd_slot_pool.mirror_slots(environ)
 
 
 def cpu_share(slots: int, cores: int | None = None) -> int:
@@ -986,12 +1208,52 @@ def holder_environment(environ: Mapping[str, str], slots: int) -> dict[str, str]
     """What a holder's commands run with: no slot of their own, the cap it took one under (sd:2607),
     and under a cap, each of `CPU_VARIABLES` at most the gate's share of the cores (sd:2726).
     `SPECULATIVE_VARIABLE` goes: it marks the holder's own wait, not its commands' (sd:13046)."""
-    environ = {key: value for key, value in environ.items() if key != SPECULATIVE_VARIABLE}
+    environ = {key: value for key, value in environ.items() if key not in (SPECULATIVE_VARIABLE, PLACE_VARIABLE)}
     if slots <= 0:
         return {**environ, SLOTS_VARIABLE: "0"}
     share = cpu_share(slots)
     return {**environ, SLOTS_VARIABLE: "0", POOL_VARIABLE: str(slots),
             **{name: thread_cap(environ.get(name), share) for name in CPU_VARIABLES}}
+
+
+def runs_a_suite() -> bool:
+    """Whether this process is a test runner: `python -m unittest` or pytest as its main module. An import of
+    a test package runs no suite: `bin/sd-docs-lint` imports one for two prose readers, and `make docs-lint`,
+    `make precheck` and each body lint queued behind full gates (last round of build/sd-3839)."""
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    named = (spec.name if spec is not None and isinstance(spec.name, str) else "").split(".")[0]
+    return named in ("unittest", "pytest") or pathlib.Path(sys.argv[0] if sys.argv else "").name in ("pytest", "py.test")
+
+
+def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, label: str) -> Slot | None:
+    """A slot for a test run no holder started, held until the process ends; `environ` becomes a holder's.
+
+    A session's hand-made runner started 13 `python -m unittest` processes
+    beside two full gates: only `make test` and `sd-check` took a slot
+    (sd:13991). A test package calls this on import, so a bare run queues as
+    any gate does; an import that runs no suite takes none
+    (`runs_a_suite`). A run with `SD_GATE_SLOTS` set (a holder's `0`, or a
+    count `make test` passed on) or under CI takes none. It waits under
+    the machine's count and load rule, as `sd gate run` does; a setting
+    that cannot be read is the default count and rule.
+    """
+    if SLOTS_VARIABLE in environ or environ.get("CI") or environ.get("GITHUB_ACTIONS") or not runs_a_suite():
+        return None
+    try:  # the count and the load rule from one read, as `sd gate run` takes them (review of build/sd-3839)
+        values = machine_settings(environ, stream=stream)
+        slots, _ = configured(environ, values["gate_slots"])
+        rule = load_rule(environ, values["gate_load_max"], values["gate_settle_seconds"])
+    except ValueError as error:
+        stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
+        slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
+    slot = acquire(slots, environ, stream=stream, label=label, rule=rule, timeout=HAND_RUN_WAIT_SECONDS,
+                   mirrored=False)
+    if slot is None:
+        stream.write(f"error: no gate slot came free within {HAND_RUN_WAIT_SECONDS}s, so no test ran; run again "
+                     "when `sd gate status --json` shows a free slot (sd:13887)\n")
+        raise SystemExit(RUN_NO_SLOT)
+    environ.update(holder_environment(environ, slots))
+    return slot
 
 
 def thread_caps(environ: Mapping[str, str]) -> dict[str, str]:
@@ -1068,45 +1330,6 @@ def run_gated(command: Sequence[str], environ: Mapping[str, str], *, slots: int,
     return 128 - code if code < 0 else code
 
 
-def read_holders(where: pathlib.Path) -> list[dict]:
-    """Who holds each slot under `where`; call under `queue.lock`, so no admission races the probe.
-
-    A slot is held exactly when this process cannot lock it. Its label shows
-    only when `slot.N.info` names the pid the lock file names, so a holder
-    that wrote no info never shows an earlier holder's label.
-    """
-    holders = []
-    numbers = {int(match.group(1)) for path in where.glob("slot.*.lock")
-               if (match := re.fullmatch(r"slot\.([0-9]+)\.lock", path.name))}
-    for number in sorted(numbers):
-        lock = where / f"slot.{number}.lock"
-        try:
-            fd = os.open(lock, os.O_RDWR)
-        except OSError:
-            continue
-        try:
-            if try_lock(fd):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                continue
-            text = lock.read_text(encoding="utf-8", errors="replace").split()
-            pid = (int(text[0].lstrip("0") or "0") if text and text[0].isascii() and text[0].isdigit()
-                   and len(text[0].lstrip("0")) <= MAX_DIGITS else None)
-            try:
-                info = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                info = {}
-            if not isinstance(info, dict) or info.get("pid") != pid:
-                info = {}
-            since = as_time(info.get("since"))
-            if since is None:
-                since = lock.stat().st_mtime
-            holders.append({"slot": number, "pid": pid, "label": info.get("label", ""),
-                            "cwd": info.get("cwd", ""), "since": utc_stamp(since)})
-        finally:
-            os.close(fd)
-    return holders
-
-
 def held_by(queue: Queue) -> str:
     """The holders as one clause for a waiting line, or "" when none can be read (sd:2522)."""
     try:
@@ -1116,7 +1339,7 @@ def held_by(queue: Queue) -> str:
         return ""
     return "".join(f"; slot {entry['slot']} held by {entry['label'] or 'an unlabelled gate'} "
                    f"(pid {entry['pid'] or '?'}) since {entry['since']}"
-                   + (f" in {entry['cwd']}" if entry["cwd"] else "") for entry in holders)
+                   + (f" in {entry['cwd']}" if entry["cwd"] else "") + where_text(entry) for entry in holders)
 
 
 def snapshot(where: pathlib.Path, slots: int, rule: LoadRule, *, record: bool = True,
@@ -1174,7 +1397,7 @@ def render_queue(report: dict) -> str:
     lines.append("holding:" if report["holders"] else "holding: none")
     for entry in report["holders"]:
         lines.append(f"  slot {entry['slot']}  pid {entry['pid']}  since {entry['since']}  "
-                     f"{entry['label'] or '(no label)'}  {entry['cwd']}".rstrip())
+                     f"{entry['label'] or '(no label)'}  {entry['cwd']}{where_text(entry)}".rstrip())
     lines.append("waiting:" if report["waiters"] else "waiting: none")
     for entry in report["waiters"]:
         lines.append(f"  {entry['place']}. pid {entry['pid']}  since {entry['since']}  "
@@ -1262,7 +1485,8 @@ def slot_command(argv: list[str] | None = None) -> int:
     try:
         taken = wait_for_slot(args.fds, where, poll=poll_seconds(os.environ), stream=sys.stderr,
                               stop=lambda: os.getppid() != shell or gate_gone(), rule=rule,
-                              label=f"run-tests.sh pid {args.pid}")
+                              label=f"run-tests.sh pid {args.pid}",
+                              deadline=time.monotonic() + HAND_RUN_WAIT_SECONDS)  # sd:13887
     except LauncherExited:
         return LAUNCHER_EXITED
     if taken is None:

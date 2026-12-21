@@ -158,6 +158,20 @@ class WhatDoesNot(Fixture):
             hook_event_name="UserPromptSubmit", prompt="fix the failing test"))
         self.assertEqual(self.rows(connection), [])
 
+    def test_a_prompt_opening_with_a_path_writes_nothing(self) -> None:
+        """sd:13583: a pasted file path or a token outside skill-name syntax is
+        no skill; a name and a `plugin:name` still are."""
+
+        connection = self.database()
+        for prompt in ("/tmp/a/b.jpg", "/private/tmp/x.sh please", "//bad",
+                       "/var/folders/x/paste.txt", "/a:b:c", "/sd-é", "/:x"):
+            self.fire(payload(hook_event_name="UserPromptSubmit", prompt=prompt))
+        self.assertEqual(self.rows(connection), [])
+        for prompt in ("/sd-next", "  /plugin:skill do it", "/sd_x\nmore"):
+            self.fire(payload(hook_event_name="UserPromptSubmit", prompt=prompt))
+        self.assertEqual([r["skill"] for r in self.rows(connection)],
+                         ["sd-next", "plugin:skill", "sd_x"])
+
     def test_another_event_entirely_writes_nothing(self) -> None:
         """Registered on two events; a third arriving is a misconfiguration
         and the row it would write would be a wrong one."""

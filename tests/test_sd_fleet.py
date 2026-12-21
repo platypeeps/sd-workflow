@@ -32,6 +32,7 @@ import sd_install  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_setup_github  # noqa: E402
 import sd_setup_guard  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 from tests.row_seed import seed_declaration  # noqa: E402
 
@@ -286,7 +287,7 @@ class DryRun(Fleet):
         words = shlex.split(line.split("run: ", 1)[1])
         self.assertEqual(words[:6], ["sd", "db", "repo", "declare", str(root), "status"])
         self.assertEqual(json.loads(words[6]), {"accepted_gaps": [*gaps, sd_fleet.UNPROTECTED_ENTRY]})
-        self.assertEqual(sd_lib.parse_acknowledgements(json.loads(words[6]))[1], [])
+        self.assertEqual(sd_workflow_files.parse_acknowledgements(json.loads(words[6]))[1], [])
 
     def test_a_row_that_already_accepts_the_gap_is_kept(self) -> None:
         root, remote = self.repo("declared")

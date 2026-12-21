@@ -524,7 +524,9 @@ class CopilotSteps(ShipState):
             line = thread.get("line") or thread.get("originalLine") or "?"
             first = (str(comment.get("body") or "").strip().splitlines() or [""])[0][:200]
             named.append(f"{thread.get('path') or '?'}:{line} {author}: {first}")
-        raise Refusal(f"{len(threads)} unresolved review thread(s) on #{number}: " + "; ".join(named),
+        # sd:12599: a thread's text is a reviewer's, outside text the merging session reads as data.
+        raise Refusal(f"{len(threads)} unresolved review thread(s) on #{number}:\n"
+                      + sd_lib.outside_text("review threads", "\n".join(named)),
                       code="review_threads_open", boundary="review", state="operator_decision",
                       next_action="Fix each finding or reply with a rebuttal, resolve its thread, then retry merge.")
 

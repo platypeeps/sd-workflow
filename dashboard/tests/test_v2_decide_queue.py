@@ -12,18 +12,20 @@ followups the operator owes as one count that links the tab, never the list.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 from sd_dashboard import now_screen, tasks_screen, v2
-from sd_db import create_item, workflow
+from sd_db import create_item, set_item_fields, workflow, writes
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 
 V2 = Path(v2.__file__).resolve().parent
 STATIC = V2 / "static"
-JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js",))
+JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js", "commands.js"))
 PAGE = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("decide.js", "item-view.js", "decide-queue.js"))
 
 
@@ -46,11 +48,16 @@ class TheQueues(ScreenCase):
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW)
                         for i in (self.old, self.new, self.mine, self.late, self.theirs)}
 
+    #: What `/api/triage/leads` answers: no lead waits, until a test says otherwise (sd:14362).
+    leads = [200, {"pool": [], "declined": [], "defaults": {"score": 10, "days": 14}}]
+
     def run_page(self, body, after_post=None):
         # after_post: the /api/tasks document once the page has posted a write, as the server reads it then.
         later = json.dumps(after_post if after_post is not None else self.doc)
         answer = f"""(path, body) => {{
   if (path === '/api/tasks') return [200, JSON.parse(JSON.stringify(OUT.posts.length ? {later} : {json.dumps(self.doc)}))];
+  if (path === '/api/triage/leads') return {json.dumps(self.leads)};
+  if (path === '/api/triage/decline') return [200, {{ declined: body.items.map(i => i.item), refused: [], by: 'bulk Decline' }}];
   var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/), d = {json.dumps(self.details)};
   if (m) return m[1] in d ? [200, d[m[1]]] : [404, {{ error: 'no item' }}];
   return [200, {{ item: {{ id: 1 }}, revision: 'b'.repeat(64) }}]; }}"""
@@ -132,7 +139,7 @@ ANSWER = (path, body) => {{ const out = answer(path, body);
   if (path === '/api/tasks') out[1].rows.forEach(r => {{ if (r.id === {self.old}) r.revision = 'c'.repeat(64); }});
   return out; }};
 await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets.slice(before);""")
-        self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}"])
+        self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}", "/api/triage/leads"])
 
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
         out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
@@ -287,6 +294,47 @@ R.after = ELS['stale-list'].html; R.hiddenAfter = ELS['ideas-stale'].hidden; R.c
         self.age(self.old, "not a time")
         self.connection.commit()
         self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
+
+    def test_the_leads_queue_shows_its_rows_and_one_press_declines_the_old_ones(self):
+        """sd:14362: News leads lists each waiting lead with its score and age; its Decline starts at score 10 and 14
+        days, where the writing queues' 6 and 30 would move no lead, names the rows and posts them."""
+        row = {"item": 701, "title": "Old <b>lead</b>", "score": 9.0, "age": 40, "revision": "d" * 64}
+        self.leads = [200, {"pool": [row, {**row, "item": 702, "title": "New lead", "age": 3}],
+                            "declined": [{"item": 700, "title": "Gone lead", "at": NOW, "by": "dashboard"}],
+                            "defaults": {"score": 10, "days": 14}}]
+        out = self.run_page("""const o = C.get('queue:lead'); R.hidden = ELS['leads-sec'].hidden; R.list = ELS['leads-list'].html;
+R.tally = ELS['leads-tally'].html; R.off = C.offWhy(cmd('queue.decline'), o); R.said = cmd('queue.decline').consequence(o);
+R.fields = cmd('queue.decline').fields(o).map(f => [f.name, f.value]);
+shellRun(cmd('queue.decline'), o); await flush(); await flush();""")
+        r = out["R"]
+        self.assertFalse(r["hidden"])
+        self.assertIn("Old &lt;b&gt;lead&lt;/b&gt;", r["list"])
+        self.assertIn("New lead", r["list"])
+        self.assertIn("Gone lead", r["list"])
+        self.assertIn("score 9", r["list"])
+        self.assertIn("40 days old", r["list"])
+        self.assertIn("2 leads waiting", r["tally"])
+        self.assertEqual(r["off"], "")
+        self.assertEqual(r["fields"], [["score", "10"], ["days", "14"]])
+        self.assertIn("Decline 1 below score 10 older than 14 days in News leads: #701", r["said"])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/triage/decline", {
+            "kind": "lead", "score": 10, "days": 14, "items": [{"item": 701, "revision": "d" * 64}]}]])
+
+    def test_a_declined_lead_shows_the_local_day(self):
+        self.leads = [200, {"pool": [], "defaults": {"score": 10, "days": 14}, "declined": [
+            {"item": 703, "title": "Gone lead", "at": "2026-12-16T00:11:00+00:00", "by": "dashboard"}]}]
+        with patch.dict(os.environ, {"TZ": "Etc/GMT+7"}):
+            out = self.run_page("R.list = ELS['leads-list'].html;")
+        self.assertIn("declined 2026-12-15 by dashboard", out["R"]["list"])
+
+    def test_the_leads_section_hides_with_no_lead_and_says_a_failed_read(self):
+        out = self.run_page("R.hidden = ELS['leads-sec'].hidden;")
+        self.assertTrue(out["R"]["hidden"])
+        self.leads = [503, {"error": "database is locked"}]
+        out = self.run_page("R.hidden = ELS['leads-sec'].hidden; R.list = ELS['leads-list'].html; R.card = ELS['idea-card'].html;")
+        self.assertFalse(out["R"]["hidden"])
+        self.assertIn("The leads were not read", out["R"]["list"])
+        self.assertIn("The oldest idea", out["R"]["card"], "a failed leads read hides no idea")
 
     def test_a_vault_row_offers_none_of_the_three(self):
         row = next(r for r in self.doc["rows"] if r["id"] == self.old)
@@ -536,6 +584,33 @@ class TheTodayLine(ScreenCase):
         [line] = [row for row in listed if row["id"] == "followups"]
         self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
         self.assertEqual(line["what"], "2 followups you owe are overdue")
+
+    def test_today_counts_writing_pieces_waiting_on_the_operator(self):
+        """sd:11230: Today has one line, "Writing: N in review, N ready to publish", linking the sdw Board at each
+        stage; a parked piece, an idea that is no piece and other stages count nothing, and none waiting is no line."""
+        self.assertEqual(now_screen.writing_rows(self.connection), [])
+
+        def piece(stage, slug, *, parked=False):
+            item = create_item(self.connection, kind="idea", title=f"Piece {slug}", status="in_progress", stage=stage)
+            set_item_fields(self.connection, item, piece=slug)
+            if parked:  # the row a piece's own park control leaves, without its file move
+                writes.park(self.connection, item, who="operator", reason="later")
+            return item
+
+        piece("review", "a")
+        piece("review", "b")
+        piece("ready", "c")
+        piece("drafting", "d")
+        piece("review", "e", parked=True)
+        create_item(self.connection, kind="idea", title="No piece", status="planning", stage="review")
+        self.connection.commit()
+        [line] = now_screen.writing_rows(self.connection)
+        self.assertEqual(line["what"], "Writing: 2 in review, 1 ready to publish")
+        self.assertEqual(line["links"], [{"label": "Review", "n": 2, "href": "/sdw/writing?stage=review"},
+                                         {"label": "Ready", "n": 1, "href": "/sdw/writing?stage=ready"}])
+        listed = now_screen.needs(now_screen.writing_rows(self.connection), work=[], live=set(), today=NOW[:10],
+                                  lanes=[], briefs=[])
+        self.assertEqual([row["id"] for row in listed], ["writing"])
 
     def test_today_asks_five_ideas_a_day_and_counts_as_the_ideas_tab_does(self):
         """sd:11222: Today's "to decide" line asks up to five ideas and links Decide's Ideas; its count is the tab's

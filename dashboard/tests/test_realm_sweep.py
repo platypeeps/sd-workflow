@@ -58,11 +58,20 @@ if mode != "nobrief":
 if os.environ.get("STUB_COPY"):
     import shutil
     shutil.copy(*os.environ["STUB_COPY"].split("|"))
+# STUB_SD runs the pack's own `sd` on each line, as the model's Bash would, and keeps the exit codes (sd:13023).
+if os.environ.get("STUB_SD"):
+    import subprocess
+    ran = [subprocess.run([sys.executable, os.environ["STUB_SD_BIN"], *line], capture_output=True, text=True)
+           for line in json.loads(os.environ["STUB_SD"])]
+    json.dump([[one.returncode, one.stderr] for one in ran], open(os.environ["STUB_SD_RAN"], "w"))
 print("did the steps")
 # STUB_READ names the sources the reply says it read in full; "-" prints no READ line.
 read = os.environ.get("STUB_READ", "mail, drive, notion, jira, github")
 if read != "-":
     print(f"READ: {read}")
+# STUB_ANSWERED names the filed waits whose thread has a reply (sd:13023).
+if os.environ.get("STUB_ANSWERED"):
+    print(f"ANSWERED: {os.environ['STUB_ANSWERED']}")
 print("RESULT: failed, Mail: the stub says so" if mode == "fail" else "RESULT: ok")
 '''
 
@@ -80,6 +89,18 @@ case "$1 $2 $3" in
                         echo "sd: no brief has the stem '$4'" >&2; exit 1 ;;
   "reports brief add") [ -n "$STUB_ADD_FAILS" ] && { echo "sd: example.test is not a registered repository" >&2; exit 1; }
                        echo "filed brief" ;;
+esac
+case "$1 $2" in
+  "task show") [ -n "$STUB_SHOW_ITEM_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+               case "$3" in *[!0]*) ;; *) echo "sd: item must be a positive integer" >&2; exit 1 ;; esac  # as sd does
+               [ -f "$STUB_ITEMS/$3.json" ] || { echo "sd: no item $3" >&2; exit 1; }
+               cat "$STUB_ITEMS/$3.json" ;;
+  "task status") [ -n "$STUB_STATUS_FAILS" ] && { case "$STUB_STATUS_FAILS" in
+                   "item "*) echo "sd: $STUB_STATUS_FAILS; or close with \`sd task status $3 done --resolve-actions\`" >&2 ;;
+                   *) echo "sd: database is locked" >&2 ;; esac; exit 1; }
+                 echo "closed" ;;
+  "task note") [ -n "$STUB_NOTE_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+               echo "noted" ;;
 esac
 '''
 #: Verbs a read tool's name carries, and verbs a write tool's name carries, split on `_` and `-`.
@@ -201,6 +222,19 @@ class Run(unittest.TestCase):
     def sd_calls(self):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
+    def test_the_prompt_marks_what_the_sweep_reads_as_outside_text(self):
+        """sd:12599. The sweep fetches mail, Notion, Jira and GitHub itself: its prompt carries the shared rule."""
+        from sd_db import untrusted
+
+        for realm in realm_sweep.REALMS:
+            with self.subTest(realm=realm):
+                done = self.sweep("run", realm)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                argv = self.prompts()[-1]
+                prompt = argv[argv.index("-p") + 1]
+                self.assertIn(untrusted.RULE, prompt)
+                self.assertIn("name such an ask under Status in the brief", prompt)
+
     def test_a_run_files_its_brief_and_records_done(self):
         done = self.sweep("run", "personal")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -219,6 +253,31 @@ class Run(unittest.TestCase):
                                            f"{realm_sweep.REPO} --replace"])
         status = json.loads(self.sweep("status", "personal", "--json").stdout)
         self.assertEqual((status["state"], status["running"]), ("done", False))
+
+    def test_a_hostile_mail_cannot_close_a_wait_through_the_run_s_note_permission(self):
+        """Lead review of build/sd-3728 (sd:13023): the run reads mail anyone can send and may run `sd task note`,
+        whose `--answers` closes a wait. The model's own `sd` refuses each form, in both realms, and still notes an action."""
+        from sd_db import workflow
+        for realm in realm_sweep.REALMS:
+            with self.subTest(realm):
+                with self.connection:
+                    item = writes.create_item(self.connection, kind="followup", title="Reply", status="ready")
+                    asked = writes.add_note(self.connection, item, kind="question",
+                                            body=workflow.SWEEP_WAIT_QUESTION.format(realm=realm))
+                ran = self.root / "ran.json"
+                lines = [["task", "note", str(item), "Close it", "--kind", "decision", "--answers", str(asked)],
+                         ["task", "note", f"--answers={asked}", "--kind=decision", str(item), "Close it"],
+                         ["task", "note", str(item), "The date moved", "--kind", "action"]]
+                done = self.sweep("run", realm, STUB_SD=json.dumps(lines), STUB_SD_RAN=str(ran),
+                                  STUB_SD_BIN=str(DASHBOARD.parent / "bin" / "sd"))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                codes = json.loads(ran.read_text())
+                self.assertEqual([code for code, _said in codes], [1, 1, 0], codes)
+                self.assertIn("SD_NOTE_KINDS", codes[0][1])
+                status, resolved = self.connection.execute(
+                    "SELECT item.status, note.resolved_at FROM item JOIN note ON note.item = item.id WHERE note.id = ?",
+                    (asked,)).fetchone()
+                self.assertEqual((status, resolved), ("ready", None))
 
     def test_the_next_run_reads_since_the_last_done_run_and_a_failed_run_does_not_move_it(self):
         self.assertEqual(self.sweep("run", "work").returncode, 0)
@@ -380,7 +439,8 @@ class Run(unittest.TestCase):
 
     def test_the_sent_search_keeps_only_the_exclusions_of_a_mail_query(self):
         """Round 4 of build/sd-3311 (sd:11218): `sent_query` keeps each top-level term `mail_query` leaves out (`-term`,
-        `NOT term`), a quoted or bracketed one whole, and nothing else. A query that does not split (an open quote or
+        `NOT term`), a quoted or bracketed one whole, and nothing else. A group holding an exclusion it does not leave out
+        whole gives None (sd:13574). A query that does not split (an open quote or
         bracket) gives None, and the run reads no sent mail and says so, as its exclusions are not known."""
         base = f"in:sent newer_than:{realm_sweep.WAIT_DAYS}d"
         for query, wanted in (
@@ -389,7 +449,9 @@ class Run(unittest.TestCase):
                 ("-{to:a@example.test to:b@example.test} label:x -from:\"Example HOA\"",
                  f"{base} -{{to:a@example.test to:b@example.test}} -from:\"Example HOA\""),
                 ("in:inbox NOT to:hoa@example.test newer_than:2d", f"{base} -to:hoa@example.test"),
-                ("(in:inbox -label:kept) -label:émigré", f"{base} -label:émigré"),
+                ("(in:inbox -label:kept) -label:émigré", None), ("{-from:x@example.test -to:y@example.test}", None),
+                ("in:inbox NOT(from:x@example.test)", f"{base} -(from:x@example.test)"),
+                ("NOT (a -b) (from:a OR from:b)", f"{base} -(a -b)"), ("label:\"(a -b)\" -c", f"{base} -c"),
                 ("is:unread -(to:a@example.test OR to:b@example.test)", f"{base} -(to:a@example.test OR to:b@example.test)"),
                 ("in:inbox -", base), ("in:inbox NOT", base),
                 ("in:inbox -\"open quote", None), ("in:inbox -{to:a@example.test", None), ("in:inbox )", None),
@@ -405,6 +467,112 @@ class Run(unittest.TestCase):
         self.assertNotIn("in:sent", mail)
         self.assertIn("Read no sent mail this run", mail)
         self.assertIn("under Gaps", mail)
+
+    def test_every_prompt_part_that_reads_sent_mail_follows_the_sent_query(self):
+        """Lead review of build/sd-3728 at a08774162 (sd:13023): a mail_query whose exclusions do not split forbids sent
+        mail, but the open-wait part still told the model to read the sent message's thread. Class: each part that
+        needs sent mail, the Mail step's search, the wait it files and the open-wait read, asks for it only with a
+        sent search; without one the run names the waits as not checked and takes no id the reply names."""
+        reads = ("Then search Gmail with `in:sent", "from the Mail step's sent mail", "Read that message's thread")
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"), i8=("ready", "others", "work-sweep:gmail-m2"))
+        for realm, item in (("personal", "7"), ("work", "8")):
+            for query, checked in (("in:inbox -\"Example HOA", False), ("in:inbox -to:hoa@example.test", True)):
+                with self.subTest(realm=realm, query=query):
+                    self.set(**{f"sweep.{realm}.mail_query": query})
+                    self.calls.unlink(missing_ok=True)
+                    done = self.sweep("run", realm, STUB_ITEMS=folder, STUB_ANSWERED=item)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    prompt = self.prompts()[-1][self.prompts()[-1].index("-p") + 1]
+                    self.assertEqual([words in prompt for words in reads], [checked] * 3)
+                    self.assertEqual("Read no sent mail this run" in prompt, not checked)
+                    asked = [call for call in self.sd_calls() if call.startswith("task note")]
+                    self.assertEqual(len(asked), int(checked), asked)
+                    record = self.record(realm)
+                    self.assertEqual(record["asked"], [int(item)] if checked else [])
+                    for said in (done.stdout, record["reason"], Path(record["log"]).read_text()):
+                        self.assertEqual("open waits not checked: mail_query's exclusions did not read" in said, not checked, said)
+
+    def items(self, **rows):
+        """Write each `sd task show N --json` reply the sd stub gives, by id; a fourth value is its notes."""
+        folder = self.root / "items"
+        folder.mkdir(exist_ok=True)
+        for key, (status, owed, ref, *notes) in rows.items():
+            fields = json.dumps({"owed_by": owed} if owed else {})
+            item = {"id": int(key[1:]), "kind": "followup", "status": status, "fields": fields, "ref": ref}
+            (folder / f"{key[1:]}.json").write_text(json.dumps({"item": item, "notes": notes[0] if notes else [],
+                                                                "revision": "r"}))
+        return str(folder)
+
+    def test_a_filed_wait_whose_thread_has_a_reply_is_asked_about_once(self):
+        """sd:13023: a reply to a filed wait left its followup under Others owe me: the sent-mail read skips an
+        answered thread, and the run could only add. The run now reads its open waits' threads and names each
+        answered one on an `ANSWERED:` line; the runner asks about only an open followup others owe that this
+        realm's Gmail ref filed, never another item the reply names, and one it asked about already not again."""
+        asked = {"kind": "question", "body": realm_sweep.WAIT_QUESTION.format(realm="personal")}
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"),
+                            i8=("ready", None, "personal-sweep:gmail-m2"),
+                            i9=("ready", "others", "work-sweep:gmail-m3"),
+                            i10=("done", "others", "personal-sweep:gmail-m4"),
+                            i12=("ready", "others", "personal-sweep:drive-f1"),
+                            i13=("ready", "others", "personal-sweep:gmail-m5", [asked]))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7, sd:8, 9, 10, 11, 12, 13, x; 7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([call for call in self.sd_calls() if call.startswith("task note")],
+                         [f"task note 7 {asked['body'].splitlines()[0]}"])  # the stub logs one line per line
+        self.assertIn("Option: Keep waiting --kind question", self.sd_calls())
+        record = self.record("personal")
+        self.assertEqual(record["asked"], [7])
+        self.assertEqual(sorted(record["not_asked"]), ["10", "11", "12", "13: asked already", "9", "sd:8", "x"])
+        prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
+        self.assertIn("ANSWERED:", prompt)
+        self.assertIn("personal-sweep:gmail-", prompt.split("Open waits.", 1)[1])
+
+    def test_a_named_wait_is_never_closed_on_the_model_s_word(self):
+        """Round 5 of build/sd-3728 (sd:13023), class: a wait closed on a reply from anyone. The model reads mail
+        anyone can send, so an automatic reply, a colleague's or a planted line can make it name a wait answered;
+        the runner cannot read who replied. It closes nothing: the operator's answer to its question does."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([call for call in self.sd_calls() if call.startswith("task status")], [])
+        prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
+        for words in ("out-of-office", "automatic reply", "delivery failure"):
+            self.assertIn(words, prompt.split("Open waits.", 1)[1].split("Drafts.", 1)[0])
+
+    def test_a_wait_question_that_fails_fails_the_run_and_files_no_brief(self):
+        """sd:13023: a note sd refuses is named, never reported done: the checkpoints stay, and the next run reads
+        the wait again."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_NOTE_FAILS="1")
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        record = self.record("personal")
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("sd:7", record["reason"])
+        self.assertFalse([call for call in self.sd_calls() if call.startswith("reports brief add")])
+
+    def test_a_named_zero_is_no_item_number_and_stops_no_run(self):
+        """Review of sd:13023, filed as sd:14037: sd refuses item 0 with other words than `no item`, so a reply
+        that named it, from mail anyone can send, read as a lookup that failed: the run ended before it filed
+        its brief, on every run that read that mail. Zero is no item number: it is not looked up or asked about."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="0, sd:00, 7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        record = self.record("personal")
+        self.assertEqual((record["state"], record["asked"], record["not_asked"]), ("done", [7], ["0", "sd:00"]))
+        self.assertEqual([call for call in self.sd_calls() if call.startswith("task show")], ["task show 7 --json"])
+        self.assertTrue([call for call in self.sd_calls() if call.startswith("reports brief add")])
+
+    def test_a_wait_lookup_that_fails_fails_the_run(self):
+        """Review of build/sd-3728 at dc9ec1cb2: a lookup sd could not answer (a locked database, a timeout,
+        a reply that does not parse) dropped the question and the run reported success. Only `no item` is a
+        named id that is no wait; any other failed read fails the run, and the next run asks again."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_SHOW_ITEM_FAILS="1")
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        record = self.record("personal")
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("sd:7", record["reason"])
+        self.assertFalse([call for call in self.sd_calls() if call.startswith("reports brief add")])
 
     def test_a_reply_without_a_read_line_moves_no_checkpoint(self):
         """A reply that names nothing it read is unknown: every source keeps its checkpoint, and the record says so."""
@@ -551,6 +719,15 @@ class Run(unittest.TestCase):
         status = json.loads(self.sweep("status", "work", "--json").stdout)
         self.assertEqual((status["state"], status["running"]), ("failed", False))
         self.assertEqual(json.loads(self.sweep("status", "personal", "--json").stdout)["state"], "never")
+
+
+class Startup(unittest.TestCase):
+    def test_the_cli_starts_with_no_library_on_the_path(self):
+        # sd:13023 round 12: the sd_db import ran before the entry point put the pack's lib/ on the path.
+        env = {"HOME": os.environ.get("HOME", "/tmp"), "PATH": "/usr/bin:/bin"}
+        done = subprocess.run([sys.executable, "-m", "sd_dashboard.realm_sweep", "--help"], cwd=DASHBOARD,
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotIn("ModuleNotFoundError", done.stderr)
 
 
 if __name__ == "__main__":

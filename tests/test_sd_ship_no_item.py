@@ -13,12 +13,15 @@ import pathlib
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
-from sd_db import connect, initialise
+from sd_db import connect, initialise, upsert_repo
 from sd_db import ship as receipts
+from sd_db.repos import set_declaration
 from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.testing.remote import FixtureRemote, _git
 
@@ -294,6 +297,18 @@ class NoItemContracts(unittest.TestCase):
         )
         self.assertEqual(result["phase"], "disposition_recorded")
         return result
+
+    def test_adjudicating_an_unreviewed_record_names_the_review_not_prepare(self):
+        """Review of sd:13137: the refusal named `sd-ship prepare`, which publishes the branch; a standalone
+        record is reviewed by `sd-ship review`, which publishes nothing."""
+        review_id = self.create()
+        value = self.refused("adjudicate", "--review-id", review_id, "--expected-head", self.head,
+                             pattern="no completed local review receipt")
+        command = f"sd-ship review --no-item --review-id {review_id}"
+        self.assertIn(f"run `{command}`", value["error"])
+        self.assertNotIn("prepare", value["error"])
+        self.assertNotIn("prepare", json.dumps(value.get("workflow") or {}))
+        self.assertNotIn("merge", json.dumps(value.get("workflow") or {}))
 
     def test_fixture_starts_without_items_and_uses_only_local_git_transport(self):
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM item").fetchone()[0], 0)
@@ -692,7 +707,7 @@ class NoItemContracts(unittest.TestCase):
         before = self.snapshot()
         opened = []
 
-        def readonly(database, *, write=True):
+        def readonly(database, *, write=True, check_build=False):
             self.assertEqual(pathlib.Path(database), self.database)
             self.assertIs(write, False, "read-only commands must not request a writable connection")
             opened.append(database)
@@ -791,7 +806,7 @@ class NoItemContracts(unittest.TestCase):
             def __getattr__(self, name):
                 return getattr(self.connection, name)
 
-        def failing(database, *, write=True):
+        def failing(database, *, write=True, check_build=False):
             return FailingQueries(connect(database, write=write))
 
         with patch("sd_db.database.connect", side_effect=failing):
@@ -1380,6 +1395,93 @@ class NoItemContracts(unittest.TestCase):
                 yield
 
         return patch.object(receipts, "repository_lock", racing)
+
+    def test_allocation_measures_the_branch_against_the_declared_base(self):
+        """sd:13040 review, round 3: a topic `main` holds and the declared `nightly` lacks still has a diff
+        against the branch its pull request targets."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            facts = no_item.committed_facts(self.root)
+        self.assertEqual(facts.base, self.base)
+        self.assertEqual(facts.commits, (self.head,))
+
+    def test_a_deleted_or_unread_base_still_reads_a_records_identity(self):
+        """sd:13040 ruling round: close, reopen and rebind read identity with `require_diff=False`; a declared
+        base the remote no longer has, or a policy that does not read, must not refuse them."""
+        unread = no_item.sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        for policy in ({"return_value": "nightly"}, {"side_effect": unread}):
+            with self.subTest(policy=policy), patch.dict(os.environ, self.environment), \
+                    patch.object(no_item.sd_lib, "policy_base", **policy):
+                facts = no_item.committed_facts(self.root, require_diff=False)
+                self.assertEqual((facts.base, facts.commits), (self.base, (self.head,)))
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaises(no_item.sd_lib.ConfigError):
+            no_item.committed_facts(self.root)  # allocating still refuses an unread base
+
+    def test_an_identity_read_asks_the_store_publication_asks_for_the_base(self):
+        """Review of the declared-base advisories: a no-item command read `policy.base` from its `--database`
+        store while publication read the machine's, so a record and its pull request could name two bases.
+        Only the opened store declares one here, `nightly` at the head; each identity read still measures
+        against main, where publication opens the pull request."""
+        review_id = self.create()
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.head)
+        upsert_repo(self.connection, str(self.root), remote=self.remote_url, managed=1)
+        set_declaration(self.connection, str(self.root), "policy", {"base": "nightly"})
+        args = types.SimpleNamespace(command="review", review_id=review_id)
+        with patch.dict(os.environ, self.environment):
+            for read in (no_item.selected_record, no_item.any_record):  # review and prepare; close, reopen, rebind
+                with self.subTest(read=read.__name__):
+                    facts = read(self.connection, receipts, self.root, args)[1]
+                    self.assertEqual((facts.base, facts.commits), (self.base, (self.head,)))
+
+    def test_a_base_deleted_on_the_remote_is_not_read_from_its_stale_tracking_ref(self):
+        """Advisory of the declared-base review: a fetch prunes nothing, so a base deleted on the remote left
+        `refs/remotes/origin/<base>` behind, and both reads measured against it. The remote answers now:
+        allocating refuses, and an identity read falls back to the default branch."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        _git(self.remote.path, "update-ref", "-d", "refs/heads/nightly")
+        self.assertEqual(_git(self.root, "rev-parse", "refs/remotes/origin/nightly"), self.base)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            facts = no_item.committed_facts(self.root, require_diff=False)
+            self.assertEqual((facts.base, facts.commits), (self.head, ()))
+            with self.assertRaisesRegex(no_item.Refusal, "declared base nightly is not a branch of origin"):
+                no_item.committed_facts(self.root)
+        # A longer name that ends in the base's is another branch: the remote is asked for the exact ref.
+        _git(self.remote.path, "update-ref", "refs/heads/release/nightly", self.base)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(no_item.committed_facts(self.root, require_diff=False).commits, ())
+
+    def test_a_merged_record_reconciles_from_the_declared_base(self):
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "checkout", "-q", "-b", "nightly", "origin/nightly")
+        args = types.SimpleNamespace(command="reconcile")
+        state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
+        with patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "nightly")
+
+    def test_an_absent_library_reconciles_from_the_default_branch_alone(self):
+        """Class pass of the f9945fe2 shard failure: with no `sd_db` the real `policy_base` raises, and
+        the reconcile keeps the default branch, never a guessed base, nor a raise."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        args = types.SimpleNamespace(command="reconcile")
+        state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
+        with patch.dict(sys.modules, {"sd_db": None}):
+            _git(self.root, "checkout", "-q", "-B", "main", "origin/main")
+            self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "main")
+            _git(self.root, "checkout", "-q", "-b", "nightly", "origin/nightly")
+            self.assertIsNone(no_item.reconciles_from_default(self.root, args, state))
 
     def test_a_claim_landing_under_the_lock_refuses_creation_and_rebinding(self):
         """Creation and rebinding recheck inside the lock and orphan nothing.

@@ -34,6 +34,8 @@ from datetime import UTC as UTC
 
 from . import paths as paths
 from . import reads as reads
+from .build_asked import carried_rulings as carried_rulings
+from .build_asked import delivered_since as delivered_since
 from .build_base import _REPO as _REPO
 from .build_base import ACTIVE as ACTIVE
 from .build_base import ASKED as ASKED
@@ -65,13 +67,13 @@ from .build_base import OPUS as OPUS
 from .build_base import PARKED as PARKED
 from .build_base import PAUSED as PAUSED
 from .build_base import PICKUP as PICKUP
+from .build_base import PICKUP_GUARD as PICKUP_GUARD
 from .build_base import RATE_LIMITED as RATE_LIMITED
 from .build_base import REAP_READS as REAP_READS
 from .build_base import REBUILD as REBUILD
 from .build_base import REPO_CAP as REPO_CAP
 from .build_base import RESTORING as RESTORING
 from .build_base import RETRIES as RETRIES
-from .build_base import REVIEW_CLASS_PASS as REVIEW_CLASS_PASS
 from .build_base import REVIEWED as REVIEWED
 from .build_base import RISK_DAYS as RISK_DAYS
 from .build_base import ROUND_BLOCKERS as ROUND_BLOCKERS
@@ -87,6 +89,7 @@ from .build_base import _block as _block
 from .build_base import _free as _free
 from .build_base import _hand_back as _hand_back
 from .build_base import _held as _held
+from .build_base import _holding as _holding
 from .build_base import _inside as _inside
 from .build_base import _kept_host as _kept_host
 from .build_base import _lead_age as _lead_age
@@ -173,6 +176,7 @@ from .build_claim import health_failed as health_failed
 from .build_claim import hold_key as hold_key
 from .build_claim import hold_until as hold_until
 from .build_claim import is_paused as is_paused
+from .build_claim import lifted_pauses as lifted_pauses
 from .build_claim import load_cap as load_cap
 from .build_claim import machine_cap as machine_cap
 from .build_claim import mechanism as mechanism
@@ -181,8 +185,8 @@ from .build_claim import over_load as over_load
 from .build_claim import overload_fallback as overload_fallback
 from .build_claim import paused_repos as paused_repos
 from .build_claim import pickup as pickup
+from .build_claim import pickup_off as pickup_off
 from .build_claim import pickup_state as pickup_state
-from .build_claim import queued_fresh as queued_fresh
 from .build_claim import rate_hold as rate_hold
 from .build_claim import release_stale_claims as release_stale_claims
 from .build_claim import repo_cap as repo_cap
@@ -194,6 +198,11 @@ from .build_claim import set_pickup as set_pickup
 from .build_claim import stop_on_blocks as stop_on_blocks
 from .build_claim import unclaimed as unclaimed
 from .build_claim import unread as unread
+from .build_closed import CLOSED as CLOSED
+from .build_closed import closed_items as closed_items
+from .build_closed import closed_with as closed_with
+from .build_closed import queued_fresh as queued_fresh
+from .build_lane import BOUND as BOUND
 from .build_lane import LANE_PENDING_CAP as LANE_PENDING_CAP
 from .build_lane import _last_builds as _last_builds
 from .build_lane import _rebuild as _rebuild
@@ -215,6 +224,7 @@ from .build_lane import names_path as names_path
 from .build_lane import outside_rebuild as outside_rebuild
 from .build_lane import pull_merged as pull_merged
 from .build_lane import queue_again as queue_again
+from .build_lane import reattach as reattach
 from .build_lane import take_over as take_over
 from .build_queue import _blocking_run as _blocking_run
 from .build_queue import _build_blocked as _build_blocked
@@ -234,6 +244,7 @@ from .build_queue import drop_plan as drop_plan
 from .build_queue import drop_release as drop_release
 from .build_queue import drop_reserve as drop_reserve
 from .build_queue import drop_writes as drop_writes
+from .build_queue import lane_said as lane_said
 from .build_queue import left as left
 from .build_queue import left_mark as left_mark
 from .build_queue import left_out as left_out
@@ -250,6 +261,7 @@ from .build_queue import split_left as split_left
 from .build_queue import waits_on_operator as waits_on_operator
 from .build_reap import DOUBTS as DOUBTS
 from .build_reap import GONE as GONE
+from .build_reap import HELD as HELD
 from .build_reap import UNSURE as UNSURE
 from .build_reap import Probe as Probe
 from .build_reap import _blocked as _blocked
@@ -269,4 +281,5 @@ from .runner import OWNING as OWNING
 from .runner import restoration_pending as restoration_pending
 from .ship import this_host as this_host
 from .writes import now as clock  # noqa: F401 -- callers outside the family read build.clock
+from .writes import set_attributed_setting as set_attributed_setting
 from .writes import set_setting as set_setting

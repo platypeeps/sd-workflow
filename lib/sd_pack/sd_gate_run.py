@@ -50,10 +50,10 @@ import sys
 from typing import Any, Callable, Mapping
 
 import sd_gate_cache
+import sd_gate_fix
 import sd_gate_receipts
 import sd_gate_slots
 import sd_lib
-import sd_tmpdisk
 
 BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 #: GitHub truncates nothing and refuses a description past 140 characters.
@@ -69,7 +69,7 @@ LOCAL_BLOCK = "CLAUDE.local.md"
 #: (only `speculative` sets it, in the child, sd:13046), and the operator's Rust build folder, which
 #: `sd_gate_cache.cargo_target` replaces with the gate's own (sd:2493).
 DROPPED_ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX", "__PYVENV_LAUNCHER__", "FORCE_COLOR",
-                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE)
+                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE, sd_gate_slots.PLACE_VARIABLE)
 #: Session variables, by name or prefix: dropped so two sessions' passes at one head bind equal (sd:1912, D1; fnm's per-shell folder, sd:2602; `jev`'s per-run id, sd:3013).
 SESSION_ENVIRONMENT = ("CLAUDECODE", "TERM_SESSION_ID", "PWD", "OLDPWD", "SHLVL", "_", "FNM_MULTISHELL_PATH", "JEV_RUN")
 SESSION_PREFIXES = ("CLAUDE_", "HERDR_", "ITERM_")
@@ -210,16 +210,9 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
             answer, miss, refused = sd_gate_receipts.standing_pass(database, handover, gated, identity, reuse=reuse)
             if answer is not None:
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
-            argv = check_argv(tree, own, timeout, base, slot_timeout, only)
-            with sd_gate_cache.cargo_environment(root, tree, env) as child:
-                marked = {sd_gate_slots.SPECULATIVE_VARIABLE: "1"} if speculative else {}
-                code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent), **marked},
-                                                          tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
-            checked = gate_git(tree, "rev-parse", "HEAD")
-            reading = check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
-            if record and database and identity and reading["status"] == "success" and checked == head:
-                sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
-                sd_gate_receipts.hold(handover, gated, identity, reading)
+            checked, reading = sd_gate_fix.checked_gate(
+                gated, identity, parent, database=database, handover=handover, run=run, timeout=timeout,
+                slot_timeout=slot_timeout, speculative=speculative, reuse=reuse, record=record, only=only)
         finally:
             # The administrative entry goes with the directory; the temporary
             # directory's own cleanup removes whatever the removal left.

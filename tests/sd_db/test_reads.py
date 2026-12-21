@@ -835,7 +835,7 @@ class ReviewCosts(unittest.TestCase):
         self.assertEqual((found[member]["lane"], found[member]["rounds"], found[member]["usd"]), (0, 2, 2.0))
 
     def test_lane_blocking_counts_the_passes_whose_report_blocked(self):
-        """sd:12832: the lane's blocking rounds, which `sd_lane.refuse_untabled` adds to the build's."""
+        """sd:12832: the lane's blocking rounds, which the item round cap adds to the build's."""
         item = create_item(self.db, kind="task", title="Laned", repo="/example/repo", status="done")
         passes = [{"head": "a", "report": {"status": "blocking"}}, {"head": "b", "report": {"status": "clean"}},
                   {"head": "c", "report": "blocking"}, {"head": "d"}]
@@ -907,6 +907,48 @@ class TheReviewGeneration(unittest.TestCase):
         self.assertEqual(reads.review_generation(self.connection), first)
         record_state(self.connection, "checkpoint", key="ship-adjudication:dd", body={})
         self.assertGreater(reads.review_generation(self.connection), first)
+
+
+class TheProviderHealth(unittest.TestCase):
+    """sd:13613: each reader's answers in the ship receipts, its unusable streak and its cooldown."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name) / "sd.db"
+        initialise(path)
+        self.db = connect(path)
+        self.addCleanup(self.db.close)
+
+    def receipt(self, key, *outcomes):
+        record_state(self.db, "checkpoint", key=key, body={"passes": [
+            {"report": {"outcomes": [{"backend": name, "status": status, "finished": f"2026-12-13T{at}.000+00:00"}
+                                     for name, status, at in outcomes]}}, "not a pass", {"report": "bad"}]})
+
+    def test_three_unusable_answers_in_a_row_cool_a_reader_for_an_hour_then_it_is_retried(self):
+        self.receipt("ship:a", ("agy", "clean", "08:00:00"), ("agy", "unavailable", "09:00:00"),
+                     ("codex", "findings", "09:00:00"))
+        self.receipt("ship-review-no-item:b", ("agy", "unavailable", "10:00:00"), ("agy", "rate_limited", "10:10:00"),
+                     ("agy", "unavailable", "10:30:00"), ("agy", "\u00e9", "10:40:00"), ("ägy", "bogus", "x"))
+        record_state(self.db, "checkpoint", key="ship:broken", body="not json")
+        rows = reads.provider_answers(self.db, since="2026-12-01T00:00:00+00:00")
+        found = reads.provider_health(rows, now="2026-12-13T11:00:00+00:00")
+        self.assertEqual({k: (v["answers"], v["unusable"], v["streak"]) for k, v in found.items()},
+                         {"agy": (4, 3, 3), "codex": (1, 0, 0)})
+        self.assertEqual(found["agy"]["cooling_until"], "2026-12-13T11:30:00+00:00")
+        self.assertIsNone(found["codex"]["cooling_until"])
+        later = reads.provider_health(rows, now="2026-12-13T11:31:00+00:00")
+        self.assertIsNone(later["agy"]["cooling_until"], "past its cooldown the reader is tried again")
+
+    def test_a_stamp_from_the_future_cools_no_longer_than_one_cooldown_from_now(self):
+        self.receipt("ship:a", *[("agy", "unavailable", "23:59:59")] * 3)
+        found = reads.provider_health(reads.provider_answers(self.db, since="2026-12-01T00:00:00+00:00"),
+                                      now="2026-12-13T01:00:00+00:00")
+        self.assertEqual(found["agy"]["cooling_until"], "2026-12-13T02:00:00+00:00")
+
+    def test_answers_before_the_window_are_not_read(self):
+        self.receipt("ship:a", *[("agy", "unavailable", "09:00:00")] * 3)
+        self.assertEqual(reads.provider_answers(self.db, since="2026-12-14T00:00:00+00:00"), [])
 
 
 if __name__ == "__main__":  # pragma: no cover

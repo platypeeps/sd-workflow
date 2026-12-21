@@ -122,8 +122,10 @@ def watch_builds(args: argparse.Namespace) -> int:
     place of session-written poll scripts (pack sd:8793). One line per state change, flushed; once every build
     has ended, one JSON line `{ok, builds: [{id, item, state, worktree, report}]}`. Exit 0 when each ended,
     with `--until merged` only when each one's lane entry merged too (pack sd:8798, sd:9923); 1 at `--timeout`
-    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). An `--item` follows
-    the item's newest build at the start."""
+    minutes (default 240), or when the database does not answer (`code: hub_unavailable`). With `--until merged`
+    a lane entry the circuit breaker holds ends the watch at once, exit 1, though another build still runs: that
+    build's `state` in the last line says so (pack sd:13997). An `--item` follows the item's newest build at the
+    start."""
     if not (args.identity or args.items):
         raise WorkRefusal("name the builds to watch: build IDs, or --item N")
     if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
@@ -135,7 +137,7 @@ def watch_builds(args: argparse.Namespace) -> int:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
     merged = args.until == "merged"
     deadline = time.monotonic() + 60 * (240 if args.timeout is None else args.timeout)
-    seen: dict[int, tuple[Any, Any]] = {}
+    seen: dict[int, tuple[Any, ...]] = {}
     try:
         identities = list(dict.fromkeys([*args.identity, *newest(sd_db, operations, args.items)]))
         while True:
@@ -156,7 +158,12 @@ def watch_builds(args: argparse.Namespace) -> int:
 
 def watch_ended(states: list[dict], *, merged: bool) -> bool:
     """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
-    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
+    build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279).
+    A lane entry the circuit breaker holds ends the watch after the read that found it, whatever the other
+    builds do: it runs only once the lead releases it, and a watch that waited on a build still running kept
+    the hold unseen (pack sd:13997), as `lane watch` ends on a failure (sd:11184)."""
+    if any((state.get("lane") or {}).get("breaker") for state in states):
+        return True
     lanes = [(state.get("lane") or {}).get("status") for state in states]
     unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
                               and not state.get("off_lane") and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
@@ -164,13 +171,14 @@ def watch_ended(states: list[dict], *, merged: bool) -> bool:
             and not {"pending", "running"} & set(lanes))
 
 
-def print_changes(states: list[dict], seen: dict[int, tuple[Any, Any]]) -> None:
+def print_changes(states: list[dict], seen: dict[int, tuple[Any, ...]]) -> None:
     """One flushed line per build whose state, or lane entry's, changed since `seen`, which it updates."""
     for state in states:
-        now = (state["status"], (state.get("lane") or {}).get("status"))
+        entry = state.get("lane") or {}
+        now = (state["status"], entry.get("status"), entry.get("breaker"))
         if seen.get(state["id"]) != now:
             seen[state["id"]] = now
-            lane = f"  lane {now[1]}" if now[1] else ""
+            lane = (f"  lane {now[1]}" if now[1] else "") + (f": {now[2]}" if now[2] else "")
             item = f"  sd:{state['item']}" if state.get("item") else ""
             print(f"#{state['id']}{item}  {state['status']}{lane}", flush=True)
 
@@ -246,7 +254,8 @@ def run(args: argparse.Namespace) -> int:
                     print(f"{entry['name']}  {entry['state']}")
                 else:
                     lead = f"in #{entry['parent']}  " if entry.get("parent") else ""
-                    print(f"#{entry['id']}  {entry['status']}  {entry['role']}  {lead}{entry['title']}")
+                    print(f"#{entry['id']}  {entry.get('listed', entry['status'])}  {entry['role']}  "
+                          f"{lead}{entry['title']}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("request", {}).get("status") in {"failed", "unknown"} else 0
@@ -259,14 +268,14 @@ def run(args: argparse.Namespace) -> int:
 def queue_builds(args: argparse.Namespace) -> int:
     """`sd builds build`: the Build, one queued build per item (pack sd:6093); an item whose
     latest bundle ended blocked or cancelled is Retry of that bundle instead (pack sd:8785), and one whose lane entry
-    failed is the panel's Fix (pack sd:8791)."""
+    failed is the panel's Fix (pack sd:8791). `--closed` names the items a closed bundle (sd:14119)."""
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.build as build
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
-    if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None):
-        raise WorkRefusal("--drop takes one item and no --finding or --expected-branch")
+    if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None or args.closed):
+        raise WorkRefusal("--drop takes one item and no --finding, --expected-branch or --closed")
     helpers = str(Path(__file__).resolve().parent)  # lib/sd_pack, beside this module (sd:11310)
     sys.path.insert(0, helpers)
     try:  # by name from lib/sd_pack, as `holders` loads the dashboard: a caller may not have it on its path
@@ -278,8 +287,14 @@ def queue_builds(args: argparse.Namespace) -> int:
         if args.drop:
             queued = sd_bundle_drop.drop_item(connection, build, args.items[0], who=getpass.getuser())
         else:
-            queued = build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
-                                       expected_branch=args.expected_branch)
+            import sd_db.build_run as build_run  # noqa: PLC0415 - after the library check above
+
+            # An ended run still holding a pressed item is settled now, as the next tick would (sd:13404), in the
+            # press's own transaction: a press that refuses settles nothing (sd:14567).
+            queued = build_run.settle_pressed(connection, args.items, lane=lambda row, items: build_run.lane_entry(
+                tools(build_run).ship, build_run.paths.expand(row["repo"]), items, branch=row["branch"]),
+                press=lambda: build.queue_again(connection, args.items, who=getpass.getuser(), finding=args.finding,
+                                                expected_branch=args.expected_branch, closed=args.closed))[1]
     except (sd_db.SdDbError, ValueError) as error:
         raise WorkRefusal(str(error)) from error
     except sd_bundle_drop.DropRefused as error:
@@ -311,9 +326,12 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 
     sd_db = sd_handoff_rows.library()
     try:
-        from sd_db import repos, workflow
+        from sd_db import repos, sessions, workflow
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
+    # sd:14659: the session running prune read a merged tree by path, and its own hold kept the tree.
+    own = sessions.harness()
+    exclude = (own,) if own else ()
     sys.path.insert(0, str(BIN.parent / "dashboard"))
     connection = sd_handoff_rows.connect(sd_db, write=False)
     try:
@@ -327,11 +345,11 @@ def prune_worktrees(args: argparse.Namespace) -> int:
             return 1
         keys = [row["path"]]
         found = collectors.merged_worktrees(collectors.Walk(cleanup.WRITE_SECONDS, "the merged worktree read"), keys,
-                                            collectors.merged_heads(connection))
+                                            collectors.merged_heads(connection, exclude=exclude))
         kept = [{"name": tree["path"], "why": tree["kept"]} for tree in found["trees"] if tree["kept"]]
         result: Any = {"ok": True, "done": [], "refused": kept}
         if len(kept) < len(found["trees"]):
-            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys)
+            result = cleanup.remove_merged_worktrees(connection, found["revision"], keys, exclude=exclude)
     except (ValueError, workflow.StaleItem, sd_db.SdDbError, sqlite3.Error) as error:
         print(f"sd builds prune: {error}", file=sys.stderr)
         return 1
@@ -354,6 +372,31 @@ def prune_worktrees(args: argparse.Namespace) -> int:
     return 0 if status == 200 else 1
 
 
+def pickup_reason(args: argparse.Namespace) -> str:
+    """`--reason` as one line; on or off needs one, a bare read takes none (sd:12628)."""
+    if args.repo is not None and args.state is None:
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH --reason TEXT` "
+                          "pauses that repository")
+    reason = " ".join((args.reason or "").split())
+    if args.state is not None and not reason:
+        raise WorkRefusal("on or off takes --reason TEXT: the row names who turned it and why (sd:12628)")
+    if args.state is None and args.reason is not None:
+        raise WorkRefusal("--reason goes with on or off")
+    return reason
+
+
+def print_pickup(state: dict, paused: dict, lifted: list | None = None) -> None:
+    """Auto-pickup's line, with who and why when a row set it, each paused repository's, then each pause lifted
+    lately with who lifted it (sd:13732)."""
+    print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else "")
+          + (f" by {state['who'] or 'unrecorded'}: {state['reason'] or 'no reason recorded'}" if state["since"] else ""))
+    for repo, held in sorted(paused.items()):
+        print(f"paused {repo} since {held.get('since')} by {held.get('by')}: {held.get('reason') or 'no reason recorded'}")
+    for gone in lifted or []:
+        print(f"resumed {gone['repo']} at {gone['at']} by {gone['who'] or 'unrecorded'}: "
+              f"{gone['reason'] or 'no reason recorded'}")
+
+
 def pickup_control(args: argparse.Namespace) -> int:
     """`sd builds pickup [on|off]`: auto-pickup's state; with on or off, write it bound to the value read,
     as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1."""
@@ -363,18 +406,19 @@ def pickup_control(args: argparse.Namespace) -> int:
         from sd_db.writes import SettingStale
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
-    if args.repo is not None and args.state is None:
-        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
+    reason = pickup_reason(args)
     connection = sd_handoff_rows.connect(sd_db, write=args.state is not None)
     try:
         if args.repo is not None:  # sd:11820: off pauses one repository's builds, on resumes them
             held = build.paused_repos(connection)
             build.set_paused(connection, os.path.abspath(os.path.expanduser(args.repo)), args.state == "off",
-                             by=getpass.getuser(), before=held["value"])
+                             by=getpass.getuser(), reason=reason, before=held["value"])
         state = build.pickup_state(connection)
         if args.state is not None and args.repo is None:
-            state = build.set_pickup(connection, args.state == "on", before=state["value"])
+            state = build.set_pickup(connection, args.state == "on", who=getpass.getuser(), reason=reason,
+                                     before=state["value"])
         paused = build.paused_repos(connection)["paused"]
+        lifted = build.lifted_pauses(connection)
     except build.BuildRefused as refused:
         raise WorkRefusal(str(refused)) from None
     except SettingStale as stale:
@@ -384,14 +428,13 @@ def pickup_control(args: argparse.Namespace) -> int:
         raise WorkRefusal(str(error)) from error
     finally:
         connection.close()
-    result = {"on": state["on"], "value": state["value"], "since": state["since"], "paused": paused,
+    result = {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
+              "reason": state["reason"], "paused": paused, "lifted": lifted,
               "kickstart": kickstart_dispatch() if args.state == "on" and state["on"] else None}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else ""))
-    for repo, held in sorted(paused.items()):
-        print(f"paused {repo} since {held.get('since')} by {held.get('by')}")
+    print_pickup(state, paused, lifted)
     if result["kickstart"] and not result["kickstart"]["ok"]:
         print(f"the dispatcher starts at its next slot: {result['kickstart']['why']}", file=sys.stderr)
     return 0
@@ -585,7 +628,9 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     The lane's own line check over the title, the body and each commit
     `head` adds to `base`, then the leak guard over the same range when
     the repository's pre-push hook runs it. A guard that cannot answer
-    adds nothing: the push still checks.
+    adds nothing: the push still checks. So does a check whose policy read
+    the hub did not answer (`hub_unavailable`): the builder has no fix for
+    it, and the enqueue reads the policy again (review of build/sd-4275).
     """
     import sd_lane
     import sd_lib
@@ -596,7 +641,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
     try:
         skip = sd_lane.imported(worktree, branch, head, environ)
     except sd_lane.LaneError as error:
-        found.append(str(error))
+        found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     else:
         # The line checks, then the repository's declared commit convention, each as enqueue applies it
         # (sd:13357); one refusal hides neither. The answer is stored and sent to the builder, so the
@@ -608,7 +653,7 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
             try:
                 check()
             except sd_lane.LaneError as error:
-                found.append(str(error))
+                found += [] if error.code == sd_lane.HUB_UNAVAILABLE else [str(error)]
     hook = sd_lib.git_output(["rev-parse", "--git-path", "hooks/pre-push"], Path(worktree)) or ""
     try:
         guarded = "local-leak-guard" in (Path(worktree) / hook).read_text(encoding="utf-8")
@@ -911,11 +956,16 @@ def supervise_build(args: argparse.Namespace) -> int:
             scope = connection.execute("SELECT build.scope FROM runner_run JOIN build "
                                        "ON build.id = runner_run.build WHERE runner_run.id = ?",
                                        (args.run,)).fetchone()
+            # The heartbeat thread's own connection (pack sd:13599): an sqlite3 one serves one thread only.
+            def beating() -> Any:
+                return sd_db.connect(write=True)
             if scope is not None and scope[0] == build_run.draft.SCOPE:
-                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local)
+                drafter = build_run.DraftSupervisor(connection, args.run, tools=tools(build_run), log_root=local,
+                                                    connect=beating)
                 return connection, drafter
             return connection, build_run.Supervisor(connection, args.run, tools=tools(build_run), log_root=local,
-                                                    cited=cited, checked=enqueue_refusals, checks=own_checks)
+                                                    cited=cited, checked=enqueue_refusals, checks=own_checks,
+                                                    connect=beating)
         except BaseException:
             connection.close()
             raise
@@ -986,6 +1036,7 @@ def builds_controls(verbs: Any) -> None:
     parser.add_argument("--belongs-to", dest="repo", metavar="PATH",
                         help="off pauses this registered checkout's builds, on resumes them; auto-pickup's own "
                              "state is left as it is")
+    parser.add_argument("--reason", metavar="TEXT", help="why, required with on or off; stored with who wrote it")
     parser.add_argument("--json", action="store_true")
 
 
@@ -1026,6 +1077,10 @@ def register(groups: Any) -> None:
             parser.add_argument("--expected-branch", metavar="BRANCH",
                                 help="refuse, writing nothing, unless each item retries or fixes a bundle on this "
                                      "branch, the one you read (sd:10897)")
+            parser.add_argument("--closed", action="store_true",
+                                help="name the items a closed bundle: one build takes exactly these, each built "
+                                     "fresh, and no other queued item joins it; refused, writing nothing, when "
+                                     "one bundle would not take them all or another bundle holds one (sd:14119)")
             parser.add_argument("--drop", action="store_true",
                                 help="take the one item out of its ended bundle: the kept items' commits go on a "
                                      "fresh branch under a kept lead, and the item builds alone (pack sd:9709)")
@@ -1049,11 +1104,12 @@ def register(groups: Any) -> None:
             parser.add_argument("items", nargs="+", type=item_id, help=ITEM_HELP)
             mode = parser.add_mutually_exclusive_group()
             mode.add_argument("--start", action="store_true",
-                              help="the lead registers a run for the items, the first its lead")
+                              help="the lead registers a run for the items, the first its lead; name every "
+                                   "item the branch builds: one left out has no run")
             mode.add_argument("--end", action="store_true", help="the lead ends the run once the builder reported")
             parser.add_argument("--worktree", help="with --start: the builder's worktree")
             parser.add_argument("--branch", help="with --start: the builder's branch")
-            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget")
+            parser.add_argument("--budget", type=int, metavar="MINUTES", help="with --start: the builder's budget in minutes, at most 1440 (a day)")
             parser.add_argument("--into", metavar="BRANCH",
                                 help="with --start: the open bundle branch this side branch merges into (pack sd:7737)")
             parser.add_argument("--reason", help="with --end: why it ended (default: ended by its lead); with --start: "

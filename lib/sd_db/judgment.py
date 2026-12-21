@@ -196,7 +196,7 @@ MAX_NAME = 96
 IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 
 #: And for an ordering, which is positions and not things. Long enough for the
-#: longest list any caller reorders today (`sd_jev` caps its own input at 40)
+#: longest list any caller reorders today (the retired `sd task add` hint capped its input at 40)
 #: with room to spare, and short enough that a body cannot hide in it.
 MAX_ORDERING = 512
 

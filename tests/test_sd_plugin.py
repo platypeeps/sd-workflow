@@ -172,6 +172,16 @@ class AddTests(PluginFixture):
         )
         self.assertEqual(self.listed()[0]["pages"], str(root / "pages"))
 
+    def test_a_prefix_edited_to_a_reserved_one_is_a_manifest_error(self) -> None:
+        """Review of build/sd-3953: `add` alone refused it, so the dashboard let the edited plugin's pages hold the
+        backbone's `sd.*` and `build.*` settings."""
+        root = self.plugin()
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        for prefix in ("sd", "build"):
+            with self.subTest(prefix=prefix):
+                (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix}), encoding="utf-8")
+                self.assertIn("reserved by the backbone", self.listed()[0].get("manifestError", ""))
+
     def test_an_unreadable_root_is_reported_rather_than_hidden(self) -> None:
         root = self.plugin()
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
@@ -264,17 +274,25 @@ class RefusalTests(PluginFixture):
         self.assert_refused("plugin", "add", str(root), because="declares no `prefix`")
 
     def test_a_malformed_prefix_refuses(self) -> None:
-        self.assert_refused(
-            "plugin", "add", str(self.plugin(prefix="Toolong")),
-            because="not two to five lowercase letters",
-        )
+        for prefix in ("Upper", "x", "ninechars", "a1"):
+            with self.subTest(prefix=prefix):
+                self.assert_refused(
+                    "plugin", "add", str(self.plugin(name=f"p{len(prefix)}{prefix}", prefix=prefix)),
+                    because="not two to eight lowercase letters",
+                )
+
+    def test_an_eight_letter_prefix_registers(self) -> None:
+        """sd:15114: the research plugin keeps `/research` and `/api/research/*`, so its prefix is eight letters."""
+        added = self.run_sd("plugin", "add", str(self.plugin(name="research", prefix="research")))
+        self.assertEqual(added.returncode, 0, added.stderr)
 
     def test_a_reserved_prefix_refuses(self) -> None:
         # Lead review of build/sd-3014: `build.rate_hold.<host>` is the runner's, keyed per host, so no exact
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
         # Class pass, next round: `sweep.<realm>.*` is the realm sweep's, keyed per realm, the one other core
         # settings namespace a plugin prefix fits (hoa and home keep exact keys in CORE_SETTINGS).
-        for reserved in ("sd", "se", "build", "sweep"):
+        # sd:15114: eight letters fit `refresh.*`, `skills.*`, `display.*` and `issues.*`, core rows too.
+        for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"):
             with self.subTest(prefix=reserved):
                 self.assert_refused(
                     "plugin", "add", str(self.plugin(name=reserved, prefix=reserved)),
@@ -658,6 +676,32 @@ class IssuesAndVendorTests(PluginFixture):
         root = self.kinded("v3", vendor={"up": {"source": "o/up", "path": "../elsewhere"}})
         self.assert_refused(root, "inside the plugin")
 
+    def test_listed_skills_and_agents_register_and_list(self) -> None:
+        """sd:15129: what `sd_install.py --user` copies must exist at `add`, and `list --json` names it."""
+        root = self.plugin("payload", skills=["sd-example"], agents=["sd-example-agent"])
+        self.assert_refused(root, "skills['sd-example']")
+        (root / "skills" / "sd-example").mkdir(parents=True)
+        (root / "skills" / "sd-example" / "SKILL.md").write_text("example\n", encoding="utf-8")
+        self.assert_refused(root, "agents['sd-example-agent']")
+        (root / "agents").mkdir()
+        (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual((entry["skills"], entry["agents"]), (["sd-example"], ["sd-example-agent"]))
+        self.assert_refused(self.plugin("upper", prefix="up", skills=["Sd_x"]), "is not ^[a-z]")
+
+    def test_a_listed_command_must_be_an_executable_inside_the_plugin(self) -> None:
+        """sd:15130: `bin` names what `sd_install.py --user` links onto PATH."""
+        root = self.plugin("kit", bin=["sd-example-kit"])
+        self.assert_refused(root, "bin['sd-example-kit']")
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.assert_refused(root, "is not executable")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual(entry["bin"], ["sd-example-kit"])
+
 
 # `WELL_FORMED_KIND`'s ladder is inbox, approved, declined and published: its
 # `initial-status` plus every word its `transitions` name.
@@ -988,6 +1032,14 @@ class ConfigTests(PluginFixture):
         done = self.run_sd("config", "unset", "pp.google_account")
         self.assertEqual(done.returncode, 1, done.stdout)
 
+    def test_unset_shared_with_no_database_refuses_and_keeps_the_line(self) -> None:
+        self.configured()
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "work").returncode, 0)
+        done = self.run_sd("config", "unset", "--shared", "pp.google_account")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("no workflow database", done.stderr)
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "work"}})
+
     def test_a_plugin_that_declares_no_config_refuses(self) -> None:
         self.assertEqual(self.run_sd("plugin", "add", str(self.plugin())).returncode, 0)
         done = self.run_sd("config", "get", "pp.anything")
@@ -1291,8 +1343,81 @@ class PluginSettingRowTests(PluginFixture):
         self.assertEqual(self.row(), "row")
         self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
         self.assertEqual(self.run_sd("config", "get", "pp.google_account").stdout.strip(), "row")
-        self.assertEqual(self.run_sd("config", "unset", "pp.google_account").returncode, 0)
+        for _ in range(2):  # the file line first, then the row
+            self.assertEqual(self.run_sd("config", "unset", "pp.google_account").returncode, 0)
         self.assertIsNone(self.row())
+
+    def test_unset_deletes_the_file_line_before_the_shared_row(self) -> None:
+        """Lane review of sd:13217: a remove that keeps a file key names `sd config unset` to delete it. With
+        a database, unset cleared the shared row and kept the file line; with no row it refused, `not set`."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        first = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.row(), "row")
+        self.assertIn("`sd config unset --shared pp.google_account` unsets it", first.stdout)
+        second = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIsNone(self.row())
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        alone = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(alone.returncode, 0, alone.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertNotIn("--shared", alone.stdout)
+
+    def test_unset_reads_the_row_before_it_deletes_the_line(self) -> None:
+        """Lane review of sd:13217: unset deleted the line, then failed reading the row; a retry cleared it."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        db = sd_db.database.local_path(self.home)
+        held = db.read_bytes()
+        db.write_bytes(b"not a database" * 512)
+        failed = self.run_sd("config", "unset", "pp.google_account")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
+        db.write_bytes(held)
+        retried = self.run_sd("config", "unset", "pp.google_account")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.row(), "row")
+
+    def test_unset_local_deletes_the_line_alone_and_leaves_the_row(self) -> None:
+        """Lane review of sd:13217: the dashboard named `sd config unset <key>` for this machine's line; with no
+        line it cleared the shared row. `--local`, the command it names now, never touches the row."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        done = self.run_sd("config", "unset", "--local", "pp.google_account")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.row(), "row")
+        again = self.run_sd("config", "unset", "--local", "pp.google_account")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertIn("not set in this machine's config", again.stderr)
+        self.assertEqual(self.row(), "row")
+        both = self.run_sd("config", "unset", "--local", "--shared", "pp.google_account")
+        self.assertNotEqual(both.returncode, 0, both.stdout)
+        self.assertEqual(self.row(), "row")
+
+    def test_unset_shared_deletes_the_row_alone_and_refuses_what_no_row_holds(self) -> None:
+        """Lane review of sd:13217: `--shared` names the row's store, so the line this machine holds stays."""
+        self.configured()
+        self.write_config({**self.config(), "config": {"pp": {"google_account": "file"}}})
+        self.assertEqual(self.run_sd("config", "set", "pp.google_account", "row").returncode, 0)
+        done = self.run_sd("config", "unset", "--shared", "pp.google_account")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.row())
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
+        again = self.run_sd("config", "unset", "--shared", "pp.google_account")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertIn("not set in the workflow database", again.stderr)
+        self.assertEqual(self.config()["config"], {"pp": {"google_account": "file"}})
+        mine = self.run_sd("config", "unset", "--shared", "sd.external_reviews")
+        self.assertNotEqual(mine.returncode, 0, mine.stdout)
+        self.assertIn("this machine's alone", mine.stderr)
 
     def test_a_row_the_pattern_refuses_is_named_not_returned(self) -> None:
         self.configured()
@@ -1515,6 +1640,18 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
 
+    def test_a_new_commit_listing_a_skill_it_does_not_ship_puts_the_checkout_back(self) -> None:
+        """Review of build/sd-4598: `update` runs `add`'s checks, `skills`, `agents` and `bin` included."""
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "skills": ["sd-gone"]})
+        self.push("beta lists a skill it does not ship")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("bb: skills['sd-gone'] 'skills/sd-gone/SKILL.md' does not exist", updated.stderr)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
+
     def test_a_re_run_after_a_cut_off_update_validates_and_goes_back(self) -> None:
         self.registered()
         old = self.head()
@@ -1705,10 +1842,11 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         self.assertEqual(self.run_sd("config", "get", "aa.google_account").stdout.strip(), "alias",
                          "kept rows come back with the plugin")
-        deleted = self.run_in("plugin", "remove", "aa", stdin="y\n")
-        self.assertEqual(deleted.returncode, 0, deleted.stderr)
-        self.assertIn("deleted 1 settings for aa", deleted.stdout)
-        self.assertNotIn("config", self.config())
+        # sd:13217: the kept key came back unowned, so the re-added plugin's remove asks nothing and keeps it.
+        again = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("[y/N]", again.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
         self.assertEqual(self.settings_row("aa.google_account"), "alias")
         listed = self.run_sd("config", "list", "aa")
         self.assertEqual(listed.returncode, 1)
@@ -1717,11 +1855,32 @@ class LifecycleTests(PluginFixture):
     def test_the_named_unset_deletes_a_shared_row_while_the_plugin_is_registered(self) -> None:
         """The way the kept-rows line names to delete a shared row works, and it is the operator's act."""
         self.with_rows()
-        unset = self.run_sd("config", "unset", "aa.google_account")
+        unset = self.run_sd("config", "unset", "--shared", "aa.google_account")
         self.assertEqual(unset.returncode, 0, unset.stderr)
         self.assertIsNone(self.settings_row("aa.google_account"))
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertIn("kept 1 shared settings for aa", removed.stdout)
+        self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+
+    def test_the_shared_row_command_a_remove_names_keeps_the_kept_line(self) -> None:
+        """Lane review of sd:13217: a remove named one `sd config unset` for its kept file line and for a
+        shared row, and unset deletes the line first; run for the row, it deleted the line and kept the row.
+        Each line names the store its command deletes: the row's command leaves the line, the line's the row."""
+        self.with_rows()
+        self.write_config({**self.config(), "config": {"aa": {"google_account": "kept"}}})
+        removed = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        shared = next(line for line in removed.stdout.splitlines() if "shared settings for aa" in line)
+        named = re.search(r"`(sd config unset [^`]*aa\.google_account)`", shared)
+        assert named is not None, shared
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        done = self.run_sd(*shlex.split(named[1])[1:])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertEqual(self.config()["config"], {"aa": {"google_account": "kept"}})
+        line = self.run_sd("config", "unset", "aa.google_account")
+        self.assertEqual(line.returncode, 0, line.stderr)
+        self.assertNotIn("config", self.config())
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
 
     def test_remove_keeps_the_shared_rows_another_machine_may_read(self) -> None:
@@ -1735,7 +1894,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
         self.assertNotIn("[y/N]", removed.stderr, "nothing on this machine to delete, so nothing to ask")
         self.assertIn("kept 2 shared settings for aa", removed.stdout)
-        self.assertIn("sd config unset aa.drive_writing_folder", removed.stdout)
+        self.assertIn("sd config unset --shared aa.drive_writing_folder", removed.stdout)
 
     def test_no_answer_keeps_the_settings(self) -> None:
         self.with_rows()
@@ -1759,7 +1918,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
         self.assertIn("removed aa", removed.stdout)
         self.assertIn("could not list the shared settings for aa", removed.stdout)
-        self.assertIn("sd config unset aa.<key>", removed.stdout)
+        self.assertIn("sd config unset --shared aa.<key>", removed.stdout)
 
     def test_a_remove_cut_off_before_its_write_changes_nothing(self) -> None:
         """The file keys go in the write that drops the registration, and no row is deleted: a cut-off remove
@@ -1782,6 +1941,28 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
         self.assertNotIn("config", self.config())
 
+    def test_a_key_set_while_remove_asks_is_left_unowned_too(self) -> None:
+        """sd:13217: the remove reads the config again after its prompt. A key `config set` wrote meanwhile
+        is the removed root's on that fresh record, and in no list the remove made before it asked: it
+        stays, unowned like the rest."""
+        self.registered()
+        self.with_file_key()
+        sd = load_sd()
+
+        def set_meanwhile(_question: str) -> bool:
+            config = self.config()
+            config["config"]["aa"]["google_account"] = "late"
+            config["plugin_setting_owners"] = {"aa": {"google_account": str(self.alpha)}}
+            self.write_config(config)
+            return False
+
+        with mock.patch.dict(os.environ, self.environ()), patch_family(sd, "asked", side_effect=set_meanwhile), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sd.plugin_remove(argparse.Namespace(name="aa")), 0)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine", "google_account": "late"}})
+        self.assertEqual(self.config()["plugin_setting_owners"],
+                         {"aa": {"drive_writing_folder": "", "google_account": ""}})
+
     def test_remove_keeps_a_setting_the_core_dashboard_reads(self) -> None:
         """Review of sd:12087: removing a plugin whose prefix core reads (`hoa`, until sd:11260 moves HOA
         out) deleted `hoa.google_account`, which the core HOA page still reads. Core's keys stay."""
@@ -1796,7 +1977,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertIn("keeps hoa.google_account: the core dashboard reads it", removed.stderr)
         self.assertIn("kept 1 shared settings for hoa", removed.stdout)
-        self.assertNotIn("sd config unset hoa.google_account", removed.stdout)
+        self.assertNotIn("sd config unset --shared hoa.google_account", removed.stdout)
         self.assertEqual(self.settings_row("hoa.google_account"), "alias")
 
     def test_remove_keeps_a_core_key_in_the_config_file_too(self) -> None:
@@ -1810,14 +1991,13 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertIn("deleted 1 settings for hoa", removed.stdout)
         self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias"}})
+        # sd:13217: the key that stays is unowned, as every key a removed root leaves is.
+        self.assertEqual(self.config()["plugin_setting_owners"], {"hoa": {"google_account": ""}})
 
     def test_core_settings_names_every_key_the_core_reads_under_a_plugin_prefix(self) -> None:
-        """The keys `remove` keeps are the ones the core HOA and Home pages and the build runner read."""
+        """The keys `remove` keeps: the build runner's. The core reads no HOA or Home row since sd:11260."""
         from sd_db import build as sd_build  # noqa: PLC0415
-        source = (SD.parent.parent / "dashboard" / "sd_dashboard" / "hoa_attach.py").read_text(encoding="utf-8")
-        read = set(re.findall(r'^[A-Z_]*KEY = "([a-z]+\.[a-z_]+)"', source, re.M))
-        self.assertEqual(len(read), 5, read)
-        self.assertLessEqual(read | {sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
+        self.assertLessEqual({sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
 
     def test_remove_keeps_settings_another_registered_plugin_names(self) -> None:
         """Review of sd:12087: a manifest edited after registration took another plugin's prefix; removing it
@@ -1884,13 +2064,77 @@ class LifecycleTests(PluginFixture):
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertIn("deleted 1 settings for aa", removed.stdout)
-        self.assertIn("remove keeps aa.drive_writing_folder: another registration wrote it", removed.stderr)
+        self.assertIn("remove keeps aa.drive_writing_folder: this registration did not write it", removed.stderr)
         self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
-        # Alpha's own registration, back at the same root, still owns and deletes it.
+        # sd:13217: alpha's root, registered again, owns it no more than gamma did; the operator's unset deletes it.
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         again = self.run_in("plugin", "remove", "aa", stdin="y\n")
-        self.assertIn("deleted 1 settings for aa", again.stdout)
+        self.assertNotIn("[y/N]", again.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        self.assertEqual(self.run_sd("config", "unset", "aa.drive_writing_folder").returncode, 0)
         self.assertNotIn("config", self.config())
+        self.assertNotIn("plugin_setting_owners", self.config())
+
+    def test_a_plugin_registered_at_a_removed_plugin_s_path_never_deletes_its_kept_settings(self) -> None:
+        """sd:13217, ruling #138199: the owner record names a root, and a path is all it knows of a plugin, so
+        another plugin registered at alpha's path read as alpha, and its remove with `y` deleted the settings
+        alpha kept. A keeping remove leaves its keys unowned: no later remove deletes them, the one `config
+        set` wrote and the one found in the file alike; `sd config unset` does."""
+        self.registered()
+        self.assertEqual(self.run_sd("config", "set", "aa.google_account", "alias").returncode, 0)
+        self.write_config({**self.config(), "config": {"aa": {"google_account": "alias",
+                                                              "drive_writing_folder": "mine"}}})
+        kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertIn("kept 2 settings for aa", kept.stdout)
+        self.manifest(self.alpha, {"prefix": "aa", "interface": 1,
+                                   "config": {"drive_writing_folder": {"description": "another plugin's folder"}}})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(self.config().get("config"), {"aa": {"google_account": "alias", "drive_writing_folder": "mine"}},
+                         "the plugin at alpha's path deleted the settings alpha kept")
+        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"drive_writing_folder": "", "google_account": ""}})
+        self.assertNotIn("[y/N]", removed.stderr)
+        for key in ("google_account", "drive_writing_folder"):
+            self.assertIn(f"remove keeps aa.{key}: this registration did not write it; "
+                          f"`sd config unset aa.{key}` deletes it", removed.stderr)
+        self.assertIn("no later remove deletes them", kept.stdout)
+        self.assertIn("`sd config unset aa.<key>`", kept.stdout)
+
+    def test_an_add_reclaims_no_key_an_earlier_remove_recorded_as_its_root_s(self) -> None:
+        """sd:13217: a remove before the ruling recorded each kept key as its root's, for the re-add to
+        reclaim. Such a record names a root that is not registered, so `add` reads it as unowned."""
+        self.write_config({"plugins": [], "config": {"aa": {"drive_writing_folder": "kept"}},
+                           "plugin_setting_owners": {"aa": {"drive_writing_folder": str(self.alpha)},
+                                                     "zz": {"google_account": str(self.alpha), "other": "/elsewhere"}}})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        self.assertEqual(self.config()["plugin_setting_owners"],
+                         {"aa": {"drive_writing_folder": ""}, "zz": {"google_account": "", "other": "/elsewhere"}})
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "kept"}})
+
+    def test_a_remove_that_names_no_settings_leaves_its_keys_unowned_too(self) -> None:
+        """sd:13217: a remove that keeps every setting unasked (here, another root does not read) left the keys
+        `config set` wrote recorded as its root's, so a plugin added at that root later deleted them. A removed
+        root owns nothing, whichever way its remove kept the keys."""
+        self.registered()
+        self.assertEqual(self.run_sd("config", "set", "aa.drive_writing_folder", "mine").returncode, 0)
+        good = (self.beta / "sd-plugin.json").read_text(encoding="utf-8")
+        (self.beta / "sd-plugin.json").write_text("{", encoding="utf-8")
+        kept = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertIn("does not read, so it may own that prefix", kept.stderr)
+        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"drive_writing_folder": ""}})
+        (self.beta / "sd-plugin.json").write_text(good, encoding="utf-8")
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
 
     def test_remove_keeps_the_settings_of_a_registration_with_no_recorded_prefix(self) -> None:
         """A root registered before `add` recorded its prefix names none, so `remove` deletes nothing."""

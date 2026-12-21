@@ -132,9 +132,10 @@ TESTS = "tests/"
 #: each form against a fixture, and the step-4 slice paragraph of this item's
 #: `implement.md` names the archive lines they were read off.
 #:
-#: Two inline forms, read in every tracked file, because `tests/test_loc_caps.py`
-#: defines three rules in its docstring and its comments and a suffix filter
-#: would make them dangling:
+#: Two inline forms, read in every tracked file, because a test module can
+#: define rules in its docstring and its comments (the deleted
+#: `tests/test_loc_caps.py` defined three) and a suffix filter would make
+#: them dangling:
 #:
 #: 1. a bold run that *contains* the id, anywhere in the run -- team-lead
 #:    decision 2026-09-16, reversible by the owner, taken so that the one id
@@ -172,8 +173,9 @@ DEFINITION = re.compile(
     + ")(" + sd_rules.RULE_ID.pattern + ")")
 
 #: The two block forms, and why they read Markdown only: a `#` line in any
-#: other file is a comment, and a comment cites -- `tests/test_loc_caps.py`
-#: carries `# R11-D24's clause`, which is not where `R11-D24` is defined.
+#: other file is a comment, and a comment cites -- the deleted
+#: `tests/test_loc_caps.py` carried `# R11-D24's clause`, which is not where
+#: `R11-D24` is defined.
 #: Measured on `2eafa78b`, reading `#` lines in every file moved six stranded
 #: ids out of their baseline on the strength of code comments.
 #:
@@ -233,10 +235,11 @@ DANGLING_RULE_IDS: frozenset[str] = frozenset()
 #: Each id moved into a registry row takes one entry out; `git log -L` holds the history.
 #: A set, not a count: a count passes when one id is resolved and another stranded.
 #: A live document that newly cites an archived ruling fails by name.
-#: R11-D31, D32, D34 and D38 are the 2026-09-06 `BIN_CAP` re-derivations; their
-#: prd moved to the archive with its finished work (sd:11731), and a test fixture,
-#: a test comment and `docs/workflow-control-capacity.md` still cite them.
-STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38"})
+#: R11-D31, D32 and D34 are 2026-09-06 `BIN_CAP` re-derivations; their prd moved
+#: to the archive with its finished work (sd:11731), and a test fixture and a test
+#: comment still cite them. D38 and D41 left when sd:13612 deleted the capacity
+#: record that was their last live citation.
+STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34"})
 
 # --------------------------------------------------------------------------
 # Enumeration
@@ -548,9 +551,10 @@ def teaching_section_errors() -> list[str]:
 
 
 def skill_documents() -> list[tuple[str, str]]:
-    """Every authored markdown file under `skills/`, walked from the index."""
+    """Every authored markdown file under `skills/` and `contrib/` (sd:13598 demoted
+    sd-handoff, which teaches two rows), walked from the index."""
 
-    return read_corpus(f"{SKILLS}*.md", f"{SKILLS}**/*.md")
+    return read_corpus(f"{SKILLS}*.md", f"{SKILLS}**/*.md", "contrib/**/*.md")
 
 
 def checker_location_errors(rule: sd_rules.Rule) -> list[str]:
@@ -1515,8 +1519,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_sd_install.IdempotencyTests"
              ".test_the_hook_table_is_exactly_these_registrations",
     ),
-    "bin/sd-status::_age_rows": Mutation(
-        path="bin/sd-status",
+    "lib/sd_pack/sd_status_cli.py::_age_rows": Mutation(
+        path="lib/sd_pack/sd_status_cli.py",
         old="    if age <= IDLE_DAYS:",
         new="    if False:  # leg d: the idle threshold, defeated",
         test="tests.test_sd_status.WorkItemInventoryTests"
@@ -1557,8 +1561,8 @@ MUTATIONS: dict[str, Mutation] = {
     "tests/test_no_shipped_shell.py::"
     "test_shell_lives_only_in_this_repository_s_own_tooling": Mutation(
         path="bin/sd-rules",
-        old='#!/usr/bin/env python3\n"""Print the live registry rows',
-        new='#!/usr/bin/env bash\n"""Print the live registry rows',
+        old='#!/usr/bin/env python3\n"""`sd rules` under its old name',
+        new='#!/usr/bin/env bash\n"""`sd rules` under its old name',
         test="tests.test_no_shipped_shell.NoShippedShellTests"
              ".test_shell_lives_only_in_this_repository_s_own_tooling",
     ),
@@ -2135,7 +2139,7 @@ class TheRepealedRowStillTeaches(unittest.TestCase):
     """`R10-D2` teaches from the `sd-handoff` section that says why it went."""
 
     def test_r10_d2_teaches_from_a_section_that_cites_it(self) -> None:
-        rule_id, path, heading = ("R10-D2", "skills/sd-handoff/SKILL.md",
+        rule_id, path, heading = ("R10-D2", "contrib/sd-handoff/SKILL.md",
                                   "Lane B is not implemented")
         rows = [rule for rule in sd_rules.RULES if rule.id == rule_id]
         self.assertEqual(len(rows), 1, f"{rule_id} is not one row")
