@@ -23,8 +23,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import (
+    claude_env,
     command_journal,
-    email_draft,
     issue_filing,
     management_screen,
     tasks_screen,
@@ -354,7 +354,7 @@ class TheDraft(FilingCase):
         written.write_text("Title: t\n", encoding="utf-8")
         record.write_text(json.dumps({
             "id": run_id, "kind": "github", "target": {"kind": "github", "repo": "example/tool"}, "state": "queued",
-            "started": "2026-10-18T00:00:00Z", "input": str(written), "claude": email_draft.CLAUDE}))
+            "started": "2026-10-18T00:00:00Z", "input": str(written), "claude": claude_env.CLAUDE}))
         self.assertEqual(issue_filing.run(record), 1)
         outcome = record.read_text(encoding="utf-8")
         record.write_text(json.dumps({**json.loads(outcome), "state": "drafting"}), encoding="utf-8")

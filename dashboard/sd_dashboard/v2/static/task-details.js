@@ -613,7 +613,7 @@
       // so an item with none is off.
       window.commands.adversarialReview('item', { payload: o => ({ kind: 'task', target: T(o).id }),
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : !t.repo_path ? 'it has no repository to review in' : true; } }),
-      // Draft email (sd:3463, email_draft): claude writes an email from the item's title and notes, and workspace-mcp saves it
+      // Draft email (sd:3463, the mail plugin's): claude writes an email from the item's title and notes, and workspace-mcp saves it
       // as a Gmail draft with no recipient. Nothing sends it. It asks first, since it runs a model and writes to Gmail. An
       // answered refusal reads the rows again: a failure writes a note, so the row's revision moved. A post with no answer
       // may have saved a draft, so it says that. No Undo: the draft stays in Gmail for the operator to send or delete.
