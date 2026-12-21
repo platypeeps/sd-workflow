@@ -561,7 +561,8 @@ def add_lane_verbs(commands: Any) -> None:
                                                    "this branch, checked in the write's transaction (sd:10897)")
     canceller = verbs.add_parser("cancel", help="mark a pending entry cancelled, release a stuck running one, "
                                                     "clear a prepared one a ship receipt shows merged, or clear "
-                                                    "the newest failed or skipped ones")
+                                                    "the newest failed or skipped ones, else the failed bundle "
+                                                    "entries that name it a close (sd:14949)")
     canceller.add_argument("item", type=sd_notes.item_id, help=sd_notes.ITEM_HELP)
     canceller.add_argument("--expected-claim", metavar="TOKEN:STEP",
                            help=f"release only the running claim `lane list` printed, its holder.token and step; "
