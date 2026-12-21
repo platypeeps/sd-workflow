@@ -681,6 +681,20 @@ class TheStrandedItems(TodayCase):
         self.lane("example-owner/app", "e2", item=landing, status="pending", closes=[member])
         self.assertFalse({building, recent, by_hand, landing, member} & set(self.listed()))
 
+    def test_only_a_build_or_lane_entry_that_carries_the_member_itself_hides_it(self):
+        """Lead ruling on sd:15120: a requeue took one item of a bundle and left two behind, and no build carried
+        them. The bundle's lead moving, in a build or in the lane, hides none it left out."""
+        for lead_build, left_build in (("queued", "blocked"), ("running", "cancelled"), ("done", "done")):
+            with self.subTest(lead=lead_build):
+                lead, carried, left = (self.stuck(f"{name} {lead_build}", build=None)
+                                       for name in ("Lead", "Carried", "Left out"))
+                parent = create_build(self.connection, role="author", status=lead_build, item=lead)
+                for number, status in ((carried, lead_build), (left, left_build)):
+                    create_build(self.connection, role="author", status=status, item=number, parent=parent)
+                if lead_build == "done":
+                    self.lane("example-owner/app", "e3", item=lead, status="pending", closes=[lead, carried])
+                self.assertEqual({lead, carried, left} & set(self.listed()), {left})
+
 
 class TheLanedBlockedBuild(TodayCase):
     """Sd:11085: a hand enqueue of a blocked build's branch left its items blocked, so Queues, Blocked and
