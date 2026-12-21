@@ -29,18 +29,20 @@ def cancelled_build_runs(connection: sqlite3.Connection) -> list[tuple[int, str,
         (build.SCOPE, build.SCOPE))]
 
 
-def cancelled_item_runs(connection: sqlite3.Connection) -> list[tuple[int, str, str | None, str | None]]:
-    """`(item, run id, cancelled at, run started)` of each build run a cancelled item (its `completion` receipt
-    says `cancelled`, and when) was in: the runs of each bundle it was a build of, as `reads.review_costs` counts
-    a run for each of its items. Its row and the row its runs hang on are both `build.SCOPE` rows: a draft's or a
-    teammate's run is no build run. A member cancelled on its own (`runner.ALONE`) was in the released runs up to
-    its `run_count` and no later one. A lead its run skipped (`build.SKIPPED_ALONE`, the run's id after it) was in
-    the runs up to that one: the bundle's later runs hang on its row too, and move its `run_count`. Fields that
-    are no JSON, and a receipt of another shape, are no cancel here."""
+def cancelled_item_runs(connection: sqlite3.Connection) -> list[tuple[int, str, str | None, str | None, str | None]]:
+    """`(item, run id, cancelled at, run started, row ended)` of each build run a cancelled item (its `completion`
+    receipt says `cancelled`, and when) was in: the runs of each bundle it was a build of, as `reads.review_costs`
+    counts a run for each of its items. A delivered row stays in its bundle, so a later run of its lead that left it
+    out is here too; the caller drops it by the row's end (sd:14927). Its row and the row its runs hang on are both
+    `build.SCOPE` rows: a draft's or a teammate's run is no build run. A member cancelled on its own
+    (`runner.ALONE`) was in the released runs up to its `run_count` and no later one. A lead its run skipped
+    (`build.SKIPPED_ALONE`, the run's id after it) was in the runs up to that one: the bundle's later runs hang on
+    its row too, and move its `run_count`. Fields that are no JSON, and a receipt of another shape, are no cancel
+    here."""
     return [tuple(row) for row in connection.execute(
         "SELECT item.id, runner_run.id, "
         "json_extract(CASE WHEN json_valid(item.fields) THEN item.fields END, '$.completion.at'), "
-        "runner_run.created_at "
+        "runner_run.created_at, build.ended "
         "FROM item JOIN build ON build.item = item.id AND build.scope = ? "
         "JOIN build AS holder ON holder.id = COALESCE(build.parent, build.id) AND holder.scope = ? "
         "JOIN runner_run ON runner_run.build = holder.id WHERE item.status = 'done' "

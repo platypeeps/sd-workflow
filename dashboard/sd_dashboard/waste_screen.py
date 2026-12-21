@@ -28,14 +28,15 @@ def _in_window(rows, since: float) -> list[tuple[int, str]]:
 
 def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     """`(item, run id)` of each build run an item cancelled at or after `since` was in
-    (`waste_reads.cancelled_item_runs`). Its charge stops at its exit: a run started after its cancel is the
-    bundle's, not its own (a fix after an operator cancel requeues only the members left); a run whose start
-    does not read stays counted."""
+    (`waste_reads.cancelled_item_runs`). Its charge stops at its exit: a run started after its cancel, or after
+    its own build row ended, is the bundle's, not its own (a fix requeues only the members it takes, and clears
+    their end); a time that does not read leaves no run out."""
     from .metrics_screen import _seconds  # that module imports this one
 
     rows = waste_reads.cancelled_item_runs(connection)
-    return _in_window(((item, run, at) for item, run, at, started in rows
-                       if (begun := _seconds(started)) is None or (end := _seconds(at)) is None or begun <= end), since)
+    return _in_window(((item, run, at) for item, run, at, started, ended in rows
+                       if (begun := _seconds(started)) is None
+                       or all(end is None or begun <= end for end in (_seconds(at), _seconds(ended)))), since)
 
 
 def _run_spend(costs: dict, runs) -> dict:
