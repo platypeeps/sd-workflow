@@ -613,6 +613,9 @@ class GithubMethod(unittest.TestCase):
             "no parameters": ([{"type": "pull_request", "ruleset_id": 1}], {1: active}),
             "no method list": ([{"type": "pull_request", "ruleset_id": 1,
                                  "parameters": {"required_approving_review_count": 1}}], {1: active}),
+            # Ruling on sd:15103: a blank type is no type; `landing_rules` skipped it and picked squash.
+            "rule with an empty type": ([dict(rebase_only, type="", ruleset_id=1)], {1: active}),
+            "rule with a blank type": ([dict(rebase_only, type=" \n", ruleset_id=1)], {1: active}),
         }
         for name, (rules, rulesets) in missing.items():
             with self.subTest(name):

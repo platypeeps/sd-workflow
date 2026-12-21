@@ -519,8 +519,8 @@ def ruleset_gap(read: dict[str, Any]) -> str:
     """What `read` (`read_rulesets`' answer) leaves unknown about the base's rules, "" for nothing.
 
     The gate reads a rule it cannot place as not enforced; a declaration lasts, so here each such rule
-    is a gap (review of sd:15103): no list of rules, a rule that is no object, names no type or cites no
-    ruleset id, a ruleset with no known `enforcement`, and a `pull_request` rule whose method list is
+    is a gap (review of sd:15103): no list of rules, a rule that is no object, names no or a blank type
+    or cites no ruleset id, a ruleset with no known `enforcement`, and a `pull_request` rule whose method list is
     absent or of another shape. An absent list the gate reads as "every method"; here it is unknown.
     """
     if read.get("error"):
@@ -530,7 +530,7 @@ def ruleset_gap(read: dict[str, Any]) -> str:
         return "the rules answer is no list"
     for rule in rules:
         if not isinstance(rule, dict) or not isinstance(rule.get("ruleset_id"), int) \
-                or not isinstance(rule.get("type"), str):
+                or not isinstance(rule.get("type"), str) or not rule["type"].strip():
             return f"a rule names no ruleset or type: {rule!r}"[:200]
         ruleset = (read.get("rulesets") or {}).get(rule["ruleset_id"])
         if not isinstance(ruleset, dict) or ruleset.get("enforcement") not in ENFORCEMENTS:
