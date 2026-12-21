@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
-__all__ = ["Api", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
+__all__ = ["Action", "Api", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
 @dataclass(frozen=True)
@@ -90,6 +90,17 @@ class Setting:
 
 
 @dataclass(frozen=True)
+class Action:
+    """A Run action of a page (sd:14967): `POST /api/actions/run` with `{"action": name, ...fields}` runs the
+    `run_actions.Step` that `check(connection, values, jobs)` answers, as it runs a core action. `name` is
+    `<prefix>.<verb>`, and the check refuses with a `ValueError` before anything ran."""
+
+    name: str
+    label: str
+    check: Callable
+
+
+@dataclass(frozen=True)
 class Page:
     """One v2 page. `routes[0]` is the address the rail opens."""
 
@@ -111,6 +122,10 @@ class Page:
     commands: tuple[Any, ...] = ()
     uploads: tuple[Upload, ...] = ()
     settings: tuple[Setting, ...] = ()
+    #: Its Run actions, and its GETs outside `/api/` (sd:14967), under `/<prefix>/`, for a page's session alone. A raw read
+    #: answers `(status, bytes, type, headers)`, such as a redirect or a download, or `(status, text)` for the error page.
+    actions: tuple[Action, ...] = ()
+    raw: tuple[Api, ...] = ()
 
 
 def attention(states, what: dict[str, str]) -> dict:
