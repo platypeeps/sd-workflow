@@ -2312,6 +2312,19 @@ roles:
         provider.write_text(clean)
         return _git(self.root, "rev-parse", "HEAD")
 
+    def test_a_rebase_push_replaces_a_pushed_ancestor_of_the_head_a_blocked_review_rewrote(self):
+        """sd:15068. Origin held an earlier commit of the branch; autosquash rewrote it, the review blocked,
+        and the fix sat on the rewrite, so the lease refused origin's own ancestor as never held."""
+        self.rebase_branch()
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        self.assertNotEqual(pushed, _git(self.root, "rev-parse", "HEAD"))
+        self.blocked()
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.assertFalse(ship.sd_ship_squash.reaches(self.root, pushed, "HEAD"))
+        self.delivering()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
     def test_a_rebase_push_follows_two_blocked_rewrites_back_to_the_pushed_head(self):
         """sd:15069. Two blocked reviews, each fix a `fixup!` the next prepare folds: the first rewrite is in no
         later history, so the lease must walk the recorded rewrites back, one from the next."""
@@ -2329,6 +2342,19 @@ roles:
         self.prepare(*flags)
         self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_rebase_push_refuses_another_writers_commit_after_a_blocked_rewrite(self):
+        """sd:15068, sd:15069. The walk takes only this branch's own heads: a commit pushed on top of one refuses."""
+        self.rebase_branch()
+        self.blocked()
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "fetch", "-q", "origin", "topic")
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held"):
+            self.prepare()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
 
     def test_a_rebase_push_refuses_a_remote_head_the_branch_only_passed_through(self):
         """sd:14929 review. The branch's reflog names every head it was at, another writer's commit it

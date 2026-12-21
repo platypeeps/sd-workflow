@@ -620,8 +620,9 @@ class MergeSteps(ShipState):
             if any(sd_ship_squash.reaches(self.root, rewrite, one) for one in held):
                 held.append(was)
         known |= set(held)
-        # A commit this clone lacks is someone else's push, never an ancestor.
-        if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
+        # An ancestor of any of those heads is this branch's too: origin may hold an earlier commit of one a
+        # prepare rewrote (sd:15068). A commit this clone lacks is someone else's push, never an ancestor.
+        if remote and remote not in known and not any(sd_ship_squash.reaches(self.root, remote, one) for one in held):
             where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
             raise Refusal(f"{where} is at {remote[:12]}, which this checkout never held; "
                           "a rebase push would drop it", code="head_moved", boundary="input",
