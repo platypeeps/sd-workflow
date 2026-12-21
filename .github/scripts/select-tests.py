@@ -33,10 +33,12 @@ Every doubt resolves to running more, never less:
   verbs, workflow policy, the governed pathspec, the form every call to
   git's index lister declares, the `sd_db` import gateway, citation-free
   live docs and the guarded `killpg` (sd:12838): a whole-tree module under
-  5 s belongs here, since the lane gate meets it anyway. The slow whole-tree modules (code health,
-  suite shape, the root walk) left it when the lane gate took this path
-  (sd:11313): a narrowed gate skips them, and the nightly full run is what
-  answers for them. A `.md` path selects the citation sweep. The set is not
+  5 s belongs here, since the lane gate meets it anyway. The repository-shape
+  modules (vocabulary, code health with its file ceilings, skill shape, the
+  hub-only marks, suite shape, help text) are here whatever they cost: 16 of
+  20 lane gate failures in a week included one (sd:15149). The root walk
+  left when the lane gate took this path (sd:11313): a narrowed gate skips
+  it, and the nightly full run is what answers for it. A `.md` path selects the citation sweep. The set is not
   written here. A module that
   walks the tree declares it, with `ALWAYS_RUN_MARKER` on a line of its own,
   and this script greps for that -- so a whole-tree module joins the set by

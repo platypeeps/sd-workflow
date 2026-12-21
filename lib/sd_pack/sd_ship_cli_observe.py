@@ -213,12 +213,16 @@ class ObserveSteps(ShipState):
         # contain the base; a squash parent outside it means the base advanced
         # in between, and the landed tree is a combination nobody reviewed or
         # checked. The merge is a fact to record; delivery is not (sd:1089).
+        # A rebase tip merge gated on the base it landed on is that proof, though its
+        # `Reviewed-base:` names an older one: git readers still hold it, so
+        # `owe_close` owes them a `Closes:` (sd:13039).
         parent, held = self.landed_hold(commit, tip)
-        if held and not self.args.no_item:
+        if held and not self.args.no_item and not self.landed_as_gated(commit):
             answer = self.hold_at_merge(commit, parent, evidence, tip)
             if answer is not None:
                 return answer
-        self.settle_closes(held, commit, evidence)
+        if not held:
+            self.pay_closes(commit)
         if not self.args.no_item and self.state.get("deliver"):
             from sd_db.errors import SdDbError
             # A hand delivery at this commit is the operator's answer to a scope change after the merge.
@@ -231,6 +235,8 @@ class ObserveSteps(ShipState):
                                   state="operator_decision")
                 return {**evidence, "delivery_pending": True, "delivery_error": str(error),
                         "workflow": {**evidence["workflow"], **pending}}
+        if held:  # after the delivery: a debt for an item still open would close it on the next landing
+            self.owe_close(commit, evidence)
         evidence = self.deliver_closes(commit, f"origin/{reference['base']}", evidence)
         if "closes_failed" in evidence:
             return evidence

@@ -14,7 +14,9 @@ nothing; `sd-review --gate-check` runs the same code for `sd-ship prepare`.
 
 A success is posted only for the commit the worktree held when `sd-check`
 finished. `post` refuses any other SHA, so a result cannot be carried to a
-head that was never checked.
+head that was never checked. One caller names another commit to check, `at`:
+the merge of a rebase head into a base that moved, whose status goes on the
+head, as GitHub holds no such commit (sd:13039).
 
 Every merge attempt posts a fresh status, from a run or from a receipt; a
 reused pass says so in its description, and a run in full keeps `reuse_miss`,
@@ -57,17 +59,20 @@ from sd_ship_review import FAILING_TAIL_CHARS, failing_check_tails
 CONTEXT = sd_lib.LOCAL_GATE_CONTEXT
 
 
-def post_gate_status(api: Any, head: str, result: dict[str, Any], inputs: str) -> dict[str, Any]:
-    """Post `result` as `sd/local-gate` on `head`, bound to `inputs`; refuse a SHA the run did not check."""
-    if result.get("head") != head:
-        raise Refusal(f"the local gate checked {str(result.get('head'))[:12]}, not {head[:12]}; "
+def post_gate_status(api: Any, head: str, result: dict[str, Any], inputs: str, at: str | None = None) -> dict[str, Any]:
+    """Post `result` as `sd/local-gate` on `head`, bound to `inputs`; refuse a SHA the run did not check.
+
+    `at` is the commit the run was asked to check, `head` itself by default."""
+    checked = at or head
+    if result.get("head") != checked:
+        raise Refusal(f"the local gate checked {str(result.get('head'))[:12]}, not {checked[:12]}; "
                       "no status is posted for a commit that was not checked",
                       code="local_gate_mismatch", boundary="ci", state="retryable_failure",
                       next_action="Retry merge from the reviewed head.")
     state = "success" if result.get("status") == "success" else "failure"
     # The summary's local output path stays out of a status anyone who reads the repository sees (sd:2608).
     summary = str(result.get("summary") or state).split(WHOLE_OUTPUT, 1)[0]
-    description = f"{head[:12]} inputs {inputs}: {summary}"[:DESCRIPTION_LIMIT]
+    description = f"{checked[:12]} inputs {inputs}: {summary}"[:DESCRIPTION_LIMIT]
     return api.api(f"{api.prefix}/statuses/{head}", method="POST",
                    body={"state": state, "context": CONTEXT, "description": description})
 
@@ -78,17 +83,20 @@ class SlotRanOut(Exception):
 
 
 def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = None,
-               database: pathlib.Path | None = None, slot_timeout: int | None = None) -> dict[str, Any]:
+               database: pathlib.Path | None = None, slot_timeout: int | None = None,
+               at: str | None = None) -> dict[str, Any]:
     """Run `sd-check` at `head`, or reuse its receipt, and post the result; `base` is the base branch.
+
+    `at` is the commit to check in its place, a merge of `head` (sd:13039); the status still goes on `head`.
 
     `slot_timeout` bounds the wait for a gate slot (pack sd:13837): past it, `SlotRanOut`, and no status is
     posted, since a gate that never ran is neither a pass nor a failure. Its message says what ran: a
     precheck runs before the wait, so the wait can run out after one passed. Without the bound the wait
     is `GATE_SLOT_SECONDS` and a wait that ran out still posts `failure`, as before.
     """
-    inputs = gate_inputs(root, head)
+    inputs = gate_inputs(root, at or head)
     # The merge gate only reads prepare's receipt; its own pass records none (sd:2041).
-    result = merge_gate_run(root, head, base, database, slot_timeout or sd_lib.GATE_SLOT_SECONDS)
+    result = merge_gate_run(root, at or head, base, database, slot_timeout or sd_lib.GATE_SLOT_SECONDS)
     if slot_timeout and sd_lib.slot_ran_out(result):
         # The row's status is read, not its presence: only a row that says pass is said to have passed.
         precheck = (result.get("report") or {}).get("precheck")
@@ -96,7 +104,7 @@ def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = No
                else "a precheck ran and did not read as passed") + ", the checks after it did not run"
         ran = ran if precheck else "no check ran"
         raise SlotRanOut(f"no gate slot came free within --slot-timeout {slot_timeout}s; {ran}; no status is posted")
-    post_gate_status(api, head, result, inputs)
+    post_gate_status(api, head, result, inputs, at)
     return {**result, "inputs": inputs}
 
 

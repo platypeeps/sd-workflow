@@ -86,6 +86,19 @@ Merge again with the new `--expected-head`; the local gate runs at that head.
 A merge after a hand merge of the base, with no prepare between, refuses as a receipt that does not name the head.
 When that merge is the only change, the refusal says so and names its main commits; run `sd-ship prepare`, which carries or re-reviews as above.
 
+### An approved rebase branch
+
+Under a `rebase` policy with `repo.ci = local` and checks that are not strict, a base that moves after the approval needs no push.
+Prepare keeps the published tip, so its approval stands, while the claim and the open pull request still match it.
+Merge gates the branch replayed on the base as it is now, commit by commit, and posts `sd/local-gate` on the head.
+The receipt's `landing_gate` names the head, the base commit and the tree that passed.
+A base that moves during that gate refuses `base_moved`: run merge again, and it gates the new base.
+A conflict refuses `merge_conflict` before the gate: rebase by hand, prepare with `--restart-review REASON`, then get the new head approved.
+A replay that lands another tree than the merge refuses `merge_conflict` too: it undoes a change the approved diff does not show.
+A commit the base already holds refuses `empty_commit` the same way: a rebase drops it with its trailers.
+GitHub can still refuse to rebase a branch that replays clean; nothing lands, and the same rebase by hand is the way on.
+Reconcile delivers when the landed tree is the gated one, and the next landing carries the item's owed `Closes:`.
+
 ## A branch built on a squashed branch
 
 A squash merge leaves the merged head off the default branch's history.
