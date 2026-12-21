@@ -770,6 +770,21 @@ class Freshness(unittest.TestCase):
         self.assertTrue((self.root / design_docs.PUBLISHED / "one.html").exists())
         self.assertEqual(design_docs.render(self.root, check=True), 0)
 
+    def test_a_page_skipped_for_want_of_the_plugin_is_still_withdrawn_later(self):
+        # A skipped page was dropped from the record, so nobody owned it and
+        # withdrawing its source left it published for good (sd:13594).
+        two = self.source("two", "prose\n")
+        self.build([self.source("one", "prose\n"), two])
+        published = self.root / design_docs.PUBLISHED
+        before = design_docs.read_manifest(published)
+        with mock.patch.object(design_docs, "house_css", side_effect=design_docs.Skip("no plugin")):
+            design_docs.render(self.root)
+            self.assertEqual(design_docs.read_manifest(published), before)
+            two.unlink()
+            design_docs.render(self.root)
+        self.assertFalse((published / "two.html").exists())
+        self.assertTrue((published / "one.html").exists())
+
     def test_only_a_page_the_manifest_named_is_ever_removed(self):
         # The folder is somebody's published tree. A build withdraws what it
         # recorded writing, and nothing else in there is its business.

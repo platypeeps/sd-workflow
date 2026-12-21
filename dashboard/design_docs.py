@@ -946,7 +946,11 @@ def write_manifest(root: Path, out_dir: Path, sources: list[Path],
     So: an entry means "this build wrote this file", which is what makes it
     ours to withdraw later; `complete` says whether the file is the one its
     source asks for, which is what `--check` reads.
+
+    A page this build skipped keeps the last build's entry while its file is
+    there: that build wrote it, and it is still ours to withdraw (sd:13594).
     """
+    last = read_manifest(out_dir)
     record = {}
     for target, inputs in outputs(root, sources):
         if target.name not in written:
@@ -954,6 +958,8 @@ def write_manifest(root: Path, out_dir: Path, sources: list[Path],
             # published folder under a name this build would have used was
             # claimed as ours and deleted by a later sweep (#471, found in
             # audit) -- `Skip` writes nothing, and the file was still there.
+            if target.name in last and target.exists():
+                record[target.name] = last[target.name]
             continue
         record[target.name] = {
             "inputs": sorted(label(i, root) for i in inputs),
