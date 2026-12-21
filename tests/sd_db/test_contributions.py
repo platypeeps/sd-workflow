@@ -1452,6 +1452,40 @@ class ReRequestedReview(ContributionCase):
         result = self.observe(observed_at=T3, reviews=reviews, events=events)
         self.assertEqual([a["reason"] for a in result["attention"]], ["Changes requested"])
 
+    def test_a_replied_maintainer_comment_stays_on_you_with_a_hint_until_acknowledged(self):
+        # sd:13741: which comment a reply answers is never guessed, so only the operator closes one.
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reply = self.event(id="reply:1", at=T1, actor_id="1", maintainer=True)
+        result = self.observe(observed_at=T2, events=[self.event(id="ask:1"), reply])
+        row = c.projection(self.db)[0]
+        self.assertEqual((row["lane"], row["needs_you"], row["event_ids"]), ("awaiting_you", True, ["event:ask:1"]))
+        self.assertEqual(row["reasons"], ["Maintainer comment · you replied after this"])
+        self.assertEqual(row["attention_sources"][0]["reasons"], row["reasons"])
+        c.acknowledge(self.db, "github:" + URL, row["event_ids"], expected_revision=result["revision"], who="operator")
+        self.observe(observed_at=T3, events=[self.event(id="ask:1"), reply])
+        row = c.projection(self.db)[0]
+        self.assertEqual((row["lane"], row["reasons"], c.answerable_notes(self.db, item)), ("awaiting_them", [], set()))
+
+    def test_only_a_later_reply_gives_the_hint_and_an_open_request_reads_last(self):
+        # The page draws a row's last reason: a replied comment must not cover one that has no reply yet.
+        hint = "Maintainer comment · you replied after this"
+        reply = self.event(id="reply:1", at=T1, actor_id="1")
+        for name, events, reasons in (
+                ("reply first", [reply, self.event(id="ask:1", at=T2)], ["Maintainer comment"]),
+                ("same second", [reply, self.event(id="ask:1", at=T1)], ["Maintainer comment"]),
+                ("another's reply", [self.event(id="ask:1"), self.event(id="chat:1", at=T1, actor_id="3", maintainer=False)],
+                 ["Maintainer comment"]),
+                ("one of two", [self.event(id="ask:2", at=T2), reply, self.event(id="ask:1")], [hint, "Maintainer comment"])):
+            with self.subTest(name):
+                self.observe(observed_at=T3, events=events)
+                self.assertEqual(c.projection(self.db)[0]["reasons"], reasons)
+
+    def test_a_replied_issue_comment_has_the_hint_too(self):
+        c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=T2, events=[
+            self.event(id="ask:1"), self.event(id="reply:1", at=T1, actor_id="1")]),
+            expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        self.assertEqual(c.projection(self.db)[0]["reasons"], ["Maintainer comment · you replied after this"])
+
     def test_the_authors_own_comment_is_never_a_maintainer_comment(self):
         result = self.observe(events=[self.event(id="comment:1", actor_id="1", maintainer=True)])
         self.assertEqual(result["attention"], [])

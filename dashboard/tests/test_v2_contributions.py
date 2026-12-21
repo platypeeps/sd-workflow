@@ -567,6 +567,27 @@ class TheScript(Script):
         self.assertEqual(out["gets"], ["/api/contributions/page", "/api/contributions/page"], "the page did not reread after the write")
         self.assertEqual(out["toasts"][-1], ["Acknowledged · Fix it's $HOME", False])
 
+    def test_a_replied_maintainer_comment_draws_the_hint_and_acknowledge_closes_it(self):
+        # sd:13741: the row stays open after the operator's reply and says so; only Acknowledge closes it.
+        url = "https://github.com/example/project/pull/14"
+        contributions.observe_pull(self.connection, url, {
+            "complete": True, "observed_at": "2026-09-05T12:00:00Z", "operator": {"id": "1", "login": "author"},
+            "author": {"id": "1", "login": "author"}, "repo": "example/project", "title": "Upstream patch", "state": "open",
+            "head": "a" * 40, "base": "b" * 40, "draft": False, "mergeable": "mergeable", "ci": "success",
+            "ci_head": "a" * 40, "ci_ids": ["check:1"], "reviews": [], "events": [
+                {"id": f"comment:{actor}", "at": f"2026-09-05T1{actor}:00:00Z", "actor_id": who, "kind": "comment",
+                 "maintainer": True} for actor, who in ((0, "2"), (1, "1"))]},
+            expected_revision=contributions.snapshot(self.connection, "github:" + url)["revision"])
+        self.doc = contribution_screen.document(self.connection, now=NOW)
+        out = self.run_page("shellRun(cmd('contribution.ack'), C.get('github:" + url + "')); await flush();")
+        self.assertIn('<span class="reason">Maintainer comment · you replied after this</span>', out["html"]["rows"])
+        [[path, payload, _]] = out["posts"]
+        self.assertEqual((path, payload["event_ids"]), ("/api/contributions/acknowledge", ["event:comment:0"]))
+        contributions.acknowledge(self.connection, payload["key"], payload["event_ids"],
+                                  expected_revision=payload["revision"], who="dashboard")
+        [row] = contribution_screen.document(self.connection, now=NOW)["rows"]
+        self.assertEqual((row["lane"], row["reasons"]), ("awaiting_them", []))
+
     def test_a_refused_acknowledge_says_why_and_rereads(self):
         answer = "(path) => path === '/api/contributions/page' ? [200, DOC] : [409, { error: 'Events changed', reload: true }]"
         out = self.run_page("shellRun(cmd('contribution.ack'), C.get('github:https://github.com/example/project/pull/1')); await flush();", answer=answer)
