@@ -2442,6 +2442,33 @@ class TheWaste(Fixture):
             self.connection.commit()
             self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
 
+    def test_a_cancelled_solo_retry_counts_though_an_earlier_run_delivered_a_member(self):
+        """sd:15102: a member run 1 delivered stays `done` in the bundle, and it hid every run of the lead's row, a
+        later Retry of the lead alone too. That Retry delivered nothing, so its cost is waste; run 1's is not."""
+        _, lead = self.ran("Lead, retried alone, then cancelled", "cancelled", [(1.0,), (2.0,), (4.0,)])
+        self.ran("Member run 1 delivered", "done", [], parent=lead,
+                 result=f"build run run-{lead}-1 enqueued in the lane")
+        self.assertEqual(self.waste()["builds"], {"count": 1, "runs": 2, "unknown": 0, "usd": 6.0})
+        # A run that starts at a lane step goes on with the delivery before it: it built nothing of its own.
+        self.connection.execute("UPDATE runner_run SET start_step = 'cleaning' WHERE id = ?", (f"run-{lead}-2",))
+        self.connection.commit()
+        self.assertEqual(self.waste()["builds"], {"count": 1, "runs": 1, "unknown": 0, "usd": 4.0})
+        # The last run delivered another member: no run after it, so none is waste.
+        self.ran("Member run 3 delivered", "done", [], parent=lead,
+                 result=f"build run run-{lead}-3 enqueued in the lane")
+        self.assertEqual(self.waste()["builds"], self.NONE)
+
+    def test_a_delivered_member_names_its_run_exactly_and_one_that_names_none_hides_them_all(self):
+        _, lead = self.ran("Lead of eleven runs", "cancelled", [(1.0,)] * 11)
+        member, _ = self.ran("Member run 1 delivered", "done", [], parent=lead,
+                             result=f"build run run-{lead}-1 enqueued in the lane")
+        self.assertEqual(self.waste()["builds"]["runs"], 10)
+        for result, runs in ((f"build run run-{lead}-11 enqueued in a draft pull request", 0),
+                             ("imported: done elsewhere", 0), (None, 0)):
+            self.connection.execute("UPDATE build SET result = ? WHERE item = ?", (result, member))
+            self.connection.commit()
+            self.assertEqual(self.waste()["builds"]["runs"], runs, result)
+
     def test_a_blocking_round_that_repeats_an_earlier_blocker_is_a_repeat_with_no_spend(self):
         """Ruling on the builder's question: count the rounds that repeated a blocker, by path and summary, and
         show their spend as unknown. The count is the one Review quality shares (`reads.repeat_blockers`,

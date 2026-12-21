@@ -10,6 +10,8 @@ from __future__ import annotations
 import sqlite3
 
 from . import build
+from .build_base import LANE_STEPS
+from .build_lane import DELIVERED
 from .runner import ALONE
 
 __all__ = ["cancelled_build_runs", "cancelled_item_runs"]
@@ -20,13 +22,19 @@ def cancelled_build_runs(connection: sqlite3.Connection) -> list[tuple[int, str,
     requeue or a bundle drop replaced. The table holds a draft's, a teammate's and a runner's rows too, so the
     scope is named: only a `build.SCOPE` row is a build. A build's runs hang on its own row, so a bundle member's
     row, which has none, is no row here. A lead's `cancelled` is its own item's end, not its bundle's: an enqueue
-    cancels a skipped lead and marks the member it delivered done, so a build with a `done` member delivered and
-    wasted none of its runs (lane review of build/sd-4306)."""
+    cancels a skipped lead and marks the member it delivered done, so the run that delivered a `done` member, and
+    each before it, is no waste (lane review of build/sd-4306). Nor is one that started at a lane step, which goes
+    on with that delivery. A later run is: a Retry of the lead alone (sd:15102). A `done` member whose result names
+    no run of the build (`DELIVERED`) keeps every run out, as when it landed is not known."""
     return [tuple(row) for row in connection.execute(
         "SELECT build.id, runner_run.id, build.ended FROM build JOIN runner_run ON runner_run.build = build.id "
         "WHERE build.scope = ? AND build.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM build AS member "
-        "WHERE member.parent = build.id AND member.scope = ? AND member.status = 'done')",
-        (build.SCOPE, build.SCOPE))]
+        "LEFT JOIN runner_run AS landed ON landed.build = build.id "
+        "AND substr(member.result, 1, length(? || landed.id || ?)) = ? || landed.id || ? "
+        "WHERE member.parent = build.id AND member.scope = ? AND member.status = 'done' "
+        "AND (landed.run IS NULL OR runner_run.run <= landed.run "
+        f"OR runner_run.start_step IN ({', '.join('?' for _ in LANE_STEPS)})))",
+        (build.SCOPE, *DELIVERED, *DELIVERED, build.SCOPE, *LANE_STEPS))]
 
 
 def cancelled_item_runs(connection: sqlite3.Connection) -> list[tuple[int, str, str | None, str | None, str | None]]:
