@@ -1,7 +1,7 @@
 """Publishing (sd:5102): the published-copies read, the Publish to designation, its queue request, Publish now's drain,
 and the row icons on Briefs and Documents.
 
-Nothing here calls Notion, Drive or an MCP server: `sd-research-kit publish` is a stand-in runner, and the drain's claude
+Nothing here calls Notion, Drive or an MCP server: `research_engine` is the plugin's engine, `sd-research-kit publish` is a stand-in runner, and the drain's claude
 is a shell script that plays a drain's outcomes on the queue.
 """
 
@@ -16,15 +16,16 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import research_engine
 import test_v2_briefs as brief_tests
 import test_v2_documents as document_tests
 from sd_dashboard import documents_screen, publish_drain, publishing, research_slides
-from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase
 
 CONF = '''DOCS = [
@@ -46,6 +47,36 @@ def git_checkout(path: Path, conf: str = CONF) -> Path:
     subprocess.run(["git", "init", "-q", str(path)], check=True, stdin=subprocess.DEVNULL)
     (path / "research.conf.py").write_text(conf, encoding="utf-8")
     return path
+
+
+def setUpModule():
+    unittest.enterModuleContext(research_engine.loaded())
+
+
+class NoPlugin(unittest.TestCase):
+    """The research plugin holds the engine (sd:13594): without it a POST refuses and a write says what is missing."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.dict(sys.modules))
+        sys.modules.pop("sd_research_publish", None)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")}))
+
+    def test_a_tick_is_refused_and_the_conf_keeps_its_bytes(self):
+        checkout = git_checkout(self.base / "lab")
+        with self.assertRaisesRegex(ValueError, "ships with the research plugin, which is not registered here"):
+            publishing.designate(checkout, "plan", "notion")
+        self.assertEqual((checkout / "research.conf.py").read_text(encoding="utf-8"), CONF)
+
+    def test_a_read_says_its_copies_are_unknown_and_names_the_plugin(self):
+        document_tests.fixture(self.base)
+        doc = documents_screen.document(now=NOW, config_path=self.base / "none.conf", repo_root=self.base)
+        pub = {f"{r['key']}/{r['file']}": r for r in doc["documents"]}["lab/plan.html"]["pub"]
+        self.assertIn("ships with the research plugin, which is not registered here", pub["unread"])
+
+    def test_a_piece_write_stands_and_says_why_nothing_was_queued(self):
+        self.assertIn("mirror: piece not queued: sd_research_publish ships with the research plugin",
+                      publishing.queue_piece(None, 1)[0])
 
 
 class AddKey(unittest.TestCase):
@@ -112,6 +143,8 @@ class Designate(unittest.TestCase):
         argv, options = self.calls[0]
         self.assertEqual((argv[-2].rsplit("/", 1)[1], argv[-1], options["cwd"]), ("sd-research-kit", "publish", str(self.checkout)))
         self.assertEqual(options["env"]["SD_RESEARCH_TRIGGER"], "dashboard")
+        # The plugin's kit finds core by SD_PACK (sd:13594).
+        self.assertEqual(options["env"]["SD_PACK"], str(Path(publish_drain_bin("sd")).parents[1]))
         self.assertNotIn("SD_PUBLISH_FROM_WORKTREE", options["env"])
         self.assertNotIn("SD_MIRROR_DRY_RUN", options["env"])
         self.assertEqual(options["timeout"], publishing.PUBLISH_SECONDS)
@@ -137,7 +170,7 @@ class Designate(unittest.TestCase):
 
     def test_a_stop_before_the_trust_record_leaves_an_untrusted_conf(self):
         self.trust()
-        with patch_family(self.kit, "trust_conf", side_effect=RuntimeError("stopped")), self.assertRaises(RuntimeError):
+        with mock.patch.object(self.kit, "trust_conf", side_effect=RuntimeError("stopped")), self.assertRaises(RuntimeError):
             publishing.designate(self.checkout, "plan", "notion", runner=self.runner())
         self.assertIn("notion=dict()", self.conf.read_text(encoding="utf-8"))
         # The next tick refuses until a render by hand vouches for the file, and queues nothing meanwhile.
@@ -244,7 +277,7 @@ class Undesignate(unittest.TestCase):
         self.conf = self.checkout / "research.conf.py"
         self.kit = publishing.kit()
         self.queue = self.base / "pending-mirror-syncs"
-        self.enterContext(patch_family(self.kit, "QUEUE", self.queue))
+        self.enterContext(mock.patch.object(self.kit, "QUEUE", self.queue))
 
     def trust(self):
         self.kit.trust_conf(self.checkout, self.conf.read_bytes())
@@ -382,7 +415,7 @@ class Copies(ScreenCase):
         self.connection.commit()
         (self.queue / "lab.plan.drive.json").write_text(json.dumps({"repo": str(lab), "fingerprint": "f"}), encoding="utf-8")
         kit = publishing.kit()
-        with patch_family(kit, "QUEUE", self.queue):
+        with mock.patch.object(kit, "QUEUE", self.queue):
             doc = documents_screen.document(self.connection, now=NOW, config_path=self.base / "none.conf", repo_root=self.base)
         rows = {f"{r['key']}/{r['file']}": r for r in doc["documents"]}
         pub = rows["lab/plan.html"]["pub"]
@@ -614,7 +647,7 @@ class BriefDesignation(brief_tests.BriefCase):
         queue.mkdir()
         (queue / f"system.{self.STEM}.drive.json").write_text(json.dumps({"repo": str(self.checkout)}), encoding="utf-8")
         publishing.designate_brief(self.connection, self.brief, "drive", enqueue=self.enqueue)
-        with patch_family(publishing.kit(), "QUEUE", queue):
+        with mock.patch.object(publishing.kit(), "QUEUE", queue):
             brief = next(b for b in self.doc()["briefs"] if b["id"] == self.STEM)
         self.assertEqual(brief["pub"]["choice"], {"notion": False, "drive": True, "why": ""})
         self.assertEqual([(c["channel"], c["state"]) for c in brief["pub"]["copies"]], [("drive", "queued")])
@@ -672,7 +705,7 @@ class PieceMirror(ScreenCase):
 
     def test_queue_piece_asks_the_pack_for_that_piece(self):
         enqueue = mock.Mock(return_value=["mirror: queued 2026-a-piece-draft -> the Writing/Drafts Drive folder"])
-        with patch_family(publishing.kit(), "enqueue_pieces", enqueue):
+        with mock.patch.object(publishing.kit(), "enqueue_pieces", enqueue):
             lines = publishing.queue_piece(self.connection, self.piece)
         enqueue.assert_called_once_with(self.connection, {self.piece})
         self.assertEqual(lines, enqueue.return_value)
@@ -680,13 +713,13 @@ class PieceMirror(ScreenCase):
     def test_queue_piece_with_no_item_asks_the_pack_for_every_piece(self):
         # The service tick's sweep (ruling on note #43370): None is every piece, as `enqueue_pieces` reads it.
         enqueue = mock.Mock(return_value=[])
-        with patch_family(publishing.kit(), "enqueue_pieces", enqueue):
+        with mock.patch.object(publishing.kit(), "enqueue_pieces", enqueue):
             publishing.queue_piece(self.connection, None)
         enqueue.assert_called_once_with(self.connection, None)
 
     def test_queue_piece_names_a_failure_and_never_raises(self):
         # Failure table, "Verb or page write, then enqueue": the write stands; the lines say why nothing was queued.
-        with patch_family(publishing.kit(), "enqueue_pieces", side_effect=OSError("disk full")):
+        with mock.patch.object(publishing.kit(), "enqueue_pieces", side_effect=OSError("disk full")):
             self.assertEqual(publishing.queue_piece(self.connection, self.piece), ["mirror: piece not queued: disk full"])
         with mock.patch.object(publishing, "kit", return_value=object()):
             self.assertIn("no enqueue_pieces", publishing.queue_piece(self.connection, self.piece)[0])
@@ -709,7 +742,7 @@ class BriefUndesignation(brief_tests.BriefCase):
         self.brief = self.ids[self.STEM]
         self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", (str(self.checkout), self.brief))
         self.queue = self.base / "pending-mirror-syncs"
-        self.enterContext(patch_family(publishing.kit(), "QUEUE", self.queue))
+        self.enterContext(mock.patch.object(publishing.kit(), "QUEUE", self.queue))
         from sd_db import paths
 
         fields = {"publish": {"notion": {}}, "published": {f"{paths.key(str(self.checkout))}::{self.STEM}": {"title": self.STEM, "notion": NOTION_URL}}}
@@ -750,7 +783,7 @@ class BriefUndesignation(brief_tests.BriefCase):
         self.assertFalse(self.queue.exists())
 
     def test_a_refused_trash_keeps_the_designation(self):
-        with patch_family(publishing.kit(), "enqueue_trash", return_value=("", "trash: not queued (disk)")), \
+        with mock.patch.object(publishing.kit(), "enqueue_trash", return_value=("", "trash: not queued (disk)")), \
                 self.assertRaisesRegex(publishing.Refused, "disk"):
             publishing.undesignate_brief(self.connection, self.brief, "notion")
         self.assertEqual(self.fields()["publish"], {"notion": {}})
@@ -891,7 +924,7 @@ esac
             "XDG_STATE_HOME": str(self.base / "state"), "HOME": str(self.base / "home"), "CLAUDE_BIN": str(fake),
             "FAKE_DIR": str(self.base), "FAKE_QUEUE": str(self.queue), "FAKE_RECEIPTS": str(self.receipts),
             "FAKE_REPO": str(self.checkout), "FAKE_URL": NOTION_URL, "FAKE_MODE": "deliver"}))
-        self.enterContext(patch_family(publishing.kit(), "QUEUE", self.queue))
+        self.enterContext(mock.patch.object(publishing.kit(), "QUEUE", self.queue))
         self.spawned = []
 
     def request(self, fingerprint="f1"):
@@ -1157,9 +1190,7 @@ def publish_drain_bin(name: str) -> str:
 
 
 def publish_drain_kit() -> str:
-    import sys
-
-    return f"{sys.executable} {publish_drain_bin('sd-research-kit')}"
+    return f"{sys.executable} {publishing.kit_command()[0]}"
 
 
 if __name__ == "__main__":

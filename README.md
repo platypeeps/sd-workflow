@@ -74,7 +74,7 @@ way. `sd --help` and `sd skill list` enumerate the installed commands and skills
 does not install anything into the repositories you work in.
 
 What renders is what a path names. `skills/paths.json` describes three
-pipelines — **research**, sources to brief to fact-check; **development**, check to
+pipelines — **research**, claims to a verdict ledger; **development**, check to
 review to ship; **act**, brief to draft to send — and the installer writes
 exactly the skills those paths name. Every other skill lives in `contrib/`: in
 this repository, versioned, documented, and not installed. `sd skill try
@@ -175,10 +175,11 @@ answer those, and `/ship` pushes outside the merge lane, so type `/sd-ship`.
 | `/sd-check` | `/sd-check` | reviewing a diff, machine health |
 | `/sd-review` | `/sd-review` | a GitHub pull request, Claude Code's `/code-review`, research documents |
 | `/sd-ship` | `/sd-ship`, `/sd-ship open-prs` | uncommitted or unreviewed work |
-| `/sd-research` | "research this" | auditing an existing draft's claims |
 | `/sd-fact-check` | "fact-check this draft" | open research on a new question |
-| `/sd-research-repo` | "review my research repos", or work in a research repo | reviewing code |
 | `/sd-humanizer` | "humanize this" | checking whether claims are true |
+
+`sd-research` ("research this"), `sd-research-repo` ("review my research repos") and
+`sd-research-kit` ship with the research plugin; `sd plugin list` shows whether it is registered.
 
 ## Verify
 

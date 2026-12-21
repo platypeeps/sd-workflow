@@ -471,11 +471,19 @@ def _resolve_pull(connection, target, number, base, item) -> dict:
 
 def _resolve_source(connection, target, source) -> dict:
     """One ledger row of a registered research checkout and the claims that cite it (sd:5101), read through the
-    Research page's own bounded reader. The runner fetches the row's link before codex runs; nothing is fetched here."""
+    Research page's own bounded reader. The runner fetches the row's link before codex runs; nothing is fetched here.
+
+    The page is the research plugin's (sd:13594), which alone posts a source review: its reader is the one the server
+    loaded with it."""
     from sd_db import paths, workflow
 
-    from . import research_screen
-
+    try:
+        research_screen = importlib.import_module("sd_plugin_pages_research.lib.research_screen")
+    except ModuleNotFoundError as error:
+        if not str(error.name).startswith("sd_plugin_pages_research"):
+            raise
+        raise workflow.WorkflowError("A source review reads the ledger through the research plugin, which is not loaded "
+                                     "here: register it with sd plugin add, then restart the dashboard") from None
     if not isinstance(target, str) or not research_screen.KEY.fullmatch(target):
         raise ValueError("A source review names a research checkout by its key, as the Research page lists it.")
     if not isinstance(source, str) or not 0 < len(source) <= 400 or not source.isprintable():

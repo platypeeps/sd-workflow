@@ -343,9 +343,9 @@ def _mirror_briefs(connection: Any, stream: Any) -> None:
     It never fails the verb: a request is a mirror, and the next add queues it again.
     """
     try:
-        import sd_research_publish  # noqa: PLC0415 - only a hub add reaches here
+        import sd_main_plugin  # noqa: PLC0415 - only a hub add reaches here; the engine is the research plugin's
 
-        lines = sd_research_publish.enqueue_briefs(connection)
+        lines = sd_main_plugin.module("research", "sd_research_publish").enqueue_briefs(connection)
     except Exception as error:  # noqa: BLE001 - reported; the row stands
         lines = [f"mirror: briefs not queued: {error or type(error).__name__}"]
     for line in lines:

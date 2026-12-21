@@ -90,7 +90,7 @@ SHEBANG_LIMIT = 4096
 
 #: How many public functions the dead-code check cannot speak for, because
 #: another function in the corpus carries the same name. Downward only.
-AMBIGUOUS_CEILING = 110  # measured; lower it with the count
+AMBIGUOUS_CEILING = 95  # measured; lower it with the count
 
 
 def tracked(*pathspecs: str, root: pathlib.Path = REPO_ROOT) -> list[pathlib.Path]:
@@ -644,7 +644,6 @@ COMPLEX = frozenset({
     "lib/sd_pack/sd_registry.py::_provider",  # 34
     "lib/sd_pack/sd_registry.py::parse",  # 26
     "lib/sd_pack/sd_registry.py::url_response",  # 26
-    "lib/sd_pack/sd_research_pins.py::report",  # 25
     "lib/sd_pack/sd_ship_remote.py::GitHub.ready",  # 29
     "lib/sd_pack/sd_writing.py::register",  # 22
     "lib/sd_pack/sd_writing.py::run",  # 37
@@ -669,13 +668,7 @@ DEEP: frozenset[str] = frozenset()
 #: call site reaches them -- a base class dispatching to a method by name, say.
 #: This is the whole exemption list; it is not a place to put a function
 #: nobody could find a caller for.
-DYNAMIC: frozenset[str] = frozenset({
-    # `html.parser.HTMLParser` calls its `handle_*` methods by name (sd:7258).
-    "lib/sd_pack/sd_research_highlight.py::Scan.handle_data",
-    "lib/sd_pack/sd_research_highlight.py::Scan.handle_endtag",
-    "lib/sd_pack/sd_research_highlight.py::Scan.handle_startendtag",
-    "lib/sd_pack/sd_research_highlight.py::Scan.handle_starttag",
-})
+DYNAMIC: frozenset[str] = frozenset()
 
 #: Duplicate function pairs already in the tree, each as a sorted 2-tuple.
 CLONES = frozenset({
@@ -1402,7 +1395,7 @@ OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_578,
     "bin/sd_install.py": 2_853,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
-    "dashboard/sd_dashboard/server.py": 1_887,
+    "dashboard/sd_dashboard/server.py": 1_886,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,
     "lib/sd_db/build_claim.py": 1_563,
@@ -1417,7 +1410,6 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_pack/sd_lane_train.py": 1_691,
     "lib/sd_pack/sd_lib.py": 4_529,
     "lib/sd_pack/sd_registry.py": 1_970,
-    "lib/sd_pack/sd_research_publish_hook.py": 1_821,
     "lib/sd_pack/sd_ship_review.py": 2_917,
     "lib/sd_pack/sd_skill_intake.py": 1_775,
     "lib/sd_pack/sd_status_cli.py": 3_857,
@@ -1609,7 +1601,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1268,  # measured; lower it with the count
+    ("dashboard",): 1180,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
@@ -1724,7 +1716,6 @@ UNSHIELDED = {
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
-    "test_docs_gate_action.py": 1,
     "test_gate_harness_isolation.py": 3,
     "test_governed_pathspec.py": 4,
     "test_guest_artifact_refusal.py": 2,
@@ -1762,9 +1753,6 @@ UNSHIELDED = {
     "test_sd_managed.py": 3,
     "test_sd_plugin.py": 1,
     "test_sd_pr_state.py": 1,
-    "test_sd_research_kit.py": 6,
-    "test_sd_research_pins.py": 5,
-    "test_sd_research_publish.py": 1,
     "test_sd_restore.py": 3,
     "test_sd_review.py": 16,
     "test_sd_review_check_receipt.py": 1,

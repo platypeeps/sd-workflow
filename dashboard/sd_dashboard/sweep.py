@@ -96,7 +96,7 @@ def start(connection, realm: str = "hoa"):
 def spawn(state: Path, place: Path, argv: list[str], command: str, what: str, prepare=None):
     """Steps 2 and 3, for any headless run: `state`'s lock without waiting, then `argv` in `place`, in its own session,
     holding the lock. `prepare()` runs under the lock before the start, so a refused start writes nothing of its own.
-    `what` names the run in the 409 (`A work sweep`); `research_experiments` starts its runs here too (sd:5296)."""
+    `what` names the run in the 409 (`A work sweep`); the research plugin starts its runs here too (sd:5296)."""
     state.mkdir(parents=True, exist_ok=True)
     handle = open(state / "lock", "a+", encoding="utf-8")
     try:

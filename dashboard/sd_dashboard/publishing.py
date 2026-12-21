@@ -81,11 +81,25 @@ TRASH = "trash"
 NAMES = {"drive": "Google Drive", "notion": "Notion"}
 
 
+class NoEngine(ImportError, ValueError):
+    """The research plugin's engine is not here: a read says its copies are unknown, a POST refuses with the reason."""
+
+
 def kit():
-    """The pack's `sd_research_publish`, from the `bin/` beside the loaded `sd_db` (`pack_module`)."""
+    """`sd_research_publish`, the research plugin's engine (sd:13594), or `NoEngine` naming what is missing."""
     from . import pack_module
 
-    return pack_module("sd_research_publish")
+    try:
+        return pack_module("sd_research_publish")
+    except ImportError as error:
+        raise NoEngine(str(error)) from error
+
+
+def kit_command() -> tuple[Path, dict[str, str]]:
+    """The plugin's `sd-research-kit`, beside the engine's `lib/`, and the variable by which it finds this pack."""
+    from . import pack_bin
+
+    return Path(kit().__file__).resolve().parents[1] / "bin" / "sd-research-kit", {"SD_PACK": str(pack_bin().parent)}
 
 
 def repo_key(checkout: Path) -> str:
@@ -416,13 +430,12 @@ def _write(path: Path, text: str) -> None:
 
 def _publish(checkout: Path, runner=subprocess.run) -> tuple[int, list[str]]:
     """`sd-research-kit publish` in the checkout, as an automatic run; its exit and its lines."""
-    from . import pack_bin
-
-    environment = {**os.environ, "SD_RESEARCH_TRIGGER": TRIGGER}
+    command, pack = kit_command()
+    environment = {**os.environ, **pack, "SD_RESEARCH_TRIGGER": TRIGGER}
     for name in ("SD_MIRROR_DRY_RUN", "SD_PUBLISH_FROM_WORKTREE", "SD_MIRROR_REQUEUE"):
         environment.pop(name, None)
     try:
-        done = runner([sys.executable, str(pack_bin() / "sd-research-kit"), "publish"], cwd=str(checkout),
+        done = runner([sys.executable, str(command), "publish"], cwd=str(checkout),
                       env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                       timeout=PUBLISH_SECONDS, check=False)
     except subprocess.TimeoutExpired:

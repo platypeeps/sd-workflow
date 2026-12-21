@@ -330,11 +330,12 @@ class ThePluginHooks(Hooks):
 
 
 class TheCutover(unittest.TestCase):
-    """sd:11260: the core serves no HOA or Home page and ships none of their code; the plugins serve both."""
+    """sd:11260: the core serves no HOA or Home page and ships none of their code; the plugins serve both. Research left
+    the same way (sd:13594)."""
 
-    def test_the_core_serves_no_hoa_or_home_page_and_ships_none_of_their_code(self):
-        self.assertEqual({route for page in v2.CORE for route in page.routes} & {"/hoa", "/home"}, set())
-        self.assertEqual(sorted(name for name in v2.ASSETS if re.match(r"(hoa|home)[.-]", name)), [])
+    def test_the_core_serves_no_hoa_home_or_research_page_and_ships_none_of_their_code(self):
+        self.assertEqual({route for page in v2.CORE for route in page.routes} & {"/hoa", "/home", "/research"}, set())
+        self.assertEqual(sorted(name for name in v2.ASSETS if re.match(r"(hoa|home|research)[.-]", name)), [])
         here = Path(sd_dashboard.__file__).parent
         self.assertEqual([name for name in GONE if (here / f"{name}.py").exists()], [])
-        self.assertEqual([name for name in ("hoa.html", "home.html") if (here / "v2" / name).exists()], [])
+        self.assertEqual([name for name in ("hoa.html", "home.html", "research.html") if (here / "v2" / name).exists()], [])

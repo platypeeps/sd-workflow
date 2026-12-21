@@ -30,18 +30,15 @@ __all__ = ["PACK_MODULES", "__version__", "pack_bin", "pack_library", "pack_modu
 __version__ = "0.1.0"
 
 #: The pack `bin/` modules this process imports: `sd_lane`, for the Queue's read, and what it imports in turn
-#: (`sd_release`, the release chain after a merge, sd:6881); `sd_research_publish`,
-#: for the mirror queue and the research.conf.py trust record (sd:5102); `sd_registry`, for the external-review
-#: consent Suggest labels checks before it sends a row (sd:12212).
+#: (`sd_release`, the release chain after a merge, sd:6881); `sd_registry`, for the external-review
+#: consent Suggest labels checks before it sends a row (sd:12212). The mirror queue's `sd_research_publish` is the
+#: research plugin's (sd:13594), so `plugin_module` finds it.
 #: `runtime.build_digests` hashes each, so a pack update to one restarts the server like a library update.
-#: `sd_lane`'s and `sd_research_publish`'s verb modules ride with them since sd:11310.
+#: `sd_lane`'s verb modules ride with them since sd:11310.
 PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_lane_land", "sd_lane_owners",
                 "sd_lane_process", "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch",
                 "sd_lib",
-                "sd_registry", "sd_release", "sd_ship_workflow", "sd_research_publish",
-                "sd_research_publish_base", "sd_research_publish_delivery", "sd_research_publish_hook",
-                "sd_research_publish_images", "sd_research_publish_queue", "sd_research_publish_requests",
-                "sd_research_publish_targets", "sd_research_publish_text")
+                "sd_registry", "sd_release", "sd_ship_workflow")
 
 
 def pack_library():
@@ -102,26 +99,10 @@ def pack_module(name: str):
 
 def plugin_module(name: str):
     """`name` from the `lib/` of the registered plugin whose prefix it spells (sd:15130): `sd_research_publish` is
-    `research`'s. The folder goes on `sys.path` after core's, so its modules import each other and core by name.
-
-    Found by prefix, never by searching every plugin, so one plugin cannot answer for another's module. The build digest
-    does not cover these: a plugin update reaches a running server at its restart, as its pages do.
+    `research`'s, found by `sd_main_plugin.module`. The build digest does not cover these: a plugin update reaches a
+    running server at its restart, as its pages do.
     """
     match = PLUGIN_MODULE.fullmatch(name)
     if match is None:
         raise ImportError(f"{name} is not one of the pack modules the build digest covers, nor a plugin's sd_<prefix>_*")
-    prefix = match.group(1)
-    sd_lib, plugins = importlib.import_module("sd_lib"), importlib.import_module("sd_main_plugin")
-    try:
-        found = plugins.scan(plugins.registry(sd_lib.machine_config()), prefix)
-    except (sd_lib.ConfigError, plugins.Refusal) as error:
-        raise ImportError(f"{name} ships with the {prefix} plugin, which cannot be looked up: {error}") from error
-    if prefix not in found:
-        raise ImportError(f"{name} ships with the {prefix} plugin, which is not registered here (sd plugin add)")
-    library = found[prefix][0].parent / "lib"
-    if not (library / f"{name}.py").is_file() and not (library / name / "__init__.py").is_file():
-        raise ImportError(f"{name} ships with the {prefix} plugin, but the {prefix} plugin at "
-                          f"{library.parent} ships no lib/{name}.py")
-    if str(library) not in sys.path:
-        sys.path.append(str(library))
-    return importlib.import_module(name)
+    return importlib.import_module("sd_main_plugin").module(match.group(1), name)

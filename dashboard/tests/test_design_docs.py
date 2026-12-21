@@ -18,8 +18,10 @@ import base64
 import contextlib
 import hashlib
 import re
+import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,9 +29,9 @@ from unittest import mock
 import design_docs
 from sd_dashboard import documents
 
-#: foundation/theme.js, verbatim. The pack pins its copy (THEME_JS in
-#: sd_research_tokens.py) by SHA-256; this one ties the digest in documents.py
-#: to the same text without a pack checkout.
+#: foundation/theme.js, verbatim. The research plugin pins its copy (THEME_JS in
+#: its sd_research_tokens.py) by SHA-256; this one ties the digest in documents.py
+#: to the same text without the plugin.
 THEME_JS = """// Theme control for foundation UIs: dark (default), light or system.
 // Load it in <head> without defer, so the stored choice applies before first paint.
 // Any element with data-theme-choice="dark|light|system" becomes a control;
@@ -61,6 +63,18 @@ THEME_JS = """// Theme control for foundation UIs: dark (default), light or syst
   });
 })();
 """
+
+
+def house(css: str = ":root{--color-paper:oklch(96% 0.006 250)}", fonts: str = "@font-face{}"):
+    """The research plugin's two style modules (sd:13594), as a registered plugin leaves them loaded."""
+    tokens, embedded = types.ModuleType("sd_research_tokens"), types.ModuleType("sd_research_fonts")
+    tokens.TOKENS_CSS, tokens.THEME_JS, embedded.FONTS_CSS = css, THEME_JS, fonts
+    tokens.__file__ = embedded.__file__ = __file__
+    return mock.patch.dict(sys.modules, {"sd_research_tokens": tokens, "sd_research_fonts": embedded})
+
+
+def setUpModule():
+    unittest.enterModuleContext(house())
 
 
 class Inline(unittest.TestCase):
@@ -403,13 +417,6 @@ class FoundationPage(unittest.TestCase):
 
     TOKENS = ":root{--color-paper:oklch(96% 0.006 250)}"
 
-    def pack(self, body: str) -> Path:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        (Path(tmp.name) / "lib" / "sd_pack").mkdir(parents=True)
-        (Path(tmp.name) / "lib" / "sd_pack" / "sd_research_tokens.py").write_text(body)
-        return Path(tmp.name)
-
     def page(self, theme_js: str = THEME_JS) -> str:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -428,21 +435,18 @@ class FoundationPage(unittest.TestCase):
     def test_no_stylesheet_of_its_own_stands_in_for_the_pack(self):
         self.assertFalse(hasattr(design_docs, "FALLBACK_CSS"))
 
-    def test_a_machine_without_the_pack_skips_instead_of_rendering_plain(self):
-        with mock.patch.object(design_docs, "PACK_ROOT", Path("/nonexistent/pack")):
-            with self.assertRaises(design_docs.Skip):
-                design_docs.house_css()
+    def test_a_machine_without_the_research_plugin_skips_instead_of_rendering_plain(self):
+        config = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": config}))
+        self.enterContext(mock.patch.dict(sys.modules))
+        del sys.modules["sd_research_tokens"]
+        with self.assertRaisesRegex(design_docs.Skip, "ships with the research plugin, which is not registered here"):
+            design_docs.house_css()
+        self.assertEqual(design_docs.shared_inputs(), [Path(design_docs.__file__).resolve()])
 
-    def test_a_pack_without_tokens_skips_instead_of_rendering_plain(self):
-        with mock.patch.object(design_docs, "PACK_ROOT", self.pack("X = 1\n")):
-            with self.assertRaises(design_docs.Skip):
-                design_docs.house_css()
-
-    def test_house_css_hands_over_the_pack_theme_script(self):
-        pack = self.pack(f'TOKENS_CSS = {self.TOKENS!r}\nTHEME_JS = {THEME_JS!r}\n')
-        with mock.patch.object(design_docs, "PACK_ROOT", pack):
-            css, _fonts, theme = design_docs.house_css()
-        self.assertEqual((css, theme), (self.TOKENS, THEME_JS))
+    def test_house_css_hands_over_the_plugins_style_fonts_and_theme_script(self):
+        with house(self.TOKENS, "@font-face{font-family:x}"):
+            self.assertEqual(design_docs.house_css(), (self.TOKENS, "@font-face{font-family:x}", THEME_JS))
 
     def test_the_page_carries_the_theme_script_the_policy_allows(self):
         page = self.page()

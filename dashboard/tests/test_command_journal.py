@@ -2,8 +2,8 @@
 
 Both writers the Commands lamp read retired, so a button that runs something left no record. `command_journal` writes
 one `exec` note for each command a POST runs, in the palette's record shape, once it answered: ended with its answer,
-or, for a run a 202 starts, open until that run's own reader says it ended. A refusal ran nothing and writes nothing. A stand-in kit plays Build deck and
-an in-memory launchd plays Run now; no real job, deck or outward call runs.
+or, for a run a 202 starts, open until that run's own reader says it ended. A refusal ran nothing and writes nothing. A stand-in drain plays Publish now and
+an in-memory launchd plays Run now; no real job, drain or outward call runs.
 """
 
 from __future__ import annotations
@@ -17,13 +17,25 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import activity_screen, command_journal, research_deck
+from sd_dashboard import activity_screen, command_journal, publish_drain
 from sd_db import operations, runner_exec, writes
 
 from .support import ScreenCase
 from .test_operations_actions import FakeBackend
-from .test_research_deck import FAKE_KIT, brief
 from .test_workflow_actions import BrowserSession
+
+RUN = "drain-lab.plan-20261020T120000Z"
+DOCUMENT = {"root": "alpha", "file": "plan.html"}
+
+
+def drain_run(run_id, state, log="the drain said its piece\n", **fields):
+    """A Publish now run's state file and log, as its runner leaves them."""
+    runs = publish_drain.state_dir() / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    document = {"id": run_id, "state": state, "reason": None, "started": writes.now(), "finished": None,
+                "pid": os.getpid(), **fields}
+    (runs / f"{run_id}.json").write_text(json.dumps(document), encoding="utf-8")
+    (runs / f"{run_id}.log").write_text(log, encoding="utf-8")
 
 
 def records(connection):
@@ -47,15 +59,18 @@ class ThePost(BrowserSession):
     def setUp(self):
         self.backend = FakeBackend()
         base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        bin_dir = base / "pack" / "bin"
-        bin_dir.mkdir(parents=True)
-        (bin_dir / "sd-research-kit").write_text(FAKE_KIT, encoding="utf-8")
-        self.enterContext(mock.patch("sd_dashboard.pack_bin", return_value=bin_dir))
-        self.root = base / "repos"
-        brief(self.root, "research/alpha")
-        self.enterContext(mock.patch.dict(os.environ, {"REPO_ROOT": str(self.root), "FAKE_MODE": "write"}))
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(base)}))
         self.enterContext(mock.patch.object(command_journal, "POLL_SECONDS", 0.05))
         super().setUp()
+
+    def publish(self, state, log):
+        """Publish now, answered by a drain whose run file already says how it ended."""
+        def start(connection):
+            drain_run(RUN, state, log=log)
+            return 202, {"id": RUN}
+
+        with mock.patch("sd_dashboard.publish_drain.request", return_value=start):
+            return self.post("/api/documents/publish-now", DOCUMENT)
 
     def test_run_now_writes_one_record_ended_with_its_answer(self):
         state = operations.job_state(self.connection, "failed-fixture", backend=self.backend)
@@ -72,11 +87,11 @@ class ThePost(BrowserSession):
                                            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\nanswered 200: ")
 
     def test_a_refused_command_ran_nothing_and_writes_nothing(self):
-        """A 4xx wrote nothing (the pages' contract): a stale revision raised, and a busy deck answered 409."""
+        """A 4xx wrote nothing (the pages' contract): a stale revision raised, and a busy drain answered 409."""
         before = self.snapshot()
         self.assertEqual(self.post("/api/jobs/failed-fixture/retry", {"revision": "0" * 64})[0], 409)
-        with mock.patch("sd_dashboard.research_deck.start", return_value=(409, {"error": "A deck is already building"})):
-            self.assertEqual(self.post("/api/research/deck", {"repo": "research/alpha"})[0], 409)
+        with mock.patch("sd_dashboard.publish_drain.request", return_value=lambda connection: (409, {"error": "A drain is running"})):
+            self.assertEqual(self.post("/api/documents/publish-now", DOCUMENT)[0], 409)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.backend.calls, [])
 
@@ -84,13 +99,13 @@ class ThePost(BrowserSession):
         def actions():
             return self.connection.execute("SELECT count(*) FROM state WHERE key='operator-action'").fetchone()[0]
 
-        with mock.patch("sd_dashboard.research_slides.start", side_effect=OSError("Slides did not answer")):
-            self.assertEqual(self.post("/api/research/slides", {"repo": "research/alpha"})[0], 503)
+        with mock.patch("sd_dashboard.upload_link.regenerate", side_effect=OSError("the signer did not answer")):
+            self.assertEqual(self.post("/api/shared-upload/regenerate", {})[0], 503)
         [failed] = records(self.connection)
-        self.assertEqual((failed["command"], failed["exit_code"]), ("Import to Slides · research/alpha", 1))
-        self.assertIn("raised OSError: Slides did not answer", runner_exec.read_execution(self.connection, failed["id"])["output"])
-        with mock.patch("sd_dashboard.research_slides.start", return_value={"url": "https://example.test/deck"}):
-            self.assertEqual(self.post("/api/research/slides", {"repo": "research/alpha"})[0], 200)
+        self.assertEqual((failed["command"], failed["exit_code"]), ("Regenerate upload link", 1))
+        self.assertIn("raised OSError: the signer did not answer", runner_exec.read_execution(self.connection, failed["id"])["output"])
+        with mock.patch("sd_dashboard.upload_link.regenerate", return_value={"url": "https://example.test/upload"}):
+            self.assertEqual(self.post("/api/shared-upload/regenerate", {})[0], 200)
         self.assertEqual([r["exit_code"] for r in records(self.connection)], [0, 1])
         self.assertEqual(actions(), 0, "an action that wrote nothing is no operator action; the journal's writes are not its")
 
@@ -98,25 +113,24 @@ class ThePost(BrowserSession):
         self.assertEqual(self.post("/api/items", {"title": "Book the review"})[0], 201)
         self.assertEqual(self.connection.execute("SELECT count(*) FROM note WHERE kind='exec'").fetchone()[0], 0)
 
-    def test_build_deck_is_recorded_when_it_starts_and_ended_when_its_run_ends(self):
-        status, _, run = self.post("/api/research/deck", {"repo": "research/alpha"})
+    def test_publish_now_is_recorded_when_it_starts_and_ended_when_its_run_ends(self):
+        status, _, run = self.publish("done", "delivered lab.plan.notion.json\n")
         self.assertEqual(status, 202, run)
         [note] = [row[0] for row in self.connection.execute("SELECT id FROM note WHERE kind='exec'")]
         row = ended(self.connection, note)
         self.assertEqual(row["exit_code"], 0)
         body = json.loads(row["body"])
-        self.assertEqual((body["command"], body["run"]), ("Build deck · research/alpha", {"kind": "deck", "id": run["id"]}))
+        self.assertEqual((body["command"], body["run"]), ("Publish now · alpha plan.html", {"kind": "drain", "id": run["id"]}))
         output = runner_exec.read_execution(self.connection, note)["output"]
         self.assertIn(f"run {run['id']} done\n", output)
-        self.assertIn("wrote docs/dashboard/deck.pptx: 3 slides", output, "the run's own log is copied in")
+        self.assertIn("delivered lab.plan.notion.json", output, "the run's own log is copied in")
 
-    def test_a_deck_that_fails_ends_failed(self):
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "fail"}):
-            status, _, run = self.post("/api/research/deck", {"repo": "research/alpha"})
-            self.assertEqual(status, 202, run)
-            [note] = [row[0] for row in self.connection.execute("SELECT id FROM note WHERE kind='exec'")]
-            self.assertEqual(ended(self.connection, note)["exit_code"], 1)
-        self.assertIn("at most 6 cards", runner_exec.read_execution(self.connection, note)["output"])
+    def test_a_drain_that_fails_ends_failed(self):
+        status, _, run = self.publish("failed", "left: two pages carry this title\n")
+        self.assertEqual(status, 202, run)
+        [note] = [row[0] for row in self.connection.execute("SELECT id FROM note WHERE kind='exec'")]
+        self.assertEqual(ended(self.connection, note)["exit_code"], 1)
+        self.assertIn("left: two pages carry this title", runner_exec.read_execution(self.connection, note)["output"])
 
     def test_an_item_route_names_its_item_and_leaves_the_items_revision_alone(self):
         """A note on the item would move the revision the answer handed the page: the record is the holder's."""
@@ -162,23 +176,18 @@ class TheSteps(ScreenCase):
 
     def setUp(self):
         super().setUp()
-        self.state = research_deck.state_dir() / "runs"
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(self.tmp.name) / "state")}))
+        self.state = publish_drain.state_dir() / "runs"
         self.state.mkdir(parents=True)
         self.watching = mock.patch.object(command_journal, "watch")  # each look is the test's own
         self.watch = self.watching.start()
         self.addCleanup(self.watching.stop)
 
-    def opened(self, path="/api/research/deck", payload=None, answer=(202, {"id": "deck-20261020T120000Z"})):
-        note = command_journal.record(self.path, self.connection, path, payload or {"repo": "research/alpha"}, "local",
+    def opened(self, path="/api/documents/publish-now", payload=None, answer=(202, {"id": RUN})):
+        note = command_journal.record(self.path, self.connection, path, payload or DOCUMENT, "local",
                                       writes.now(), answer)
         self.assertIsNotNone(note)
         return note
-
-    def deck_run(self, run_id, state, **fields):
-        document = {"id": run_id, "state": state, "reason": None, "repo": "research/alpha", "started": writes.now(),
-                    "finished": None, "pid": os.getpid(), **fields}
-        (self.state / f"{run_id}.json").write_text(json.dumps(document), encoding="utf-8")
-        (self.state / f"{run_id}.log").write_text("kit said its piece\n", encoding="utf-8")
 
     def test_a_started_run_is_open_and_watched(self):
         note = self.opened()
@@ -188,17 +197,17 @@ class TheSteps(ScreenCase):
 
     def test_a_run_left_open_is_watched_again_at_the_next_start(self):
         note = self.opened()
-        self.deck_run("deck-20261020T120000Z", "done")
+        drain_run(RUN, "done")
         self.watching.stop()
         with mock.patch.object(command_journal, "POLL_SECONDS", 0.05):
             command_journal.resume(self.path)
             row = ended(self.connection, note)
         self.assertEqual(row["exit_code"], 0)
-        self.assertIn("kit said its piece", runner_exec.read_execution(self.connection, note)["output"])
+        self.assertIn("the drain said its piece", runner_exec.read_execution(self.connection, note)["output"])
 
     def test_a_run_whose_state_does_not_read_stays_open(self):
         note = self.opened()
-        (self.state / "deck-20261020T120000Z.json").write_text("{not json", encoding="utf-8")
+        (self.state / f"{RUN}.json").write_text("{not json", encoding="utf-8")
         with redirect_stderr(io.StringIO()) as said:
             self.assertFalse(command_journal.settle(self.connection, note))
         self.assertIsNone(self.connection.execute("SELECT ended FROM note WHERE id=?", (note,)).fetchone()[0])
@@ -206,8 +215,8 @@ class TheSteps(ScreenCase):
 
     def test_another_runs_end_is_not_this_records(self):
         note = self.opened()
-        self.deck_run("deck-20261020T120000Z", "running")
-        self.deck_run("deck-20261020T110000Z", "done")
+        drain_run(RUN, "running")
+        drain_run("drain-lab.plan-20261020T110000Z", "done")
         self.assertFalse(command_journal.settle(self.connection, note))
         self.assertIsNone(self.connection.execute("SELECT ended FROM note WHERE id=?", (note,)).fetchone()[0])
 
@@ -219,7 +228,7 @@ class TheSteps(ScreenCase):
 
     def test_a_run_past_its_bound_ends_unknown(self):
         note = self.opened()
-        self.deck_run("deck-20261020T120000Z", "running")
+        drain_run(RUN, "running")
         self.watching.stop()
         command_journal.watch(self.path, note, wait=lambda seconds: None, seconds=0)
         row = self.connection.execute("SELECT * FROM note WHERE id=?", (note,)).fetchone()
@@ -292,10 +301,12 @@ class TheSteps(ScreenCase):
         self.assertIsNone(self.connection.execute("SELECT ended FROM note WHERE id=?", (note,)).fetchone()[0])
 
     def test_attach_writes_the_database_only_and_is_no_command(self):
-        self.assertIsNone(command_journal.record(self.path, self.connection, "/api/research/experiments/act",
-                                                 {"verb": "attach", "project": "p", "page": "0" * 32}, "local",
-                                                 writes.now(), {"linked": True}))
-        self.assertIsNotNone(command_journal.command("/api/research/experiments/act", {"verb": "list"}))
+        # `runs` is a plugin page's to declare: Research's experiment verbs do (sd:13594).
+        page = mock.Mock(commands=(command_journal.Command("/api/fixture/act", "Act", runs=lambda payload: payload["verb"] != "attach"),))
+        with mock.patch("sd_dashboard.v2.registry.PAGES", [page]):
+            self.assertIsNone(command_journal.record(self.path, self.connection, "/api/fixture/act", {"verb": "attach"}, "local",
+                                                     writes.now(), {"linked": True}))
+            self.assertIsNotNone(command_journal.command("/api/fixture/act", {"verb": "list"}))
 
     def test_the_lane_build_github_and_drive_routes_are_commands_with_their_targets(self):
         """sd:7274: each starts a process or calls out (sd-ship lane, launchctl kickstart, GitHub, Drive)."""
@@ -315,21 +326,22 @@ class TheSteps(ScreenCase):
     def test_activity_shows_how_a_pages_command_ended_not_the_holders_title(self):
         """sd:7274: a failed run's detail is its reason, a failed answer's its error; a success at once has none, and a
         log that does not read says so."""
-        reason = "sd-research-kit render exited 1: dashboard: no command by hand has executed this research.conf.py"
-        failed = self.opened("/api/research/render", answer=(202, {"id": "render-20261020T120000Z"}))
-        self.deck_run("render-20261020T120000Z", "failed", reason=reason)
+        reason = "claude exited 1: lab.plan.notion.json: left: two pages carry this title"
+        failed = self.opened()
+        drain_run(RUN, "failed", reason=reason)
         self.assertTrue(command_journal.settle(self.connection, failed))
-        raised = command_journal.record(self.path, self.connection, "/api/research/slides", {"repo": "research/alpha"},
-                                        "local", writes.now(), failure=OSError("Slides did not answer"))
-        fine = command_journal.record(self.path, self.connection, "/api/research/slides", {"repo": "research/alpha"},
-                                      "local", writes.now(), {"url": "https://example.test/deck"})
-        gone = command_journal.record(self.path, self.connection, "/api/research/slides", {"repo": "research/beta"},
-                                      "local", writes.now(), failure=OSError("Drive did not answer"))
+        regenerate = "/api/shared-upload/regenerate"
+        raised = command_journal.record(self.path, self.connection, regenerate, {}, "local", writes.now(),
+                                        failure=OSError("the signer did not answer"))
+        fine = command_journal.record(self.path, self.connection, regenerate, {}, "local", writes.now(),
+                                      {"url": "https://example.test/upload"})
+        gone = command_journal.record(self.path, self.connection, regenerate, {}, "local", writes.now(),
+                                      failure=OSError("the keychain did not answer"))
         Path(runner_exec.read_execution(self.connection, gone)["output_path"]).unlink()
         doc = activity_screen.document(self.connection, now=writes.now(), jobs_backend=FakeBackend())
         detail = {event["note"]: event["detail"] for event in doc["events"] if event["k"] == "command"}
-        self.assertEqual(detail[failed], f"run render-20261020T120000Z failed: {reason}")
-        self.assertEqual(detail[raised], "raised OSError: Slides did not answer")
+        self.assertEqual(detail[failed], f"run {RUN} failed: {reason}")
+        self.assertEqual(detail[raised], "raised OSError: the signer did not answer")
         self.assertEqual(detail[fine], "")
         self.assertEqual(detail[gone], "its log is empty or gone, so how it ended is not read")
         self.assertNotIn(command_journal.HOLDER_TITLE, detail.values())

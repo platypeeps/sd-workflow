@@ -190,8 +190,8 @@ Its stdout and stderr go to `start.log` beside the lock; the script keeps its ow
 Run sweep on Tasks under Realm Personal or Work is the same start with a realm: `POST /api/tasks/sweep {"realm"}` runs `python3 -m sd_dashboard.realm_sweep run <realm>` from this folder.
 Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together; the run keeps `last.json` and `runs/` there.
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
-Publishing (sd:5102, `publishing.py`, `publish_drain.py`) reuses the pack's mirror queue and receipts; it adds no store.
-Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs `sd-research-kit publish`.
+Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
+Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs the plugin's `sd-research-kit publish`.
 Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the pack's `enqueue_briefs`; each brief add queues it again.
 Unticking either calls the pack's `enqueue_trash` first, then drops the key or field; the next drain moves that one copy to the trash.
 A document has no Obsidian box: the vault copy is gone.
@@ -202,9 +202,6 @@ A drain holding a Drive update, a Drive request that names its `file`, also gets
 the kit's `highlight` and Write to `sd-<run id>-*` names at the top of the workspace-mcp attachments folder, to mark what
 changed.
 The outcome is read from the queue, not the model. claude is `CLAUDE_BIN`, else on PATH, else `~/.local/bin/claude`; it needs the MCP servers `notion` and `workspace-mcp`.
-Experiment on the Research page (sd:5296, `research_experiments.py`) starts `python3 -m sd_dashboard.research_experiments run <folder>` from this folder through `sweep.spawn`.
-One lock, `~/.local/state/system/research-experiments/lock`, holds every run: a second start is a 409. Each run is one `claude -p` with an exact allowlist: Notion reads and writes through the user's `notion` server alone.
-It reads `sd.notion_experiments`; the link is the repo declaration `experiment`, and attach writes it from the server.
 A realm place's Overview buttons (sd:6162, sd:6164, `place_tiles.py`) run the commands `<config>/project-dashboard/place-tiles.conf` names, through `sweep.spawn`: `POST /api/place/tiles {realm, tile, action}` names a line, never a command.
 Each command is split with no shell and runs in its tile's folder; one lock per action, `~/.local/state/system/place-tiles/<realm>/<tile>/<action>/lock`, makes a second start a 409 while Stop still runs beside Start.
 Its output goes to `start.log` there, and a wrapper writes `exit` when it ends; a command that needs a login PATH (npm through fnm) names `/bin/zsh -lc "..."` in its line.
@@ -212,7 +209,7 @@ Every tile also gets Update, `git pull --ff-only` in its folder, when the folder
 Refresh stops at the first step that fails: a non-zero Stop runs no Update unless Start's lock is free and the tile's link refuses, Start's lock still held `STOP_WAIT` seconds after Stop runs no Update, and a Stop or Update past `STEP_SECONDS` is ended with its children (exit 124).
 A hosted tile's Refresh runs on its host and writes no row for Start, so the hub's Start button does not show that start; Refresh's hover says so.
 A tile line that names another machine's `<host>` runs nothing here: its button writes the setting row `place_tiles.request.<host>.<realm>.<tile>.<action>`, and that host's `repo-sync.sh follow` runs the act line of its own place-tiles.conf (system `local-repo-sync/satellite_tiles.py`) and writes `place_tiles.result.<...>` back; the tile reads pending until then.
-Add source (sd:5112, `source_intake.py`) on the Research page writes ledger rows without a model and never writes the operator's checkout.
+Add source (sd:5112, `source_intake.py`) on the research plugin's page writes ledger rows without a model and never writes the operator's checkout.
 A dropped file is staged first, raw, through `POST /api/research/intake/file` (up to 200 MB, under `~/.local/state/system/source-intake/staged/`, a day at most); `POST /api/research/intake` then fetches origin, adds a worktree in `~/worktrees/` on `source-intake/<stamp>` at `origin/main`, appends one grade `U` row per source, commits as `Authored-with: script`, files an item with `--ref source-intake:<stamp>` and runs `sd-ship lane enqueue --deliver`.
 A file over 5 MB goes under `sd.bulk_storage_root` as `<root>/<checkout>/sources/`, and its row links it there; a URL's title comes from the source review's bounded fetch, so the server reaches the network here too.
 A failure before the item removes the worktree, its branch and any bulk copy; a failed enqueue keeps them and notes the item with the line that retries.

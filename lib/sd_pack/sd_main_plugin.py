@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib
 import json
 import os
 import pathlib
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import ModuleType
 
 import sd_lib
 from sd_main_base import (
@@ -218,6 +220,30 @@ def registered(roots: list[str]) -> dict[str, pathlib.Path]:
     """
 
     return {prefix: path for prefix, (path, _) in scan(roots, complete=True).items()}
+
+
+def module(prefix: str, name: str) -> ModuleType:
+    """`name` from the `lib/` of the plugin registered as `prefix` (sd:15130), for core code that calls a plugin's engine.
+
+    The folder goes on `sys.path` after core's, so its modules import each other and core by name. Found by prefix, never
+    by searching every plugin, so one plugin cannot answer for another's module. One already loaded answers without a
+    second look at the registry, so a long-lived server reads no manifest per request. `ImportError` says what is missing.
+    """
+    if name in sys.modules:
+        return sys.modules[name]
+    try:
+        found = scan(registry(sd_lib.machine_config()), prefix)
+    except (sd_lib.ConfigError, Refusal) as error:
+        raise ImportError(f"{name} ships with the {prefix} plugin, which cannot be looked up: {error}") from error
+    if prefix not in found:
+        raise ImportError(f"{name} ships with the {prefix} plugin, which is not registered here (sd plugin add)")
+    library = found[prefix][0].parent / "lib"
+    if not (library / f"{name}.py").is_file() and not (library / name / "__init__.py").is_file():
+        raise ImportError(f"{name} ships with the {prefix} plugin, but the {prefix} plugin at "
+                          f"{library.parent} ships no lib/{name}.py")
+    if str(library) not in sys.path:
+        sys.path.append(str(library))
+    return importlib.import_module(name)
 
 
 def write_config(config: dict[str, object], path: pathlib.Path) -> None:

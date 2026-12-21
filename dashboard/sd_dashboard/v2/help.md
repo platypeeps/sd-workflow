@@ -24,7 +24,8 @@
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
-- [Research](/research): the research repositories and their documents.
+- Research, at `/research` from the research plugin: the research repositories and their documents.
+  Without the plugin, Publish to and Publish now refuse, an adversarial review of a source is refused, Render is off, and no brief, piece or document is queued for Notion or Drive; each says so.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
@@ -184,18 +185,17 @@ else is. Its executables write these paths, and no others:
   `AGENTS.md` with a one-line `CLAUDE.md` and a Claude Code settings
   baseline for many repositories at once. Tracked.
   See Advanced: many repositories.
-- `build/` — HTML from `sd-research-kit render`, into the research repository you
+- `build/` — HTML from the research plugin's `sd-research-kit render`, into the research repository you
   are standing in. Gitignored.
 - `CLAUDE.md` — the research-repo standard in short form, from `sd-research-kit
   init-claude-md`, into a research repository that has none. Tracked. Written
   once: the verb refuses if a copy is already there, and there is no re-sync
   verb, because a repo may state parts of the template differently on purpose.
   From then on `sd-research-kit review` reports where the copy and
-  `skills/sd-research-repo/templates/CLAUDE.md` disagree, and the repo's own
+  the plugin's template disagree, and the repo's own
   `## Local overrides of the shared template` section records the disagreements
-  that are deliberate. The same verb lays the per-path sections, from
-  `skills/sd-research-repo/templates/claude-rules/`, as scoped rules in that
-  research repository's own `.claude/rules/`.
+  that are deliberate. The same verb lays the per-path sections as scoped
+  rules in that research repository's own `.claude/rules/`.
 
 Every other skill either edits documents that are already yours or reads only.
 
