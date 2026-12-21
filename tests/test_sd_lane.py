@@ -55,7 +55,6 @@ case "$2" in
 esac
 """
 real_scratch_git = sd_lane.scratch_git
-import sd_lane_process  # noqa: E402
 import sd_lane_train  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
@@ -2050,9 +2049,31 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(([call[2] for call in self.calls], self.entries()[-1]["status"]), (["merge"], "merged"))
 
+    def test_a_resumed_merge_whose_runner_died_resumes_again(self) -> None:
+        """sd:15119, interrupted halfway: the reclaim fails the entry in `runner`, and its retry keeps the head."""
+        _, head = self.held_at_merge()
+        sd_lane.retry(self.repo, 1, self.environ)
+        holder = {"host": sd_lane.this_host(), "pid": self.dead_pid(), "token": "t"}
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="running", step="merge", holder=holder))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[-1]["status"], self.entries()[-1]["step"]), ("failed", "runner"))
+        again = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((again["expected_head"], again.get("resume")), (head, "merge"))
+
+    def test_a_retry_at_a_catch_up_of_the_merges_head_prepares(self) -> None:
+        """sd:15119: a caught-up head has no approval to keep and no review of its own yet."""
+        tree, head = self.held_at_merge()
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "base moved")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(tree, "merge", "-q", "--no-ff", "-m", "Merge origin/main", "main")
+        retried = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((retried["expected_head"], retried.get("resume")), (git(tree, "rev-parse", "HEAD"), None))
+        self.assertNotEqual(retried["expected_head"], head)
+
     def test_a_resumed_merge_that_needs_a_prepare_runs_one(self) -> None:
         """sd:15119: a head behind its base can never merge as it is, so the retry prepares it, as before."""
-        for code in sd_lane_process.NEEDS_PREPARE:
+        for code in ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved",
+                     "closing_set_stale", "rebase_tip_stale"):
             with self.subTest(code=code):
                 self.held_at_merge()
                 answers = [{"ok": False, "phase": "merging", "error": "no", "workflow": {"blocker": {"code": code}}},

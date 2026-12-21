@@ -275,6 +275,7 @@ class NoItemPublication(unittest.TestCase):
         self.invoke("adjudicate", "--expected-head", self.head, "--dispositions-file", str(path))
         refused = self.merge(code=3)
         self.assertRegex(refused["error"], "prepare again")
+        self.assertEqual(refused["workflow"]["blocker"]["code"], "prepare_required", refused)  # a lane retry reads it
         self.assertEqual(no_item.combined_digest(receipts.read(self.connection, self.key)[1]), history)
         self.assertFalse([call for call in self.remote.calls if call.method == "PUT"])
 

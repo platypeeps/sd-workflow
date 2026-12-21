@@ -207,7 +207,8 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
 
 
 #: The merge refusals that no retry of the same head passes: only a prepare catches it up or reviews it again.
-NEEDS_PREPARE = ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved")
+NEEDS_PREPARE = ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved",
+                 "closing_set_stale", "rebase_tip_stale")
 
 
 def resumed_merge(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, advance: Callable[..., None],
