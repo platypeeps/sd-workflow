@@ -413,7 +413,31 @@ def ingest(connection, *, job, run_id, started, ended, exit_code, text, source_p
                            fields=fields, body={"text": text}, session=INGEST_SESSION)
         if attention:
             add_note(connection, item, "action", _ingest_followup(job, ended, attention_basis), session=INGEST_SESSION)
+        elif record is None:
+            _supersede_clean(connection, job=job, host=host, ended=ended, by=item)
         return workflow.item_state(connection, item)
+
+
+def _supersede_clean(connection, *, job, host, ended, by):
+    """Close the open clean run reports of `job` on `host` that ended no later than report `by` (sd:13586).
+
+    A clean report (`attention` false) is a run's counts, and the next one
+    holds the job's current counts: seven nightly prune reports stacked open
+    until retention settled each a week later. A late run supersedes nothing
+    newer. A report with any open note stays: somebody owes work on it, or
+    a question waits. A finding or failure report is never one of these.
+    """
+    for row in connection.execute(
+            "SELECT id FROM item WHERE kind='report' AND source='cron-report' AND status != 'done' AND id != ?"
+            " AND CASE WHEN json_valid(fields) THEN json_extract(fields, '$.report.job') = ?"
+            "      AND json_extract(fields, '$.report.host') IS ?"
+            "      AND json_type(fields, '$.attention') = 'false'"
+            "      AND json_type(fields, '$.record') IS NULL"
+            "      AND json_extract(fields, '$.report.ended') <= ? END"
+            " AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id AND note.resolved_at IS NULL"
+            "      AND note.kind IN ('action', 'question'))"
+            " ORDER BY id", (by, job, host, ended)).fetchall():
+        transition(connection, row["id"], "done", who=INGEST_SESSION, reason=f"{SUPERSEDED}{by}")
 
 
 def _current_basis(item):
