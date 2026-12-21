@@ -88,6 +88,15 @@ def cap_question(connection, note: int, lead: int, run: str) -> bool:
             and standing_ruling(connection, row) is None)
 
 
+def own_asked(connection, items: list[int], since: str, passing: int) -> set[int]:
+    """The items of `items` with a question of their own since `since` that still waits on the operator, the
+    note `passing` aside: the members a round-cap split neither builds alone nor keeps (sd:15113)."""
+    return {row["item"] for row in connection.execute(
+        "SELECT id, item FROM note WHERE kind = 'question' AND resolved_at IS NULL AND id != ? AND timestamp >= ? "
+        f"AND item IN ({', '.join('?' for _ in items)})", (passing, since, *items)).fetchall()
+        if standing_ruling(connection, row) is None}
+
+
 def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
     """The standing answers to the questions of the runs `item` rode in outside bundle `bundle` (`_rode`,
     `_asked_by`), each a decision note on that run's lead: the rulings an item carries once it builds apart

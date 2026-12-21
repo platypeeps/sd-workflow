@@ -12,7 +12,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from . import paths, reads, sessions, writes
-from .build_asked import asked, bundle_asked, cap_question
+from .build_asked import asked, bundle_asked, cap_question, own_asked
 from .build_base import (
     _REPO,
     AGAIN,
@@ -752,8 +752,7 @@ def drop_plan(connection, item: int, *, also: tuple[int, ...] = (), asked: int |
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
     for one in dropped:
         if held_elsewhere(connection, one, last["branch"]):
-            raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{one}'s work; "
-                               f"let it end first")
+            raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{one}'s work; let it end first")
     members = _members(connection, lead, current["status"])
     # A lane-failed bundle's rows all stay `done`, whatever its items did since: a member taken to planning and
     # back kept its row and replayed its old commits. Its members are the ones Fix sends back, in_progress and no
@@ -781,7 +780,11 @@ def drop_plan(connection, item: int, *, also: tuple[int, ...] = (), asked: int |
     # queue refused the drop on its park (class pass of pack sd:12143).
     items = _under_parks(connection, reads.items_by_ids(connection, [member["item"] for member in members]))
     # Nor is one a lane entry elsewhere holds kept, in any bundle: its commits ship with that entry.
-    kept = [member for member in members if member["id"] not in gone
+    # Nor, in a round-cap split, a member whose own question since the run's claim waits: the new lead's claim
+    # reads questions from its own start, and delivered it unanswered. Set aside, parked, as Retry (`drop_writes`).
+    waits = own_asked(connection, [member["item"] for member in members],
+                      asked_since(connection, lead, last["run"]), asked) if asked is not None else set()
+    kept = [member for member in members if member["id"] not in gone and member["item"] not in waits
             and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)
             and not held_elsewhere(connection, member["item"], last["branch"])]
     # As Retry: a done lead kept as the parent would not lead the claim, which would start a member's own branch
