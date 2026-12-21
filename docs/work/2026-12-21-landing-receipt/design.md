@@ -62,6 +62,7 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
 | Later prepare | remote branch | A review fix sits above the tip | Old path: a rebase by hand and a review restart; the push dismisses the approval | `test_a_commit_above_the_tip_is_pushed_and_waits_on_review` |
 | Later prepare | remote branch | The claim closes another item now | Old path: the tip is written again, and the review restarts | `test_a_changed_claim_writes_the_tip_again` |
 | Later prepare | remote branch | The rules are strict or unread, or CI is remote | Old path | `test_strict_or_unread_rules_take_the_old_path` |
+| Later prepare | none | The commit convention changed, and an earlier commit breaks it now | Refuse `commit_convention`, as the old path does | `test_a_kept_tip_still_holds_its_earlier_commits_to_the_convention` |
 | Later prepare | remote branch | The pull request is not open at this head | Old path | `test_a_pull_request_not_open_at_the_tip_takes_the_old_path` |
 | Landing gate | none | The head is behind the base and replays clean | Gate the replay, post on the head | `test_a_behind_head_gates_the_merge_tree` |
 | Landing gate | none | The replay's tree is not the merge's, so it undoes a change of the base | Refuse `merge_conflict` before the gate; rebase by hand, restart the review, get a new approval | `test_a_replay_that_undoes_main_refuses_before_the_gate` |

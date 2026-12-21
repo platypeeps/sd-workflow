@@ -360,6 +360,17 @@ class LandingGate(unittest.TestCase):
         self.refused("rebase_tip_stale")
         self.assertEqual(self.puts(), 0)
 
+    def test_a_kept_tip_still_holds_its_earlier_commits_to_the_convention(self):
+        """The convention changed since the first prepare: a kept branch lands its earlier commits as they are."""
+        self.commits({"a_long_file_name.py": "a = 1\n"}, {"b.py": "b = 1\n"})
+        head = self.deliver()
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"merge_method": "rebase", "commit_convention": {"title_max": 20}})
+        with self.assertRaisesRegex(ship.Refusal, "refuses commit .*a_long_file_name") as caught:
+            self.deliver()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "commit_convention")
+        self.assertEqual(self.published(), head)
+
 
 if __name__ == "__main__":
     unittest.main()

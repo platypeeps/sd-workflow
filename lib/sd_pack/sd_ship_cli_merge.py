@@ -649,18 +649,22 @@ class MergeSteps(ShipState):
         request is open at it; and only when the base's rules were read and are not strict.
         """
         reference = self.state.get("pull_request")
-        if (not reference or sd_lib.repo_ci(self.connection, self.root) != "local" or self.written_tip(
-                head, git(self.root, "merge-base", head, f"refs/remotes/origin/{base}")) is None):
+        onto = git(self.root, "merge-base", head, f"refs/remotes/origin/{base}")
+        if (not reference or sd_lib.repo_ci(self.connection, self.root) != "local"
+                or self.written_tip(head, onto) is None):
             return False
         pull = self.api.pull(reference["number"])
         if (pull.get("state") != "open" or pull.get("head", {}).get("sha") != head
                 or pull.get("base", {}).get("ref") != base):
             return False
         try:
-            return lands_behind(self.api.gate(base, head))
+            kept = lands_behind(self.api.gate(base, head))
         except Refusal as unread:
             print(f"sd-ship: {base}'s rules were not read, so {head[:12]} is prepared again: {unread}", file=sys.stderr)
             return False
+        for commit in git(self.root, "rev-list", f"{onto}..{head}").split()[1:] if kept else ():
+            self.refuse_landing_commit(commit)  # as `rebase_branch` holds them: the policy may have changed since
+        return kept
 
     def prepared_tip(self, head: str, reviewed: str) -> tuple[str, dict]:
         """The rebase tip's message, refused unless prepare wrote it at this head and base (sd:6790)."""
