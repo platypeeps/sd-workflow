@@ -174,6 +174,7 @@ below is written by something you invoke against that repository, and nothing
 else is. Its executables write these paths, and no others:
 
 - `CLAUDE.local.md` — per-repo configuration, from `python3 bin/sd_install.py --repo`.
+  The same command writes the database row and the privacy patterns, outside the repository; see Installer modes.
   Untracked by way of that one excludes line, and that command refuses outright
   if `CLAUDE.local.md` turns out to be tracked, rather than edit a file under
   version control.
@@ -228,7 +229,13 @@ because P1 has not passed and there is no all half to check yet.
 - `python3 bin/sd_install.py --pull`: Fast-forward the clean serving checkout on `main`, then render
 - `python3 bin/sd_install.py --serve`: In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this
 - `python3 bin/sd_install.py --uninstall`: Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links
-- `python3 bin/sd_install.py --repo [PATH]`: Write the marked block into `PATH/CLAUDE.local.md`
+- `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
+  - Write the marked block into `PATH/CLAUDE.local.md`, and ask which reviewers may see the code.
+  - Create the workflow database if there is none, and register the checkout or refresh its row's remote. It never migrates an existing database.
+  - Start the privacy-pattern file with your home directory, if it is absent or holds no pattern.
+  - Offer to protect an unprotected default branch. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
+    No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
+  - List all that review and ship still lack, each with its fix. It exits 1 only when a step failed.
 
 `--verify` runs no provider, meter, database migration, or installation operation.
 It resolves every executable through the current `PATH` and rejects commands from another checkout.
@@ -885,11 +892,11 @@ The reserved `sd` namespace declares these settings:
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
   Parallel work. A bare `sd db backup` writes under `<root>/sd-workflow/backups`.
-  Absence is no bulk root. It grants nothing.
+  Absence is no bulk root: an ended build's logs then stay in `$XDG_STATE_HOME/sd/builds`. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
   `${XDG_CONFIG_HOME:-~/.config}/system`. A missing file, or one with no pattern, fails, so no body publishes unscanned;
-  no setup step writes it: the operator does, as the README's quick start shows. It grants nothing.
+  `python3 bin/sd_install.py --repo` starts it with the home directory; the operator adds the rest. It grants nothing.
 - `sd.notion_private_folder` and `sd.notion_team_folder`: the Notion page id, or page URL, of the folder a `notion=` mirror goes to;
   `notion=dict(team=True)` takes the team one. `sd.notion_experiments` and `sd.notion_experiment_tasks`: the data source ids
   `sd-research-kit project` writes item rows to. While the database holds no row for one, its old variable answers

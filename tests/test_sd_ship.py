@@ -1833,6 +1833,22 @@ roles:
         self.assertEqual(self.remote.pull_requests, {})
         self.assertEqual(_git(self.root, "ls-remote", "origin", "refs/heads/topic"), before)
 
+    def test_prepare_with_no_origin_names_the_remote_and_the_command_that_adds_it(self):
+        """sd:15151: it said `git config --get: failed`, which names neither the remote nor a fix."""
+        _git(self.root, "remote", "remove", "origin")
+        output, previous = io.StringIO(), pathlib.Path.cwd()
+        try:
+            with contextlib.redirect_stdout(output):
+                code = ship.main(["-C", str(self.root), "prepare", "--item", str(self.item), "--deliver",
+                                  "--database", str(self.database), "--json"])
+        finally:
+            os.chdir(previous)
+        answer = json.loads(output.getvalue())
+        self.assertEqual((code, answer["workflow"]["blocker"]["code"]), (3, "origin_missing"), answer)
+        self.assertIn("no github.com remote named origin", answer["error"])
+        for said in (answer["error"], answer["workflow"]["next_action"]):
+            self.assertIn("git remote add origin https://github.com/<owner>/<name>.git", said)
+
     def test_standard_change_does_not_request_copilot_automatically(self):
         result = self.prepare()
         self.assertEqual(result["copilot_review"]["decision"], "not_selected")

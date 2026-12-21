@@ -1,0 +1,288 @@
+"""`sd_install.py --repo` finishes a repository's setup and lists what is missing (sd:15151).
+
+Every case runs the installer in a temporary `HOME`, with a `gh` on `PATH` that
+answers from a JSON file and logs each write.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+
+from tests.clean_env import clean_environment
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack")]
+
+import sd_install  # noqa: E402
+
+SLUG = "operator/project"
+MISSING = ("codex login", "a reviewer allowed to see this code", "a check entrypoint", "gh login", "a github.com origin",
+           "admin rights", "branch protection", "a managed repository row")
+#: The part of GitHub the setup reads: the login, one repository, its classic protection and no ruleset.
+GH = '''#!{python}
+import json, pathlib, sys
+state_file = pathlib.Path({state!r})
+state, argv = json.loads(state_file.read_text()), sys.argv[1:]
+if argv[:2] == ["auth", "status"]:
+    print("Token: gho_neverprinted"); sys.exit(0 if state["login"] else 1)
+if not state["login"]:
+    print("gh: not logged in", file=sys.stderr); sys.exit(4)
+include = "--include" in argv
+flag = "--method" if "--method" in argv else "-X"
+method = argv[argv.index(flag) + 1]
+path = next(word for word in argv if word.startswith("repos/"))
+base = "repos/operator/project"
+if method != "GET":
+    state["writes"].append([method, path])
+status, body = 404, {{"message": "Not Found"}}
+if path == base:
+    status, body = 200, {{"default_branch": "main", "fork": False, "permissions": {{"admin": state["admin"], "push": True}}}}
+elif path == base + "/branches/main/protection":
+    if method == "PUT" and not state["refuse_put"]:
+        asked = json.load(sys.stdin)
+        state["protection"] = {{"required_status_checks": asked["required_status_checks"],
+                               "enforce_admins": {{"enabled": asked["enforce_admins"]}},
+                               "required_pull_request_reviews": asked["required_pull_request_reviews"]}}
+    if method == "PUT" and state["refuse_put"]:
+        status, body = 403, {{"message": "refused by the fixture"}}
+    elif state["protection"]:
+        status, body = 200, state["protection"]
+    else:
+        body = {{"message": "Branch not protected"}}
+elif path.startswith(base + "/rules/branches/main"):
+    status, body = 200, []
+state_file.write_text(json.dumps(state))
+if include:
+    print("HTTP/2.0 " + str(status) + " X\\n\\n" + json.dumps(body))
+elif status == 200:
+    print(json.dumps(body))
+if status != 200:
+    print("gh: " + body["message"] + " (HTTP " + str(status) + ")", file=sys.stderr); sys.exit(1)
+'''
+
+
+class RepoSetup(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = pathlib.Path(folder.name).resolve()
+        self.home, self.bin = self.base / "home", self.base / "bin"
+        self.repo = self.home / "repos" / "project"
+        self.repo.mkdir(parents=True)
+        self.bin.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.patterns = self.home / ".config/system/privacy-patterns"
+        self.state = self.base / "github.json"
+        self.answers: Any = []  # the lines typed, or a function that types one
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=clean_environment(), capture_output=True)
+
+    def github(self, **state: object) -> None:
+        self.state.write_text(json.dumps({"login": True, "admin": True, "protection": None, "refuse_put": False,
+                                          "writes": [], **state}))
+        shim = self.bin / "gh"
+        shim.write_text(GH.format(python=sys.executable, state=str(self.state)))
+        shim.chmod(0o755)
+
+    def ready(self) -> None:
+        """All that review needs, and an origin: what is left is GitHub's."""
+        (self.repo / "Makefile").write_text("check:\n\t@true\n")
+        self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
+        (self.bin / "codex").write_text("#!/bin/sh\n")
+        (self.bin / "codex").chmod(0o755)
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/auth.json").write_text('{"auth_mode": "chatgpt", "tokens": {"id": "neverprinted"}}')
+        registry = self.home / sd_install.REGISTRY_RELATIVE
+        registry.parent.mkdir(parents=True)
+        shutil.copy(ROOT / "providers.yaml", registry)
+
+    def run_setup(self, *args: str, terminal: bool = False) -> tuple[int, str]:
+        out = io.StringIO()
+        stdin = mock.Mock(isatty=mock.Mock(return_value=terminal),
+                          readline=mock.Mock(side_effect=self.answers if callable(self.answers) else
+                                             [*self.answers, AssertionError("asked again")]))
+        env = clean_environment(HOME=str(self.home), PATH=f"{self.bin}:/usr/bin:/bin")
+        for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "SYSTEM_TOOLS_CONFIG", "CODEX_HOME"):
+            env.pop(name, None)
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "stdin", stdin):
+            code = sd_install.main(["--repo", str(self.repo), *args], out=out)
+            self.assertEqual(os.environ["HOME"], str(self.home), "the run leaves the process environment as it was")
+        self.assertNotIn("neverprinted", out.getvalue())
+        return code, out.getvalue()
+
+    def rows(self) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.home / ".local/share/sd/sd.db")) as store:
+            return store.execute("SELECT path, remote, managed, ci, runner_merge, updated_at FROM repo").fetchall()
+
+    def writes(self) -> list:
+        return json.loads(self.state.read_text())["writes"]
+
+    def missing(self, output: str) -> list[str]:
+        listed = output.split("still missing", 1)[1] if "still missing" in output else ""
+        return [what for what in MISSING if f"  {what}" in listed]
+
+    def test_one_run_leaves_the_database_the_row_and_the_privacy_file(self) -> None:
+        code, output = self.run_setup()
+        self.assertEqual(code, 0, output)
+        self.assertEqual([row[0] for row in self.rows()], ["~/repos/project"])
+        self.assertEqual(self.patterns.read_text(), f"{self.home}\n".replace(".", "\\."))
+
+    def test_a_second_run_changes_nothing(self) -> None:
+        self.run_setup()
+        before = self.rows(), self.patterns.read_bytes(), (self.repo / "CLAUDE.local.md").read_bytes()
+        code, output = self.run_setup()
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.rows(), self.patterns.read_bytes(), (self.repo / "CLAUDE.local.md").read_bytes()), before)
+
+    def test_a_run_after_the_origin_is_added_brings_the_row_up_to_date(self) -> None:
+        """The first run lists the missing origin; the row it wrote holds none, and `sd-ship` compares the two."""
+        self.run_setup()
+        self.assertIsNone(self.rows()[0][1])
+        self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
+        self.run_setup()
+        self.assertEqual(self.rows()[0][1], f"https://github.com/{SLUG}.git")
+
+    def test_a_folder_inside_the_checkout_registers_the_checkout(self) -> None:
+        (self.repo / "docs").mkdir()
+        checkout, self.repo = self.repo, self.repo / "docs"
+        self.run_setup()
+        self.repo = checkout
+        self.assertEqual([row[0] for row in self.rows()], ["~/repos/project"])
+
+    def test_a_folder_outside_git_fails_and_registers_nothing(self) -> None:
+        self.repo = self.home / "plain"
+        self.repo.mkdir()
+        code, output = self.run_setup()
+        self.assertEqual(code, 1)
+        self.assertIn("is not inside a git checkout", output)
+        self.assertFalse((self.home / ".local/share/sd/sd.db").exists())
+
+    def test_an_existing_database_is_not_migrated(self) -> None:
+        store = self.home / ".local/share/sd/sd.db"
+        store.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(store)) as old:
+            old.execute("CREATE TABLE kept (value TEXT)")
+        before = store.read_bytes()
+        code, output = self.run_setup()
+        self.assertEqual(code, 1)
+        self.assertIn("error: the workflow database: ", output)
+        self.assertEqual(store.read_bytes(), before)
+        self.assertTrue(self.patterns.is_file(), "one step's failure stops no other")
+
+    def test_a_privacy_file_with_a_pattern_is_unchanged(self) -> None:
+        self.patterns.parent.mkdir(parents=True)
+        self.patterns.write_bytes(b"# mine\nprivate-host")
+        self.run_setup()
+        self.assertEqual(self.patterns.read_bytes(), b"# mine\nprivate-host")
+
+    def test_a_privacy_file_with_no_pattern_keeps_its_comment_and_gains_the_home(self) -> None:
+        self.patterns.parent.mkdir(parents=True)
+        self.patterns.write_text("# mine")
+        self.run_setup()
+        kept, added = self.patterns.read_text().splitlines()
+        self.assertEqual(kept, "# mine")
+        done = subprocess.run(["grep", "-c", "-E", added], input=f"see {self.home}/repos\n", text=True, capture_output=True)
+        self.assertEqual(done.stdout.strip(), "1")
+
+    def test_a_scratch_home_never_writes_the_real_pattern_file(self) -> None:
+        """`--home DIR` with the operator's `SYSTEM_TOOLS_CONFIG` set: the file goes under DIR."""
+        scratch, real = self.base / "scratch", self.base / "real"
+        scratch.mkdir()
+        real.mkdir()
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYSTEM_TOOLS_CONFIG": str(real), "PATH": "/usr/bin:/bin"}):
+            sd_install.main(["--repo", str(self.repo), "--home", str(scratch)], out=out)
+        self.assertEqual(list(real.iterdir()), [], out.getvalue())
+        self.assertTrue((scratch / ".config/system/privacy-patterns").is_file())
+
+    def test_the_list_names_every_missing_item_at_once(self) -> None:
+        code, output = self.run_setup()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.missing(output), list(MISSING), output)
+        self.assertEqual(output.count("fix: "), len(MISSING) + 1, "the eight, and the registry `--user` seeds")
+        self.assertIn("git remote add origin", output)
+
+    def test_a_dry_run_writes_nothing(self) -> None:
+        code, output = self.run_setup("--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()), ["repos"])
+        self.assertEqual(self.missing(output), list(MISSING[:-1]), "no row exists yet to be unmanaged: " + output)
+
+    def test_no_terminal_changes_no_protection(self) -> None:
+        self.ready()
+        self.github()
+        code, output = self.run_setup("--reviewers", "codex")
+        self.assertEqual((code, self.writes()), (0, []), output)
+        self.assertEqual(self.missing(output), ["branch protection", "a managed repository row"], output)
+
+    def test_an_empty_answer_changes_no_protection(self) -> None:
+        self.ready()
+        self.github()
+        self.answers = ["\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertIn(f"turn on branch protection for main of {SLUG}?", output)
+        self.assertEqual((code, self.writes(), self.rows()[0][2:4]), (0, [], (0, "github")), output)
+
+    def test_a_yes_turns_protection_on_and_nothing_is_missing(self) -> None:
+        self.ready()
+        self.github()
+        self.answers = ["yes\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.writes()), (0, [["PUT", f"repos/{SLUG}/branches/main/protection"]]), output)
+        self.assertIn("nothing is missing for review or for ship", output)
+        self.assertEqual(self.rows()[0][2:5], (1, "local", "manual"), "no merge is granted")
+        code, output = self.run_setup(terminal=True)
+        self.assertEqual((code, len(self.writes())), (0, 1), "a second run asks and writes nothing")
+
+    def test_a_refused_write_fails_the_run_and_stays_listed(self) -> None:
+        self.ready()
+        self.github(refuse_put=True)
+        self.answers = ["y\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual(code, 1)
+        self.assertIn("refused by the fixture", output)
+        self.assertEqual(self.missing(output), ["branch protection", "a managed repository row"], output)
+
+    def test_protection_that_exists_is_never_rewritten(self) -> None:
+        self.ready()
+        self.github(protection={"enforce_admins": {"enabled": False}, "required_pull_request_reviews": {}})
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.writes()), (0, []), output)
+        self.assertIn("does not enforce administrators", output)
+
+    def test_protection_made_while_the_question_stood_is_kept(self) -> None:
+        self.ready()
+        self.github()
+        ruled = {"enforce_admins": {"enabled": False}, "required_pull_request_reviews": {}}
+
+        def answer() -> str:
+            self.github(protection=ruled)
+            return "yes\n"
+        self.answers = answer
+        _, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertIn("turn on branch protection", output)
+        self.assertEqual(self.writes(), [], output)
+
+    def test_a_login_without_admin_is_named(self) -> None:
+        self.ready()
+        self.github(admin=False)
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.writes()), (0, []), output)
+        self.assertEqual(self.missing(output), ["admin rights", "branch protection", "a managed repository row"], output)
+
+
+if __name__ == "__main__":
+    unittest.main()

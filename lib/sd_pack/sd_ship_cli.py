@@ -91,7 +91,7 @@ from sd_ship_history import completed_depth as completed_depth
 from sd_ship_history import digest as digest
 from sd_ship_history import review_history as review_history
 from sd_ship_item import ItemIdentity
-from sd_ship_remote import GitHub, Refusal, git, slug
+from sd_ship_remote import GitHub, Refusal, git, origin_slug, slug
 from sd_ship_remote import completed_process as completed_process
 from sd_ship_remote import run as run
 from sd_ship_review import ReviewRuntime as ReviewRuntime
@@ -122,7 +122,7 @@ class Ship(RenewalSteps, CopilotSteps, GateSteps, PrepareSteps, CloseSteps, Merg
         if getattr(args, "associate_only", False):
             # An explicit answer, told apart from no answer by `None` (sd:1928).
             args.deliver = False
-        self.repository = slug(git(root, "config", "--get", "remote.origin.url"))
+        self.repository = origin_slug(root)
         info = ship.identity(connection, args.item)
         self.item, self.repo = info["item"], info["repo"]
         if slug(self.repo["remote"] or "") != self.repository:
@@ -522,7 +522,7 @@ def body_command(args) -> int:
         root = sd_lib.repo_root(None)
         if root is None:
             raise outside_repository()
-        api = None if args.pr is None else GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
+        api = None if args.pr is None else GitHub(root, origin_slug(root))
         text, source, author = body_text(args, root, api)
         normalized, stripped = sd_ship_body.normalize(text, args.item)
         body = sd_ship_body.published(normalized, args.item)
@@ -607,7 +607,7 @@ def hold_command(root, connection, database, args, store) -> dict:
     The hold is written under the repository's ship lock, so it cannot land
     while another item's operation runs; that operation's holder is named.
     """
-    repository = slug(git(root, "config", "--get", "remote.origin.url"))
+    repository = origin_slug(root)
     info = store.identity(connection, args.item)
     if slug(info["repo"]["remote"] or "") != repository:
         from sd_ship_no_item import foreign_item
@@ -632,7 +632,7 @@ def identity_unchanged(root, connection, args, store, delivery) -> None:
     # An item merge may ship another branch than the checkout's (sd:2037); the checkout still may not move.
     expected = delivery.checkout_branch
     live = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
-    if live != expected or slug(git(root, "config", "--get", "remote.origin.url")) != delivery.repository:
+    if live != expected or origin_slug(root) != delivery.repository:
         raise Refusal(f"the checkout left {expected} while this command waited for the ship lock; "
                       "rerun it from the branch it ships")
     if args.no_item:
@@ -707,12 +707,12 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
                       next_action="Commit and push the branch, then rerun prepare without --path or --message-file.")
     sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
     from sd_db import repos
+    api = GitHub(root, origin_slug(root))
     path = repos.registered_for(connection, str(root.resolve()), git(root, "config", "--get", "remote.origin.url"))
     if args.item is not None and store.identity(connection, args.item)["repo"]["path"] != path:
         raise Refusal(f"item sd:{args.item} does not belong to {path}", code="item_repository_mismatch",
                       boundary="input", state="operator_decision",
                       next_action=f"Run from a checkout of sd:{args.item}'s repository, or use --no-item.")
-    api = GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
     declarations = repos.declarations(connection, path) or {}
     head = args.expected_head if args.command == "merge" else git(root, "rev-parse", "HEAD")
     branch = args.branch if args.command == "merge" and args.branch else checkout_branch(root)
