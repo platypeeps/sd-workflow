@@ -610,6 +610,13 @@ class BriefDesignation(brief_tests.BriefCase):
         self.assertIn("no enqueue_briefs", answer["lines"][0])
         self.assertEqual(self.fields()["publish"], {"drive": {}})
 
+    def test_a_tick_without_the_research_plugin_is_refused_and_writes_nothing(self):
+        before = self.fields()
+        missing = publishing.NoEngine("sd_research_publish ships with the research plugin")
+        with mock.patch.object(publishing, "kit", side_effect=missing), self.assertRaisesRegex(ValueError, "research plugin"):
+            publishing.brief_request({"item": self.brief, "channel": "drive"})(self.connection)
+        self.assertEqual(self.fields(), before)
+
     def test_an_enqueue_that_fails_keeps_the_designation_for_the_next_tick(self):
         answer = publishing.designate_brief(self.connection, self.brief, "drive", enqueue=mock.Mock(side_effect=OSError("disk full")))
         self.assertEqual((answer["queued"], answer["exit"]), (False, 1))

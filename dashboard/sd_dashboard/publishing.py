@@ -635,7 +635,8 @@ def _brief(connection, item: int):
 def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dict:
     """Publish to on a brief, in three steps, idempotent like `designate`:
 
-    1. The repo's channels setting must be read and must not leave the channel out; else it refuses, nothing written.
+    1. The repo's channels setting must be read and must not leave the channel out, and the research plugin's engine
+       must be here (`NoEngine`); else it refuses, nothing written.
     2. `fields.publish.<channel>` becomes `{}` in one transaction, unless it is there already.
     3. The pack's `enqueue_briefs` queues the brief's designated channels from its row; a pack without it says so.
     """
@@ -650,6 +651,7 @@ def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dic
         raise Refused(f"{unread}; nothing was designated")
     if setting is not None and channel not in setting:
         raise Refused(f"{channel} is not a channel of {checkout.name}: turn it on under Management > Publishing")
+    queue = enqueue or getattr(kit(), "enqueue_briefs", None)
     publish = fields.get("publish") if isinstance(fields.get("publish"), dict) else {}
     already = isinstance(publish.get(channel), dict)
     if not already:
@@ -664,11 +666,10 @@ def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dic
             held = current.get("publish") if isinstance(current.get("publish"), dict) else {}
             fields = {**current, "publish": {**held, channel: {}}}
             writes.set_item_fields(connection, item, fields=fields)
+    if queue is None:
+        return {"designated": channel, "already": already, "queued": False, "exit": 1,
+                "lines": ["the installed command pack has no enqueue_briefs (sd:5102), so nothing was queued; update it"]}
     try:
-        queue = enqueue or getattr(kit(), "enqueue_briefs", None)
-        if queue is None:
-            return {"designated": channel, "already": already, "queued": False, "exit": 1,
-                    "lines": ["the installed command pack has no enqueue_briefs (sd:5102), so nothing was queued; update it"]}
         lines = queue(connection, {item})
     except Exception as error:  # noqa: BLE001 - the designation stands; the next tick or brief add queues again
         return {"designated": channel, "already": already, "queued": False, "exit": 1,
