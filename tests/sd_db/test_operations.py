@@ -722,7 +722,8 @@ class Operations(unittest.TestCase):
         # member's lease is its lead's run.
         upsert_repo(self.db, "/fixture/repo")
         member = create_build(self.db, role="author", status="queued", item=open_item)
-        self.db.execute("UPDATE build SET parent = ?, status = 'blocked' WHERE id = ?", (aid, member))
+        # Its count is the lead's run it rides, as `_open_run` moves it (sd:14930).
+        self.db.execute("UPDATE build SET parent = ?, status = 'blocked', run_count = 1 WHERE id = ?", (aid, member))
         self.db.execute(
             "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at)"
             " VALUES ('r0', ?, 1, '/fixture/repo', 'b', 'o', '/w', '/r', 'now', 'now')", (aid,))
@@ -758,7 +759,8 @@ class Operations(unittest.TestCase):
         lead = create_build(self.db, role="author", status="queued", item=item)
         member = create_build(self.db, role="author", status="queued", item=other)
         self.db.execute("UPDATE build SET scope = 'build' WHERE id IN (?, ?)", (lead, member))
-        self.db.execute("UPDATE build SET parent = ? WHERE id = ?", (lead, member))
+        # Its count is the lead's newest run, as `_open_run` moves it (sd:14930).
+        self.db.execute("UPDATE build SET parent = ?, run_count = 2 WHERE id = ?", (lead, member))
         self.assertEqual(build_end(self.db, lead), {"worktree": None, "report": None})
         for run, (ident, path) in enumerate((("r1", "/w/one"), ("r2", "/w/two")), 1):
             self.db.execute(
