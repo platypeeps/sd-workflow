@@ -371,15 +371,22 @@ class MergeSteps(ShipState):
         `git merge-tree` and `git commit-tree` touch no worktree and push nothing; a git that fails
         otherwise refuses, as no conflict.
         """
-        done = completed_process(self.root, ["git", "merge-tree", "--write-tree", "--no-messages", onto, head],
+        tree = self.merged_tree(onto, head)
+        return tree and self.joined_commit(tree, onto, head, message)
+
+    def merged_tree(self, onto: str, head: str, *options: str) -> str | None:
+        """The tree of `head` merged onto `onto`, or None when they conflict."""
+        done = completed_process(self.root, ["git", "merge-tree", "--write-tree", "--no-messages", *options, onto, head],
                                  answers=frozenset({0, 1}))
-        if done.returncode != 0:
-            return None
+        return done.stdout.split()[0] if done.returncode == 0 else None
+
+    def joined_commit(self, tree: str, onto: str, head: str, message: str) -> str:
+        """`tree` as a commit on `onto` and `head`."""
         # Dated by its parents, not now: the lane joins each member again after the gate, and the same
         # inputs must write the same commit, or the gated tip would move under the merge.
         when = f"{max(int(git(self.root, 'show', '-s', '--format=%ct', each)) for each in (onto, head))} +0000"
         return completed_process(self.root, ["env", f"GIT_AUTHOR_DATE={when}", f"GIT_COMMITTER_DATE={when}", "git",
-                                             "commit-tree", done.stdout.split()[0], "-p", onto, "-p", head,
+                                             "commit-tree", tree, "-p", onto, "-p", head,
                                              "-m", message]).stdout.strip()
 
     def landing_message(self, method: str, observed: dict, head: str, reviewed: str) -> tuple[str, dict]:
@@ -945,20 +952,30 @@ class MergeSteps(ShipState):
         return title, rest if body.endswith("\n") else rest.rstrip("\n")
 
     def landing_commit(self, base: str, head: str, protection: dict) -> tuple[str, str] | None:
-        """`(origin/<base>, head merged into it)` for a rebase head behind a base that lets it land, else None (sd:13039)."""
+        """`(origin/<base>, the branch replayed on it)` for a rebase head behind a base that lets it land, else None.
+
+        GitHub replays commit by commit, and that tree can differ from the merge of both, so each commit is
+        replayed here the same way. One the base already holds would be dropped with its trailers (sd:13039).
+        """
         if self.merge_method() != "rebase" or not lands_behind(protection):
             return None
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
         onto = git(self.root, "rev-parse", f"refs/remotes/origin/{base}")
         if is_ancestor(self.root, onto, head):
             return None
-        commit = self.merged_commit(onto, head, f"Merge {head} into {base}, for its gate")
-        if commit is None:
-            raise Refusal(f"{head[:12]} conflicts with origin/{base} at {onto[:12]}; no gate ran",
-                          code="merge_conflict", boundary="ci", state="operator_decision",
-                          next_action=f"Run git rebase origin/{base}, resolve the conflict, prepare with "
-                                      "--restart-review REASON, then get the new head approved.")
-        return onto, commit
+        by_hand = f"Run git rebase origin/{base}, {{}}, prepare with --restart-review REASON, then get the new head approved."
+        tree = git(self.root, "rev-parse", f"{onto}^{{tree}}")
+        for each in git(self.root, "rev-list", "--reverse", f"{onto}..{head}").split():
+            before, tree = tree, self.merged_tree(tree, each, f"--merge-base={each}^")
+            if tree is None:
+                raise Refusal(f"{each[:12]} conflicts with origin/{base} at {onto[:12]}; no gate ran",
+                              code="merge_conflict", boundary="ci", state="operator_decision",
+                              next_action=by_hand.format("resolve the conflict"))
+            if tree == before:
+                raise Refusal(f"origin/{base} at {onto[:12]} already holds what {each[:12]} changes, so a rebase drops "
+                              "it and its trailers; no gate ran", code="empty_commit", boundary="ci",
+                              state="operator_decision", next_action=by_hand.format("which drops the commit"))
+        return onto, self.joined_commit(tree, onto, head, f"Replay {head} on {base}, for its gate")
 
     def merge_local_gate(self, observed: dict, base: str, head: str, protection: dict) -> None:
         """The merge's `sd/local-gate` at `head` under `repo.ci = local`, saved on the receipt; refuse a failure.

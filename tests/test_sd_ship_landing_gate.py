@@ -205,6 +205,39 @@ class LandingGate(unittest.TestCase):
         self.assertEqual(self.remote.rev_parse("main^{tree}"), tree)
         self.assertEqual(self.status(), "done")
 
+    def commits(self, *steps):
+        """The branch as one commit per `{file: text}` above the fixture's first, the last one the tip."""
+        _git(self.root, "reset", "-q", "--hard", "HEAD~2")
+        for files in steps:
+            for name, text in files.items():
+                (self.root / name).write_text(text)
+            _git(self.root, "add", *files)
+            _git(self.root, "commit", "-q", "-m", f"fix: {', '.join(files)}\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+
+    def test_the_gate_checks_the_tree_a_rebase_lands_not_the_merge(self):
+        """The branch sets a value and puts it back; main sets it too. A merge keeps main's, a rebase does not."""
+        self.remote.commit_on("main", LATER, files={"x.py": "x = 0\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "rebase", "-q", "origin/main")
+        self.commits({"x.py": "x = 1\n", "y.py": "y = 1\n"}, {"x.py": "x = 0\n"})
+        self.deliver()
+        self.main_moves({"x.py": "x = 1\n"})
+        self.deliver()
+        result = self.merge()
+        self.assertEqual((result["phase"], result["delivery_pending"]), ("merged", False), result)
+        self.assertEqual(self.remote.rev_parse("main^{tree}"), self.receipt()["landing_gate"]["tree"])
+        self.assertEqual(_git(self.remote.path, "show", "main:x.py"), "x = 0")
+
+    def test_a_commit_main_already_holds_refuses_before_the_gate(self):
+        """The rebase would drop the tip as empty, and the item's trailers with it."""
+        self.commits({"fresh.py": "fresh = 1\n"}, {"shared.py": "shared = 1\n"})
+        head = self.deliver()
+        self.main_moves({"shared.py": "shared = 1\n"})
+        self.deliver()
+        self.assertIn(head[:12], str(self.refused("empty_commit")))
+        self.assertEqual((self.gate_posts(), self.puts(), self.published()), ([], 0, head))
+
     def test_a_landing_conflict_refuses_before_the_gate(self):
         head = self.deliver()
         self.main_moves({"src.py": "value = 9\n"})

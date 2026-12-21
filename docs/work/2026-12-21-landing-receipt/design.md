@@ -32,8 +32,9 @@ The approval stays while the published head stays, so prepare keeps it and merge
    - The head is the tip an earlier prepare wrote, and its trailers still say what this claim closes.
    - The receipt's pull request is open on GitHub at this head and onto this base.
    - The base's rules were read and do not require strict checks.
-3. **Merge gate:** when a rebase head is behind, merge fetches the base and builds the merge of both in memory.
-   `git merge-tree` and `git commit-tree` need no worktree and write no ref. A train join uses the same helper.
+3. **Merge gate:** when a rebase head is behind, merge fetches the base and replays the branch on it in memory, commit by commit, as GitHub does.
+   A merge of both can hold another tree: a value the branch set and put back keeps the base's change.
+   `git merge-tree` and `git commit-tree` need no worktree and write no ref. A train join uses the same helpers.
    The local gate checks out that commit. Its status goes on the head, which is the commit GitHub holds.
 4. **Receipt:** a pass saves `landing_gate = {head, onto, tree}` before the merge `PUT`.
 5. **Last reads:** `ready` and `still_gated` accept a behind head only while `origin/<base>` is still `onto`.
@@ -62,11 +63,13 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
 | Later prepare | remote branch | The claim closes another item now | Old path: the tip is written again, and the review restarts | `test_a_changed_claim_writes_the_tip_again` |
 | Later prepare | remote branch | The rules are strict or unread, or CI is remote | Old path | `test_strict_or_unread_rules_take_the_old_path` |
 | Later prepare | remote branch | The pull request is not open at this head | Old path | `test_a_pull_request_not_open_at_the_tip_takes_the_old_path` |
-| Landing gate | none | The head is behind the base and merges clean | Gate the merge, post on the head | `test_a_behind_head_gates_the_merge_tree` |
+| Landing gate | none | The head is behind the base and replays clean | Gate the replay, post on the head | `test_a_behind_head_gates_the_merge_tree` |
+| Landing gate | none | The replay's tree is not the merge's | The replay is gated, so the landed tree is the gated one | `test_the_gate_checks_the_tree_a_rebase_lands_not_the_merge` |
+| Landing gate | none | The base already holds a commit's change, and the rebase drops it with its trailers | Refuse `empty_commit` before the gate; rebase by hand | `test_a_commit_main_already_holds_refuses_before_the_gate` |
 | Landing gate | none | The head conflicts with the base | Refuse `merge_conflict` before the gate; rebase by hand, restart the review, get a new approval | `test_a_landing_conflict_refuses_before_the_gate` |
 | Landing gate | commit status | The gate fails or is killed | No `landing_gate` is saved; merge runs the gate again | `test_a_failed_landing_gate_saves_no_receipt` |
 | Before the `PUT` | none | The base moved during the gate | Refuse `base_moved`; merge again gates the new base, with no push | `test_a_base_moved_during_the_gate_refuses` |
-| `PUT` | none | The merge is clean, but GitHub's commit-by-commit rebase conflicts | GitHub refuses and nothing lands; rebase by hand | `test_a_refused_rebase_put_lands_nothing` |
+| `PUT` | none | The replay is clean, but GitHub refuses the rebase | GitHub refuses and nothing lands; rebase by hand | `test_a_refused_rebase_put_lands_nothing` |
 | `PUT` | base branch | Crash after the merge, before reconcile | The next merge sees it merged and reconciles from the receipt | `test_a_crash_after_the_put_reconciles` |
 | Reconcile | item row | The base moved between the last read and the `PUT` | The trees differ, so `hold_at_merge` holds | `test_a_landed_tree_that_was_not_gated_is_held` |
 | Reconcile | receipt | The trees match and the trailer names the old base | Deliver; `closing_owed` pays git later | `test_a_gated_landing_delivers_and_owes_closes` |
@@ -76,7 +79,7 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
 
 ## Acceptance criteria
 
-- [ ] On a rebase-only fixture with one approval and a base that moved, the remote head does not change, the gate runs on the merge tree, and the item closes: `test_a_behind_head_gates_the_merge_tree`.
+- [ ] On a rebase-only fixture with one approval and a base that moved, the remote head does not change, the gate runs on the replayed tree, and the item closes: `test_a_behind_head_gates_the_merge_tree`.
 - [ ] Each row's test passes, and each new path failed before the code.
 
 ## Risks
@@ -86,4 +89,4 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
   The gate's evidence is tied by `landing_gate`: the head, the base commit and the tree.
   A merge made outside `sd-ship` is held unless its tree is that tree.
 - Accepted: `closing_owed` holds only the claimed item, so git readers miss co-delivered items of such a landing. The database is correct.
-- Accepted: GitHub's rebase can refuse a branch that merges clean. The gate time is spent, and nothing lands.
+- Accepted: GitHub's rebase can refuse a branch that replays clean. The gate time is spent, and nothing lands.

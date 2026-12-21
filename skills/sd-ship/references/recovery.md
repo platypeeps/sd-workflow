@@ -90,11 +90,12 @@ When that merge is the only change, the refusal says so and names its main commi
 
 Under a `rebase` policy with `repo.ci = local` and checks that are not strict, a base that moves after the approval needs no push.
 Prepare keeps the published tip, so its approval stands, while the claim and the open pull request still match it.
-Merge gates the branch merged into the base as it is now, and posts `sd/local-gate` on the head.
+Merge gates the branch replayed on the base as it is now, commit by commit, and posts `sd/local-gate` on the head.
 The receipt's `landing_gate` names the head, the base commit and the tree that passed.
 A base that moves during that gate refuses `base_moved`: run merge again, and it gates the new base.
 A conflict refuses `merge_conflict` before the gate: rebase by hand, prepare with `--restart-review REASON`, then get the new head approved.
-GitHub can still refuse to rebase a branch that merges clean, commit by commit; nothing lands, and the same rebase by hand is the way on.
+A commit the base already holds refuses `empty_commit` the same way: a rebase drops it with its trailers.
+GitHub can still refuse to rebase a branch that replays clean; nothing lands, and the same rebase by hand is the way on.
 Reconcile delivers when the landed tree is the gated one, and the next landing carries the item's owed `Closes:`.
 
 ## A branch built on a squashed branch
