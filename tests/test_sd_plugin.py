@@ -676,6 +676,20 @@ class IssuesAndVendorTests(PluginFixture):
         root = self.kinded("v3", vendor={"up": {"source": "o/up", "path": "../elsewhere"}})
         self.assert_refused(root, "inside the plugin")
 
+    def test_listed_skills_and_agents_register_and_list(self) -> None:
+        """sd:15129: what `sd_install.py --user` copies must exist at `add`, and `list --json` names it."""
+        root = self.plugin("payload", skills=["sd-example"], agents=["sd-example-agent"])
+        self.assert_refused(root, "skills['sd-example']")
+        (root / "skills" / "sd-example").mkdir(parents=True)
+        (root / "skills" / "sd-example" / "SKILL.md").write_text("example\n", encoding="utf-8")
+        self.assert_refused(root, "agents['sd-example-agent']")
+        (root / "agents").mkdir()
+        (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual((entry["skills"], entry["agents"]), (["sd-example"], ["sd-example-agent"]))
+        self.assert_refused(self.plugin("upper", prefix="up", skills=["Sd_x"]), "is not ^[a-z]")
+
 
 # `WELL_FORMED_KIND`'s ladder is inbox, approved, declined and published: its
 # `initial-status` plus every word its `transitions` name.

@@ -4674,5 +4674,74 @@ class InstalledReferencesTests(unittest.TestCase):
         self.assertEqual(sd_install.localize(b"plain", None), b"plain")
 
 
+class PluginPayloadTests(InstallerHarness):
+    """A registered plugin's manifest `skills` and `agents` install beside the pack's (sd:15129)."""
+
+    def plugin(self, **manifest: object) -> Path:
+        """A plugin with one skill, its companion file and one agent, registered in the scratch home."""
+        root = self.home / "plugin"
+        skill = root / "skills" / "sd-example"
+        (skill / "references").mkdir(parents=True)
+        (skill / sd_install.SKILL_FILE).write_text("---\nname: sd-example\n---\n\nexample\n", encoding="utf-8")
+        (skill / "references" / "notes.md").write_text("notes\n", encoding="utf-8")
+        (root / "agents").mkdir()
+        (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
+        (root / "sd-plugin.json").write_text(
+            json.dumps({"prefix": "example", "interface": 1, **manifest}), encoding="utf-8")
+        config = self.home / ".config" / "sd-ai-command-pack" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"plugins": [str(root)]}), encoding="utf-8")
+        return root
+
+    def test_a_listed_skill_and_agent_install_and_verify(self):
+        checkout = self.committed_checkout()
+        root = self.plugin(skills=["sd-example"], agents=["sd-example-agent"])
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 0, out.getvalue())
+        for home in (".claude", ".codex"):
+            installed = self.home / home / "skills" / "sd-example"
+            self.assertEqual((installed / sd_install.SKILL_FILE).read_bytes(),
+                             (root / "skills" / "sd-example" / sd_install.SKILL_FILE).read_bytes())
+            self.assertEqual((installed / "references" / "notes.md").read_text(encoding="utf-8"), "notes\n")
+        self.assertEqual((self.home / ".claude" / "agents" / "sd-example-agent.md").read_text(encoding="utf-8"),
+                         "agent\n")
+        checks = sd_install.verify_rendered(self.context_for(checkout), self.receipt)
+        self.assertEqual([check for check in checks if check["status"] != "passed"], [])
+
+        # Unregistered, the plugin's files leave with the next install, as a retired pack skill's do.
+        (self.home / ".config" / "sd-ai-command-pack" / "config.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        self.assertFalse((self.home / ".claude" / "skills" / "sd-example").exists())
+        self.assertFalse((self.home / ".claude" / "agents" / "sd-example-agent.md").exists())
+
+    def test_a_skill_named_like_a_pack_skill_refuses_with_both_paths(self):
+        checkout = self.committed_checkout()
+        root = self.plugin(skills=["sd-probe"])
+        (root / "skills" / "sd-probe").mkdir()
+        (root / "skills" / "sd-probe" / sd_install.SKILL_FILE).write_text("plugin\n", encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn(str(checkout / "skills" / "sd-probe" / sd_install.SKILL_FILE), out.getvalue())
+        self.assertIn(str(root / "skills" / "sd-probe" / sd_install.SKILL_FILE), out.getvalue())
+        self.assertFalse((self.home / ".claude" / "skills").exists(), "a refusal renders nothing")
+
+    def test_a_registry_that_does_not_read_refuses(self):
+        checkout = self.committed_checkout()
+        self.plugin()
+        (self.home / ".config" / "sd-ai-command-pack" / "config.json").write_text('{"plugins": 3}', encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn("error: the plugin registry does not read", out.getvalue())
+
+    def test_an_unreadable_plugin_installs_nothing_and_says_why(self):
+        checkout = self.committed_checkout()
+        self.plugin(skills=["sd-missing"])
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 0)
+        self.assertIn("installs nothing", out.getvalue())
+        self.assertIn("sd-missing", out.getvalue())
+        self.assertTrue((self.home / ".claude" / "skills" / "sd-probe").is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()
