@@ -78,6 +78,15 @@ Each reader below matches the runner's output or its text. The port keeps each o
 | Retire bash 3.2 | `Makefile` lint | A tracked `*.sh` remains with no 3.2 parse | `shellcheck` still lints it; `make check` runs it under `/bin/bash` | `test_no_shipped_shell` |
 | Whole swap | `Makefile` recipes | A reader still matches the old file text | The contract tests fail before the switch | New: each contract above has a test that runs the Python runner |
 
+## Acceptance criteria
+
+From check note #129619 on sd:13610:
+
+- A test compares the suite list the Python runner discovers with the one `run-tests.sh` ran, and fails first.
+- Each contract in the table above has a test that runs the Python runner.
+- The run log ends with the slowest tests.
+- No workflow file, `Makefile` target or tracked script runs the bash 3.2 lint.
+
 ## Non-goals
 
 - No change to `select-tests.py`, the slot pool, or the shard split rule.
