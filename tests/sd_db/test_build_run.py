@@ -2877,6 +2877,34 @@ class Supervise(Case):
         self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
         self.assertNotIn("test_other", prompt)
 
+    def test_an_item_with_a_jira_key_opens_its_pull_request_body_with_it(self):
+        """sd:14911: a new pull request's body opens with one line naming the item's Jira key; the branch stays
+        `build/sd-N`. The brief says so, and a body that leaves the key out is a fix round before any review."""
+        self.press()
+        self.db.execute("UPDATE item SET external_id = 'jira:EX-12' WHERE id = ?", (self.items[0],))
+        self.write_pr(body="Second half of EX-123 (step 2)\n\n## Summary\n\nEX-12 follows.\n")
+        self.plan(claude=["pass", "fix"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        self.assertIn(f"names the Jira key of each item you deliver, EX-12 (sd:{self.items[0]}),",
+                      build_run.BRIEF.format(**supervisor.brief()))
+        self.assertRegex(supervisor.row["branch"], r"^build/sd-[0-9]+$")
+        supervisor.run()
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("the body's first line names no EX-12:", fix[fix.index("-p") + 1])
+        self.assertEqual(self.calls("sd-review"), [])
+
+    def test_a_body_that_opens_with_the_jira_key_goes_to_review(self):
+        self.press()
+        self.db.execute("UPDATE item SET external_id = 'jira:EX-12' WHERE id = ?", (self.items[0],))
+        self.write_pr(body="\nSecond half of EX-12 (step 2)\n\n## Summary\n")
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual((ended.get("step"), len(self.calls("claude"))), ("enqueued", 1), ended)
+
+    def test_a_brief_with_no_jira_key_asks_for_no_opening_line(self):
+        self.press()
+        self.assertEqual(self.supervisor().brief()["jira"], "")
+
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""
         self.press()
