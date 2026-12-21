@@ -989,6 +989,29 @@ class Stacked(Case):
         self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
         self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
 
+    def test_a_stacked_branchs_own_gate_scopes_from_the_fetched_feature_base(self):
+        """sd:15025: `sd gate check --base` takes a branch and reads `refs/remotes/origin/<branch>` itself, so
+        the bare name `own_checks` passes finds the base `stacked` fetched, with no local branch of that name."""
+        self.stack()
+        home = self.root / "home"
+        initialise(home=home)  # the real verb reads the declaration from its own HOME's database
+        with contextlib.closing(connect(home=home)) as db:
+            upsert_repo(db, str(self.repo), managed=1)
+            repos.set_declaration(db, str(self.repo), "check_scope", {
+                "schema_version": 1, "docs_paths": ["docs/**"], "docs_command": ["true"]})
+        (self.repo / "CLAUDE.local.md").write_text(
+            "<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\ncheck: true\n<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
+        self.env.update(HOME=str(home), SD_GATE_SLOTS_DIR=str(self.root / "slots"))
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack", "fix1"], sd_review=["gate_failed", "clean"])  # a known failure reruns the gate
+        supervisor = self.supervisor(checks=lambda work: [])
+        ended = supervisor.run()
+        self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
+        self.assertEqual(support.git(self.repo, "branch", "--list", "feature/x"), "")
+        report = json.loads(supervisor.out("checks").read_text())["report"]
+        self.assertEqual(report["scope"]["fork"], support.git(self.repo, "rev-parse", "origin/feature/x"))
+
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
         self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
