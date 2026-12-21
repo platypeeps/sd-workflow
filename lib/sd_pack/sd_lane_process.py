@@ -207,8 +207,10 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
 
 
 #: The merge refusals that no retry of the same head passes: only a prepare catches it up or reviews it again.
+#: `prerequisite_failed` is a refusal with no code of its own, a review receipt that no longer stands among them, so
+#: it prepares as every retry did before sd:15119; an approval, a check and a GitHub fault each have a code.
 NEEDS_PREPARE = ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved",
-                 "closing_set_stale", "rebase_tip_stale")
+                 "closing_set_stale", "rebase_tip_stale", "prerequisite_failed")
 
 
 def resumed_merge(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, advance: Callable[..., None],

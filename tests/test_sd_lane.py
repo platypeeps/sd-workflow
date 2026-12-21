@@ -2122,9 +2122,10 @@ class Runner(Lane):
         self.assertNotEqual(retried["expected_head"], head)
 
     def test_a_resumed_merge_that_needs_a_prepare_runs_one(self) -> None:
-        """sd:15119: a head behind its base can never merge as it is, so the retry prepares it, as before."""
+        """sd:15119: a head behind its base can never merge as it is, so the retry prepares it, as before. A refusal
+        with no code of its own (`prerequisite_failed`) too: a review receipt that no longer stands is one."""
         for code in ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved",
-                     "closing_set_stale", "rebase_tip_stale"):
+                     "closing_set_stale", "rebase_tip_stale", "prerequisite_failed"):
             with self.subTest(code=code):
                 self.held_at_merge()
                 answers = [{"ok": False, "phase": "merging", "error": "no", "workflow": {"blocker": {"code": code}}},
