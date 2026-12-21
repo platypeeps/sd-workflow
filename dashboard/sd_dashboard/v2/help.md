@@ -1540,6 +1540,10 @@ the row's active events and moves it to `closed`. New attention shows it again
 until acknowledged; a lifecycle change (open, closed, merged) ends the dismissal.
 Nothing dismisses a row automatically. A row with an item closes through its task.
 
+A comment stays on you after you reply, and its reason then ends in "you replied
+after this". sd does not guess which comment a reply answers: press Acknowledge
+on the row, or run `ack` with its event, to close it.
+
 Use `edit` to attach metadata to an existing Task. Use `sd store item 42 --json`
 for its current item revision. A changes file is a UTF-8 JSON object, limited
 to 64 KiB. Unknown fields, invalid dependencies, stale revisions, and invalid
