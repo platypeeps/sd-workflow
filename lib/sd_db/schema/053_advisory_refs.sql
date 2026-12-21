@@ -14,7 +14,7 @@
 -- A new ref another item already holds gets `:<id>` added, so the unique
 -- index `item_by_external` never refuses the migration. Data only; the
 -- reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`, leaves the new refs as they are:
+-- stopped, after `sd db backup`, leaves the new refs as they are:
 --
 --   BEGIN;
 --   PRAGMA user_version = 52;

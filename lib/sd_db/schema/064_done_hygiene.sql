@@ -1,6 +1,6 @@
 -- Done items leave nothing behind (sd:13586, ruling #133823), once for
 -- the rows stranded before `writes.done_hygiene` did it at each move.
--- `old_shapes.counts` counts both shapes: `sd-db status` prints them, on
+-- `old_shapes.counts` counts both shapes: `sd db status` prints them, on
 -- a copy of the hub store, before and after this file runs: the dry run.
 --
 -- No row is added or removed; each UPDATE matches only the old shape, so

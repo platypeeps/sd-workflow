@@ -11,7 +11,7 @@ import subprocess  # nosec B404 - fixed argv: git and the hook
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import sd_db
@@ -157,6 +157,28 @@ class Worktrees(Registry):
                          ["/w", "/ü/ñ", "/ü/ñ/日本", "/😀 x"])
 
 
+class ReadsOnly(unittest.TestCase):
+    """sd:14984: a command counts as reading only when each part is a known reader; in doubt it holds the tree."""
+
+    def reads(self, command: object) -> bool:
+        return sessions.reads_only({"tool_name": "Bash", "tool_input": {"command": command}})
+
+    def test_known_readers_read(self):
+        for command in ("ls /w", "[ -d /w ] && echo yes", "/usr/bin/git -C /w diff --stat 2>&1 | tail -3",
+                        "rtk proxy git -C /w show HEAD", "cat /w/a >/dev/null; grep '=>' /w/b", "wc -l < /w/a"):
+            self.assertTrue(self.reads(command), command)
+
+    def test_anything_else_does_not(self):
+        for command in ("", None, 7, "rm /w/a", "ls /w\nrm /w/a", "ls /w # x\nrm /w/a", "ls /w;rm /w/a", "ls /w&rm /w/a",
+                        "cat a | tee /w/a", "cat a >/w/a", "cat a >>/w/a", "ls;>/w/a", "cat a >&/w/a", "echo $(rm /w/a)",
+                        'echo "$(rm /w/a)"', "echo `rm /w/a`", "cat <(rm /w/a)", "ls $'a\\'' ; rm /w/a '",
+                        "git -C /w checkout main", "git -C /w diff --output=/w/a", "git -c alias.log=x log", "git -C /w",
+                        "git", "rtk", "sh -c 'ls /w'", "cd /w", "A=1 ls /w", "/w/bin/ls", "ls 'open", "ls " + "x" * 20000):
+            self.assertFalse(self.reads(command), str(command)[:60])
+        for payload in ({}, {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": []}, {"tool_name": "Write"}):
+            self.assertFalse(sessions.reads_only(payload), payload)
+
+
 class Beats(Registry):
     def test_a_beat_is_one_row_per_session(self):
         one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
@@ -171,6 +193,21 @@ class Beats(Registry):
         self.assertFalse(self.beat("session-a", one, now=T1))
         self.assertTrue(self.beat("session-a", one, now=T2))
         self.assertEqual(sessions.live(self.db, now=T2)[0]["beat"], T2)
+
+    def test_a_mention_named_again_inside_a_beats_minute_is_as_new_as_its_last_naming(self):
+        """sd:14984: a beat for another tree keeps the row fresh; the skip must not leave this mention's time old."""
+        one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
+        mention = [{**entry, "mention": True} for entry in sessions.worktrees([str(one)])]
+
+        def named(now: str) -> bool:
+            return sessions.beat(self.db, "session-a", machine=HUB, cwd=None, found=mention, now=now)
+
+        self.assertTrue(named("2026-10-25T07:59:00+00:00"))
+        self.beat("session-a", two, now=T0)
+        self.assertEqual(self.holders(one, now=T0), [])
+        self.assertTrue(named(T1))
+        self.assertEqual(self.holders(one, now="2026-10-25T11:59:00+00:00"), ["session-a"])
+        self.assertFalse(named("2026-10-25T10:00:45+00:00"))
 
     def test_a_stale_beat_holds_nothing(self):
         one = self.worktree("one", "feat/one")
@@ -220,6 +257,50 @@ class Hook(Registry):
         self.assertEqual([entry["path"] for entry in found[0]["worktrees"]], [str(tree)])
         self.hook({"hook_event_name": "SessionEnd", "session_id": "session-a"})
         self.assertEqual(sessions.live(self.db), [])
+
+    def call(self, tool: str, tool_input: dict, cwd: Path | None = None) -> None:
+        done = self.hook({"hook_event_name": "PreToolUse", "session_id": "session-a", "cwd": str(cwd or self.root),
+                          "tool_name": tool, "tool_input": tool_input})
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def held_after(self, tree: Path, hours: float) -> bool:
+        later = (datetime.now(UTC) + timedelta(hours=hours)).isoformat(timespec="seconds")
+        return any(entry["path"] == str(tree) for session in sessions.live(self.db, now=later)
+                   for entry in session["worktrees"])
+
+    def test_a_read_only_mention_holds_a_tree_for_two_hours(self):
+        """sd:14984: a `[ -d ]` test and `git -C <tree> status` held a merged, clean tree for a day."""
+        for name, tool, given in (("bash", "Bash", {"command": "[ -d {0} ] && git -C {0} status 2>/dev/null | head -5"}),
+                                  ("rtk", "Bash", {"command": "rtk git -C {0} --no-pager log --oneline\nls {0}"}),
+                                  ("read", "Read", {"file_path": "{0}/README.md"})):
+            with self.subTest(name):
+                tree = self.worktree(name, f"feat/{name}")
+                self.call(tool, {key: value.format(tree) for key, value in given.items()})
+                self.assertEqual((self.held_after(tree, 1.9), self.held_after(tree, 2.1)), (True, False))
+
+    def test_a_cwd_or_a_write_holds_a_tree_while_the_session_lives(self):
+        for name, tool, given in (("cd", "Bash", {"command": "cd {0} && git status"}),
+                                  ("edit", "Edit", {"file_path": "{0}/README.md"}),
+                                  ("redirect", "Bash", {"command": "echo x > {0}/notes"}),
+                                  ("commit", "Bash", {"command": "git -C {0} commit -m x"})):
+            with self.subTest(name):
+                tree = self.worktree(name, f"feat/{name}")
+                self.call(tool, {key: value.format(tree) for key, value in given.items()})
+                self.assertTrue(self.held_after(tree, 23))
+        inside = self.worktree("inside", "feat/inside")
+        self.call("Bash", {"command": "git status"}, cwd=inside)
+        self.assertTrue(self.held_after(inside, 23))
+
+    def test_a_write_within_a_minute_of_a_mention_still_holds_and_a_later_mention_keeps_it(self):
+        """The one-beat-a-minute skip must not drop the write, nor a mention demote it."""
+        tree = self.worktree("one", "feat/one")
+        self.call("Read", {"file_path": f"{tree}/README.md"})
+        self.call("Edit", {"file_path": f"{tree}/README.md"})
+        self.assertTrue(self.held_after(tree, 23))
+        mention = [{**entry, "mention": True} for entry in sessions.worktrees([str(tree)])]
+        later = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec="seconds")
+        sessions.beat(self.db, "session-a", machine=HUB, cwd=None, found=mention, now=later)
+        self.assertTrue(self.held_after(tree, 23))
 
     def teammate_call(self, command: str, **fields) -> dict:
         return {"hook_event_name": "PreToolUse", "session_id": "session-a", "agent_id": "agent-1",
