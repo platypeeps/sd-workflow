@@ -2031,7 +2031,8 @@ class Writes(Case):
         self.assertIn(f"skipped by run {self.bundle['id']}: ", reason)
         self.assertIn(f"Not done: sd:{self.items[1]} needs the operator's key", reason)
         self.assertNotIn("another item", reason)
-        self.assertEqual(today.builds(self.db), [], "no blocked, running or merging row for it")
+        self.assertEqual([(row["item"], row["status"]) for row in today.builds(self.db)],
+                         [(self.items[0], "landing")], "no blocked, running or landing row for it")
         self.assertEqual([row["item"] for row in build.queue_again(self.db, [self.items[1]], who="operator")],
                          [self.items[1]])
         self.assertEqual(self.claim()["members"][0]["item"], self.items[1], "the claim's re-check takes it too")
@@ -2571,6 +2572,22 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         self.db.execute("UPDATE runner_run SET step = 'cleaning', outcome = 'blocked' WHERE id = ?", (self.bundle["id"],))
         self.assertEqual(build.room_for(build.room(self.db, **IDLE), A), 1)
+
+    def test_an_enqueued_bundle_lists_as_landing_until_its_run_ends(self):
+        """Sd:15133: `sd builds list` read landing off a `running` build, and enqueue ends every member `done`."""
+        def listed():
+            return [operations.build_state(self.db, member["id"])["listed"] for member in self.bundle["members"]]
+
+        self.assertEqual(listed(), ["running", "running"])
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        for step in build.LANE_STEPS:
+            with self.subTest(step=step):
+                self.db.execute("UPDATE runner_run SET step = ? WHERE id = ?", (step, self.bundle["id"]))
+                self.assertEqual(listed(), ["landing", "landing"])
+        # Ended but not released yet, as a reap leaves it until its groups read gone: nothing lands it.
+        self.db.execute("UPDATE runner_run SET outcome = 'blocked' WHERE id = ?", (self.bundle["id"],))
+        self.assertEqual(listed(), ["done", "done"])
 
     def test_a_run_at_any_lane_step_holds_no_slot(self):
         """Sd:8277: a run at every lane step, leaves its repository's build slot free."""

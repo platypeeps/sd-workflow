@@ -528,6 +528,8 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
                              "AND runner_run.released_at IS NULL) AS build_run, "
                              f"(SELECT runner_run.step FROM runner_run WHERE {build.rides()} "
                              "AND runner_run.released_at IS NULL) AS build_step, "
+                             f"EXISTS (SELECT 1 FROM runner_run WHERE {build.rides()} "
+                             f"AND runner_run.released_at IS NULL AND {build.IN_LANE}) AS landing, "
                              f"(SELECT runner_run.cancel_requested FROM runner_run WHERE {build.rides()} "
                              "AND runner_run.released_at IS NULL) AS cancel_requested "
                              "FROM build LEFT JOIN item ON item.id=build.item WHERE build.id=?",
@@ -562,9 +564,9 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
     result = {key: row[key] for key in ("id", "item", "title", "role", "provider", "status", "started", "ended",
                                         "scope", "parent", "build_run", "cancel_requested")}
     # The status `sd builds list` shows: a run at a lane step holds no builder slot (sd:8277), so it is landing,
-    # not running (operator ruling, sd:13980). `status` stays the row's, which watch and cancel read.
-    result["listed"] = ("landing" if row["status"] == "running" and row["build_step"] in build.LANE_STEPS
-                        else row["status"])
+    # not running (operator ruling, sd:13980). Enqueue ends the build `done` while its run stays open (sd:15133).
+    # `status` stays the row's, which watch and cancel read.
+    result["listed"] = "landing" if row["status"] == "done" and row["landing"] else row["status"]
     # A queued build lead's cancel parks by `build.parks`, and its confirm names which items park (pack sd:9290):
     # each one's outcome is in the revision, so a park or unpark between preview and confirm refuses.
     parking = []
