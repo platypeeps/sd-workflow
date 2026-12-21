@@ -4596,6 +4596,41 @@ roles:
         self.assertEqual(code, 0, output.getvalue())
         self.assertEqual(json.loads(output.getvalue())["phase"], "merged")
 
+    def test_a_named_database_answers_every_read_of_the_repository_row(self):
+        """sd:14565: with `--database`, sd-ship read ci and the merge mode from the opened store and the row's
+        declarations from the machine's. The copy answers for all of them, and for the gate child it starts."""
+        copy = self.directory / "copy.db"
+        with contextlib.closing(sqlite3.connect(copy)) as target:
+            self.connection.backup(target)
+        other = connect(copy)
+        self.addCleanup(other.close)
+        upsert_repo(other, str(self.operator), remote=self.remote_url, runner_merge="manual", managed=1)
+        set_declaration(other, str(self.operator), "policy", {"base": "release", "ci": {"provider": "local"}})
+        set_declaration(other, str(self.operator), "review", {"sensitive": ["copy.py"]})
+        seen = {}
+
+        def reads(root, connection, database, args, store, readonly, unmanaged):
+            operation = ship.Ship(root, connection, database, args)
+            argv = sys.modules["sd_gate_run"].check_argv(root, False, 60, None, 0, None)
+            seen[str(args.database)] = {
+                "base": ship.sd_lib.policy_base(root), "policy": operation.declared_policy(),
+                "review": ship.sd_lib.repo_declaration(root, "review"), "ci": ship.sd_lib.repo_ci(connection, root),
+                "merges": operation.row_merges(), "child": argv[argv.index("--database") + 1:] if "--database" in argv else None}
+            return {"ok": True}
+        previous = pathlib.Path.cwd()
+        for database in (copy, self.database):  # the second is the machine's own store, named by its path
+            try:
+                with patch_family(ship, "run_verb", reads), contextlib.redirect_stdout(io.StringIO()):
+                    ship.main(["-C", str(self.root), "merge", "--item", str(self.item), "--expected-head", "a" * 40,
+                               "--database", str(database), "--json"])
+            finally:
+                os.chdir(previous)
+        self.assertEqual(seen, {
+            str(copy): {"base": "release", "policy": {"base": "release", "ci": {"provider": "local"}},
+                        "review": {"sensitive": ["copy.py"]}, "ci": "local", "merges": False, "child": [str(copy)]},
+            str(self.database): {"base": None, "policy": {"merge": "auto"}, "review": None, "ci": "github", "merges": True, "child": None}})
+        self.assertIsNone(ship.sd_lib.policy_base(self.root), "the command's store ends with it")
+
     def test_a_build_fault_hands_the_gate_pass_over(self):
         """sd:11885: a hub build change that ends the verb after its gate passed leaves the pass in the lane
         folder; the verb still ends `hub_unavailable`. Any other fault hands nothing over."""

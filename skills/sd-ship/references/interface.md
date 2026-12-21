@@ -5,7 +5,7 @@
 The Git repository enclosing cwd determines the target; `-C <dir>` before the
 subcommand changes cwd first, as `git -C` does (R10-D6 names it).
 Use the matching installed `sd_db` library.
-`--database PATH` selects an explicitly provisioned receipt/provider database; otherwise use operator HOME.
+`--database PATH` selects an explicitly provisioned workflow database: every read in the command, the repository row included, comes from it. Otherwise use operator HOME.
 The runner uses its provisioned interpreter.
 Prepare's gate is the one gate run; it reuses a pass only at the same head and binding (R15-D1).
 
