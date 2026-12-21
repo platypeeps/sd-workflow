@@ -87,7 +87,7 @@ def validate_prefix(manifest: dict[str, object], *, known: dict[str, pathlib.Pat
     if not isinstance(value, str) or not value:
         raise Refusal(f"manifest declares no `prefix` (needs {PREFIX_PATTERN.pattern})")
     if not PREFIX_PATTERN.fullmatch(value):
-        raise Refusal(f"prefix {value!r} is not two to five lowercase letters")
+        raise Refusal(f"prefix {value!r} is not two to eight lowercase letters")
     if value in RESERVED_PREFIXES:
         # This is also the whole of the command-collision check. Every backbone
         # command is spelled `sd-*`, so a `<prefix>-*` surface can shadow one

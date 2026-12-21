@@ -35,23 +35,36 @@ PAGE = Page(section="{section}", routes=("{route}",), html="{prefix}.html", item
 class ThePluginPages(BrowserSession):
     def setUp(self):
         super().setUp()
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
-        sd = pack_library().parent / "bin" / "sd"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"),
+                                                       "XDG_CONFIG_HOME": str(self.tmp / "config")}))
         for prefix, section, route, body in (("ex", "Example", "/ex", None), ("bad", "Bad", "/bad", "raise RuntimeError('boom')\n"),
                                              ("help", "Plugin Help", "/help", None)):
-            root = tmp / prefix
-            (root / "pages" / "static").mkdir(parents=True)
-            (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
-            (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
-                                                         encoding="utf-8")
-            (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
-                                                           encoding="utf-8")
-            (root / "pages" / "static" / f"{prefix}.js").write_text(f"window.{prefix} = 1;\n", encoding="utf-8")
-            added = subprocess.run([str(sd), "plugin", "add", str(root)], capture_output=True, text=True)
-            self.assertEqual(added.returncode, 0, added.stderr)
+            self.register(prefix, section, route, body)
         self.addCleanup(plugins.install, [])
         plugins.install()
+
+    def register(self, prefix, section, route, body=None):
+        """A fixture plugin `prefix` serving `route`, registered through the real `sd plugin add`."""
+        root = self.tmp / prefix
+        (root / "pages" / "static").mkdir(parents=True)
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
+        (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
+                                                     encoding="utf-8")
+        (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
+                                                       encoding="utf-8")
+        (root / "pages" / "static" / f"{prefix}.js").write_text(f"window.{prefix} = 1;\n", encoding="utf-8")
+        added = subprocess.run([str(pack_library().parent / "bin" / "sd"), "plugin", "add", str(root)],
+                               capture_output=True, text=True)
+        self.assertEqual(added.returncode, 0, added.stderr)
+
+    def test_an_eight_letter_prefix_serves_its_page(self):
+        """sd:15114: the research plugin keeps `/research`; an eight-letter prefix loads, as `sd plugin add` takes it."""
+        self.register("examples", "Examples", "/examples")
+        plugins.install()
+        self.assertNotIn("examples", [p["prefix"] for p in plugins.SKIPPED])
+        status, _, body = self.request("/api/examples/x", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)), (200, {"hello": "examples"}))
 
     def test_a_plugin_page_and_its_api_serve_from_its_manifest(self):
         status, _, body = self.request("/ex", headers={"Cookie": self.cookie})
