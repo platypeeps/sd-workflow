@@ -41,7 +41,7 @@ from .. import caching
 from . import pages as registry
 
 __all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "extend", "listing",
-           "page", "sections", "settings", "upload"]
+           "page", "raw", "raw_answer", "run_actions", "sections", "settings", "upload"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -291,6 +291,32 @@ def action(path: str):
 def upload(path: str):
     """The raw upload route a page declares at `path` (sd:13737), or None."""
     return next((entry for page in registry.PAGES for entry in page.uploads if entry.path == path), None)
+
+
+def raw(path: str):
+    """The page and raw GET route that answer at `path` (sd:14967), or None."""
+    return next(((page, entry) for page in registry.PAGES for entry in page.raw if entry.matches(path)), None)
+
+
+def raw_answer(entry, read) -> tuple:
+    """What a raw route answers, `(status, bytes, type, headers)` or `(status, text)`, checked before a byte leaves: a
+    newline in a header would start another, and a non-ASCII one would end the answer half sent."""
+    answer = entry.read(read)
+    status, body, *sent = answer
+    if sent:
+        kind, headers = sent
+        whole = isinstance(body, bytes) and all(isinstance(text, str) and text.isascii() and text.isprintable()
+                                                for text in (kind, *headers, *headers.values()))
+    else:
+        whole = isinstance(body, str)
+    if type(status) is not int or not whole:
+        raise ValueError(f"{read.path} answers no (status, bytes, type, headers) or (status, text)")
+    return answer
+
+
+def run_actions() -> dict:
+    """Each Run action a page declares, by name: its label and check, as `run_actions.ACTIONS` holds the core's (sd:14967)."""
+    return {entry.name: (entry.label, entry.check) for page in registry.PAGES for entry in page.actions}
 
 
 def settings() -> dict:

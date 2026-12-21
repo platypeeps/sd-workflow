@@ -88,7 +88,10 @@ FAKE = textwrap.dedent('''
                              "run": os.environ.get("SD_BUILD_RUN"),
                              "jobs": os.environ.get("CARGO_BUILD_JOBS"),
                              "xdist": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),
-                             "workers": os.environ.get("TEST_WORKERS")}) + "\\n")
+                             "workers": os.environ.get("TEST_WORKERS"),
+                             # Names, and one compare: a value would put the machine's own keys in a file.
+                             "names": sorted(os.environ),
+                             "login": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "fixture-login"}) + "\\n")
     plan = plans / f"{role}.json"
     queue = json.loads(plan.read_text()) if plan.exists() else []
     # `gh repo view` (the visibility read) takes no plan: plans/visibility.txt answers it.
@@ -725,8 +728,11 @@ class Case(unittest.TestCase):
         self.tools = build_run.Tools(**{name: [sys.executable, str(tools / f"{role}.py")] for name, role in
                                         (("claude", "claude"), ("review", "sd-review"), ("ship", "sd-ship"),
                                          ("lint", "sd-docs-lint"), ("gh", "gh"))})
-        self.env = {**os.environ, "FAKE_PLANS": str(self.plans), "FAKE_DB": str(self.database),
-                    "FAKE_BIN": str(BIN)}
+        fakes = {"FAKE_PLANS": str(self.plans), "FAKE_DB": str(self.database), "FAKE_BIN": str(BIN)}
+        self.env = {**os.environ, **fakes}
+        # The builder's child gets a list of variables (sd:15148), so its fake takes its own on its command line.
+        self.tools = dataclasses.replace(self.tools, claude=[
+            "/usr/bin/env", *(f"{name}={value}" for name, value in fakes.items()), *self.tools.claude])
         self.logs = self.root / "bulk"
 
     def plan(self, **roles):
@@ -936,6 +942,39 @@ class Stacked(Case):
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
 
+    def test_a_nearer_pull_request_to_main_outranks_an_older_stacked_one(self):
+        """sd:15109: a head on a stacked pull request, then a nearer one targeting main, is not stacked."""
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        near = support.git(self.repo, "commit-tree", f"{topic}^{{tree}}", "-p", topic, "-m", "near")
+        support.git(self.repo, "push", "-q", "origin", f"{near}:refs/heads/near")
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": "https://github.com/fixture/repo/pull/7", "head": "topic", "base": "feature/x", "state": "open",
+             "sha": topic},
+            {"url": "https://github.com/fixture/repo/pull/9", "head": "near", "base": "main", "state": "open",
+             "sha": near}]))
+        (self.plans / "stack.txt").write_text(near)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor(checks=lambda work: [PASS]).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        [review] = self.calls("sd-review")
+        self.assertNotIn("--base", review["argv"])
+
+    def test_a_head_shared_with_a_pull_request_to_main_stays_stacked(self):
+        """sd:15109: one head open against main and a feature branch is ambiguous: it blocks, never lands."""
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": f"https://github.com/fixture/repo/pull/{number}", "head": "topic", "base": base, "state": "open",
+             "sha": topic} for number, base in ((9, "main"), (7, "feature/x"))]))
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
+
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""
@@ -1009,6 +1048,37 @@ class Supervise(Case):
         runs = [call["run"] for call in self.calls("claude")]
         self.assertTrue(runs)
         self.assertEqual(set(runs), {self.bundle["id"]})
+
+    def test_only_the_builders_child_loses_the_dispatchers_secrets(self):
+        """sd:15148: every key the dispatcher held reached the builder. Its first build and its fix now get the
+        listed variables alone; the supervisor, its gate, the review and the lane keep the whole environment."""
+        self.env.update(FIXTURE_API_KEY="not-for-the-builder", GITHUB_PERSONAL_ACCESS_TOKEN="example-pat",
+                        CUSTOM_CLAUDE_CODE_OAUTH_TOKEN="fixture-login", SD_GATE_SLOTS_DIR=str(self.root / "slots"),
+                        CLAUDE_CODE_ENABLE_TELEMETRY="1", XDG_CONFIG_HOME=str(self.root / "no-config"))
+        secrets = {"FIXTURE_API_KEY", "GITHUB_PERSONAL_ACCESS_TOKEN", "CUSTOM_CLAUDE_CODE_OAUTH_TOKEN"}
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(self.root / "tools" / "gate.py")],
+                                         check=[sys.executable, "-c", "exit(0)"])
+        (self.root / "tools" / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["gate_failed", "clean"])
+        supervisor = self.supervisor(checks=lambda work: [[sys.executable, "-c", "exit(0)"]])
+        supervisor.run()
+        builders = self.calls("claude")
+        self.assertEqual(len(builders), 2, "a build and a fix")
+        for call in builders:
+            names = set(call["names"])
+            self.assertEqual(names & secrets, set())
+            self.assertEqual((call["run"], call["login"]), (self.bundle["id"], True))
+            self.assertLessEqual({"PATH", "HOME", "SD_GATE_SLOTS_DIR", "CLAUDE_CODE_ENABLE_TELEMETRY",
+                                  "XDG_CONFIG_HOME", "OTEL_RESOURCE_ATTRIBUTES", "CARGO_BUILD_JOBS",
+                                  *build_run.THREAD_VARIABLES}, names)
+        for role in ("gate", "sd-review", "sd-ship"):
+            calls = self.calls(role)
+            self.assertTrue(calls, role)
+            for call in calls:
+                self.assertLessEqual(set(supervisor.env), set(call["names"]), role)
+        self.assertLessEqual(secrets, set(supervisor.env))
 
     def test_the_supervisor_env_drops_a_hooks_git_location(self):
         """pack sd:9709 round 26: the supervisor's git calls and the builder start from this env; a hook's
