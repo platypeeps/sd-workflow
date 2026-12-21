@@ -699,8 +699,11 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         try:
             if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
                 return f"the builder left worktree {self.work} dirty"
-            ahead = _read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
-                           f"{self.builder_base()}..HEAD"], env=self.env)
+            try:
+                base = self.base()
+            except Unlisted:  # a stacked branch's parent commits count from either base, so the answer is the same
+                base = self.default_base()
+            ahead = _read([*self.tools.git, "-C", str(self.work), "rev-list", "--count", f"{base}..HEAD"], env=self.env)
         except Unread as unread:
             return f"the worktree was not read: {unread}"
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
@@ -712,13 +715,15 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         return f"origin/{stacked[0]}" if stacked else self.default_base()
 
     def builder_base(self) -> str:
-        """`base` for the builder's brief and its done check. A failed pull request listing gives `default_base`
-        and one warning note, so a GitHub outage does not stop the builder (sd:15024); the review and the lane
-        step read `base` and `stacked` again, and never go on from this guess."""
+        """`base` for the builder's brief. A failed pull request listing gives the nearest origin commit under the
+        head and one warning note, so a GitHub outage does not stop the builder (sd:15024). The brief's cuts reach
+        what the base lacks, so on a branch that may be stacked it is never `default_base`, which lacks the parent's
+        commits too. The review and the lane step read `base` and `stacked` again, and never go on from this."""
         try:
             return self.base()
         except Unlisted as unlisted:
-            base, why = self.default_base(), str(unlisted)
+            default, why = self.default_base(), str(unlisted)
+            base = min(self.under(default), key=self.ahead_of, default=default)
             self.once("unlisted", lambda: add_note(
                 self.db, self.lead, "comment", f"Build run {self.ident}: warning: the open pull requests were not "
                 f"listed, so the builder works from {base}; the review reads them again: {why}"))
@@ -738,9 +743,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         default = self.default_base()
         # Local refs first: with no origin branch under the head that the default base lacks (the run's own
         # branch aside) nothing stacks, and a GitHub outage must not stop the build.
-        under = _read([*self.tools.git, "-C", str(self.work), "for-each-ref", "--format=%(refname)", "--merged",
-                       "HEAD", "--no-merged", default, "refs/remotes/origin/"], env=self.env).split()
-        if not [ref for ref in under if ref != f"refs/remotes/origin/{self.row['branch']}"]:
+        if not self.under(default):
             return None
         if self.open_pulls is None:
             repository = self.github()
@@ -762,8 +765,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if not held:  # the pull requests into the default base are read only to outrank a stack (sd:15109)
             return None
         held += [row for row in self.open_pulls if f"origin/{row['baseRefName']}" == default and holds(row)]
-        nearest = min(held, key=lambda row: int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
-                                                       f"{row['headRefOid']}..HEAD"], env=self.env)))
+        nearest = min(held, key=lambda row: self.ahead_of(row["headRefOid"]))
         base = nearest["baseRefName"]
         if f"origin/{base}" == default:
             return None
@@ -773,6 +775,17 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                    f"+refs/heads/{base}:refs/remotes/origin/{base}"], env=self.env)
             self.stack_fetched.add(base)
         return base, nearest["url"]
+
+    def under(self, default: str) -> list[str]:
+        """The tip of each origin branch under the head that `default` lacks, the run's own branch aside."""
+        rows = _read([*self.tools.git, "-C", str(self.work), "for-each-ref", "--format=%(refname) %(objectname)",
+                      "--merged", "HEAD", "--no-merged", default, "refs/remotes/origin/"], env=self.env).splitlines()
+        own = f"refs/remotes/origin/{self.row['branch']}"
+        return [tip for ref, tip in map(str.split, rows) if ref != own]
+
+    def ahead_of(self, commit: str) -> int:
+        """How many commits the head holds that `commit` lacks."""
+        return int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count", f"{commit}..HEAD"], env=self.env))
 
     def ancestor(self, commit: str, of: str) -> bool:
         """Whether `commit` is in `of`'s history; a commit the worktree does not hold is not."""

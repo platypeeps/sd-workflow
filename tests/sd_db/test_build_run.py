@@ -989,6 +989,23 @@ class Stacked(Case):
         self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
         self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
 
+    def test_an_unlisted_stack_never_widens_the_builders_scope_to_the_parent(self):
+        """Review of build/sd-4607: with the listing failed, a stacked branch's brief named main, so the builder
+        was told to cut the parent pull request's code too. It names the nearest origin commit under the head."""
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        supervisor = self.supervisor()
+        supervisor.logs.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(supervisor.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        support.git(work, "reset", "-q", "--hard", topic)
+        self.assertEqual(supervisor.brief()["base"], topic)
+        self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
+        support.git(work, "commit", "-q", "--allow-empty", "-m", "own work")
+        self.assertEqual(supervisor.brief()["base"], topic)
+
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
         self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
