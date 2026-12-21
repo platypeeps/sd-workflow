@@ -498,7 +498,8 @@
       does: 'Asks first, then declines the stale rows; Declined still lists them.',
       fields: o => [...(o.scored ? [{ name: 'score', label: 'Below score', value: String(declineFrom(o).score) }] : []),
         { name: 'days', label: 'Older than (days)', value: String(declineFrom(o).days) }],
-      when: o => declinePick(o).rows.length ? true : 'no row is that old and low',
+      // Off only with no row waiting: the dialog is where the score and age change (sd:15134).
+      when: o => (o.pool || []).length ? true : 'no row waits',
       // The confirm calls it again as the score and age are typed, so it names the rows OK will post (sd:8014 review).
       consequence: (o, v) => `${declineLabel(o, v)} in ${o.label}: ${declineRows(declinePick(o, v).rows)}. They stay listed under Declined; nothing is removed.`,
       cli: (o, v) => `no sd verb: ${declineLabel(o, v)} posts /api/triage/decline: ${declineRows(declinePick(o, v).rows)}`,

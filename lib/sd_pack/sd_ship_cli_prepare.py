@@ -244,7 +244,11 @@ class PrepareSteps(ShipState):
             fields, self.publishing = {"pending": fields}, True
         self.save(base=base, invoker=self.invoker(), **fields)
         pushed_from = head
-        if rebase:
+        kept = rebase and self.keeps_tip(base, head)
+        if kept:
+            print(f"sd-ship: the published tip {head[:12]} is kept, so its approval stands; merge gates it on "
+                  f"origin/{base}", file=sys.stderr)
+        elif rebase:
             head = self.rebase_branch(base, head)
             self.unpushed_rewrite = (pushed_from, head)
             self.assert_current_base(base, head)
@@ -308,9 +312,10 @@ class PrepareSteps(ShipState):
             raise Refusal(f"an open pull request from {self.branch} {others}, not {base}; nothing was pushed",
                           code="pull_base_differs", boundary="input", state="operator_decision",
                           next_action=f"Retarget it to {base} on GitHub, or close it, then run prepare again.")
-        lease = self.lease(head, pushed_from) if rebase else []
+        lease = self.lease(head, pushed_from) if rebase and not kept else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
-        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
+        if not kept:  # GitHub holds it, and a push would dismiss its approval (sd:13039)
+            git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
         self.unpushed_rewrite = None
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")

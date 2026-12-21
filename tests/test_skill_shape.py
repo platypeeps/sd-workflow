@@ -9,6 +9,9 @@ copy `skills/_shared/references/`, as the installer resolves it) or a path to
 another skill's reference, `skills/<skill>/references/<name>.md`.
 """
 
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import re

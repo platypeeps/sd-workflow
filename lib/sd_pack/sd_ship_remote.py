@@ -186,6 +186,13 @@ def unchecked(protection: dict) -> bool:
     return "declared_gap" in protection or protection.get("source") == CLASSIC_UNSEEN
 
 
+def lands_behind(protection: dict) -> bool:
+    """Whether the rules a merge read let a head behind its base land: a declared gap, or checks known not to be
+    strict (sd:13039). Classic protection this token cannot read says neither."""
+    checks = protection.get("required_status_checks") or {}
+    return "declared_gap" in protection or checks.get("strict") is False
+
+
 class GitHub:
     def __init__(self, root: Path, repository: str):
         self.root, self.repository = root, repository
@@ -861,7 +868,9 @@ class GitHub:
         """How many commits of `base` are missing from `head`, GitHub's count."""
         return self.api(f"{self.prefix}/compare/{quote(base, safe='')}...{head}").get("behind_by")
 
-    def ready(self, pull: dict, head: str, base: str, protection: dict) -> None:
+    def ready(self, pull: dict, head: str, base: str, protection: dict, *, landing_gated: bool = False) -> None:
+        """Refuse a pull request GitHub or its checks do not clear; `landing_gated` says the gate passed on `head`
+        merged into the base as it is now, so a head behind it is accepted (sd:13039)."""
         if pull.get("merged") is True or pull.get("state") != "open" or pull.get("draft") is not False:
             raise Refusal("pull request is not open and ready")
         if pull.get("head", {}).get("sha") != head or pull.get("base", {}).get("ref") != base:
@@ -884,7 +893,7 @@ class GitHub:
                           f"(mergeable_state {pull.get('mergeable_state')!r}, mergeable {pull.get('mergeable')!r})",
                           code="merge_rules_unconfirmed", boundary="ci", state="retryable_failure",
                           next_action="Read the pull request's merge box for the unmet rule, resolve it, then retry merge.")
-        if self.commits_behind(base, head) != 0:
+        if not landing_gated and self.commits_behind(base, head) != 0:
             # `base_moved`, as `refuse_behind` names it: a lane hands a satellite's entry back on it (sd:2704).
             raise Refusal("the reviewed branch is behind the current default branch", code="base_moved", boundary="ci",
                           state="retryable_failure", next_action=catch_up_action(base))
