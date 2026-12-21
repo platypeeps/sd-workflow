@@ -1,6 +1,6 @@
 """Chat (sd:5294): the right pane's question goes to one bounded, read-only `claude -p`, and its answer comes back.
 
-`claude` is test_email_draft's shell double, named by `CLAUDE_BIN`: it journals its argv, stdin, working directory and
+`claude` is test_claude_env's shell double, named by `CLAUDE_BIN`: it journals its argv, stdin, working directory and
 the token it saw, then prints the reply the test set. `HOME` is a disposable folder, so the operator's own
 `~/.config/shell/env.sh` is never sourced and no test reaches claude.
 """
@@ -15,10 +15,10 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import chat, email_draft
+from sd_dashboard import chat, claude_env
 from sd_db.testing import patience
 from support import bound_from
-from test_email_draft import DOUBLE
+from test_claude_env import DOUBLE
 from test_workflow_actions import BrowserSession
 
 REPLY = "The next step is the review of sd:12.\n"
@@ -63,7 +63,7 @@ class ChatCase(BrowserSession):
     def hung(self):
         """The double hangs, and a run's bound counts from its child's pid file (sd:6299)."""
         (self.double / "hang").write_text("")
-        return bound_from(email_draft, self.double / "pid")
+        return bound_from(claude_env, self.double / "pid")
 
     def ask(self, **body):
         return self.post("/api/chat", {"scope": "fleet", "page": "Today", "text": "What is next?", **body})
@@ -168,7 +168,7 @@ class OneAtATime(ChatCase):
 
     def test_a_second_question_while_one_runs_is_refused(self):
         first = {}
-        with self.hung(), patch.object(email_draft, "MODEL_TIMEOUT", HUNG_BOUND):
+        with self.hung(), patch.object(claude_env, "MODEL_TIMEOUT", HUNG_BOUND):
             thread = threading.Thread(target=lambda: first.update(answer=self.ask()))
             thread.start()
             deadline = time.monotonic() + patience(10)
@@ -182,7 +182,7 @@ class OneAtATime(ChatCase):
         self.assertEqual(first["answer"][0], 504)
 
     def test_a_timeout_kills_the_run_and_frees_the_lock(self):
-        with self.hung(), patch.object(email_draft, "MODEL_TIMEOUT", 1):
+        with self.hung(), patch.object(claude_env, "MODEL_TIMEOUT", 1):
             status, _, answer = self.ask()
         self.assertEqual(status, 504)
         self.assertEqual(answer["error"], "No answer: claude -p gave no answer in 1 s.")
@@ -202,7 +202,7 @@ class OneAtATime(ChatCase):
     def test_the_run_ends_by_its_own_alarm_when_no_dashboard_waits(self):
         # A restart leaves the run without the runner that would kill it; the line's alarm still ends it.
         (self.double / "hang").write_text("")
-        with patch.object(email_draft, "MODEL_TIMEOUT", 0), patch.object(chat, "GRACE", 1):
+        with patch.object(claude_env, "MODEL_TIMEOUT", 0), patch.object(chat, "GRACE", 1):
             run = subprocess.Popen(["sh", "-c", chat.line()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    start_new_session=True)
         try:

@@ -334,10 +334,11 @@ def _moment(text):
 
 
 def _sweep(handle):
-    from . import sweep
+    from . import pack_module, sweep
 
     realm = handle["realm"]
-    out = sweep.status(Path(handle["repo"]), realm)
+    # Work and Personal are the mail plugin's (sd:13652); without it the read fails, which leaves the record open.
+    out = sweep.status(Path(handle["repo"])) if realm == "hoa" else pack_module("sd_mail_sweep").status(realm)
     if out["error"]:
         raise OSError(out["error"])
     last = out["last"] or {}

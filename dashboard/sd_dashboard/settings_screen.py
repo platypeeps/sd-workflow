@@ -14,7 +14,7 @@ The Plugins section (sd:12087) is the same path for each registered plugin's dec
 names the prefixes that declare `config`, `sd config list <prefix> --json` reads each, and a set runs
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
-The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, and the Dashboard
+The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, which the mail plugin reads, and the Dashboard
 section the adversarial review's model and effort (`adversarial.SETTINGS`), the rows each page declares (`Page.settings`, sd:13737), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
 sub-agent cap (`adversarial.DEEP`, sd:5784), the display zone (sd:11406), the dashboard lists (`setting_rows.LISTS`, then the pages' own) and Issues' categories (sd:11204,

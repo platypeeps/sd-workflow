@@ -204,7 +204,7 @@ addEventListener('DOMContentLoaded', () => {
         return edit(o.row, { due: to }).then(() => { o.row.due = to; if (repeats(o.row)) o.row.gone = true; draw(); return load(); })
           .then(() => ({ text: `Snoozed to ${to} · ${o.label}`, was })); },
       undo: (o, v) => edit(o.row, { due: v ? v.was : null }).then(back(o.row)) },
-    // It asks first, as Tasks' Draft email does (email_draft.py): the run sends the item's title and notes to Claude and
+    // It asks first, as Tasks' Draft email does (the mail plugin): the run sends the item's title and notes to Claude and
     // writes a draft to Gmail, so a stray key or click must not (class pass of sd:11216).
     { id: 'followup.nudge', on: 'followup', label: 'Draft nudge', does: 'Has Claude draft a Gmail nudge to whoever owes it; nothing is sent.', key: 'n', risk: 'safe', icon: 'mail',
       askFirst: true, executes: true, sends: o => `POST /api/items/${o.row.id}/draft-email {revision}`,

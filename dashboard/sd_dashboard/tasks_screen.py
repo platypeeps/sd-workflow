@@ -36,7 +36,7 @@ Close of sd:3012), Unpark (the edit route with `parked: false`, sd:3012), and Pa
 same route with `parked: true`, sd:5906, sd:11275).
 Fix (`/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
 starts a herdr session for the item and adds a note. Draft email (`/draft-email`, sd:3463) is Tasks' alone:
-`email_draft` has claude write an email about a task or followup and saves it as a Gmail draft, never sent, with a note
+the mail plugin's `sd_mail_email_draft` has claude write an email about a task or followup and saves it as a Gmail draft, never sent, with a note
 naming it. File GitHub issue and File Jira issue (`/file-issue`, sd:5103) are `issue_filing`'s: each row carries
 `issue_targets`, where each would file or why it is off, and `issue_link`, the issue its ref names. Nothing here writes.
 """
@@ -56,7 +56,7 @@ from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
 from sd_db.writes import parked_since, status_under_park
 
-from . import issue_filing, sweep
+from . import issue_filing, pack_module
 from .markup import href
 from .now_screen import ADVISORY_REFS
 
@@ -148,7 +148,35 @@ def _document(connection, *, now: str) -> dict:
             "ideas": list(reads.IDEA_KINDS),
             "realms": {key: found[key] for key in ("state", "source", "problems")},
             # The Personal and Work views' Run sweep (sd:5096, sd:5097): each realm's last run, and whether one runs now.
-            "sweeps": {realm: sweep.status(None, realm) for realm in sweep.REALMS[1:]}}
+            "sweeps": sweeps()}
+
+
+#: The realms whose sweep the mail plugin runs; a followup one filed carries its `<realm>-sweep:` ref.
+SWEEP_REALMS = ("work", "personal")
+
+
+def sweeps() -> dict:
+    """Each realm sweep's state, read by the mail plugin (sd:13652); without it, each names why it was not read."""
+    try:
+        read = pack_module("sd_mail_sweep").status
+    except ImportError as error:
+        return {realm: {"running": False, "last": None, "error": str(error), "command": ""} for realm in SWEEP_REALMS}
+    return {realm: read(realm) for realm in SWEEP_REALMS}
+
+
+def mail_module(name: str):
+    """The mail plugin's `name` for a POST; without it `ValueError`, a 400 that names the plugin."""
+    try:
+        return pack_module(name)
+    except ImportError as error:
+        raise ValueError(str(error)) from error
+
+
+def _swept_by(row) -> str | None:
+    """The realm sweep that filed the item, by its ref's source part exactly (`<realm>-sweep:...`), or None."""
+    ref = row["external_id"] if row["source"] == "task-ref" and isinstance(row["external_id"], str) else ""
+    source = ref.split(":", 1)[0]
+    return next((realm for realm in SWEEP_REALMS if source == f"{realm}-sweep"), None)
 
 
 #: The followup `fields.owed_by` value of a followup someone else owes the operator (sd:11216); any other is the
@@ -298,7 +326,6 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db import build
     from sd_db.today import landing_ids
 
-    from .email_draft import _swept_by
     from .places import area_of, checkout, placed_repo, realm_of, report_realm
 
     label = repo_labels(row["repo"] for row in rows)
