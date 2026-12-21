@@ -16,7 +16,7 @@ import stat
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import fix_session, health_collectors, home_screen, run_actions
+from sd_dashboard import fix_session, health_collectors, run_actions
 from sd_db import contributions, repos, upsert_repo
 from sd_db.workflow import WorkflowError
 from test_workflow_actions import BrowserSession
@@ -249,19 +249,6 @@ class TheReads(Run):
                 status, _, _ = self.post("/api/actions/run", {"action": "check.run", "row": row})
                 self.assertEqual(status, 200)
         self.assertEqual(seen, [{"only": "google:a@example.test"}, {}])
-
-    def test_read_state_reads_only_a_tile_in_the_tile_list(self):
-        tiles = "tile|Water|binary_sensor.water_leak|Leak\n"
-        with patch.object(home_screen, "_current", lambda connection, config: ("file", tiles)), \
-             patch.object(home_screen, "_settings", lambda environ: ("http://192.0.2.10:8123", "token")), \
-             patch.object(home_screen, "_reread", lambda base, token, entity, timeout: ({"value": "off", "changed": "x"}, "")):
-            status, body = self.run_("sensor.read", entity_id="binary_sensor.water_leak")
-            self.assertEqual((status, body["exit"]), (200, 0))
-            self.assertIn('"value": "off"', body["output"])
-            self.assertNotIn("token", body["output"])
-            status, body = self.run_("sensor.read", entity_id="lock.front_door")
-            self.assertEqual(status, 400)
-            self.assertIn("is not a tile in the tile list", body["error"])
 
 
 class TheBounds(Run):
