@@ -262,6 +262,14 @@ class ThePluginSettings(BrowserSession):
                           ("bb.folder", "bb", None, "database", None), ("bb.mode", "bb", None, "database", ["fast", "slow"])])
         self.assertEqual(doc["plugins"][0]["description"], "Where alpha writes.")
 
+    def test_an_eight_letter_prefix_names_a_plugin_key(self):
+        """sd:15114: `sd plugin add` takes two to eight letters, so Settings sends `research.<key>` on to sd."""
+        from sd_dashboard import settings_screen
+
+        self.assertTrue(callable(settings_screen.request_plugin({"key": "research.folder", "value": "x"})))
+        with self.assertRaisesRegex(ValueError, "Expected"):
+            settings_screen.request_plugin({"key": "ninechars.folder", "value": "x"})
+
     def test_one_plugins_stale_value_leaves_the_other_plugins_keys(self):
         """Lead review of sd:12211: a stored value a plugin's updated manifest refuses blanked every plugin's keys."""
         status, _, answer = self.post("/api/settings/plugin", {"key": "aa.mode", "value": "fast"})

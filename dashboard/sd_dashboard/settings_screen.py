@@ -56,7 +56,7 @@ CHOICES = re.compile(r"[a-z]+(\|[a-z]+)+")
 IN_DATABASE = " (workflow database)"
 
 #: A plugin setting's name: a registered prefix, then a key the manifest declares (`sd_main_base` FIELD_PATTERN).
-PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,5})\.([A-Za-z0-9_-]+)")
+PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,8})\.([A-Za-z0-9_-]+)")
 
 
 def _sd(*args: str) -> subprocess.CompletedProcess:

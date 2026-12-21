@@ -7702,6 +7702,22 @@ class ItemCap(Case):
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
 
+    def test_a_reopened_item_carries_no_cap_ruling_of_shipped_work(self):
+        """Sd:14952: fresh Build B carried A's cap answer and shipped; reopened, the item's next Build C read
+        the same answer, unapplied by any ruling round, as a standing ruling on new work."""
+        question, prompt = self.fresh_build_after_answer(self.MIXED)
+        self.assertIn(f"Ruling on note #{question['id']}", prompt)
+        # B lands: its run ends done, its row and the item with it (`build_lane.enqueued`).
+        self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = created_at WHERE id = ?",
+                        (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (build.clock(), self.bundle["id"]))
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (self.bundle["build"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (self.items[0],))  # reopened
+        build.queue(self.db, [self.items[0]], who="operator")
+        self.claim_again()
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
+
     def test_a_held_split_after_a_cap_answer_sends_no_older_review_blockers(self):
         """Lane review of build/sd-4275: a subset Retry after an answered cap held its split; the fresh Build's
         window, opened at the Retry's, took in the parked blockers the cap stopped, with a class pass, beside
@@ -7749,7 +7765,8 @@ class ItemCap(Case):
 
     def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
         """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
-        review blockers, so an item the capped bundle never held lost blockers parked before the answer."""
+        review blockers, so an item the capped bundle never held lost blockers parked before the answer.
+        Also the regression check of sd:14934, the same defect filed from build/sd-4275's review."""
         def elsewhere():
             # A newer cap question on items[0], asked by another bundle that never held items[1], answered.
             [question] = self.questions()

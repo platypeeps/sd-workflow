@@ -13193,6 +13193,109 @@ class CancelEnded(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def bundle_failed_then_owner_merged(self, closes: tuple[int, ...] = (2,)) -> None:
+        """Item 1's bundle entry, closing `closes`, failed twice on topic-1; then item 1 merged alone on topic-3."""
+        tree, _ = self.committed("topic-1", "work")
+        for index in range(2):
+            sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=closes)
+            sd_lane.update(self.store(), lambda rows, index=index: rows[-1].update(
+                status="failed", reason=f"failed {index}", finished_at="2026-10-22T00:00:00Z"))
+        sd_lane.enqueue_entry(self.committed("topic-3", "alone")[0], 1, "fix: one", self.body, self.environ,
+                              claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="merged"))
+
+    def held(self, item: int) -> bool:
+        import sd_db
+        from sd_db import build_queue
+        connection = sd_db.connect(home=self.tmp, write=False)
+        try:
+            return build_queue.held_elsewhere(connection, item, "topic-9")
+        finally:
+            connection.close()
+
+    def test_a_close_cancels_the_failed_bundle_entries_that_hold_it(self) -> None:
+        """sd:14949. Item 2 rode only in item 1's `closes`: neither cancel matched, and the failures held its
+        work for good, so a bundle drop of it refused. Cancelling item 2 ends them, the owner's merge kept."""
+        self.bundle_failed_then_owner_merged()
+        self.assertTrue(self.held(2))
+        cancelled = sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "cancelled", "merged"])
+        self.assertIn("for sd:2; it was failed: failed 1", cancelled["reason"])
+        self.assertFalse(self.held(2))
+
+    def item_row(self, item: int, status: str, fields: dict | None = None) -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("INSERT OR REPLACE INTO item(id, kind, title, status, fields, created_at, updated_at) "
+                               "VALUES (?, 'task', 'member', ?, ?, '2026-10-09T00:00:00Z', '2026-10-09T00:00:00Z')",
+                               (item, status, json.dumps(fields or {})))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def test_a_close_leaves_failures_that_hold_another_open_member(self) -> None:
+        """sd:14949 review. The bundle entries close item 3 too: cancelling item 2 would release item 3's
+        work with no word, so it refuses, naming item 3, while item 3 is open or has no row."""
+        self.bundle_failed_then_owner_merged(closes=(2, 3))
+        for status in (None, "in_progress", "blocked"):
+            with self.subTest(status=status):
+                if status:
+                    self.item_row(3, status)
+                before = self.rows()
+                with self.assertRaisesRegex(sd_lane.LaneError, r"hold sd:3's work too"):
+                    sd_lane.cancel(self.repo, 2, self.environ)
+                self.assertEqual(self.rows(), before)
+                self.assertTrue(self.held(3))
+
+    def test_a_close_cancels_failures_whose_other_members_are_done_or_parked(self) -> None:
+        """sd:14949 review: a done or parked member has no work left for the entries to hold."""
+        for status in ("done", "parked"):
+            with self.subTest(status=status):
+                self.setUp()
+                self.bundle_failed_then_owner_merged(closes=(2, 3))
+                self.item_row(3, status)
+                sd_lane.cancel(self.repo, 2, self.environ)
+                self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "cancelled", "merged"])
+
+    def test_a_close_leaves_a_failure_its_owner_still_reads(self) -> None:
+        """sd:14949. Item 1's newest entry is the failure: its own Fix or Retry reads it, so cancelling item 2
+        refuses and names the cancel of item 1 instead."""
+        tree, _ = self.committed("topic-1", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="red"))
+        before = self.rows()
+        with self.assertRaisesRegex(sd_lane.LaneError, r"sd:1's newest entry.*lane cancel 1"):
+            sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_parked_close_cancels_its_own_prepared_entry_before_the_bundle_failure(self) -> None:
+        """sd:14949 lane prepare: item 2's own prepared entry comes first; a newer failed bundle of item 1
+        that closes item 2 made the owner guard refuse the parked item's cancel before it was reached."""
+        sd_lane.enqueue_entry(self.committed("topic-2", "own")[0], 2, "fix: two", self.body, self.environ,
+                              claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="prepared"))
+        tree, _ = self.committed("topic-1", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="red"))
+        self.item_row(2, "parked")
+        row = sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertIn("sd:2 is parked", row["reason"])
+        self.assertEqual([each["status"] for each in self.entries()], ["cancelled", "failed"])
+
+    def test_a_close_cancels_bundle_failures_under_its_owners_newer_one(self) -> None:
+        """sd:14949. Item 1's newest failure is on a split branch that does not close item 2; the older bundle
+        failures are history to item 1, so cancelling item 2 ends them and leaves item 1's newest as it is."""
+        tree, _ = self.committed("topic-1", "work")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver", closes=(2,))
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="bundle"))
+        sd_lane.enqueue_entry(self.committed("topic-3", "split")[0], 1, "fix: one", self.body, self.environ,
+                              claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="failed", reason="split"))
+        sd_lane.cancel(self.repo, 2, self.environ)
+        self.assertEqual([row["status"] for row in self.entries()], ["cancelled", "failed"])
+        self.assertFalse(self.held(2))
+
     def test_a_bound_cancel_of_a_failed_entry_is_refused(self) -> None:
         """`--expected-claim` names a running claim; a failed entry has none, so it refuses as before (sd:3330)."""
         self.ended("failed")
@@ -13992,9 +14095,11 @@ class HostedOrder(Lane):
 
     @contextlib.contextmanager
     def git_silent(self, path: pathlib.Path, how: str) -> Iterator[None]:
-        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None."""
+        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None,
+        at once or only after its first answer (`git_dirs_later`, a second read that times out, sd:14932)."""
         silent = path.resolve()
         real_root, real_dirs = sd_lib.repo_root, sd_lib.git_dirs
+        answered: list[Any] = []
 
         def repo_root(start: Any = None) -> Any:
             if how == "repo_root" and pathlib.Path(start).resolve() == silent:
@@ -14002,7 +14107,12 @@ class HostedOrder(Lane):
             return real_root(start)
 
         def git_dirs(root: Any) -> Any:
-            return None if how == "git_dirs" and pathlib.Path(root).resolve() == silent else real_dirs(root)
+            if pathlib.Path(root).resolve() != silent or how not in {"git_dirs", "git_dirs_later"}:
+                return real_dirs(root)
+            if how == "git_dirs_later" and not answered:
+                answered.append(root)
+                return real_dirs(root)
+            return None
         with mock.patch.object(sd_lib, "repo_root", repo_root), mock.patch.object(sd_lib, "git_dirs", git_dirs):
             yield
 
@@ -14036,6 +14146,32 @@ class HostedOrder(Lane):
                     self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
                 sd_lane.run_hosted(self.environ, self.ship, skip=[named])
         self.assertEqual(order, [])
+
+    def test_a_runner_whose_skip_git_reads_once_names_its_lane(self) -> None:
+        """sd:14932: `lane_checkout` read `git_dirs` and then `main_worktree_root` read it again; a second
+        read that timed out kept a linked worktree, the skip named no lane, and the run merged its own
+        lane's entries. One read names the main checkout: the run refuses, every entry stays pending."""
+        self.three_entries()
+        named = self.linked(self.repo, "pack-wt-14932")
+        with self.git_silent(named, "git_dirs_later"), \
+                self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_hosted_run_whose_skip_git_reads_once_leaves_its_lane(self) -> None:
+        """sd:14932: the tick's skip, a linked worktree whose second `git_dirs` read timed out, named no
+        lane, so the tick started the lane its own job runs. One read names it: the tick leaves it alone."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        named = self.linked(later, "zeta-wt-14932")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with self.git_silent(named, "git_dirs_later"), patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[named])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
 
     def test_a_hosted_lane_git_cannot_read_is_neither_started_nor_waited_for(self) -> None:
         """sd:14109 lane review: with skips set, a hosted lane whose own checkout git cannot read may be one

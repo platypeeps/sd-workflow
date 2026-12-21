@@ -274,17 +274,25 @@ class RefusalTests(PluginFixture):
         self.assert_refused("plugin", "add", str(root), because="declares no `prefix`")
 
     def test_a_malformed_prefix_refuses(self) -> None:
-        self.assert_refused(
-            "plugin", "add", str(self.plugin(prefix="Toolong")),
-            because="not two to five lowercase letters",
-        )
+        for prefix in ("Upper", "x", "ninechars", "a1"):
+            with self.subTest(prefix=prefix):
+                self.assert_refused(
+                    "plugin", "add", str(self.plugin(name=f"p{len(prefix)}{prefix}", prefix=prefix)),
+                    because="not two to eight lowercase letters",
+                )
+
+    def test_an_eight_letter_prefix_registers(self) -> None:
+        """sd:15114: the research plugin keeps `/research` and `/api/research/*`, so its prefix is eight letters."""
+        added = self.run_sd("plugin", "add", str(self.plugin(name="research", prefix="research")))
+        self.assertEqual(added.returncode, 0, added.stderr)
 
     def test_a_reserved_prefix_refuses(self) -> None:
         # Lead review of build/sd-3014: `build.rate_hold.<host>` is the runner's, keyed per host, so no exact
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
         # Class pass, next round: `sweep.<realm>.*` is the realm sweep's, keyed per realm, the one other core
         # settings namespace a plugin prefix fits (hoa and home keep exact keys in CORE_SETTINGS).
-        for reserved in ("sd", "se", "build", "sweep"):
+        # sd:15114: eight letters fit `refresh.*`, `skills.*`, `display.*` and `issues.*`, core rows too.
+        for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"):
             with self.subTest(prefix=reserved):
                 self.assert_refused(
                     "plugin", "add", str(self.plugin(name=reserved, prefix=reserved)),
@@ -667,6 +675,32 @@ class IssuesAndVendorTests(PluginFixture):
     def test_a_vendored_path_outside_the_checkout_refuses(self) -> None:
         root = self.kinded("v3", vendor={"up": {"source": "o/up", "path": "../elsewhere"}})
         self.assert_refused(root, "inside the plugin")
+
+    def test_listed_skills_and_agents_register_and_list(self) -> None:
+        """sd:15129: what `sd_install.py --user` copies must exist at `add`, and `list --json` names it."""
+        root = self.plugin("payload", skills=["sd-example"], agents=["sd-example-agent"])
+        self.assert_refused(root, "skills['sd-example']")
+        (root / "skills" / "sd-example").mkdir(parents=True)
+        (root / "skills" / "sd-example" / "SKILL.md").write_text("example\n", encoding="utf-8")
+        self.assert_refused(root, "agents['sd-example-agent']")
+        (root / "agents").mkdir()
+        (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual((entry["skills"], entry["agents"]), (["sd-example"], ["sd-example-agent"]))
+        self.assert_refused(self.plugin("upper", prefix="up", skills=["Sd_x"]), "is not ^[a-z]")
+
+    def test_a_listed_command_must_be_an_executable_inside_the_plugin(self) -> None:
+        """sd:15130: `bin` names what `sd_install.py --user` links onto PATH."""
+        root = self.plugin("kit", bin=["sd-example-kit"])
+        self.assert_refused(root, "bin['sd-example-kit']")
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.assert_refused(root, "is not executable")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual(entry["bin"], ["sd-example-kit"])
 
 
 # `WELL_FORMED_KIND`'s ladder is inbox, approved, declined and published: its
@@ -1605,6 +1639,18 @@ class LifecycleTests(PluginFixture):
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
+
+    def test_a_new_commit_listing_a_skill_it_does_not_ship_puts_the_checkout_back(self) -> None:
+        """Review of build/sd-4598: `update` runs `add`'s checks, `skills`, `agents` and `bin` included."""
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "skills": ["sd-gone"]})
+        self.push("beta lists a skill it does not ship")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("bb: skills['sd-gone'] 'skills/sd-gone/SKILL.md' does not exist", updated.stderr)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
 
     def test_a_re_run_after_a_cut_off_update_validates_and_goes_back(self) -> None:
         self.registered()

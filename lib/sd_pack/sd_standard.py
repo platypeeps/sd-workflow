@@ -4,7 +4,9 @@ The standard is what the managed fleet holds today, read from its rows and
 from GitHub (design: system `docs/work/2026-10-21-manage-standard/design.md`):
 
   * the database row: `managed` yes, `runner_merge` auto, `ci` local, and the
-    review declaration's `copilot_review.automatic_deep` false. `ci` is
+    review declaration's `copilot_review.automatic_deep` false, and a
+    policy `merge_method`, the one GitHub lands on the base when neither
+    the policy nor its owner's preset names one (sd:15103). `ci` is
     kept where the checkout tracks a Jenkinsfile or the policy declares
     jenkins checks; protection, Actions and the stamp's workflows are then
     left as they are, since no merge there posts `sd/local-gate`;
@@ -55,6 +57,7 @@ from urllib.parse import quote
 import sd_ci
 import sd_fleet
 import sd_lib
+import sd_protection
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -450,6 +453,34 @@ def row_steps(connection: Any, row: Any, *, jenkins: bool = False) -> list[Step]
     return steps
 
 
+def merge_method_step(call: sd_ci.Call, connection: Any, row: Any, repo: dict, owned: bool) -> Step:
+    """D5: the policy's `merge_method`, declared from what GitHub lands on the base when the policy and its
+    owner's preset name none (sd:15103). An owned repository is read as G3 leaves it, rebase off."""
+    sd_lib.import_sd_db()
+    from sd_db import repos  # noqa: PLC0415
+
+    subject, path = "policy merge_method", row["path"]
+    try:
+        policy = sd_lib.owner_policy(connection, path, (repos.declarations(connection, path) or {}).get("policy"))
+    except Exception as error:  # noqa: BLE001 - a policy that does not read is this step's unknown
+        return Step("D5", "row", subject, "unknown", f"not read: {error}")
+    held = policy.get("merge_method") if isinstance(policy, dict) else None
+    if held:
+        return Step("D5", "row", subject, "ok", str(held), held, held)
+    base = str((policy or {}).get("base") or repo["default_branch"])
+    read = sd_protection.read_rulesets(lambda endpoint: call("GET", endpoint, None), PREFIX, base)
+    settings = {**repo, "allow_rebase_merge": False} if owned else repo
+    if gap := sd_protection.declaration_gap(settings, read):
+        return Step("D5", "row", subject, "unknown", f"GitHub's answer for {base} was not read whole: {gap}")
+    method = sd_protection.github_method(settings, read)
+    if method is None:
+        return Step("D5", "row", subject, "skip", f"GitHub lands no merge method on {base}: enable one, then "
+                    "check again")
+    return Step("D5", "row", subject, "change", f"declare {method}, the method GitHub lands on {base}", None,
+                method, lambda: sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").declare_merge_method(
+                    connection, path, method) and None)
+
+
 def used_before(connection: Any, path: str) -> bool:
     """Lane history for `path`: a runner run, or an item `sd-ship` moved. It picks a default button, nothing more."""
     sd_lib.import_sd_db()
@@ -495,6 +526,7 @@ def build_plan(root: pathlib.Path, sources: Sources) -> Plan:
     steps = (github_steps(sources.call, repo, takes_issues, kept) if owned else
              [Step("G", "github", "GitHub settings", "skip", "employer repository: its owner sets them")])
     steps += (checkout_steps(root, row, sources, repos.policy_ci(row["declarations"]) if kept else "local")
+              + [merge_method_step(sources.call, sources.connection, row, repo, owned)]
               + row_steps(sources.connection, row, jenkins=jenkins))
     identity = {"path": str(row["path"]), "remote": str(row["remote"]), "slug": slug,
                 "branch": str(repo["default_branch"])}
