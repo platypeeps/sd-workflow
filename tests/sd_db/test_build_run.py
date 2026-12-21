@@ -9041,6 +9041,16 @@ class Tick(Case):
         self.spawned.clear()
         return run
 
+    def test_the_stop_rule_reads_the_blocked_rows_before_the_cap_split_cancels_them(self):
+        """Review of build/sd-4600: a round-cap split cancels the blocked rows of its bundle, so a tick that
+        split first hid a second blocked auto-pickup bundle from `stop_on_blocks`, which counts blocked leads."""
+        steps = mock.Mock()
+        steps.split.return_value, steps.stop.return_value = [], None
+        with mock.patch.object(build_run_dispatch, "split_capped", steps.split), \
+                mock.patch.object(build, "stop_on_blocks", steps.stop):
+            self.tick()
+        self.assertEqual([call[0] for call in steps.mock_calls], ["stop", "split"])
+
     def test_a_tick_claims_spawns_and_beats(self):
         items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
                  for _ in range(2)]

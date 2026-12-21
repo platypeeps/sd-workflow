@@ -289,10 +289,12 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     reaped = build.reap(connection, probe=probe, kill=kill, hosts=hosts)
     if hub:
         reaped += draft.reap(connection, probe=probe, kill=kill, hosts=hosts)
-    split = split_capped(connection, hosts)  # after the reap, which releases a capped run (sd:15113)
     moved = watch(connection, lane=lane, probe=probe, hosts=hosts)
     swept = sweep(connection, hosts=hosts)
     stopped = build.stop_on_blocks(connection) if hub else None
+    # After the reap, which releases a capped run (sd:15113), and after the stop rule: the split cancels its
+    # bundle's blocked rows, which hid a second blocked auto-pickup bundle from it (review of build/sd-4600).
+    split = split_capped(connection, hosts)
     # A claim no build holds goes back to ready, for pickup or a press to take again (sd:11251).
     released = build.release_stale_claims(connection) if hub else []
     picked: list[int] = []
