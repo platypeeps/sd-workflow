@@ -7723,13 +7723,13 @@ class ItemCap(Case):
         self.assertNotIn("a.py:2 pin check", prompt)
         self.assertNotIn("Class pass", prompt)
 
-    def held_split_brief(self, *, between=None, members=3):
+    def held_split_brief(self, *, between=None, members=3, ruling="1: reject - covered", **before):
         """The capped bundle's lead answers its question, `between` writes after the answer, then a subset
         Retry holds its split, and the fresh Build's brief."""
-        self.capped_run(members=members)
+        self.capped_run(members=members, **before)
         self.release()
         [question] = self.questions()
-        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: reject - covered")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {ruling}")
         if between:
             between()
         build.queue_again(self.db, self.items[:2], who="operator")
@@ -7805,13 +7805,29 @@ class ItemCap(Case):
         self.assertIn("1: reject - covered", prompt)
         self.assertIn(f"left these blockers: {self.RULED}; a.py:2 pin check", prompt)
 
-    def test_a_cap_answer_hides_no_parked_blocker_its_question_cut(self):
-        """Review of build/sd-4601: the question cuts a long blocker (`CAP_LINE`), so with its parked note
-        hidden a FIX ruling reached the member's builder without the blocker's end, its failing input."""
-        with patch_family(build_run, "CAP_LINE", 20):
-            prompt = self.held_split_apart_brief(parked=self.RULED, ruling="1: fix - check the pin")
-        self.assertIn("1: fix - check the pin", prompt)
-        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {self.RULED}", prompt)
+    def test_a_cut_question_line_loses_no_blocker_of_a_held_split(self):
+        """Review of build/sd-4601: the question cuts a long blocker (`CAP_LINE`), and the answer hid its parked
+        note, so a FIX ruling reached the builder without the blocker's end, its failing input: first for a
+        member built apart, then for a split that keeps its lead. The ruling carries the round's note, which
+        holds the blocker whole; with that note cut or lost, the parked one stays."""
+        rounds = "UPDATE note SET body = {} WHERE body LIKE 'Review round blockers: %'"
+        lost = {"whole": None, "cut": rounds.format(f"substr(body || printf('%{build.FINDING_MAX}s', 'x'), 1, "
+                                                    f"{build.FINDING_MAX})"),
+                "lost": rounds.format("'Review round blockers: - b.py:9 another round'")}
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            for case, change in lost.items():
+                with self.subTest(brief=brief.__name__, round_note=case):
+                    self.setUp()
+                    with patch_family(build_run, "CAP_LINE", 20):
+                        prompt = brief(parked=self.RULED, ruling="1: fix - check the pin",
+                                       between=(lambda sql=change: self.db.execute(sql)) if change else None)
+                    self.assertIn("1: fix - check the pin", prompt)
+                    parked = f"- sd:{self.items[1]}: The last review round left these blockers: {self.RULED}"
+                    if change:
+                        self.assertIn(parked, prompt)
+                    else:
+                        self.assertNotIn(parked, prompt)
+                        self.assertIn(f"Review round blockers: - {self.RULED}", prompt)
 
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
