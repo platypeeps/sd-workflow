@@ -2654,10 +2654,10 @@ def review(
         raise UsageError(refusal)
     plan = sd_route.route(subject.paths, subject.lines, args.draft, policy)
     # Read from the home this run was handed, not from the process's, so a run
-    # given a different environment reads that operator's pins. A missing
-    # registry reports rather than raises; `read_or_report` says why.
+    # given a different environment reads that operator's pins, or the pack's
+    # own when it has none. One that does not read reports rather than raises.
     registry, registry_refusal = sd_registry.read_or_report(
-        sd_registry.registry_path(environ=dict(env)), home=env.get("HOME"), with_database=True, database_path=getattr(args, "database", None)
+        sd_registry.machine_or_shipped(environ=dict(env)), home=env.get("HOME"), with_database=True, database_path=getattr(args, "database", None)
     )
     if registry_refusal and getattr(args, "provider", None) and not args.explain:
         # A named entry cannot be answered from an empty registry: the refusal
