@@ -84,6 +84,13 @@ def cited_item(db: sqlite3.Connection, reason: str, delivered: Collection[int] =
     return None
 
 
+def follow_up_item(db: sqlite3.Connection, repo: str, branch: str, row: dict) -> int:
+    """The item a review blocker of `branch` is filed as, by a build or by lane prepare (sd:15149). It waits on
+    nothing: a wait on the item it came from let neither land (sd:15146)."""
+    title = f"Review follow-up from build {branch}: {row.get('path')}:{row.get('line')} {row.get('summary') or ''}"
+    return create_item(db, kind="task", title=title[:200], repo=repo)
+
+
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
 
@@ -739,14 +746,12 @@ class ReviewSteps:
         The lane reviews the branch again; the rebuttal, in the record `sd-review` reads for this branch
         (pack sd:9270), holds back the same finding there and tells its readers where it went. `past_cap`: one
         `file_past_cap` filed, ruled as a ruling round's FILE is, so its cited repeat is held back too."""
-        title = f"Review follow-up from build {self.row['branch']}: {row.get('path')}:{row.get('line')}"
         why = (f"it is past the item's {ITEM_ROUNDS} blocking review rounds and on no data-loss or secret-leak "
                f"path (operator ruling, fleet sd:14514)" if past_cap else
                "it is on code the build's fix did not change (pack sd:9769)")
         repository = self.github()
         with transaction(self.db):
-            filed = create_item(self.db, kind="task", title=f"{title} {row.get('summary') or ''}"[:200],
-                                repo=self.row["repo"])
+            filed = follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
             add_note(self.db, filed, "comment", f"Build run {self.ident} round {self.fresh()['review_round'] or 0} "
                                                 f"filed this blocker, not fixed: {why}: {self.summary([row], None)}")
             if repository and rebut:  # no GitHub origin: `sd-review` reads no rebuttal there either
@@ -1091,9 +1096,7 @@ class ReviewSteps:
                                                     f"blocker filed here ({reason}{lapsed}): "
                                                     f"{self.summary([row], None)}")
             elif follow_up:
-                filed = create_item(self.db, kind="task", repo=self.row["repo"], title=(
-                    f"Review follow-up from build {self.row['branch']}: {row.get('path')}:{row.get('line')} "
-                    f"{row.get('summary') or ''}")[:200])
+                filed = follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
                 add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round filed this review "
                                                     f"blocker, not caused by its change ({reason}{lapsed}): "
                                                     f"{self.summary([row], None)}")

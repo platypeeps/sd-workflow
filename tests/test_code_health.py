@@ -41,8 +41,8 @@ removed from the list. New code has no such exemption. That is the opposite of
 the cap's ratchet, which could only rise.
 """
 
-# This module reads the whole checkout and takes about 30 s, so it is not
-# always-run: a narrowed lane gate skips it and the nightly full run covers it (sd:11313).
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
 
 
 import ast

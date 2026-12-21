@@ -54,6 +54,7 @@ Never allocate another review ID to reset spent passes or discard history.
   `unstable` means a check the protection does not require is pending or failed; the required ones are still read.
   Under `repo.ci = local`, merge reads GitHub's answer up to five times over 30 seconds after posting `sd/local-gate`.
   A pull request GitHub reports BEHIND refuses as `base_moved`, before the local gate runs.
+  A rebase head behind a base without strict checks is gated as merged into that base; see `recovery.md`, An approved rebase branch.
   Under `repo.ci = local`, prepare runs its check as the local gate does, and its pass leaves a gate receipt.
   The merge gate at the same head and binding, within 30 minutes, reuses it, and the status says `(reused)`.
   Inputs outside the repository (external makefiles, tool files, machine state) are not bound; that window is the accepted residual risk.

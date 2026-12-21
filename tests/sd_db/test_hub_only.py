@@ -11,6 +11,9 @@ Ruling Q2 = A keeps criterion 1: a test marked `hub_only` runs local under
 fails one that meets no hub-only refusal there.
 """
 
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import ast

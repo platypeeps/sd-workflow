@@ -7937,6 +7937,29 @@ class WatchMine(SharedQueue):
         self.assertTrue(any(line.endswith(f"sd:{self.items[2]} skipped: by session-two") for line in lines), lines)
         self.assertFalse([line for line in lines if "by session-one" in line], lines)
 
+    def test_no_lane_watch_waits_on_a_running_teammate_build(self) -> None:
+        """sd:14993: `--item` ends at once on an item a teammate run holds, exit 0 over its earlier merge, and
+        `--mine` skips it, so lane-rules.md sends a build watch to `sd builds watch`, which waits on it. When a
+        lane watch learns to wait on one, change that rule with this test."""
+        import sd_db
+        import sd_operations
+        from sd_db import operations, teammate
+        self.hand_only()
+        item, lines = self.items[2], []
+        self.hand_entry(item, "merged", None, merge_commit="m" * 40, claim="associate-only")
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            teammate.start(connection, [item], worktree="/w/teammate", branch="feat/t", budget_minutes=60, owner="lead")
+            state = operations.build_state(connection, operations.newest_build(connection, item))
+        finally:
+            connection.close()
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("a lane watch waits on it")):
+            self.assertEqual(sd_lane.watch_items(self.queue, [item], lines.append), 0)
+            self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 0)
+        self.assertEqual(lines, [f"pack sd:{item} merged at {'m' * 12}",
+                                 f"nothing session session-one started runs in {self.queue.repository}"])
+        self.assertFalse(sd_operations.watch_ended([state], merged=False), "sd builds watch ends at once too")
+
     def test_a_note_that_only_mentions_a_queue_names_no_build(self) -> None:
         """Class pass of sd:11249: the queue note is matched by its form, `Build N queued ...`, not by
         the word anywhere in a note about the build."""
