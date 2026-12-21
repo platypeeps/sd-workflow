@@ -2443,6 +2443,51 @@ class TheWaste(Fixture):
         self.connection.commit()
         self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
 
+    def test_a_delivered_member_cancelled_later_counts_no_fix_that_left_it_out(self):
+        """sd:14927: a delivered row stays in its bundle, so a later Retry of the lead hangs on the lead it names and
+        moves its `run_count` too, though the Retry left it out. Its item, reopened and cancelled after that
+        Retry, was in the runs up to its own row's end alone."""
+        _, lead = self.ran("Lead, retried", "blocked", [(1.0,), (2.0,)])
+        member, _ = self.ran("Member run 1 delivered", "done", [], parent=lead, ended="2026-09-05T07:00:00Z",
+                             result=f"build run run-{lead}-1 enqueued in the lane", run_count=2)
+        start = "UPDATE runner_run SET created_at = ? WHERE id = ?"
+        self.connection.execute(start, ("2026-09-05T08:00:00+02:00", f"run-{lead}-1"))  # 06:00Z, before its end
+        self.connection.execute(start, ("2026-09-05T08:00:00Z", f"run-{lead}-2"))       # after it
+        self.cancel(member)                                                             # at 2026-09-05T10:00Z
+        self.assertEqual(self.waste()["items"], {"count": 1, "runs": 1, "unknown": 0, "usd": 1.0})
+        # A row with no end, or one that does not read, leaves out nothing.
+        for ended in (None, "not a time"):
+            self.connection.execute("UPDATE build SET ended = ? WHERE item = ?", (ended, member))
+            self.connection.commit()
+            self.assertEqual(self.waste()["items"], {"count": 1, "runs": 2, "unknown": 0, "usd": 3.0})
+
+    def test_a_cancelled_solo_retry_counts_though_an_earlier_run_delivered_a_member(self):
+        """sd:15102: a member run 1 delivered stays `done` in the bundle, and it hid every run of the lead's row, a
+        later Retry of the lead alone too. That Retry delivered nothing, so its cost is waste; run 1's is not."""
+        _, lead = self.ran("Lead, retried alone, then cancelled", "cancelled", [(1.0,), (2.0,), (4.0,)])
+        self.ran("Member run 1 delivered", "done", [], parent=lead,
+                 result=f"build run run-{lead}-1 enqueued in the lane")
+        self.assertEqual(self.waste()["builds"], {"count": 1, "runs": 2, "unknown": 0, "usd": 6.0})
+        # A run that starts at a lane step goes on with the delivery before it: it built nothing of its own.
+        self.connection.execute("UPDATE runner_run SET start_step = 'cleaning' WHERE id = ?", (f"run-{lead}-2",))
+        self.connection.commit()
+        self.assertEqual(self.waste()["builds"], {"count": 1, "runs": 1, "unknown": 0, "usd": 4.0})
+        # The last run delivered another member: no run after it, so none is waste.
+        self.ran("Member run 3 delivered", "done", [], parent=lead,
+                 result=f"build run run-{lead}-3 enqueued in the lane")
+        self.assertEqual(self.waste()["builds"], self.NONE)
+
+    def test_a_delivered_member_names_its_run_exactly_and_one_that_names_none_hides_them_all(self):
+        _, lead = self.ran("Lead of eleven runs", "cancelled", [(1.0,)] * 11)
+        member, _ = self.ran("Member run 1 delivered", "done", [], parent=lead,
+                             result=f"build run run-{lead}-1 enqueued in the lane")
+        self.assertEqual(self.waste()["builds"]["runs"], 10)
+        for result, runs in ((f"build run run-{lead}-11 enqueued in a draft pull request", 0),
+                             ("imported: done elsewhere", 0), (None, 0)):
+            self.connection.execute("UPDATE build SET result = ? WHERE item = ?", (result, member))
+            self.connection.commit()
+            self.assertEqual(self.waste()["builds"]["runs"], runs, result)
+
     def test_a_blocking_round_that_repeats_an_earlier_blocker_is_a_repeat_with_no_spend(self):
         """Ruling on the builder's question: count the rounds that repeated a blocker, by path and summary, and
         show their spend as unknown. The count is the one Review quality shares (`reads.repeat_blockers`,
