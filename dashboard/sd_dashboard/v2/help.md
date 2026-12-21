@@ -970,7 +970,7 @@ months ago, for reasons the file does not record.
 - A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824).
 - At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
-- After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
+- After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why. A live session on this machine keeps a tree it works in or writes to; one it only named to read, for 2 hours after the last naming.
 
 ![The lane: builder, lead review, enqueue, gate, merge](/ui/help/lane-gates.svg)
 
