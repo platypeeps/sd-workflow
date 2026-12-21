@@ -44,6 +44,10 @@ sd-check
 `sd db repo add` registers the checkout, so the task belongs to it.
 `--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 
+`sd-check` and `sd-review` also run from the clone alone, with no `--user` and no database: in your repository, run
+`python3 ~/sd-workflow/bin/sd_install.py --repo "$PWD" --reviewers codex` once, then `~/sd-workflow/bin/sd-check` and `~/sd-workflow/bin/sd-review`.
+With no registry on the machine, the review reads the clone's `providers.yaml`; without `--reviewers` or a machine-wide consent, nobody receives the diff.
+
 A pull request body is public, so before the first ship say what one must never hold.
 No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
 This starts it with your home directory, each regular-expression character in it escaped; add one extended regular expression per line for each host, name or
