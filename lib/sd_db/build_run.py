@@ -109,6 +109,7 @@ from .build_run_dispatch import (
     _environ,
     _lead_item,
     _ship_body,
+    builder_environment,
     log_dir,
     resume_state,
     target_kib,
@@ -588,7 +589,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             argv += ["--resume", session]
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
         # `self.env` it reached the gate this supervisor runs, which split no module under load (sd:11403).
-        env = {**self.env, **self.threads()}
+        # Only that child gets the short list too: the gate, the review and the lane need the keys (sd:15148).
+        env = {**builder_environment(self.env), **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
         self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
