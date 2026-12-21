@@ -703,3 +703,24 @@ def check_message(message: str, convention: dict | None, values: dict | None = N
     if broke:
         raise ConventionRefused("; ".join(broke))
     return "\n".join(lines) + "\n"
+
+
+def declare_merge_method(connection: Any, path: str, method: str) -> bool:
+    """Declare `method` as the row's policy `merge_method` unless the policy names one; True when written.
+
+    The read and the write share one transaction, so a method another writer declared meanwhile is kept
+    (sd:15103): the declaration GitHub's answer filled in never overwrites one the operator wrote.
+    """
+    import sd_lib  # noqa: PLC0415 - sd_lib imports this module
+
+    sd_lib.import_sd_db()
+    from sd_db import repos  # noqa: PLC0415
+    from sd_db.database import transaction  # noqa: PLC0415
+
+    with transaction(connection):
+        policy = (repos.declarations(connection, path) or {}).get("policy")
+        policy = policy if isinstance(policy, dict) else {}
+        if policy.get("merge_method"):
+            return False
+        repos.set_declaration(connection, path, "policy", {**policy, "merge_method": method})
+    return True
