@@ -1760,12 +1760,13 @@ window.TODAY_PINNED = [];
       source: '/api/now', what: 'the Today rows', adopt, clear, draw,
       current: row,
       first: () => $('rows').querySelector('tr[data-id]')?.dataset.id,
-      // ?row= on a group member opens its group, so the selection is a row on screen.
+      // ?row= on a group member opens its group, past its first five too (sd:14715), so the selection is a row on screen.
       select: id => {
         if (OTHER.has(id) || QOTHER.has(id) || isItem(id)) return select(id, false);
         const g = NEEDS.find(r => (r.members || []).some(m => m.id === id));
-        if (g && !OPEN.has(g.id)) { OPEN.add(g.id); FULL.add(g.id); needsTable(); }
-        return [...$('rows').querySelectorAll('tr[data-id]')].some(tr => tr.dataset.id === id) ? select(id, false) : reconcile();
+        const drawn = () => [...$('rows').querySelectorAll('tr[data-id]')].some(tr => tr.dataset.id === id);
+        if (g && !drawn()) { OPEN.add(g.id); FULL.add(g.id); needsTable(); }
+        return drawn() ? select(id, false) : reconcile();
       },
       unselect,
     });
