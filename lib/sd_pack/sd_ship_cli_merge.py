@@ -967,15 +967,16 @@ class MergeSteps(ShipState):
         by_hand = f"Run git rebase origin/{base}, {{}}, prepare with --restart-review REASON, then get the new head approved."
         tree = git(self.root, "rev-parse", f"{onto}^{{tree}}")
         for each in git(self.root, "rev-list", "--reverse", f"{onto}..{head}").split():
-            before, tree = tree, self.merged_tree(tree, each, f"--merge-base={each}^")
-            if tree is None:
+            landed = self.merged_tree(tree, each, f"--merge-base={each}^")
+            if landed is None:
                 raise Refusal(f"{each[:12]} conflicts with origin/{base} at {onto[:12]}; no gate ran",
                               code="merge_conflict", boundary="ci", state="operator_decision",
                               next_action=by_hand.format("resolve the conflict"))
-            if tree == before:
+            if landed == tree:
                 raise Refusal(f"origin/{base} at {onto[:12]} already holds what {each[:12]} changes, so a rebase drops "
                               "it and its trailers; no gate ran", code="empty_commit", boundary="ci",
                               state="operator_decision", next_action=by_hand.format("which drops the commit"))
+            tree = landed
         return onto, self.joined_commit(tree, onto, head, f"Replay {head} on {base}, for its gate")
 
     def merge_local_gate(self, observed: dict, base: str, head: str, protection: dict) -> None:
