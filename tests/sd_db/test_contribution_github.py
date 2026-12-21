@@ -76,8 +76,11 @@ class PullCollection(unittest.TestCase):
         api.rows[ROOT + "/issues/7/comments?per_page=100"] = [
             {"id": 5, "user": {"id": 3, "login": "reviewer"}, "body": "@operator please look", "updated_at": AT,
              "author_association": "NONE"},
-            {"id": 6, "user": {"id": 1, "login": "operator"}, "body": "own update", "updated_at": AT}]
+            {"id": 6, "user": {"id": 1, "login": "operator"}, "body": "own update", "updated_at": AT,
+             "created_at": "2026-09-01T00:00:00Z"}]
         result = api.observation()
+        self.assertEqual([(row["at"], row["posted"]) for row in result["events"]],
+                         [(AT, AT), (AT, None), (AT, "2026-09-01T00:00:00Z")], "an edit time is never `posted`")
         self.assertTrue(result["complete"])
         self.assertEqual([row["state"] for row in result["reviews"]], ["CHANGES_REQUESTED", "APPROVED"])
         self.assertEqual([row["actor_id"] for row in result["events"]], ["2", "3", "1"])

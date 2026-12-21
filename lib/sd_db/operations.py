@@ -586,14 +586,15 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
 
 def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
     """The worktree and builder report of build `build_id`'s newest run, each None until a run has one: what
-    `sd builds watch` prints at the end (sd:11279). A member's run is its lead's (`build.rides`); the report
+    `sd builds watch` prints at the end (sd:11279). A member's run is the lead's last that built it (`build.BUILT`),
+    not a Fix's that left it out and wrote the lead's report; the report
     is the run's `Build run ID report:` note, its first line dropped. A teammate or design run writes none
     (sd:12038): a design run's is its `Design:` or `Draft spec:` note, and else the build's recorded result,
     a teammate lead's end reason or a draft's block."""
     _identifier(build_id, "build")
     run = connection.execute(f"SELECT runner_run.id, runner_run.work_path, build.scope, build.result "
                              f"FROM build JOIN runner_run "
-                             f"ON {build.rides()} WHERE build.id = ? "
+                             f"ON {build.BUILT} WHERE build.id = ? "
                              "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1",
                              (build_id,)).fetchone()
     if run is None:

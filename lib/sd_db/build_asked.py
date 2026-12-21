@@ -14,6 +14,12 @@ from typing import Any
 from .build_base import DESIGN_KIND, SCOPE, open_question, rides, work_kind
 from .needs_sweep import CAP_QUESTION, RULING, cap_waits, standing_ruling
 
+#: An SQL test that a run built row `build`: its own, or its lead's up to the row's `run_count`, which `_open_run`
+#: moves for the rows a run takes alone. Not `rides`: a Fix runs on the branch of a member it left out, but its
+#: question and ruling are not that member's (sd:14930).
+BUILT = ("(runner_run.build = build.id OR (runner_run.build = build.parent "
+         "AND runner_run.run <= build.run_count))")
+
 
 def asked(connection, item: int) -> str:
     """`waits on question note #N`, the oldest question on `item` still pending on the operator, whenever asked
@@ -26,10 +32,12 @@ def asked(connection, item: int) -> str:
 
 
 def _rides(connection, item: int) -> tuple[list[Any], list[Any]]:
-    """The runs `item` rode in (`rides`), newest first as `_rode` reads them, and those that delivered it."""
+    """The runs `item` rode in (`rides`), newest first as `_rode` reads them, `built` on each that built it
+    (`BUILT`), and those that delivered it: a Fix ships the branch of a member it left out, so it delivers one
+    it did not build (lane review of build/sd-4582)."""
     rows = connection.execute(
         f"SELECT runner_run.id, runner_run.build, runner_run.run, runner_run.created_at, runner_run.outcome, "
-        f"build.id AS row, build.status, lead.item "
+        f"build.id AS row, build.status, lead.item, {BUILT} AS built "
         f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
         "WHERE build.item = ? AND build.scope = ? "
         "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
@@ -47,7 +55,7 @@ def delivered_since(connection, item: int, run: str) -> bool:
 
 
 def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
-    """The build runs `item` rode in (`rides`) since the last that delivered it, newest first, each with its
+    """The build runs that built `item` (`BUILT`) since the last that delivered it, newest first, each with its
     lead's item; `besides` leaves out the runs of that bundle's build. Every one, not the newest: a later run
     of the bundle that blocked before its builder asked nothing, and hid the run that did. A run that ended
     `done` with the item's row `done` landed its work (`build_lane.enqueued`), so it ends the read: what an
@@ -63,7 +71,7 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     for row in rows:
         if landed and row is landed[0]:
             break
-        if row["build"] != besides and row["row"] not in delivered:
+        if row["built"] and row["build"] != besides and row["row"] not in delivered:
             rode.setdefault(row["id"], row)
     return list(rode.values())
 

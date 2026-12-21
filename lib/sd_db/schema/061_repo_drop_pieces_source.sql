@@ -17,7 +17,7 @@
 -- a store already past 61 never reaches this file.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. `ADD COLUMN` would put the column last,
+-- stopped, after `sd db backup`. `ADD COLUMN` would put the column last,
 -- and a restore compares column order, so it rebuilds `repo` in 060's shape,
 -- `row` for each repository that holds a piece. Foreign keys are off for the
 -- swap, as SQLite's table rebuild needs, and checked after it:
