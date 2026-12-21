@@ -75,7 +75,7 @@ def _why(read):
 def _sweeps(read):
     from ... import sweep
 
-    return {realm: sweep.status(None, realm) for realm in sweep.REALMS[1:]}
+    return {realm: sweep.status(realm) for realm in sweep.REALMS}
 
 
 def _run_sweep(payload, principal):

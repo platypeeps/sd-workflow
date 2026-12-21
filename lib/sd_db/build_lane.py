@@ -707,6 +707,10 @@ def enqueuing(connection, ident: str) -> bool:
             "AND cancel_requested IS NULL", (clock(), clock(), ident)).rowcount == 1
 
 
+#: The result of a member a run delivered: these words around the run's id, then what holds the branch.
+DELIVERED = ("build run ", " enqueued in ")
+
+
 def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *, held_by: str = "the lane",
              uncited: bool = False) -> bool:
     """The `enqueued` step: the lease released and the members `done`, the items left `in_progress` for the lane.
@@ -748,7 +752,7 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
         for member in members:
             if member not in skipped:
                 connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? WHERE id = ?",
-                                   (stamp, f"build run {ident} enqueued in {held_by}", member["id"]))
+                                   (stamp, f"{DELIVERED[0]}{ident}{DELIVERED[1]}{held_by}", member["id"]))
         for member in skipped:
             missing = f"build run {ident} enqueued no commit with a `Closes: sd:{member['item']}` trailer"
             if waits_on_operator(connection, member["item"], since):

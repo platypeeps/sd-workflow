@@ -182,12 +182,10 @@ Regenerate on Management > Deploys (sd:5405, `upload_link.py`) signs a new share
 It reads `<config>/shared-upload/.env` and runs `aws configure export-credentials` for the signing profile, bounded at 30 seconds; `aws` must be on the LaunchAgent's PATH.
 The link is the workflow database setting row `dashboard.shared_upload_link`; the request answers its expiry, and no log line holds the link.
 
-Run sweep on HOA (sd:5095, `sd_dashboard/sweep.py`) runs the hoa checkout's `tools/sweep.py run`, detached, from that checkout.
-The hoa plugin's `POST /api/hoa/sweep` answers 202 at once; a second while a run holds `~/.local/state/system/hoa-sweep/lock` is a 409.
-The run calls `sd`, `sd-ship`, `git` and `claude`: the start adds `~/.local/bin` to the LaunchAgent's PATH, and the script finds claude as the portal pulls do.
-Its stdout and stderr go to `start.log` beside the lock; the script keeps its own record and log under `~/.local/state/hoa-sweep/`.
-Run sweep on Tasks under Realm Personal or Work is the same start with a realm: `POST /api/tasks/sweep {"realm"}` runs `python3 -m sd_dashboard.realm_sweep run <realm>` from this folder.
-Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together; the run keeps `last.json` and `runs/` there.
+Run sweep on Tasks under Realm Personal or Work (`sd_dashboard/sweep.py`): `POST /api/tasks/sweep {"realm"}` runs `python3 -m sd_dashboard.realm_sweep run <realm>`, detached, from this folder, and answers 202 at once.
+Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together, and a second start of one is a 409; the run keeps `last.json` and `runs/` there.
+The start adds `~/.local/bin` to the LaunchAgent's PATH, for `sd` and `claude`; the run's stdout and stderr go to `start.log` beside the lock.
+A plugin page starts its own sweep through the same `spawn`, as the hoa plugin's `POST /api/hoa/sweep` does with the hoa checkout's `tools/sweep.py run` (sd:14967).
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) reuses the pack's mirror queue and receipts; it adds no store.
 Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs `sd-research-kit publish`.

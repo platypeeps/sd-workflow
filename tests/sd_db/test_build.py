@@ -2221,6 +2221,35 @@ class Writes(Case):
         read["carried_rulings"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
         self.assertEqual(read, {"bundle_asked": "", "asked": "", "carried_rulings": []})
 
+    def test_an_older_delivered_bundle_s_retry_holds_no_member(self):
+        """sd:14931: a member delivered beside its skipped lead, then built and delivered again in a bundle of
+        its own. The history read (`_rode`) passed over the later runs of only the newest delivered row, so a
+        Retry of the first bundle's lead after both held the member with its question and carried its answer."""
+        from sd_db.build_asked import bundle_asked  # noqa: PLC0415
+        self.skip(self.items[0], question=True)
+        build.end(self.db, self.bundle["id"], "done", "merged by fixture")
+        self.answer(self.items[0])
+        lead = build.run(self.db, self.bundle["id"])["members"][0]["id"]
+        self.build_again(self.items[1])
+        alone = self.claim()
+        self.assertEqual([row["item"] for row in alone["members"]], [self.items[1]], "the member's own build")
+        build.write(self.db, alone["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, alone["id"]))
+        build.end(self.db, alone["id"], "done", "merged by fixture")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.items[1],))  # it landed again
+        build.retry(self.db, lead, who="operator")
+        again = self.claim()
+        self.assertEqual(build.run(self.db, again["id"])["build"], lead, "the first bundle's Retry")
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?",
+                        (later(alone["created_at"], 60), again["id"]))  # a later second than the member's build
+        build.end(self.db, again["id"], "blocked", "review rounds left blockers",
+                  question=f"Build run {again['id']}: which?\nOption: A (Recommended)\nOption: B")
+        self.assertIn("waits on question note", bundle_asked(self.db, self.items[0]), "the lead's own run holds it")
+        read: dict[str, object] = {"bundle_asked": bundle_asked(self.db, self.items[1])}
+        self.answer(self.items[0])
+        read["carried_rulings"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
+        self.assertEqual(read, {"bundle_asked": "", "carried_rulings": []})
+
     def test_a_delivered_member_still_holds_its_item(self):
         """Guard: at a lane step the run holds each member it delivers; the lane owns that item until the merge."""
         self.skip(self.items[1])

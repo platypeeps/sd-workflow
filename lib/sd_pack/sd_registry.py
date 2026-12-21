@@ -156,9 +156,7 @@ class Registry:
         return order[0]
 
 
-def registry_path(
-    home: Path | str | None = None, environ: dict[str, str] | None = None
-) -> Path:
+def registry_path(home: Path | str | None = None, environ: dict[str, str] | None = None) -> Path:
     """`~/.local/share/sd/providers.yaml`, honouring an explicit home."""
     if home is not None:
         base = Path(home)
@@ -171,6 +169,18 @@ def registry_path(
 def shipped_path(checkout: Path | str) -> Path:
     """The copy in the pack checkout, which the installer seeds a home from."""
     return Path(checkout) / REGISTRY_NAME
+
+
+def machine_or_shipped(home: Path | str | None = None, environ: dict[str, str] | None = None) -> Path:
+    """The machine's registry, or this pack's own file when the machine has none (sd:15155)."""
+    machine = registry_path(home, environ)
+    try:
+        machine.lstat()  # not `exists`: a dangling link is there, and its reader refuses it
+    except FileNotFoundError:
+        return shipped_path(Path(__file__).resolve().parents[2])
+    except OSError:
+        pass  # there or not, nobody can say: the reader refuses it by name
+    return machine
 
 
 def library():
@@ -229,26 +239,16 @@ def read(
         raise RegistryError(str(error)) from None
 
 
-def read_or_report(
-    path: Path | str | None = None,
-    *,
-    home: Path | str | None = None,
-    connection: Any = None,
-    with_database: bool = False,
-    database_path: Path | str | None = None,
-) -> tuple[Registry, str]:
-    """Return the registry, or an empty registry and its refusal reason.
-
-    Bare-checkout --explain must report missing configuration without crashing;
-    a real review must refuse it. Never substitute shipped pins for the
-    operator's missing registry. Callers requiring a registry check the reason;
-    read() retains the raising interface.
-    """
+def read_or_report(path: Path | str | None = None, *, home: Path | str | None = None, connection: Any = None,
+                   with_database: bool = False, database_path: Path | str | None = None) -> tuple[Registry, str]:
+    """The registry at this one path, or an empty one and the reason, on which a real review must refuse."""
     target = Path(path) if path is not None else registry_path(home)
     try:
         return (read_runtime(target, home=home, database_path=database_path) if with_database else read(target, connection=connection)), ""
     except RegistryError as error:
         return Registry(target, {}, {}), str(error)
+    except (OSError, UnicodeError) as error:  # a folder, or bytes that are not text
+        return Registry(target, {}, {}), f"cannot read {target}: {error}"
 
 
 def read_runtime(target: Path, *, home: Path | str | None = None, database_path: Path | str | None = None) -> Registry:

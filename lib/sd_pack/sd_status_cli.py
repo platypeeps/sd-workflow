@@ -1233,7 +1233,7 @@ def backends_section(root: pathlib.Path) -> list[dict[str, str]]:
     to `providers.yaml` appears here without an edit and one removed stops
     being claimed. An unreadable or absent registry reports one `registry`
     row with its reason rather than failing the section (sd:3494);
-    `sd-review --explain` is where a missing registry is a refusal.
+    `sd-review` reads the pack's own file when the machine has none (sd:15155).
 
     Deliberately shallow: this asks the filesystem and, for `gh`, the one local
     command that answers without a network call. It is not a substitute for the
