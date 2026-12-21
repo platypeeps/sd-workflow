@@ -576,7 +576,7 @@ class TheScript(Script):
             "head": "a" * 40, "base": "b" * 40, "draft": False, "mergeable": "mergeable", "ci": "success",
             "ci_head": "a" * 40, "ci_ids": ["check:1"], "reviews": [], "events": [
                 {"id": f"comment:{actor}", "at": f"2026-09-05T1{actor}:00:00Z", "actor_id": who, "kind": "comment",
-                 "maintainer": True} for actor, who in ((0, "2"), (1, "1"))]},
+                 "posted": f"2026-09-05T1{actor}:00:00Z", "maintainer": True} for actor, who in ((0, "2"), (1, "1"))]},
             expected_revision=contributions.snapshot(self.connection, "github:" + url)["revision"])
         self.doc = contribution_screen.document(self.connection, now=NOW)
         out = self.run_page("shellRun(cmd('contribution.ack'), C.get('github:" + url + "')); await flush();")

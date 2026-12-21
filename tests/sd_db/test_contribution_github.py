@@ -80,7 +80,7 @@ class PullCollection(unittest.TestCase):
              "created_at": "2026-09-01T00:00:00Z"}]
         result = api.observation()
         self.assertEqual([(row["at"], row["posted"]) for row in result["events"]],
-                         [(AT, AT), (AT, AT), (AT, "2026-09-01T00:00:00Z")], "an edit moves `at` alone")
+                         [(AT, AT), (AT, None), (AT, "2026-09-01T00:00:00Z")], "an edit time is never `posted`")
         self.assertTrue(result["complete"])
         self.assertEqual([row["state"] for row in result["reviews"]], ["CHANGES_REQUESTED", "APPROVED"])
         self.assertEqual([row["actor_id"] for row in result["events"]], ["2", "3", "1"])
