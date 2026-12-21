@@ -78,6 +78,13 @@ class NoPlugin(unittest.TestCase):
         self.assertIn("mirror: piece not queued: sd_research_publish ships with the research plugin",
                       publishing.queue_piece(None, 1)[0])
 
+    def test_publish_now_is_refused_before_a_run_is_recorded(self):
+        state = self.base / "state"
+        with mock.patch.object(publish_drain, "state_dir", return_value=state), \
+                self.assertRaisesRegex(ValueError, "ships with the research plugin, which is not registered here"):
+            publish_drain.start(None, self.base / "lab", "notion")
+        self.assertFalse(state.exists())
+
 
 class AddKey(unittest.TestCase):
     """`add_key` adds one designation key to a literal entry, or refuses with nothing changed."""
