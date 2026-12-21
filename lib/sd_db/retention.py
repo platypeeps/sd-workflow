@@ -47,7 +47,7 @@ its snapshot restored and compared, and never before. What the table says:
                      issue closed and idle `CLOSED_KEY_AGE` goes whole, a
                      lane entry idle `LANE_KEY_AGE` (Metrics' 6mo range)
                      but its repository's newest (Metrics' person-merged share),
-                     with a pull request's observe heartbeat, once no
+                     with a pull request's successful observe heartbeat, once no
                      reader needs it: a lane entry when every item it
                      delivers is done, no kept entry names one, and it
                      owes no post-merge or release; a pull request with no
@@ -312,7 +312,7 @@ LANE_DONE_RELEASE = ("done", "stopped")
 #: The mark a lane entry's `post_merge` or `release` holds while that step is owed (`sd_lane_base.*_OWED`).
 LANE_OWED = "owed"
 
-#: The heartbeat each contribution key's observation writes, which goes once its key went.
+#: The heartbeat each contribution key's observation writes, which goes once its key went, unless it says a failure.
 OBSERVE_HEARTBEAT = "contribution-observe:"
 
 #: How long an aged table row stays (sd:13584): judgment, request outcomes, closed shadow rows, released runs.
@@ -1006,7 +1006,7 @@ def _closed_lanes(connection, cutoff: str) -> list[str]:
 
 def drop_closed_keys(connection, *, now: datetime) -> int:
     """Delete each closed `CLOSED_CHECKPOINTS` key idle `CLOSED_KEY_AGE`, every `RETIRED_CHECKPOINTS` row, and
-    each old `OBSERVE_HEARTBEAT` key whose contribution key is gone; how many rows went.
+    each old, successful `OBSERVE_HEARTBEAT` key whose contribution key is gone; how many rows went.
 
     One transaction, each rule one statement that reads the newest row and deletes under the write lock, so a
     key written since is seen and kept. A newest body that is not JSON keeps its key: `CASE` evaluates the
@@ -1030,11 +1030,14 @@ def drop_closed_keys(connection, *, now: datetime) -> int:
             deleted += connection.execute(
                 "DELETE FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ?", _key_range(prefix)).rowcount
         # A heartbeat whose key still has a checkpoint stays at any age: with no observation and no heartbeat
-        # `contribution_sync` reads the key as never tried.
+        # `contribution_sync` reads the key as never tried. A failed one stays with no checkpoint too: a key that
+        # never completed a read has none, and `contributions._freshness` shows its reason (sd:14902).
         deleted += connection.execute(
             "DELETE FROM state WHERE kind = 'heartbeat' AND key IN (SELECT beat.key FROM state AS beat"
             " WHERE beat.kind = 'heartbeat' AND beat.key >= ? AND beat.key < ? GROUP BY beat.key"
-            " HAVING MAX(beat.timestamp) < ? AND NOT EXISTS (SELECT 1 FROM state AS kept"
+            " HAVING MAX(beat.timestamp) < ?"
+            " AND MIN(CASE WHEN json_valid(beat.body) THEN json_extract(beat.body, '$.ok') ELSE 0 END) = 1"
+            " AND NOT EXISTS (SELECT 1 FROM state AS kept"
             "  WHERE kept.kind = 'checkpoint' AND kept.key = 'contribution:' || substr(beat.key, ?)))",
             (*_key_range(OBSERVE_HEARTBEAT), cutoff, len(OBSERVE_HEARTBEAT) + 1)).rowcount
     return deleted

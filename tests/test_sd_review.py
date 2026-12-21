@@ -1814,66 +1814,109 @@ class AnEmptyChainThatWantedReviewersTests(ReviewFixture):
 
 
 class NoRegistryOnThisMachineTests(ReviewFixture):
-    """A machine with no installed registry still answers.
+    """A clone alone reviews: with no machine registry, the pack's own file is read (sd:15155).
 
-    CI found this, not a test. The routing lane runs `sd-review --explain` on a
-    bare runner, which has never run the installer, and the first version of the
-    registry reader let the refusal reach `main` and exit 2: `sd-review: error:
-    no provider registry at /home/runner/.local/share/sd/providers.yaml`. The
-    lane exists to report the plan and asks nobody, so needing an install to
-    print one was backwards.
+    A machine registry or a database order still wins, and one that is there
+    but does not read refuses. Consent does not change with the file.
     """
 
-    def bare(self) -> dict[str, str]:
-        """An environment whose HOME holds no registry."""
-        empty = self.tmp / "no-registry-home"
-        empty.mkdir()
-        return {"HOME": str(empty)}
+    SHIPPED = REPO_ROOT / "providers.yaml"
 
-    def test_explain_answers_without_an_installed_registry(self) -> None:
-        root = self.make_repo()
-        runner = FakeRunner()
-        result = sd_review.review(
-            root, namespace(explain=True), runner, self.bare(), self.chatgpt_home()
-        )
-        self.assertEqual(result["status"], "explained")
-        self.assertIn("no provider registry", result["registry_refusal"])
-        self.assertEqual(result["providers"], [])
-        self.assertEqual(runner.calls, [])
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = self.tmp / "no-registry-home"
+        self.home.mkdir()
+        self.machine = self.home / ".local/share/sd/providers.yaml"
 
-    def test_the_explain_render_prints_the_reason(self) -> None:
+    def run_bare(self, root: pathlib.Path, runner: FakeRunner | None = None, **overrides: Any) -> dict[str, Any]:
+        return sd_review.review(root, namespace(**overrides), runner or FakeRunner(),
+                                self.environment(HOME=str(self.home)), self.chatgpt_home())
+
+    def changed_repo(self, consent: bool) -> pathlib.Path:
         root = self.make_repo()
-        result = sd_review.review(
-            root, namespace(explain=True), FakeRunner(), self.bare(), self.chatgpt_home()
-        )
+        for step in (["rm", "--quiet", "CLAUDE.local.md"], ["commit", "--quiet", "-m", "no consent"]):
+            subprocess.run(["git", *step], cwd=str(root), check=True, capture_output=True, env=clean_environment())
+        if consent:
+            done = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "bin/sd_install.py"), "--repo", str(root),
+                 "--reviewers", "codex", "--home", str(self.home)],
+                capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+                env=clean_environment(HOME=str(self.home)))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+        return root
+
+    def assert_nothing_installed(self) -> None:
+        self.assertFalse(self.machine.exists(), "a review wrote the machine registry")
+        self.assertEqual(list(self.home.rglob("sd.db")), [])
+
+    def test_the_installers_consent_then_a_review_finish_from_the_clone_alone(self) -> None:
+        root = self.changed_repo(consent=True)
+        self.assertIn('reviewers: "codex@codex+', (root / "CLAUDE.local.md").read_text(encoding="utf-8"))
+        runner = FakeRunner({"sd-check": sd_review.Completed(0, "{}", "")})
+        result = self.run_bare(root, runner)
+        self.assertEqual(result["status"], "clean", result["registry_refusal"])
+        self.assertEqual(len(codex_sessions(runner)), 1)
+        self.assert_nothing_installed()
+
+    def test_the_order_line_names_the_shipped_file(self) -> None:
+        result = self.run_bare(self.make_repo(), explain=True)
         stream = io.StringIO()
         sd_review.render(result, stream)
-        self.assertIn("no provider registry", stream.getvalue())
+        self.assertEqual(result["registry_refusal"], "")
+        self.assertIn(f"  order from  file {self.SHIPPED} (roles:); no provider database\n", stream.getvalue())
 
-    def test_a_real_review_is_unavailable_and_not_skipped(self) -> None:
-        """`skipped` exits 0 and means "nothing needed reviewing". A machine
-        that could not have reviewed anything must not borrow that word."""
-
-        root = self.make_repo()
-        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+    def test_with_no_consent_nothing_is_sent(self) -> None:
+        """`skipped` exits 0 and means "nothing needed reviewing"; this must not borrow that word."""
+        root = self.changed_repo(consent=False)
         runner = FakeRunner({"sd-check": sd_review.Completed(0, "{}", "")})
-        result = sd_review.review(
-            root, namespace(), runner, self.bare(), self.chatgpt_home()
-        )
+        result = self.run_bare(root, runner)
         self.assertEqual(result["status"], "unavailable")
         self.assertEqual(sd_review.STATUS_EXIT[result["status"]], sd_review.EXIT_GATE)
-        self.assertNotEqual(sd_review.STATUS_EXIT[result["status"]], sd_review.EXIT_OK)
+        self.assertEqual(result["registry_refusal"], "")
+        self.assertTrue(result["consent_refusal"])
+        self.assertEqual([call["argv"][0] for call in runner.calls
+                          if pathlib.Path(call["argv"][0]).name in ("codex", "agy", "claude")], [])
+        self.assert_nothing_installed()
 
-    def test_a_named_provider_is_refused_rather_than_answered_emptily(self) -> None:
-        """With no registry, `pick` would say "no provider 'codex'", which reads
-        as "that name is wrong" rather than "there is no registry here"."""
-
+    def test_a_machine_registry_that_does_not_read_refuses(self) -> None:
         root = self.make_repo()
-        with self.assertRaises(sd_review.sd_registry.RegistryError) as caught:
-            sd_review.review(
-                root, namespace(provider="codex"), FakeRunner(), self.bare(), self.chatgpt_home()
-            )
-        self.assertIn("no provider registry", str(caught.exception))
+        self.machine.parent.mkdir(parents=True)
+        for name, body in (("syntax", b"providers: [\n"), ("empty", b""), ("bytes", b"\xff\xfe"),
+                           ("folder", None), ("dangling link", "nowhere.yaml")):
+            with self.subTest(name):
+                if body is None:
+                    self.machine.mkdir()
+                elif isinstance(body, str):
+                    self.machine.symlink_to(self.home / body)
+                else:
+                    self.machine.write_bytes(body)
+                self.assertTrue(self.run_bare(root, explain=True)["registry_refusal"])
+                with self.assertRaises(sd_review.sd_registry.RegistryError):
+                    self.run_bare(root, provider="codex")
+                self.machine.rmdir() if body is None else self.machine.unlink()
+
+    def test_a_present_machine_registry_wins(self) -> None:
+        self.machine.parent.mkdir(parents=True)
+        self.machine.write_text(FIXTURE_REGISTRY, encoding="utf-8")
+        result = self.run_bare(self.make_repo(), explain=True)
+        self.assertEqual(result["registry"], str(self.machine))
+        self.assertEqual([row["provider"] for row in result["chain"]], ["codex", "second"])
+
+    def test_a_database_order_wins_over_the_shipped_one(self) -> None:
+        sd_review.sd_lib.import_sd_db()
+        from sd_db import connect, initialise
+        from sd_db.registry import read, seed
+        self.machine.parent.mkdir(parents=True)
+        initialise(self.machine.with_name("sd.db"))
+        connection = connect(self.machine.with_name("sd.db"))
+        self.addCleanup(connection.close)
+        with connection:
+            seed(connection, read(self.SHIPPED))
+            connection.execute("UPDATE provider SET reviewer_rank=9 WHERE name='codex'")
+        result = self.run_bare(self.make_repo(), explain=True)
+        self.assertEqual([row["provider"] for row in result["chain"]], ["agy", "claude", "codex"])
+        self.assertTrue(result["order_source"].startswith("database "), result["order_source"])
 
 
 class TheRoutingLaneRunsOnABareRunner(ReviewFixture):
@@ -1881,7 +1924,8 @@ class TheRoutingLaneRunsOnABareRunner(ReviewFixture):
 
     `.github/actions/review-route` calls `bin/sd-review --scope pr --explain`
     and fails the job on a non-zero exit. This asserts that exit code against a
-    HOME with no registry, which is what a GitHub runner is.
+    HOME with no registry, which is what a GitHub runner is; it reads the
+    pack's own file (sd:15155).
     """
 
     def test_explain_exits_zero_with_an_empty_home(self) -> None:
@@ -1896,29 +1940,24 @@ class TheRoutingLaneRunsOnABareRunner(ReviewFixture):
             env={**os.environ, "HOME": str(empty)},
         )
         self.assertEqual(finished.returncode, 0, finished.stderr)
-        self.assertIn("no provider registry", finished.stdout)
+        self.assertIn(f"order from  file {REPO_ROOT / 'providers.yaml'}", finished.stdout)
 
 
 class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
     """The provider-capability lines print where a person can act on them.
 
     Five lines of `--explain` -- providers, consent, codex auth, env scrub and
-    the reviewer chain -- describe a workstation. A GitHub runner can satisfy
-    none of them by construction: `CLAUDE.local.md` is gitignored globally and
-    tracked in no repository of this fleet, and no provider registry is
-    installed anywhere in it. Across eight consumers the block printed 283
-    times in 30 days and named a provider on none of them.
-
-    The lane stays. The rest of its report is the reason: the same runs
-    produce a real routing tier, and six of the eight name an unattributed
-    commit together with the command that fixes it.
+    the reviewer chain -- say nothing when the machine's registry does not
+    read. The rest of the report still prints, with the refusal. A machine
+    with no registry reads the pack's own, so it gets every line (sd:15155).
     """
 
-    def bare(self) -> dict[str, str]:
-        """A HOME with no registry, which is what a GitHub runner is."""
-        empty = self.tmp / "gated-home"
-        empty.mkdir()
-        return {"HOME": str(empty)}
+    def broken(self) -> dict[str, str]:
+        """A HOME whose registry is there and does not read."""
+        home = self.tmp / "gated-home"
+        (home / ".local/share/sd").mkdir(parents=True)
+        (home / ".local/share/sd/providers.yaml").write_text("providers: [\n", encoding="utf-8")
+        return {"HOME": str(home)}
 
     def explained(self, env: Mapping[str, str]) -> tuple[dict, str]:
         root = self.make_repo()
@@ -1929,26 +1968,15 @@ class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
         sd_review.render(result, stream)
         return result, stream.getvalue()
 
-    def test_a_runner_is_not_told_to_configure_what_it_cannot_hold(self) -> None:
-        _, text = self.explained(self.bare())
+    def test_a_broken_registry_prints_no_provider_line(self) -> None:
+        _, text = self.explained(self.broken())
         for absent in ("providers  ", "codex auth", "env scrub", "reviewer chain"):
             self.assertNotIn(absent, text)
-
-    def test_the_suppression_says_so_rather_than_going_quiet(self) -> None:
-        """A reader who sees five lines vanish must be able to tell the
-        difference between "suppressed" and "the tool forgot"."""
-
-        _, text = self.explained(self.bare())
-        self.assertIn("no provider registry", text)
-        self.assertIn("the provider lines are not reported", text)
 
     def test_the_suppression_prints_the_registry_refusal_itself(self) -> None:
         """A registry that is present but unreadable must not be called absent (sd:1000)."""
 
-        home = self.tmp / "broken-home"
-        (home / ".local" / "share" / "sd").mkdir(parents=True)
-        (home / ".local" / "share" / "sd" / "providers.yaml").write_text("providers: [\n", encoding="utf-8")
-        result, text = self.explained({"HOME": str(home)})
+        result, text = self.explained(self.broken())
         self.assertTrue(result["registry_refusal"])
         self.assertNotIn("no provider registry", result["registry_refusal"])
         self.assertIn(result["registry_refusal"], text)
@@ -1958,7 +1986,7 @@ class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
     def test_what_the_lane_is_kept_for_still_prints(self) -> None:
         """The gate is five lines wide, not the whole report."""
 
-        _, text = self.explained(self.bare())
+        _, text = self.explained(self.broken())
         for kept in ("scope", "subject", "route", "because"):
             self.assertIn(kept, text)
         self.assertIn("explain only, nothing ran", text)
@@ -1974,13 +2002,13 @@ class TheWorkstationLaneIsNotPrintedWhereItCannotBeReached(ReviewFixture):
 
     def test_json_carries_the_fields_either_way(self) -> None:
         """The gate is a print-time condition. A caller reading `--explain
-        --json` sees the same keys on a runner as on a workstation, which is
+        --json` sees the same keys with a broken registry as with one that reads, which is
         what keeps this a display change rather than a loss of data."""
 
-        result, _ = self.explained(self.bare())
+        result, _ = self.explained(self.broken())
         for key in ("providers", "registry", "registry_refusal", "consent_refusal", "chain"):
             self.assertIn(key, result)
-        self.assertIn("no provider registry", result["registry_refusal"])
+        self.assertTrue(result["registry_refusal"])
 
     def test_the_predicate_answers_on_each_leg_on_its_own(self) -> None:
         """Either half is enough: a registry that reads, or a reviewer that

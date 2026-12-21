@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
+from .activity_reads import delivery_notes, exec_note_count, recent_builds
 from .errors import SdDbError
 from .recurrence import MAX_LEAD_DAYS
 
@@ -1401,6 +1402,11 @@ def item_shadow(
 __all__ += ["BillUsage", "Usage", "month_of", "usage_month"]
 
 
+#: The cost bases whose dollars are a list-price equivalent, not spend a call adds (sd:12595); Metrics
+#: draws the same two as a vendor window (`metrics.js` `windowed`).
+FIXED_BASES = frozenset({"subscription", "plan"})
+
+
 @dataclass(frozen=True)
 class BillUsage:
     """One bill's four numbers for the month, and the points its burn is drawn from.
@@ -1451,6 +1457,12 @@ class Usage:
     held: float
     unbilled: float | None = None
     areas: tuple[dict, ...] = ()
+    #: sd:12595: `spent` split in three. `subscription` is the spend on a bill whose basis is in
+    #: `FIXED_BASES`: its list-price equivalent, a fixed cost paid whatever the use. `marginal` is the
+    #: spend on every other bill, the dollars a call adds. `unbilled` is the third part: a row on no
+    #: bill has no known basis, so it is neither.
+    subscription: float = 0.0
+    marginal: float = 0.0
 
     def document(self) -> dict:
         """The plain shape both faces serialise; the JSON is the same bytes."""
@@ -1460,6 +1472,7 @@ class Usage:
             "roles": list(self.roles), "bound": list(self.bound),
             "meter": list(self.meter), "spent": self.spent, "held": self.held,
             "unbilled": self.unbilled, "areas": list(self.areas),
+            "subscription": self.subscription, "marginal": self.marginal,
         }
 
 
@@ -1609,50 +1622,16 @@ def _usage_reads(
         total = areas.setdefault(row["area"], dict.fromkeys(("calls", "spent", "held", "tokens_in", "tokens_out"), 0))
         for key in total:
             total[key] += row[key]
+    fixed = sum(bill.spent for bill in bills if bill.cost_basis in FIXED_BASES)
     return Usage(
         month=month, days=days, today=today, bills=tuple(bills),
         roles=tuple(dict(row) for row in roles), areas=tuple({"area": name, **areas[name]} for name in sorted(areas)), bound=tuple(dict(row) for row in bound),
         meter=tuple(dict(row) for row in meter),
         spent=round(sum(bill.spent for bill in bills) + (unbilled or 0.0), 6),
         held=round(sum(bill.held for bill in bills), 6), unbilled=unbilled,
+        subscription=round(fixed, 6),
+        marginal=round(sum(bill.spent for bill in bills if bill.cost_basis not in FIXED_BASES), 6),
     )
-
-
-def delivery_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
-    """The delivery notes `ship.note_merge` wrote on or after the day of `since`, oldest first, with the item's title.
-
-    The day is a coarse bound, since note stamps carry either `Z` or `+00:00`;
-    the caller compares each stamp exactly. Behind the dashboard's Activity (sd:2111).
-    `body` is the marker line, then the evidence JSON: a note from before
-    sd:3508 carries it, and a later note's comes from its `ship.delivery_key` row.
-    """
-    return connection.execute(
-        "SELECT note.id, note.item, note.timestamp, "
-        "CASE WHEN instr(note.body, char(10)) THEN note.body ELSE note.body || coalesce(char(10) || ("
-        "  SELECT state.body FROM state WHERE state.kind = 'verified' AND state.key = "
-        "  'code-delivery:' || note.item || ':' || substr(note.body, instr(note.body, ' at ') + 4) "
-        "  ORDER BY state.id DESC LIMIT 1), '') END AS body, "
-        "item.title FROM note LEFT JOIN item ON item.id = note.item "
-        "WHERE note.kind = 'comment' AND note.body LIKE 'Code delivery %' AND substr(note.timestamp, 1, 10) >= ? "
-        "ORDER BY note.id", (since[:10],)).fetchall()
-
-
-def recent_builds(connection: sqlite3.Connection, *, since: str, exclude_roles=("exec",)) -> list[tuple[int, str | None]]:
-    """(id, item repository) of builds that started or ended on or after the day of `since`, but for `exclude_roles`.
-
-    A coarse bound, as `delivery_notes`; behind the dashboard's Activity (sd:2111), whose repository filter needs the item's repository.
-    """
-    marks = ", ".join("?" for _ in exclude_roles) or "''"
-    return [(row[0], row[1]) for row in connection.execute(
-        f"SELECT build.id, item.repo FROM build LEFT JOIN item ON item.id = build.item "
-        f"WHERE build.role NOT IN ({marks}) "
-        "AND (substr(build.started, 1, 10) >= ? OR substr(build.ended, 1, 10) >= ?) ORDER BY build.id",
-        (*exclude_roles, since[:10], since[:10]))]
-
-
-def exec_note_count(connection: sqlite3.Connection) -> int:
-    """How many `exec` notes the journal holds, from every writer; Activity says how many its capped read left out (sd:2111)."""
-    return connection.execute("SELECT count(*) FROM note WHERE kind = 'exec'").fetchone()[0]
 
 
 __all__ += ["delivery_notes", "exec_note_count", "recent_builds"]

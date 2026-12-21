@@ -110,7 +110,7 @@ class ReadEnvResolvesSecretRefs(unittest.TestCase):
         self.assertIn("Export TOKEN", str(caught.exception))
 
     def test_a_secret_error_is_a_value_error_callers_already_catch(self) -> None:
-        """home_screen catches `ValueError` from this reader, as for `EnvFileError`."""
+        """The home plugin catches `ValueError` from this reader, as for `EnvFileError`."""
         self.assertTrue(issubclass(config.SecretError, ValueError))
 
 
