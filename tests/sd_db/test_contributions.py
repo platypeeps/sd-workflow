@@ -60,6 +60,8 @@ class ContributionCase(unittest.TestCase):
         value = {"id": "event:1", "at": T0, "actor_id": "2", "kind": kind,
                  "maintainer": True, "mentions_operator": False, "url": URL + "#issuecomment-1"}
         value.update(changes)
+        if kind == "comment":
+            value.setdefault("posted", value["at"])
         return value
 
     def metadata(self):
@@ -1473,6 +1475,8 @@ class ReRequestedReview(ContributionCase):
         for name, events, reasons in (
                 ("reply first", [reply, self.event(id="ask:1", at=T2)], ["Maintainer comment"]),
                 ("same second", [reply, self.event(id="ask:1", at=T1)], ["Maintainer comment"]),
+                ("an older reply edited later", [self.event(id="reply:1", at=T2, posted=T0, actor_id="1"),
+                                                 self.event(id="ask:1", at=T1)], ["Maintainer comment"]),
                 ("another's reply", [self.event(id="ask:1"), self.event(id="chat:1", at=T1, actor_id="3", maintainer=False)],
                  ["Maintainer comment"]),
                 ("one of two", [self.event(id="ask:2", at=T2), reply, self.event(id="ask:1")], [hint, "Maintainer comment"])):

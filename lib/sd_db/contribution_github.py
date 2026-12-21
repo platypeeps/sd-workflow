@@ -352,7 +352,9 @@ def _comment(row, kind, url, operator, *, at, automation=frozenset()):
     body = row.get("body")
     if not isinstance(body, str):
         raise Unavailable("comment body is unavailable")
+    # `at` is the last edit, which renews the event; `posted` is when it was written (sd:13741).
     return {"id": f"{kind}:{row['id']}:{at}", "actor_id": actor["id"], "kind": "comment", "at": _at(at),
+            "posted": _at(row.get("created_at") or at),
             "maintainer": not automated and row.get("author_association") in MAINTAINERS,
             "mentions_operator": bool(re.search(r"(?<![\w@])@" + re.escape(operator["login"]) + r"(?![\w-])", body, re.I)),
             "url": row.get("html_url", url)}
