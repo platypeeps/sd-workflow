@@ -3,7 +3,7 @@
 -- 2026-10-27 to 2026-11-28, USD 15,033.54, recorded before the runner
 -- named either. Every one is subscription list price, so Metrics shows
 -- it apart from marginal spend (`reads.FIXED_BASES`).
--- `old_shapes.counts` counts the rows: `sd-db status` on a copy of the hub
+-- `old_shapes.counts` counts the rows: `sd db status` on a copy of the hub
 -- store, before and after this file runs, is the dry run.
 --
 -- No row is added or removed, and no amount moves. Only a `run` row with

@@ -422,7 +422,7 @@ class TheNowRow(FixCase):
     def test_every_dark_row_today_raises_starts_a_session_while_the_read_still_raises_it(self):
         """sd:5954: Today raised dark lane, gate, reports, mail and live rows and a partial repos row, and Fix on each was a
         400 or a 409. Each is confirmed by Today's own read now and starts claude in this checkout on the dark prompt."""
-        from sd_dashboard import active_sessions, now_screen, today_mail, today_reports
+        from sd_dashboard import active_sessions, now_screen, today_reports
         from sd_db import reads
 
         def lane_down(connection, now):
@@ -435,7 +435,7 @@ class TheNowRow(FixCase):
             return {"problems": [], "problems_more": 0, "problems_capped": False, "problems_error": "database is locked",
                     "briefs": [], "briefs_more": 0, "briefs_error": "", "briefs_skipped": 0}
 
-        def mail(connection, **_):
+        def mail(connection, now):
             return {"mail": [], "mail_more": 0, "mail_unread": [{"repo": "hoa", "reason": "no alias"}], "mail_error": ""}
 
         def live(connection, **_):
@@ -444,7 +444,7 @@ class TheNowRow(FixCase):
         self.running()
         cases = (("dark:lane", mock_lanes(lane_down)), ("dark:gate", mock_lanes(gate_down)),
                  ("dark:reports", patch.object(today_reports, "document", reports)),
-                 ("dark:mail", patch.object(today_mail, "document", mail)),
+                 ("dark:mail", patch.object(now_screen, "_mail", mail)),
                  ("dark:live", patch.object(active_sessions, "document", live)),
                  # pack sd:7706: the flaky heads' lane read raises its own partial row, and ROW_ID refused it.
                  ("dark:flaky", patch.object(reads, "lane_entries", side_effect=sqlite3.OperationalError("locked"))))

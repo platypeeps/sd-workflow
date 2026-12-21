@@ -568,7 +568,8 @@ def validate_payload(manifest: dict[str, object], root: pathlib.Path) -> dict[st
     found: dict[str, list[str]] = {}
     for key, value in (("skills", manifest.get("skills")), ("agents", manifest.get("agents")),
                        ("bin", manifest.get("bin"))):
-        if value is None:
+        # Only a key left out lists nothing: the installer prunes on that, so a null refuses.
+        if key not in manifest:
             continue
         names = name_list(value, f"`{key}`")
         for name in names:
