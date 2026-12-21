@@ -5,6 +5,9 @@ the dashboard run them, so a help text answers what to type and what the exit
 status means, not why the tool exists. Each module docstring keeps the why.
 """
 
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import subprocess
