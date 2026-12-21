@@ -135,7 +135,7 @@ from .build_run_fix import FixSteps
 from .build_run_heart import Heart, diagnose_signals, last_tool_call, process_tree, say
 from .build_run_judge import ASIDE as ASIDE
 from .build_run_judge import RATE_LIMIT_MARKERS as RATE_LIMIT_MARKERS
-from .build_run_judge import READ_SECONDS, Unread, _read, judge
+from .build_run_judge import READ_SECONDS, Unlisted, Unread, _read, judge
 from .build_run_judge import changed_lines as changed_lines
 from .build_run_judge import defined_names as defined_names
 from .build_run_judge import function_words as function_words
@@ -699,7 +699,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         try:
             if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
                 return f"the builder left worktree {self.work} dirty"
-            ahead = _read([*self.tools.git, "-C", str(self.work), "rev-list", "--count", f"{self.base()}..HEAD"], env=self.env)
+            ahead = _read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
+                           f"{self.builder_base()}..HEAD"], env=self.env)
         except Unread as unread:
             return f"the worktree was not read: {unread}"
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
@@ -710,13 +711,27 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         stacked = self.stacked()
         return f"origin/{stacked[0]}" if stacked else self.default_base()
 
+    def builder_base(self) -> str:
+        """`base` for the builder's brief and its done check. A failed pull request listing gives `default_base`
+        and one warning note, so a GitHub outage does not stop the builder (sd:15024); the review and the lane
+        step read `base` and `stacked` again, and never go on from this guess."""
+        try:
+            return self.base()
+        except Unlisted as unlisted:
+            base, why = self.default_base(), str(unlisted)
+            self.once("unlisted", lambda: add_note(
+                self.db, self.lead, "comment", f"Build run {self.ident}: warning: the open pull requests were not "
+                f"listed, so the builder works from {base}; the review reads them again: {why}"))
+            return base
+
     def stacked(self) -> tuple[str, str] | None:
         """sd:14233: `(base, url)` of the nearest open pull request whose head this branch holds, when it
         targets a branch other than `default_base`: a builder reset the branch onto a stacked pull request.
         A nearer one into the default base outranks an older stacked one; a tie stays stacked (sd:15109). None
         before the worktree exists, off GitHub, when no origin branch but the default base is under the head
         (no gh call then), or when no such pull request is open. A head the default base holds too is no
-        stack. A failed read raises `Unread`, never a guessed base; the base is fetched once found.
+        stack. A failed read raises `Unread` (`Unlisted` for the pull requests), never a guessed base; the base is
+        fetched once found.
         """
         if not (self.work / ".git").exists():  # a folder git has not made a worktree yet holds no refs to read
             return None
@@ -730,16 +745,16 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if self.open_pulls is None:
             repository = self.github()
             # shortcut: the first 100 open pull requests only; page when a repository keeps more open.
-            listed = _read([*self.tools.gh, "pr", "list", "--repo", repository, "--state", "open", "--json",
-                            "url,baseRefName,headRefOid", "--limit", "100"], env=self.env) if repository else "[]"
             try:
-                rows = json.loads(listed)
-            except ValueError:
-                raise Unread("gh pr list answered no JSON") from None
+                rows = json.loads(_read([*self.tools.gh, "pr", "list", "--repo", repository, "--state", "open", "--json",
+                                         "url,baseRefName,headRefOid", "--limit", "100"], env=self.env)
+                                  if repository else "[]")
+            except (Unread, ValueError) as error:  # no answer, or one that is no JSON
+                raise Unlisted(f"gh pr list was not read: {error}") from None
             if not isinstance(rows, list) or not all(
                     isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key]
                                                   for key in ("url", "baseRefName", "headRefOid")) for row in rows):
-                raise Unread("gh pr list gave no pull requests with a url, base and head")
+                raise Unlisted("gh pr list gave no pull requests with a url, base and head")
             self.open_pulls = rows
         def holds(row: dict) -> bool:
             return self.ancestor(row["headRefOid"], "HEAD") and not self.ancestor(row["headRefOid"], default)

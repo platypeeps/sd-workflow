@@ -9696,6 +9696,21 @@ class Tick(Case):
         self.assertIn("whose lane entry failed", supervisor.brief()["findings"])
         self.assertIn("gate red", supervisor.brief()["findings"])
 
+    def test_a_failed_gh_listing_warns_and_the_builder_of_a_failed_branchs_rebuild_still_starts(self):
+        """sd:15024: the failed branch's origin copy sits under the rebuild's head, so its brief asked GitHub for
+        a stack and an outage ended the run before its builder. The review still refuses a guessed base."""
+        self.rebuilt_after_lane_failure(2, closes=True)
+        support.git(self.repo, "push", "-q", "origin", self.failed_branch)
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit('gh: HTTP 502')"])
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), 1, ended)
+        self.assertEqual((ended["outcome"], self.calls("sd-review")), (None, []), ended)
+        self.assertIn("HTTP 502", ended["why"])
+        [warned] = [body for body in self.notes(self.items[0]) if "pull requests were not listed" in body]
+        self.assertIn("HTTP 502", warned)
+
     def test_a_fresh_build_starts_from_the_failed_branch_as_the_operator_left_it(self):
         """Review of build/sd-1808: it preferred the entry's head, so a commit the operator removed from the failed
         branch came back. It starts from the branch's tip now."""

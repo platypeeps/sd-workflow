@@ -144,7 +144,8 @@ class BuildSteps:
             return None
         if not tip:
             return None
-        cited = self.cited(self.repo, self.base(), tip, "")
+        # Never `base`: `started` asks again once the worktree exists, and must get the answer `worktree` acted on.
+        cited = self.cited(self.repo, self.default_base(), tip, "")
         if cited is None:
             self.start_refused = "has commits whose trailers did not read"
             return None
@@ -320,8 +321,8 @@ class BuildSteps:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
             f"SELECT id, title FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
-        return {"worktree": self.work, "branch": self.row["branch"], "base": self.base(), "title": self.title,
-                "body": self.body,
+        return {"worktree": self.work, "branch": self.row["branch"], "base": self.builder_base(),
+                "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
                 "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules()}
