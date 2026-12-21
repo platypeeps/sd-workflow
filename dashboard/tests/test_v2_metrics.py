@@ -3062,7 +3062,16 @@ class TheScript(Controlled):
         out = self.run_page("R.lamps = ELS.annunciator.html; open('spend'); R.det = ELS.details.html; R.note = ELS['bills-note'].textContent;")
         self.assertRegex(out["R"]["lamps"], r'data-cell="spend" data-ev="spend" data-view="spend" data-state="ok".*?<b>\$83.00</b>')
         self.assertIn("<dt>No bill</dt><dd>$3.00</dd>", out["R"]["det"])
-        self.assertTrue(out["R"]["note"].startswith("Total $83.00 spent ($3.00 on no bill) and $0.00 held in 2026-09."), out["R"]["note"])
+        self.assertTrue(out["R"]["note"].startswith("Total $83.00 spent: $80.00 marginal, $0.00 subscription list price, "
+                                                    "$3.00 on no bill and $0.00 held in 2026-09."), out["R"]["note"])
+
+    def test_the_bills_note_splits_subscription_list_price_from_marginal_spend(self):
+        """sd:12595: a plan or subscription bill's dollars are its list price, apart from marginal spend."""
+        self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill="plan", role="author", usd=5)
+        out = self.run_page("open('spend'); R.note = ELS['bills-note'].textContent;")
+        self.assertTrue(out["R"]["note"].startswith(
+            "Total $85.00 spent: $80.00 marginal, $5.00 subscription list price and $0.00 held in 2026-09."),
+            out["R"]["note"])
 
     def test_the_panels_are_four_groups_each_with_at_most_three_lines(self):
         """sd:11196: below Readings, four groups: Spend, Delivery flow, Review quality, Cost and attention. Each

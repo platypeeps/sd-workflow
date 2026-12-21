@@ -54,29 +54,38 @@ def default_ownership(root: pathlib.Path) -> Any:
 def refuse_unowned_manual(root: pathlib.Path) -> None:
     """Refuse a `--manual` grant the runner's merge would refuse as `ownership_refused` (sd:13125).
 
-    A `--manual` merge needs this account alone to administer and push the repository; only a row that
-    says `auto` lets a co-owned or push-only one merge (`merge_ownership` in `sd-ship`). That merge
-    refused after a full prepare; the same answer refuses here, before anything is queued or pushed.
-    A question the remote did not answer refuses nothing: merge asks again.
-    A hub that did not answer the row read keeps its `HUB_UNAVAILABLE`: the
-    row may say `auto`, so that is no ownership refusal (lane review of
-    sd:14073). Any other row that did not read as `auto`, a missing one or a
-    read that failed, grants nothing, and the refusal names why.
+    The rule is merge's (`merge_ownership` in `sd-ship`), before anything is queued or pushed: a
+    written `guest` mode has no merge authority, and a mode line that does not read fails merge too.
+    Then the remote's answer: owned merges; a row that says `auto` stands in only for other pushers
+    or for push without admin, never for a fork or no push right. A question the remote did not
+    answer refuses nothing: merge asks again. A hub that did not answer the row read keeps its
+    `HUB_UNAVAILABLE`: the row may say `auto`, so that is no ownership refusal (lane review of
+    sd:14073). Any other row that did not read as `auto` grants nothing, and the refusal names why.
     """
     import sd_lane_train  # noqa: PLC0415 -- the row reader lives above this module; loaded by now
 
-    unread = ""
+    hint, unread = "merge by hand", ""
     try:
-        if sd_lane_train.default_runner_merge(root) == "auto":
+        why = "guest mode has no merge authority" if sd_lib.written_mode(root) == "guest" else ""
+    except sd_lib.ConfigError as error:
+        why = f"its mode line does not read: {error}"
+    if not why:
+        auto = False
+        try:
+            auto = sd_lane_train.default_runner_merge(root) == "auto"
+        except LaneError as error:
+            if error.code == HUB_UNAVAILABLE:
+                raise
+            unread = f" repo.runner_merge did not read as auto: {error}."
+        answer = default_ownership(root)
+        if answer is None or answer.full or not answer.answered:
             return
-    except LaneError as error:
-        if error.code == HUB_UNAVAILABLE:
-            raise
-        unread = f" repo.runner_merge did not read as auto: {error}."
-    answer = default_ownership(root)
-    if answer is None or answer.full or not answer.answered:
-        return
-    raise LaneError(f"--manual merges only where this account alone owns the repository, and {answer.reason}; "
-                    "the runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
-                    "was queued or pushed. Set repo.runner_merge to auto with `sd db repo runner-merge <path> "
-                    f"auto` if the other pushers are expected, or merge by hand.{unread}", code="ownership_refused")
+        if sd_lib.coownership_only(answer) or sd_lib.push_only(answer):
+            if auto:
+                return
+            hint = ("set repo.runner_merge to auto with `sd db repo runner-merge <path> auto` if the other "
+                    "pushers are expected, or merge by hand")
+        why = answer.reason
+    raise LaneError(f"--manual merges only where this account may merge the repository, and {why}; the "
+                    "runner's merge would refuse it as ownership_refused after a full prepare, so nothing "
+                    f"was queued or pushed. To land it, {hint}.{unread}", code="ownership_refused")

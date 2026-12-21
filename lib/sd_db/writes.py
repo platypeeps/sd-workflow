@@ -27,6 +27,7 @@ from typing import Any
 from . import paths
 from .database import transaction
 from .errors import SdDbError
+from .hygiene import moved_waits
 from .reads import item_lane_entries, stale_lane_ended
 
 #: The item statuses, and the note kind a change writes. `parked` is a pause (sd:11275): a park records the
@@ -502,16 +503,15 @@ def _transition(
                     (item, stamp, f"Parked by {who}: {reason}", session or who))
         elif reason:
             note += f": {reason}"
-        if current == "done":
-            # Read when the rule runs: `workflow` imports this module.
-            from .workflow import reopen_waits
-
-            if waits := reopen_waits(connection, item, stamp):
-                note += f"; {waits}"
+        tail, said = moved_waits(connection, item, current, target, stamp)
+        note += tail
         connection.execute(
             "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
             (item, stamp, STATUS_CHANGE, note, session or who),
         )
+        if said:
+            connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, 'comment', ?, ?)",
+                               (item, stamp, said, session or who))
     return current
 
 
