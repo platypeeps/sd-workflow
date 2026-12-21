@@ -33,7 +33,9 @@ class NoItemPublication(unittest.TestCase):
         fixture.ShipCase.setUp(self)
         review_fixture.freeze_library(self, self.directory)
         if getattr(self, "extra_commit", None):
-            _git(self.root, "commit", "--allow-empty", "-qm", self.extra_commit)
+            (self.root / "second.txt").write_text("second\n", encoding="utf-8")
+            _git(self.root, "add", "second.txt")
+            _git(self.root, "commit", "-qm", self.extra_commit)
         self.database = self.database.with_name("no-items.db")
         initialise(self.database)
         self.connection = connect(self.database)
@@ -348,7 +350,8 @@ class NoItemDeliversWarning(unittest.TestCase):
 class OneBaseUnderAnotherDatabase(unittest.TestCase):
     """Review of the declared-base advisories. `--database` names another store than the machine's, and only
     that store declares a base. Allocation read `policy.base` from the opened store and publication from the
-    machine's, so the record was measured against one branch and its pull request opened against another."""
+    machine's, so the record was measured against one branch and its pull request opened against another.
+    Both read the opened store (sd:14565)."""
 
     extra_commit = "a second commit\n\nAuthored-with: human"
     opened_store_base = "nightly"
@@ -358,20 +361,20 @@ class OneBaseUnderAnotherDatabase(unittest.TestCase):
         _revision, state = receipts.read(self.connection, self.key)
         self.assertEqual(self.invoke("prepare", "--title", "Second commit")["phase"], "ready_to_send")
         target = self.remote.pull(1).base
+        self.assertEqual(target, self.opened_store_base)
         self.assertEqual(state["allocation"]["merge_base"],
                          _git(self.root, "merge-base", self.head, f"origin/{target}"),
                          f"the record's base is not where it forks from {target}, its pull request's base")
 
     def test_a_merged_record_reconciles_only_from_a_branch_its_pull_request_could_target(self):
-        """The same split in the landing branches of a merged record: `nightly`, which the opened store alone
-        declares, let a reconcile run from a branch publication never read as a base."""
+        """The landing branches of a merged record come from the store publication read: `nightly`, its pull
+        request's base, reconciles it, and a branch no store declares does not."""
         self.invoke("prepare", "--title", "Second commit")
         merged = self.invoke("merge", "--manual", "--expected-head", self.head)
         _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "checkout", "-q", "-B", "weekly", "origin/nightly")
+        self.assertIn("bound to branch topic, not weekly", self.invoke("reconcile", code=3)["error"])
         _git(self.root, "checkout", "-q", "-B", "nightly", "origin/nightly")
-        self.assertIn("bound to branch topic, not nightly", self.invoke("reconcile", code=3)["error"])
-        _git(self.root, "checkout", "-q", "main")
-        _git(self.root, "reset", "-q", "--hard", "origin/main")
         self.assertEqual(self.invoke("reconcile")["merge_commit"], merged["merge_commit"])
 
 
