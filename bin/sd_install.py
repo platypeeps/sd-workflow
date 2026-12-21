@@ -434,18 +434,15 @@ class PluginPayload:
     agents: list[Surface] = field(default_factory=list)
     #: The `bin` commands, linked beside the pack's (sd:15130).
     bins: list[Path] = field(default_factory=list)
-    #: One line per registered plugin that installs nothing, and why.
-    skipped: list[str] = field(default_factory=list)
 
 
 def plugin_payload(ctx: Context) -> PluginPayload:
     """Each registered plugin's `skills` and `agents`, read as `sd plugin list` reads them (sd:15129).
 
-    `described` bounds each root's read, so a stalled mount skips its plugin
-    rather than holding the install; a plugin it cannot read installs nothing
-    and the run says so. A registry that does not read refuses: guessing an
-    empty one would prune every plugin's files. Each surface keeps the pack
-    checkout, the one its "the sd-workflow checkout" citations name.
+    `described` bounds each root's read, so a stalled mount cannot hold the
+    install. A registry or a plugin that does not read refuses: installing
+    without it would prune what it installed last time. Each surface keeps the
+    pack checkout, the one its "the sd-workflow checkout" citations name.
     """
     lib, plugin = sibling("sd_lib"), sibling("sd_main_plugin")
     path = config_home(ctx.home, ctx.environ) / lib.CONFIG_RELATIVE_PATH
@@ -453,13 +450,15 @@ def plugin_payload(ctx: Context) -> PluginPayload:
         roots = plugin.registry(lib.machine_config(path))
     except (lib.ConfigError, plugin.Refusal) as error:
         raise MetadataRefused(f"the plugin registry does not read: {error}") from None
+    entries = plugin.described(roots)
+    unread = [f"plugin {e['root']}: {e.get('why') or e['manifestError']}"
+              for e in entries if e.get("why") or e.get("manifestError")]
+    if unread:
+        raise MetadataRefused("a registered plugin does not read; fix it or `sd plugin remove` it, then "
+                              "re-run:\n  " + "\n  ".join(unread))
     payload = PluginPayload()
     shared = shared_references(ctx.checkout)
-    for entry in plugin.described(roots):
-        problem = entry.get("why") or entry.get("manifestError")
-        if problem:
-            payload.skipped.append(f"plugin {entry['root']} installs nothing: {problem}")
-            continue
+    for entry in entries:
         root = Path(entry["root"])
         payload.skills += [surface_at(root / "skills" / name, shared, ctx.checkout)
                            for name in entry.get("skills", [])]
@@ -1844,8 +1843,6 @@ def cmd_user(ctx: Context, out) -> int:
     except MetadataRefused as problem:
         print(f"error: {problem}", file=out)
         return 1
-    for skipped_plugin in plugins.skipped:
-        print(f"warning: {skipped_plugin}", file=out)
     plans = link_plan(ctx.checkout, bin_dir, {
         row["path"]: row["target"] for row in owned_entries(recorded)
         if row.get("kind") == "link" and isinstance(row.get("path"), str) and isinstance(row.get("target"), str)

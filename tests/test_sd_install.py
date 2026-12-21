@@ -4765,15 +4765,24 @@ class PluginPayloadTests(InstallerHarness):
         self.assertEqual(sd_install.cmd_verify(self.context_for(checkout), verified), 1)
         self.assertIn("source_payload_invalid", verified.getvalue())
 
-    def test_an_unreadable_plugin_installs_nothing_and_says_why(self):
-        checkout = self.committed_checkout()
-        self.plugin(skills=["sd-missing"])
+    def test_a_plugin_that_stops_reading_refuses_and_keeps_what_it_installed(self):
+        """Review of build/sd-4598: a plugin that does not read this run (a stalled mount, a manifest
+        mid-edit) refuses the install instead of pruning its skills, agents and links."""
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(skills=["sd-example"], agents=["sd-example-agent"], bin=["sd-example-kit"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        receipt = self.receipt
+        (root / "sd-plugin.json").write_text("{", encoding="utf-8")
         out = io.StringIO()
-        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 0)
-        self.assertIn("installs nothing", out.getvalue())
-        self.assertIn("sd-missing", out.getvalue())
-        self.assertTrue((self.home / ".claude" / "skills" / "sd-probe").is_dir())
-
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn(f"plugin {root}: ", out.getvalue())
+        self.assertTrue((self.home / ".claude" / "skills" / "sd-example" / sd_install.SKILL_FILE).is_file())
+        self.assertTrue((self.home / ".claude" / "agents" / "sd-example-agent.md").is_file())
+        self.assertTrue((self.home / ".local" / "bin" / "sd-example-kit").is_symlink())
+        self.assertEqual(self.receipt, receipt)
 
 if __name__ == "__main__":
     unittest.main()
