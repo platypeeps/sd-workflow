@@ -2963,8 +2963,11 @@ class Supervise(Case):
         (tests / "test_caps.py").write_text("# select-tests: always-run\nimport unittest\n")
         (tests / "test_names.py").write_text("x = 1\n# select-tests: always-run  \n")
         (tests / "test_other.py").write_text("# select-tests: always-run, not this one\n")
+        (tests / "sd_db").mkdir()
+        (tests / "sd_db" / "test_marks.py").write_text("# select-tests: always-run\n")
         prompt = build_run.BRIEF.format(**supervisor.brief())
-        self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
+        self.assertIn("python3 -m unittest tests.sd_db.test_marks tests.test_caps tests.test_names\n", prompt)
+        self.assertIn("after each merge of main", " ".join(prompt.split()), "main can tighten a rule (sd:15149)")
         self.assertNotIn("test_other", prompt)
 
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
