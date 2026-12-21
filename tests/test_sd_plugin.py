@@ -1640,6 +1640,18 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
 
+    def test_a_new_commit_listing_a_skill_it_does_not_ship_puts_the_checkout_back(self) -> None:
+        """Review of build/sd-4598: `update` runs `add`'s checks, `skills`, `agents` and `bin` included."""
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "skills": ["sd-gone"]})
+        self.push("beta lists a skill it does not ship")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("bb: skills['sd-gone'] 'skills/sd-gone/SKILL.md' does not exist", updated.stderr)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
+
     def test_a_re_run_after_a_cut_off_update_validates_and_goes_back(self) -> None:
         self.registered()
         old = self.head()

@@ -648,6 +648,7 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
     validate_config(manifest)
     validate_issues(manifest)
     validate_vendor(manifest, root)
+    validate_payload(manifest, root)
     store = validate_store(manifest, kinds, registering=True)
     validate_workflow(manifest, kinds, store)
     if (root / LOCK_NAME).exists():
