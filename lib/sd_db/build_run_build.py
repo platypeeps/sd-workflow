@@ -608,13 +608,13 @@ class BuildSteps:
         (`CAP_LINE`) or left one out, else "": a carried answer's brief shows it, so a FIX ruling keeps its
         failing input. Beside it, whether the brief then holds each blocker whole: not when the note was cut
         too (`FINDING_MAX`), or is not that round's (review of build/sd-4601)."""
-        lines = re.findall(r"^[0-9]{1,6}\. (.+)$", question["body"] or "", re.M)
-        if not any(line.endswith("...") for line in lines) and not re.search(
-                r"^[0-9]{1,6} more in the ", question["body"] or "", re.M):
+        body = question["body"] or ""
+        if not re.search(r"^[0-9]{1,6}(?:\. .*\.\.\.$| more in the )", body, re.M):
             return "", True
         said = self.db.execute("SELECT body FROM note WHERE item = ? AND id < ? AND body LIKE ? ORDER BY id DESC "
                                "LIMIT 1", (question["item"], question["id"], build.ROUND_BLOCKERS + "%")).fetchone()
-        if said is None or not all(line.removesuffix("...") in " ".join(said["body"].split()) for line in lines):
+        if said is None or not all(line.removesuffix("...") in " ".join(said["body"].split())
+                                   for line in re.findall(r"^[0-9]{1,6}\. (.+)$", body, re.M)):
             return "", False
         return said["body"], len(said["body"]) < build.FINDING_MAX
 
