@@ -1854,6 +1854,12 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
         self.assertIn("older than its interval", rows[0]["detail"])
 
+    def registered_past_the_clock_margin(self):
+        """Date the repo's registration over `CLOCK_SKEW_SECONDS` before the reading that follows."""
+        self.connection.execute("UPDATE repo SET created_at = '2026-09-06T10:45:00+00:00', "
+                                "updated_at = '2026-09-06T10:45:00+00:00' WHERE path = ?", (self.gone,))
+        self.connection.commit()
+
     def test_a_repo_registered_after_a_hosts_reading_is_not_missing(self):
         """Review round 4: a satellite that registers and clones a repo after its newest reading has not listed it
         yet; a reading older than the registration cannot say the checkout is missing, so no prune is offered."""
@@ -1862,6 +1868,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
                                 (self.gone,))
         self.connection.commit()
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.registered_past_the_clock_margin()
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
@@ -1879,6 +1886,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.registered_past_the_clock_margin()
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
@@ -1918,6 +1926,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.registered_past_the_clock_margin()
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 

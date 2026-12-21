@@ -34,6 +34,9 @@ def items_of(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
 
 #: How long a machine reading answers when it names no interval: the job's default (`sd services list --record`).
 READING_SECONDS = 3600
+#: How far a host's clock may run ahead of this one: a reading dated less than this after a registration may have
+#: been taken before it, whatever the clock here says by now (lane review of build/sd-3787).
+CLOCK_SKEW_SECONDS = 3600
 
 
 def _when(stamp: Any) -> Any:
@@ -46,13 +49,15 @@ def unlisted_since(connection: sqlite3.Connection, read_at: Any) -> set[str]:
     """The registered repo keys a reading taken at `read_at` could not list: those registered or re-registered
     after it, or whose times do not read. A host that registered and cloned one since its reading has not listed it
     yet, so its silence about one of these proves no absence (sd:13614 review round 4). A re-registration keeps
-    `created_at` and moves `updated_at` (`writes.upsert_repo`), so the later of the two counts (lane review). Times
-    are kept to the second, so a reading in the second of a registration may have listed before it: only a
-    strictly later one answers."""
+    `created_at` and moves `updated_at` (`writes.upsert_repo`), so the later of the two counts (lane review). Two
+    hosts' clocks differ, so only a reading more than `CLOCK_SKEW_SECONDS` later answers."""
+    from datetime import timedelta
+
     keys = set()
     for row in connection.execute("SELECT path, created_at, updated_at FROM repo"):
         try:
-            if max(_when(row["created_at"]), _when(row["updated_at"])) < _when(read_at):
+            registered_at = max(_when(row["created_at"]), _when(row["updated_at"]))
+            if registered_at + timedelta(seconds=CLOCK_SKEW_SECONDS) < _when(read_at):
                 continue
         except (TypeError, ValueError, OverflowError):
             pass

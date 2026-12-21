@@ -748,14 +748,14 @@ class RepoRefusals(Store):
                         " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
         self.db.commit()
         self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T11:55:00Z"))
-        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:05:00Z"))
+        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T13:05:00Z"))
         with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
             refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("predates the repo's registration", refusal["message"])
 
     def test_p8_a_reading_in_the_second_of_a_registration_keeps_the_repo(self):
         """Lane review: times are kept to the second, so a reading stamped in the second of a registration may
-        have listed before it; only a strictly later reading answers, and the remove refuses until one does."""
+        have listed before it; only one past the clock margin answers, and the remove refuses until one does."""
         from sd_db import checkouts
 
         record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T12:00:00Z",
@@ -764,14 +764,15 @@ class RepoRefusals(Store):
                         " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
         self.db.commit()
         self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:00:00Z"))
-        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:00:01Z"))
+        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T13:00:01Z"))
         with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
             refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("predates the repo's registration", refusal["message"])
 
     def test_p8_a_reading_dated_after_now_keeps_the_repo(self):
         """Lane review: a satellite clock ahead of this one dates its reading after the registration; a reading
-        dated after now proves no absence, so the remove refuses until one dated before now leaves it out."""
+        dated after now proves no absence, nor does the same one once this clock passes its date (lane review of
+        build/sd-3787): the remove refuses until a reading past the clock margin leaves the repo out."""
         record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T12:08:00Z",
                      body={"interval_seconds": 3600, "checkouts": []})
         self.db.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00',"
@@ -781,6 +782,11 @@ class RepoRefusals(Store):
             refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("dated after now", refusal["message"])
         with mock.patch.object(removal, "now", lambda: "2026-09-06T12:09:00Z"):
+            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("predates the repo's registration", refusal["message"])
+        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T13:08:00Z",
+                     body={"interval_seconds": 3600, "checkouts": []})
+        with mock.patch.object(removal, "now", lambda: "2026-09-06T13:09:00Z"):
             self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
     def test_p8_a_known_host_with_no_reading_keeps_the_repo(self):
