@@ -23,7 +23,7 @@
 -- leaves the file at 50 with every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. It widens the list back; a moved row
+-- stopped, after `sd db backup`. It widens the list back; a moved row
 -- stays an `idea` with its area, since this file records no original kind.
 --
 --   BEGIN;

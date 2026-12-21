@@ -41,7 +41,7 @@
 -- with every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. The comment lines stay, so 54's reader
+-- stopped, after `sd db backup`. The comment lines stay, so 54's reader
 -- finds the parks it found before.
 --
 --   BEGIN;

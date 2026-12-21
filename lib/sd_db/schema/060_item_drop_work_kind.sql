@@ -21,7 +21,7 @@
 -- wraps the file in and leaves the store at 59 with every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. It widens the list back and makes
+-- stopped, after `sd db backup`. It widens the list back and makes
 -- `work` again each `docs/work` row: only `work` rows carried that source,
 -- and nothing writes it since sd:7064. The four `register` rows stay `task`,
 -- as `register` has landed `task` rows since then too.
