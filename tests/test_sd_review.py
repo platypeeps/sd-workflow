@@ -1343,7 +1343,7 @@ class PipelineTests(ReviewFixture):
         check = sd_review.base_check(root, sd_review.resolve_subject(root, "worktree"), {"local"})
         self.assertIs(check({"path": "README.md", "line": 1, "backend": "local", "base": "has"}), False)
 
-    def test_the_code_prompt_names_the_six_operator_listed_defect_classes(self) -> None:
+    def test_the_code_prompt_names_the_operator_listed_defect_classes(self) -> None:
         """sd:1635: the classes a retired manual checklist held, named in the lane's own prompt."""
         root = self.make_repo()
         self.prepare(root)
@@ -1353,6 +1353,8 @@ class PipelineTests(ReviewFixture):
                        "identifiers matched by substring rather than at token boundaries",
                        "tests that touch files, network or environment without isolating them",
                        "empty, very long, non-ASCII or markup-bearing input",
+                       # sd:15099, after the Rust guidelines' M-TAUTOLOGICAL-TESTS.
+                       "a test that restates a constant or mirrors the code's branches, so it passes by construction",
                        "check every sibling site of the same shape, not only the reported line"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, code)
