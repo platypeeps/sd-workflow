@@ -293,9 +293,8 @@ def beat(connection, session: str, *, machine: str, cwd: str | None, found: list
 
 def _covered(held: dict | None, entry: dict, stamp: str) -> bool:
     """Whether the row already says what `entry` would: a hold does, a mention only for one named under a beat ago."""
-    if held is None or not held.get("mention"):
-        return held is not None
-    return bool(entry.get("mention")) and _age(held.get("at", ""), stamp) < BEAT_SECONDS
+    return held is not None and (not held.get("mention") or bool(entry.get("mention"))
+                                 and _age(held.get("at", ""), stamp) < BEAT_SECONDS)
 
 
 def _held(row) -> dict[str, dict]:
