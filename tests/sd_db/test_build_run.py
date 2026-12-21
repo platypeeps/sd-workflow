@@ -10652,6 +10652,33 @@ class Tick(Case):
         read["carried"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
         self.assertEqual(read, {"bundle_asked": "", "carried": []})
 
+    def test_a_fresh_rebuild_after_a_partial_fix_starts_at_the_fix_branch(self):
+        """Review of build/sd-4582: a Fix left member B out, so its run moved B's count no more; `rides` read
+        that count, so B's last build was the run before the Fix, and the Fix's own lane failure then matched no
+        whole run (`lane_failed_start`): a fresh rebuild of both started at main, without the failed branch's
+        commits. The Fix resumes B's branch, so its run is B's newest work."""
+        run = self.enqueued(2)
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": "gate red"}
+        self.tick()
+        writes.transition(self.db, self.items[1], "done", who="operator", reason="closed by hand")
+        self.assertEqual(build.lane_fix(self.db, run["id"], "", who="operator"), [self.items[0]])
+        fixed = build.run(self.db, self.tick()["claimed"][0])
+        build.write(self.db, fixed["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, fixed["id"], None))
+        self.entries[self.items[0]] = {"id": "e2", "status": "failed", "reason": "gate red again"}
+        self.tick()
+        self.assertEqual(build.run(self.db, fixed["id"])["outcome"], "lane_failed")
+        last = build._last_builds(self.db, set(), set(self.items))
+        self.assertEqual({item: row["id"] for item, row in last.items()},
+                         dict.fromkeys(self.items, fixed["id"]))
+        for item in self.items:
+            writes.transition(self.db, item, "ready", who="operator", reason="moved by hand")
+        build.queue(self.db, self.items, who="operator")
+        fresh = build.run(self.db, self.tick()["claimed"][0])
+        self.assertNotEqual(fresh["build"], run["build"], "a fresh bundle")
+        start = build.lane_failed_start(self.db, fresh["build"])
+        self.assertEqual((start or {}).get("run"), fixed["id"], "it starts at the Fix's failed branch")
+
     def test_a_rebuild_names_the_base_that_conflicted(self):
         """pack sd:7008: the finding said origin/main whatever base the lane merged."""
         self.enqueued()

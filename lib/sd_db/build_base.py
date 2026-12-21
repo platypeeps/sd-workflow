@@ -112,10 +112,10 @@ def _in_group(alias: str = "build") -> str:
     its run skipped leaves the same way (`SKIPPED_ALONE`, lead review round 2 of sd:11248)."""
     return f"({alias}.parent IS NULL OR COALESCE({alias}.result, '') NOT LIKE '{ALONE}%')"
 def rides(member: str = "build", run: str = "runner_run") -> str:
-    """An SQL test that run `run` ran the build row `member`: its own, or its lead's up to its `run_count`, the
-    last run it was in (`_open_run`), as `run` reads history (lead review round 5 of sd:11248): a done member a
-    Fix or Retry left out did not ride that run (sd:14930)."""
-    return f"({run}.build = {member}.id OR ({run}.build = {member}.parent AND {run}.run <= {member}.run_count))"
+    """An SQL test that run `run` ran on row `member`'s branch: its own, or its lead's while in the bundle (a Fix
+    resumes a left-out member's branch), else up to its `run_count`, the last run that built it (sd:14930)."""
+    return (f"({run}.build = {member}.id OR ({run}.build = {member}.parent "
+            f"AND ({_in_group(member)} OR {run}.run <= {member}.run_count)))")
 
 
 #: The block of a run whose builder skipped every item with an open question and left no commit: no

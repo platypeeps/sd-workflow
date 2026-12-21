@@ -10,8 +10,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from .build_base import DESIGN_KIND, SCOPE, open_question, rides, work_kind
+from .build_base import DESIGN_KIND, SCOPE, open_question, work_kind
 from .needs_sweep import CAP_QUESTION, RULING, cap_waits, standing_ruling
+
+#: An SQL test that a run built row `build`: its own, or its lead's up to the row's `run_count`, which `_open_run`
+#: moves for the rows a run takes alone. Not `rides`: a Fix runs on the branch of a member it left out, but its
+#: question and ruling are not that member's (sd:14930).
+BUILT = ("(runner_run.build = build.id OR (runner_run.build = build.parent "
+         "AND runner_run.run <= build.run_count))")
 
 
 def asked(connection, item: int) -> str:
@@ -25,7 +31,7 @@ def asked(connection, item: int) -> str:
 
 
 def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
-    """The build runs `item` rode in (`rides`) since the last that delivered it, newest first, each with its
+    """The build runs that built `item` (`BUILT`) since the last that delivered it, newest first, each with its
     lead's item; `besides` leaves out the runs of that bundle's build. Every one, not the newest: a later run
     of the bundle that blocked before its builder asked nothing, and hid the run that did. A run that ended
     `done` with the item's row `done` landed its work (`build_lane.enqueued`), so it ends the read: what an
@@ -36,7 +42,7 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     run's work and question are the lead's, never the delivered row's (blocker 1 of ruling #140985)."""
     rows = connection.execute(
         f"SELECT runner_run.id, runner_run.build, runner_run.outcome, build.id AS row, build.status, lead.item "
-        f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
+        f"FROM runner_run JOIN build ON {BUILT} JOIN build AS lead ON lead.id = runner_run.build "
         "WHERE build.item = ? AND build.scope = ? "
         "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
     landed = next((row for row in rows if row["outcome"] == "done" and row["status"] == "done"), None)
