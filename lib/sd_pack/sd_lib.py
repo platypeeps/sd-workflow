@@ -852,15 +852,15 @@ def finish_removal(tree: pathlib.Path) -> str:
     return ""
 
 
-def main_worktree_root(root: pathlib.Path) -> pathlib.Path:
-    """The main checkout's root, so linked worktrees share one local config.
+def main_worktree_root(root: pathlib.Path, dirs: tuple[pathlib.Path, pathlib.Path] | None = None) -> pathlib.Path:
+    """The main checkout's root, so linked worktrees share one local config; `dirs` a held `git_dirs(root)` answer.
 
     Only a linked worktree gets its own `<common>/worktrees/<name>` git dir.
     A main checkout, a separated git directory (which `--separate-git-dir`
     can name `.git` beside any unrelated tree), a submodule and a bare clone
     all answer `--git-dir` with the common one, so its name settles nothing.
     """
-    dirs = git_dirs(root)
+    dirs = git_dirs(root) if dirs is None else dirs
     if dirs is None or dirs[0].name != ".git":
         return root
     common, git_dir = dirs

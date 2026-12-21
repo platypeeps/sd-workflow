@@ -34,6 +34,7 @@ from sd_main_manifest import (
     validate_kinds,
     validate_manifest_keys,
     validate_pages,
+    validate_payload,
     validate_prefix,
     validate_store,
     validate_vendor,
@@ -254,6 +255,7 @@ def add(args: argparse.Namespace) -> int:
     validate_config(manifest)
     validate_issues(manifest)
     validate_vendor(manifest, manifest_path.parent)
+    validate_payload(manifest, manifest_path.parent)
     store = validate_store(manifest, kinds, registering=True)
     validate_workflow(manifest, kinds, store)
 
@@ -306,6 +308,7 @@ def describe(root: str) -> dict[str, object]:
         settings = validate_config(manifest)
         issues = validate_issues(manifest)
         vendor = validate_vendor(manifest, pathlib.Path(root))
+        payload = validate_payload(manifest, pathlib.Path(root))
         store = validate_store(manifest, kinds)
         workflow = validate_workflow(manifest, kinds, store)
     except Refusal as refusal:
@@ -324,6 +327,8 @@ def describe(root: str) -> dict[str, object]:
         entry["issues"] = issues
     if vendor:
         entry["vendor"] = sorted(vendor)
+    # What `sd_install.py --user` copies into ~/.claude (sd:15129).
+    entry.update(payload)
     if store is not None:
         entry["store"] = store
     if workflow:
@@ -643,6 +648,7 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
     validate_config(manifest)
     validate_issues(manifest)
     validate_vendor(manifest, root)
+    validate_payload(manifest, root)
     store = validate_store(manifest, kinds, registering=True)
     validate_workflow(manifest, kinds, store)
     if (root / LOCK_NAME).exists():

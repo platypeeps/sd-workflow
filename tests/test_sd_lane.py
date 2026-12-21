@@ -594,6 +594,49 @@ class Enqueue(Lane):
         self.assertEqual(refused.code, "ownership_refused")
         self.assertIn("the database did not answer: disk I/O error", str(refused))
 
+    def test_a_manual_enqueue_asks_the_remote_in_every_written_mode(self) -> None:
+        """Review of sd:13125 (round cap): `minimal` asked the remote nothing (`mode_answer`), so a co-owned
+        repository queued, pushed and prepared; merge asks GitHub in every mode and refused it then."""
+        for written in ("full", "minimal"):
+            with self.subTest(mode=written):
+                (self.repo / sd_lib.LOCAL_FILE_NAME).write_text(
+                    f"{sd_lib.LOCAL_BLOCK_START}\nmode: {written}\n{sd_lib.LOCAL_BLOCK_END}\n", encoding="utf-8")
+                self.assertIn("example/pack lets operator-two push too",
+                              self.manual_refused_for(origin=("operator-two",)))
+
+    def test_a_manual_enqueue_in_guest_mode_refuses_before_any_push(self) -> None:
+        """Review of sd:13125 (round cap): merge refuses every guest-mode merge; enqueue said nothing."""
+        with mock.patch.object(sd_lib, "written_mode", return_value="guest"):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual(caught.exception.code, "ownership_refused")
+        self.assertIn("guest", str(caught.exception))
+        self.assertEqual(self.entries(), [])
+
+    def test_an_auto_row_clears_only_what_merge_lets_it_clear(self) -> None:
+        """Review of sd:13125 (round cap): an `auto` row queued every manual entry, but merge lets it stand
+        in only for other pushers or for push without admin (`merge_ownership`); a fork, or no push right,
+        still refuses there, after a full prepare."""
+        refused = (sd_lib.RemoteAnswer(False, True, "example/pack is a fork of example/upstream",
+                                       sd_lib.FORK_QUESTION),
+                   sd_lib.RemoteAnswer(False, True, "you do not administer example/pack", sd_lib.ADMIN_QUESTION))
+        pushes = sd_lib.RemoteAnswer(False, True, "you do not administer example/pack", sd_lib.ADMIN_QUESTION,
+                                     push=True)
+        with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
+            for answer in refused:
+                with self.subTest(answer=answer.reason), \
+                        patch_family(sd_lane, "default_ownership", lambda root, answer=answer: answer):
+                    with self.assertRaises(sd_lane.LaneError) as caught:
+                        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                              claim="deliver")
+                    self.assertEqual(caught.exception.code, "ownership_refused")
+            self.assertEqual(self.entries(), [])
+            with patch_family(sd_lane, "default_ownership", lambda root: pushes):
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
         with self.assertRaisesRegex(sd_lane.LaneError, "already queued"):
@@ -2074,6 +2117,25 @@ class Runner(Lane):
         self.calls.clear()
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(([c[2] for c in self.calls], self.entries()[-1]["status"]), (["prepare", "merge"], "merged"))
+
+    def test_a_retry_that_keeps_or_grants_manual_refuses_a_coowned_repository_first(self) -> None:
+        """sd:13125: a retry keeps the old entry's manual grant, so it asks the ownership question too,
+        before the publish; a plain retry of an entry with no grant asks nothing."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        sd_lane.enqueue_entry(self.worktree("topic"), 2, "fix: two", self.body, self.environ, claim="deliver")
+        self.answers[(1, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        self.answers[(2, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        before = self.entries()
+        others = sd_lib.RemoteAnswer(False, True, "operator-two may push to example/pack",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        with patch_family(sd_lane, "default_ownership", lambda root: others):
+            for item, manual in ((1, False), (2, True)):
+                with self.assertRaises(sd_lane.LaneError) as caught:
+                    sd_lane.retry(self.repo, item, self.environ, manual=manual)
+                self.assertEqual(caught.exception.code, "ownership_refused")
+            self.assertEqual(self.entries(), before)
+            self.assertIsNone(sd_lane.retry(self.repo, 2, self.environ)["authority"])
 
     def test_a_retry_records_the_session_that_ran_it(self) -> None:
         """Review of sd:11249: `lane watch --mine` follows a retry its session ran, as it follows an enqueue."""
@@ -14033,9 +14095,11 @@ class HostedOrder(Lane):
 
     @contextlib.contextmanager
     def git_silent(self, path: pathlib.Path, how: str) -> Iterator[None]:
-        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None."""
+        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None,
+        at once or only after its first answer (`git_dirs_later`, a second read that times out, sd:14932)."""
         silent = path.resolve()
         real_root, real_dirs = sd_lib.repo_root, sd_lib.git_dirs
+        answered: list[Any] = []
 
         def repo_root(start: Any = None) -> Any:
             if how == "repo_root" and pathlib.Path(start).resolve() == silent:
@@ -14043,7 +14107,12 @@ class HostedOrder(Lane):
             return real_root(start)
 
         def git_dirs(root: Any) -> Any:
-            return None if how == "git_dirs" and pathlib.Path(root).resolve() == silent else real_dirs(root)
+            if pathlib.Path(root).resolve() != silent or how not in {"git_dirs", "git_dirs_later"}:
+                return real_dirs(root)
+            if how == "git_dirs_later" and not answered:
+                answered.append(root)
+                return real_dirs(root)
+            return None
         with mock.patch.object(sd_lib, "repo_root", repo_root), mock.patch.object(sd_lib, "git_dirs", git_dirs):
             yield
 
@@ -14077,6 +14146,32 @@ class HostedOrder(Lane):
                     self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
                 sd_lane.run_hosted(self.environ, self.ship, skip=[named])
         self.assertEqual(order, [])
+
+    def test_a_runner_whose_skip_git_reads_once_names_its_lane(self) -> None:
+        """sd:14932: `lane_checkout` read `git_dirs` and then `main_worktree_root` read it again; a second
+        read that timed out kept a linked worktree, the skip named no lane, and the run merged its own
+        lane's entries. One read names the main checkout: the run refuses, every entry stays pending."""
+        self.three_entries()
+        named = self.linked(self.repo, "pack-wt-14932")
+        with self.git_silent(named, "git_dirs_later"), \
+                self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_hosted_run_whose_skip_git_reads_once_leaves_its_lane(self) -> None:
+        """sd:14932: the tick's skip, a linked worktree whose second `git_dirs` read timed out, named no
+        lane, so the tick started the lane its own job runs. One read names it: the tick leaves it alone."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        named = self.linked(later, "zeta-wt-14932")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with self.git_silent(named, "git_dirs_later"), patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[named])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
 
     def test_a_hosted_lane_git_cannot_read_is_neither_started_nor_waited_for(self) -> None:
         """sd:14109 lane review: with skips set, a hosted lane whose own checkout git cannot read may be one

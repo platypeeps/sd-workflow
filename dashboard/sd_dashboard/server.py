@@ -1008,8 +1008,6 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._research_deck(context, path[len("/research/deck/") :])
         if path.startswith("/research/source/"):
             return self._research_source(context, path[len("/research/source/") :], split.query)
-        if path == "/home/assistant":
-            return self._home_assistant(context)
         if path.startswith("/api/adversarial/") and not split.query:
             from . import adversarial
 
@@ -1049,9 +1047,9 @@ class Dashboard(BaseHTTPRequestHandler):
         try:
             if path.startswith("/studio/files/"):
                 return self._studio_file(context, connection, path[len("/studio/files/"):])
-            if path.startswith("/api/"):
-                from . import v2
+            from . import v2
 
+            if path.startswith("/api/"):
                 registered = v2.api(path)
                 if registered is not None:
                     return self._api(context, connection, split, parameters, *registered, release)
@@ -1150,6 +1148,9 @@ class Dashboard(BaseHTTPRequestHandler):
                              for key in ("id", "title", "kind", "status", "repo")},
                     "revision": state["revision"],
                 })
+            raw = v2.raw(path)
+            if raw is not None:
+                return self._raw(context, connection, split, parameters, *raw, release)
             body = route(connection, path, parameters, now=self.clock())
         except workflow.MissingItem:
             return self._error(404, "The related item no longer exists. Choose another item.", path)
@@ -1456,16 +1457,15 @@ class Dashboard(BaseHTTPRequestHandler):
         # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502); a pinned one may be framed (sd:14637).
         self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body), overrides=frame_headers(root, name, target))
 
-    def _home_assistant(self, context) -> None:
-        """Home's web UI tile (sd:6163): a 302 to Home Assistant from local-ha-mcp's settings, or a 503 naming why not."""
-        from .home_screen import web
-
+    def _raw(self, context, connection, split, parameters, page, entry, release) -> None:
+        """A page's raw GET (sd:14967): its own bytes, type and headers, or its status and text as the error page."""
+        from . import v2
         if not self._session(context):
-            return self._page(403, f"Reload the page to open Home Assistant: {SESSION_ENDED}")
-        location, why = web()
-        if location is None:
-            return self._page(503, f"Home Assistant cannot open: {why}.")
-        return self._send(302, b"", "text/plain; charset=utf-8", overrides={"Location": location})
+            return self._page(403, f"Reload the page to open {page.section}: {SESSION_ENDED}")
+        if split.query and not entry.query:
+            return self._page(400, f"{page.section} does not accept query parameters.")
+        status, body, *sent = v2.raw_answer(entry, self._read(connection, split.path, parameters, release=release))
+        return self._send(status, body, sent[0], overrides=sent[1]) if sent else self._page(status, body)
 
     def _research_source(self, context, key: str, query: str) -> None:
         """A ledger row's stored file, from its checkout or the bulk root, opened in its own tab (sd:11630)."""

@@ -559,8 +559,9 @@ class BuildSteps:
     def older_cap_answers(self, items: list[int], *,
                           apart: Mapping[int, set[int]] | None = None) -> tuple[set[int], dict[int, int]]:
         """The ids of the lead's standing answers to another build's newest round-cap question on each of `items`
-        that no run applied yet (sd:14275): a fresh Build is no Retry, so `cap_answer` reads none of them, and its
-        window opens after them; its builder carries them out as standing rulings. Applied, a ruling round noted
+        that no run applied yet (sd:14275), nor one a run delivered the item after (`delivered_since`, sd:14952):
+        a fresh Build is no Retry, so `cap_answer` reads none of them, and its window opens after them; its
+        builder carries them out as standing rulings. Applied, a ruling round noted
         each blocker's ruling after the answer (`ruled`); a strict answer and a button's read the same.
         Beside them, each of `items` the asking bundle held, to its newest such answer, applied or not, this
         build's own too: the review blockers parked before it are the round it ruled (pack sd:14790).
@@ -581,7 +582,9 @@ class BuildSteps:
                          if row["item"] not in items), None)
             for row in [row for row in (own, lead) if row is not None]:
                 asker = re.match(r"Build run ([0-9a-f]{32}): ", row["body"] or "")
-                if asker is None or (answer := standing_ruling(self.db, row)) is None:
+                # A question asked before the item's last delivery ruled work that shipped (sd:14952).
+                if asker is None or build.delivered_since(self.db, item, asker[1]) or (
+                        answer := standing_ruling(self.db, row)) is None:
                     continue
                 # The question sits on the asking bundle's lead; its members are the builds under that lead.
                 held = {item, *(member for (member,) in self.db.execute(

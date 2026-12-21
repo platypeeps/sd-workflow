@@ -4,7 +4,7 @@ Activity's Commands lamp reads the execution journal, `runner_exec.execution_jou
 palette (`runner_exec.prepare`) and the old runner (`runner.release`). The pages' buttons that start a process or call
 out (Run now, Publish now, Build deck, Import to Slides, Run sweep, ...) go through one place, the server's POST, and
 `COMMANDS` names the core's and each page its own (`Page.commands`, sd:13737). A route that only writes the database (hide, acknowledge, a note, a setting) is no command; nor
-is a chat question, which runs nothing, or a Home Assistant call, which `home_screen` already journals itself.
+is a chat question, which runs nothing, or a plugin page's route that journals itself, such as a Home Assistant call.
 
 The record is the palette's shape, so Activity and `/api/executions/<note>` read it with no second reader: `version` 1,
 `note` its own id, `command` the button's label and target, `scope` `dashboard`, and `output_path` a
@@ -337,7 +337,9 @@ def _sweep(handle):
     from . import sweep
 
     realm = handle["realm"]
-    out = sweep.status(Path(handle["repo"]), realm)
+    if realm not in sweep.REALMS:  # a page's own sweep (sd:14967): its record is the page's to read
+        return UNKNOWN, f"the core runs no {realm} sweep, so how it ended is not known"
+    out = sweep.status(realm)
     if out["error"]:
         raise OSError(out["error"])
     last = out["last"] or {}
@@ -353,10 +355,8 @@ def _sweep(handle):
 
 
 def _sweep_handle(answer, record):
-    """The sweep's place and realm: HOA's, or the realm `/api/tasks/sweep` named, which `record` kept as the target."""
-    if not isinstance(answer.get("started"), str) or not isinstance(answer.get("repo"), str):
-        return None
-    return {"started": answer["started"], "repo": answer["repo"], "realm": record.get("target") or "hoa"}
+    """The sweep's realm, which `/api/tasks/sweep` named and `record` kept as the target."""
+    return {"started": answer["started"], "realm": record.get("target")} if isinstance(answer.get("started"), str) else None
 
 
 def _experiment(handle):
