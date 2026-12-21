@@ -299,7 +299,7 @@ class GitHub:
         for page in range(1, 101):
             value = self.api(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}")
             rows = value.get(field) if field and isinstance(value, dict) else value
-            if not isinstance(rows, list):
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise Refusal(f"GitHub did not enumerate {path}")
             result.extend(rows)
             if len(rows) < 100:
@@ -943,7 +943,7 @@ class GitHub:
             bindings.setdefault(context, -1)
         for context, app in bindings.items():
             matching = [entry for entry in runs if entry.get("name") == context
-                        and (app in (-1, None) or entry.get("app", {}).get("id") == app)]
+                        and (app in (-1, None) or (entry.get("app") or {}).get("id") == app)]
             legacy = [entry for entry in statuses if entry.get("context") == context] if app in (-1, None) else []
             # The statuses endpoint is newest first. A successful old rerun
             # cannot mask a failed or pending current run of the same check.
