@@ -7802,7 +7802,8 @@ class ItemCap(Case):
 
     def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
         """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
-        review blockers, so an item the capped bundle never held lost blockers parked before the answer."""
+        review blockers, so an item the capped bundle never held lost blockers parked before the answer.
+        Also the regression check of sd:14934, the same defect filed from build/sd-4275's review."""
         def elsewhere():
             # A newer cap question on items[0], asked by another bundle that never held items[1], answered.
             [question] = self.questions()
