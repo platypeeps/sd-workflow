@@ -695,6 +695,7 @@ sentence.
 ## Providers
 
 The provider registry maps roles to providers.
+It is `~/.local/share/sd/providers.yaml`; with none there, `sd-review` and `sd_install.py --repo` read the `providers.yaml` the pack ships, and one that does not read is refused.
 Reusable skill procedures name roles; operator policy owns preferred entries.
 
 Deep changes ask two local reviews, run at once; cheap and standard changes ask one: a second reader pays off only on the riskiest tier.

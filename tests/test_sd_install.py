@@ -1018,7 +1018,25 @@ class ConsentPromptTests(InstallerHarness):
         self.run_cli("--repo", str(repo), "--reviewers", "")
         self.assertEqual(self.registry().parse_consent(self.consent_line(repo)), {})
 
+    def test_a_home_with_no_registry_is_offered_the_shipped_entries(self):
+        """sd:15155: the clone's own file answers, and `--repo` copies it nowhere."""
+        repo = self.make_repo("clone-alone")
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertEqual(rc, 0, output)
+        shipped = self.registry().read_file(REPO_ROOT / sd_install.REGISTRY_NAME)
+        self.assertEqual(self.consent_line(repo), str(self.registry().recipient(shipped.providers["codex"])))
+        self.assertFalse((self.home / sd_install.REGISTRY_RELATIVE).exists())
+
+    def test_a_broken_machine_registry_refuses_the_named_reviewer(self):
+        """sd:15155: only an absent registry falls back; a typo writes no line."""
+        self.seed_registry("providers: [\n")
+        repo = self.make_repo("broken")
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertEqual(rc, 2, output)
+        self.assertIsNone(self.consent_line(repo))
+
     def test_a_registry_with_nothing_enabled_offers_nothing(self):
+        self.seed_registry(re.sub(r"(roles: \[reviewer\])", r"\1, enabled: false, reason: fixture", REGISTRY_FIXTURE))
         repo = self.make_repo("bare")
         rc, output = self.run_cli("--repo", str(repo))
         self.assertEqual(rc, 0)

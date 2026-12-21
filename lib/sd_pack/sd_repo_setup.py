@@ -138,9 +138,10 @@ def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
     import sd_status_cli  # noqa: PLC0415
 
     gaps = []
-    registry, unread = sd_registry.read_or_report(with_database=True)
+    registry, unread = sd_registry.read_or_report(sd_registry.machine_or_shipped(), with_database=True)  # as `sd-review` reads it
     if unread:
-        gaps.append(Gap("review", f"a provider registry ({unread})", "run `python3 bin/sd_install.py --user`"))
+        gaps.append(Gap("review", f"a provider registry ({unread})", "repair what that error names; "
+                        f"with no {sd_registry.registry_path()}, review reads the one the pack ships"))
     if unread or "codex" in [entry.name for entry in registry.order("reviewer")]:
         login = (sys.modules.get("sd_review") or sd_status_cli._sibling("sd-review", "sd_review")).codex_preflight_state()
         if shutil.which("codex") is None:

@@ -11,7 +11,6 @@ import io
 import json
 import os
 import pathlib
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -108,9 +107,6 @@ class RepoSetup(unittest.TestCase):
         (self.bin / "codex").chmod(0o755)
         (self.home / ".codex").mkdir()
         (self.home / ".codex/auth.json").write_text('{"auth_mode": "chatgpt", "tokens": {"id": "neverprinted"}}')
-        registry = self.home / sd_install.REGISTRY_RELATIVE
-        registry.parent.mkdir(parents=True)
-        shutil.copy(ROOT / "providers.yaml", registry)
 
     def run_setup(self, *args: str, terminal: bool = False) -> tuple[int, str]:
         out = io.StringIO()
@@ -215,8 +211,18 @@ class RepoSetup(unittest.TestCase):
         code, output = self.run_setup()
         self.assertEqual(code, 0, output)
         self.assertEqual(self.missing(output), list(MISSING), output)
-        self.assertEqual(output.count("fix: "), len(MISSING) + 1, "the eight, and the registry `--user` seeds")
+        self.assertEqual(output.count("fix: "), len(MISSING), "the eight, and no registry: review reads the shipped one")
         self.assertIn("git remote add origin", output)
+
+    def test_a_registry_that_does_not_read_is_listed_with_a_fix_that_works(self) -> None:
+        """`--user` leaves a registry that is there as it is, so it repairs none."""
+        self.ready()
+        registry = self.home / sd_install.REGISTRY_RELATIVE
+        registry.parent.mkdir(parents=True)
+        registry.write_text("providers: [\n")
+        _, output = self.run_setup()
+        self.assertIn("a provider registry (", output)
+        self.assertIn(f"fix: repair what that error names; with no {registry}, review reads the one the pack ships", output)
 
     def test_a_dry_run_writes_nothing(self) -> None:
         code, output = self.run_setup("--dry-run")

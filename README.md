@@ -42,6 +42,10 @@ It asks before it turns on branch protection, and ends with one list of what rev
 Supply what it lists, then run it again: a second run changes nothing that is already set.
 `--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 
+`sd-check` and `sd-review` also run from the clone alone, with no `--user`: in the clone, run
+`python3 bin/sd_install.py --repo "$HOME/repos/my-project" --reviewers codex` once, then `bin/sd-check -C "$HOME/repos/my-project"` and `bin/sd-review -C "$HOME/repos/my-project"`.
+With no registry on the machine, the review reads the clone's `providers.yaml`; without `--reviewers` or a machine-wide consent, nobody receives the diff.
+
 A pull request body is public, and prepare refuses to publish without a privacy-pattern file.
 `--repo` starts that file with your home directory and names it; add one extended regular expression per line
 for each other host, name or address that is private to you.
