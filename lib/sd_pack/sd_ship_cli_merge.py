@@ -45,6 +45,7 @@ from sd_ship_remote import (
     Refusal,
     completed_process,
     git,
+    lands_behind,
     refuse_behind,
     run,
     slug,
@@ -125,7 +126,8 @@ class MergeSteps(ShipState):
         # The remedy is a merge, not a rebase, as in `assert_current_base`:
         # a rebase rewrites the reviewed commits (sd:2034).
         unstrict = any(gap.get("id") == "strict" for gap in protection.get("accepted_gaps") or [])
-        if (unchecked(protection) or unstrict) and self.api.commits_behind(base, head) != 0:
+        if (not self.landing_gated(base, head) and (unchecked(protection) or unstrict)
+                and self.api.commits_behind(base, head) != 0):
             raise Refusal(f"the default branch advanced after the readiness check; merge origin/{base} "
                           "into the branch and re-review", code="base_moved", boundary="ci",
                           state="retryable_failure",
@@ -146,7 +148,7 @@ class MergeSteps(ShipState):
         for attempt in range(attempts):
             observed = self.api.pull(number)
             try:
-                self.api.ready(observed, head, base, protection)
+                self.api.ready(observed, head, base, protection, landing_gated=self.landing_gated(base, head))
                 return observed
             except Refusal as refusal:
                 if refusal.workflow["blocker"]["code"] not in SETTLING_CODES or attempt + 1 == attempts:
@@ -320,10 +322,11 @@ class MergeSteps(ShipState):
 
         A train member's gate is the train PR's, on the joined tree (sd:9923).
         """
+        self.state.pop("landing_gate", None)  # an earlier attempt's; this one proves its own landing (sd:13039)
         if train:
             return self.train_ready(observed["number"], head, base, train)
         if self.api.ci == "local":
-            self.merge_local_gate(observed, base, head)
+            self.merge_local_gate(observed, base, head, protection)
         return self.settled_ready(observed["number"], head, base, protection)
 
     def train_ready(self, number: int, head: str, base: str, onto: str) -> dict:
@@ -349,27 +352,42 @@ class MergeSteps(ShipState):
     def join_train(self, onto: str, head: str, body: str, number: int, closes: dict) -> dict:
         """`head` merged onto `onto` as the train lands it, with the merge's own message; no PUT (sd:9923).
 
-        `git merge-tree` and `git commit-tree` touch no worktree and push
-        nothing. A second join with the same inputs writes the same commit,
+        A second join with the same inputs writes the same commit (`merged_commit`),
         which is how the lane rechecks a member right before the merge.
         """
-        message = f"{self.state['title']} (#{number})\n\n{body}"
-        done = completed_process(self.root, ["git", "merge-tree", "--write-tree", "--no-messages", onto, head],
-                                 answers=frozenset({0, 1}))
-        if done.returncode != 0:
+        commit = self.merged_commit(onto, head, f"{self.state['title']} (#{number})\n\n{body}")
+        if commit is None:
             raise Refusal(f"{head} conflicts with the train landing {onto}; it rides the next train",
                           code="train_conflict", boundary="ci", state="retryable_failure",
                           next_action="Let the next train take it, or merge it alone.")
-        tree = done.stdout.split()[0]
-        # Dated by its parents, not now: the lane joins each member again after the gate, and the same
-        # inputs must write the same commit, or the gated tip would move under the merge.
-        when = f"{max(int(git(self.root, 'show', '-s', '--format=%ct', each)) for each in (onto, head))} +0000"
-        commit = completed_process(self.root, ["env", f"GIT_AUTHOR_DATE={when}", f"GIT_COMMITTER_DATE={when}", "git",
-                                               "commit-tree", tree, "-p", onto, "-p", head, "-m", message]).stdout.strip()
         self.save(phase="train_joined", train_commit=commit, train_onto=onto, merge_message=body,
                   row_authorized_merge=self.row_authority, **closes, warnings=self.dispatch_warnings(),
                   merge_invoker=self.invoker(), merge_method="merge")
         return self.result("train_joined", train_commit=commit, train_onto=onto, head=head)
+
+    def merged_commit(self, onto: str, head: str, message: str) -> str | None:
+        """`head` merged onto `onto` as a commit no ref names, or None when they conflict.
+
+        `git merge-tree` and `git commit-tree` touch no worktree and push nothing; a git that fails
+        otherwise refuses, as no conflict.
+        """
+        tree = self.merged_tree(onto, head)
+        return tree and self.joined_commit(tree, onto, head, message)
+
+    def merged_tree(self, onto: str, head: str, *options: str) -> str | None:
+        """The tree of `head` merged onto `onto`, or None when they conflict."""
+        done = completed_process(self.root, ["git", "merge-tree", "--write-tree", "--no-messages", *options, onto, head],
+                                 answers=frozenset({0, 1}))
+        return done.stdout.split()[0] if done.returncode == 0 else None
+
+    def joined_commit(self, tree: str, onto: str, head: str, message: str) -> str:
+        """`tree` as a commit on `onto` and `head`."""
+        # Dated by its parents, not now: the lane joins each member again after the gate, and the same
+        # inputs must write the same commit, or the gated tip would move under the merge.
+        when = f"{max(int(git(self.root, 'show', '-s', '--format=%ct', each)) for each in (onto, head))} +0000"
+        return completed_process(self.root, ["env", f"GIT_AUTHOR_DATE={when}", f"GIT_COMMITTER_DATE={when}", "git",
+                                             "commit-tree", tree, "-p", onto, "-p", head,
+                                             "-m", message]).stdout.strip()
 
     def landing_message(self, method: str, observed: dict, head: str, reviewed: str) -> tuple[str, dict]:
         """The message the merge lands: the prepared rebase tip's, else the squash or merge commit's (sd:6790)."""
@@ -399,6 +417,28 @@ class MergeSteps(ShipState):
             landing = outer_landing(self.root, commit, tip)
             parent = landing[1] if len(landing) == 3 else parent  # the base the train landed on, not its member's
         return parent, held
+
+    def landing_gated(self, base: str, head: str) -> bool:
+        """Whether the gate passed on `head` merged into `origin/<base>` as it is now (`landing_gate`, sd:13039).
+
+        False when this merge gated `head` itself. A base that moved since refuses: GitHub would land a
+        combination the gate never saw.
+        """
+        gate = self.state.get("landing_gate") or {}
+        if gate.get("head") != head:
+            return False
+        if git(self.root, "ls-remote", "origin", f"refs/heads/{base}").split()[:1] == [gate["onto"]]:
+            return True
+        raise Refusal(f"origin/{base} moved past {gate['onto'][:12]}, which the gate merged {head[:12]} into",
+                      code="base_moved", boundary="ci", state="retryable_failure",
+                      next_action="Run merge again: it gates the branch on the new base and pushes nothing.")
+
+    def landed_as_gated(self, commit: str) -> bool:
+        """Whether `commit` landed the very tree the landing gate passed, so a base that moved since prepare
+        holds nothing (sd:13039). A train's landing has its own proof."""
+        gate = self.state.get("landing_gate") or {}
+        return (gate.get("head") == self.state["reviewed_head"] and not self.state.get("train_commit")
+                and gate.get("tree") == git(self.root, "rev-parse", f"{commit}^{{tree}}"))
 
     def merge_method(self) -> str:
         """The policy's `merge_method`: squash unless the repository declares rebase or merge (sd:6790)."""
@@ -447,13 +487,13 @@ class MergeSteps(ShipState):
         tip = commits[-1]
         stored = self.state.get("rebase_tip") or {}
         original = stored["message"] if stored.get("commit") == tip else git(self.root, "show", "-s", "--format=%B", tip)
-        message, _ = self.compose_tip(original, onto, len(commits), tip)
+        message, closes = self.compose_tip(original, onto, len(commits), tip)
         if message.strip() != git(self.root, "show", "-s", "--format=%B", tip).strip():
             run(self.root, [*dated(self.root, queued, onto), "git", "commit", "--amend", "--no-verify",
                             "--file=-"], input=message)
         head = current_head(self.root)
         # `from` is the head this prepare rewrote: the lane follows the rewrite by it, not by guessing (sd:10223).
-        self.save(rebase_tip={"commit": head, "message": original, "from": queued,
+        self.save(rebase_tip={"commit": head, "message": original, "from": queued, "closes": closes,
                               "replaced": rewrites_of(stored)}, landed_commits=len(commits))
         return head
 
@@ -560,7 +600,8 @@ class MergeSteps(ShipState):
                           code="commit_convention", state="operator_decision",
                           next_action="Reword the commit to meet the convention, then run prepare again.")
 
-    def compose_tip(self, original: str, reviewed: str, landed: int, tip: str) -> tuple[str, dict]:
+    def compose_tip(self, original: str, reviewed: str, landed: int, tip: str,
+                    closes: dict | None = None) -> tuple[str, dict]:
         """The rebase tip's message: `original` with the trailers a squash would carry (sd:6790).
 
         `tip` is the commit the message lands on: its author is the one its sign-off names (sd:11436 review),
@@ -568,6 +609,8 @@ class MergeSteps(ShipState):
 
         Joined to the tip's own trailer block when it has one, so git reads both as one; the trailers an
         earlier prepare wrote are taken out first. `~N` names how many commits land, and is left out at one.
+        `closes` is the owed set a written tip carries: a debt that arose since waits for the next landing
+        (sd:13039). Without it, what is owed now.
         """
         subject, *rest_ = sd_lib.PARAGRAPH.split(without_closes(original), maxsplit=1)
         rest = rest_[0] if rest_ else ""
@@ -578,25 +621,61 @@ class MergeSteps(ShipState):
         trailers = self.ship_trailers(reviewed + (f" ~{landed}" if landed > 1 else ""))
         joiner = "\n" if rest and sd_lib.trailer_block(f"{subject}\n\n{rest}") else "\n\n"
         body = (rest + joiner if rest else "") + trailers
-        carried, left = sd_ship_squash.owed_closes(
-            self.connection, self.repository, body,
-            lambda item: slug(self.store.identity(self.connection, item)["repo"]["remote"] or ""))
-        body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in carried)
+        def debt_repository(item: int) -> str:
+            return slug(self.store.identity(self.connection, item)["repo"]["remote"] or "")
+        if closes is None:
+            carried, left = sd_ship_squash.owed_closes(self.connection, self.repository, body, debt_repository)
+            closes = {"carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
+        body += "".join(f"{sd_lib.CLOSES_TRAILER} sd:{debt['item']}\n" for debt in closes["carried_closes"]
+                        if debt_repository(debt["item"]) == self.repository)  # one that moved since makes the tip stale
         subject, body = self.conventional(subject, body, ("-1", tip), tip=tip)
-        return f"{subject}\n\n{body}", {"carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
+        return f"{subject}\n\n{body}", closes
+
+    def written_tip(self, head: str, reviewed: str) -> tuple[str, dict, int] | None:
+        """The message, owed closes and commit count of a tip prepare wrote at `head` for this claim, else None."""
+        stored = self.state.get("rebase_tip") or {}
+        if stored.get("commit") != head:
+            return None
+        landed = len(git(self.root, "rev-list", f"{reviewed}..{head}").split())
+        expected, closes = self.compose_tip(stored.get("message") or "", reviewed, landed, head, stored.get("closes"))
+        actual = git(self.root, "show", "-s", "--format=%B", head)
+        return (actual, closes, landed) if actual.strip() == expected.strip() else None
+
+    def keeps_tip(self, base: str, head: str) -> bool:
+        """Whether prepare leaves the published rebase tip as it is, though the base may have moved (sd:13039).
+
+        A push would dismiss its approval, and merge gates `head` merged into the base it lands on. Only
+        under `repo.ci = local`, where that gate runs; only for the tip this claim wrote, while its pull
+        request is open at it; and only when the base's rules were read and are not strict.
+        """
+        reference = self.state.get("pull_request")
+        onto = git(self.root, "merge-base", head, f"refs/remotes/origin/{base}")
+        if (not reference or sd_lib.repo_ci(self.connection, self.root) != "local"
+                or self.written_tip(head, onto) is None):
+            return False
+        pull = self.api.pull(reference["number"])
+        if (pull.get("state") != "open" or pull.get("head", {}).get("sha") != head
+                or pull.get("base", {}).get("ref") != base):
+            return False
+        try:
+            kept = lands_behind(self.api.gate(base, head))
+        except Refusal as unread:
+            print(f"sd-ship: {base}'s rules were not read, so {head[:12]} is prepared again: {unread}", file=sys.stderr)
+            return False
+        for commit in git(self.root, "rev-list", f"{onto}..{head}").split()[1:] if kept else ():
+            self.refuse_landing_commit(commit)  # as `rebase_branch` holds them: the policy may have changed since
+        return kept
 
     def prepared_tip(self, head: str, reviewed: str) -> tuple[str, dict]:
         """The rebase tip's message, refused unless prepare wrote it at this head and base (sd:6790)."""
-        stored = self.state.get("rebase_tip") or {}
-        landed = len(git(self.root, "rev-list", f"{reviewed}..{head}").split())
-        expected, closes = self.compose_tip(stored.get("message") or "", reviewed, landed, head)
-        actual = git(self.root, "show", "-s", "--format=%B", head)
-        if stored.get("commit") != head or actual.strip() != expected.strip():
+        written = self.written_tip(head, reviewed)
+        if written is None:
             raise Refusal(f"the tip {head[:12]} does not carry the trailers a merge on {reviewed[:12]} needs; "
                           "prepare again to write them", code="rebase_tip_stale", boundary="input",
                           state="retryable_failure", next_action="Run sd-ship prepare again, then merge.")
+        message, closes, landed = written
         self.save(landed_commits=landed)
-        return actual, closes
+        return message, closes
 
     def lease(self, head: str, before: str) -> list[str]:
         """`--force-with-lease` pinned to what the remote branch holds, when that is a head this branch had (sd:6790).
@@ -877,13 +956,54 @@ class MergeSteps(ShipState):
         title, _, rest = message.partition("\n\n")
         return title, rest if body.endswith("\n") else rest.rstrip("\n")
 
-    def merge_local_gate(self, observed: dict, base: str, head: str) -> None:
-        """The merge's `sd/local-gate` at `head` under `repo.ci = local`, saved on the receipt; refuse a failure."""
+    def landing_commit(self, base: str, head: str, protection: dict) -> tuple[str, str] | None:
+        """`(origin/<base>, the branch replayed on it)` for a rebase head behind a base that lets it land, else None.
+
+        GitHub replays commit by commit, so each commit is replayed here the same way. One the base already
+        holds would be dropped with its trailers, and a replay that is not the merge of both undoes a change of
+        the base that the approved diff does not show: both refuse (sd:13039).
+        """
+        if self.merge_method() != "rebase" or not lands_behind(protection):
+            return None
+        git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
+        onto = git(self.root, "rev-parse", f"refs/remotes/origin/{base}")
+        if is_ancestor(self.root, onto, head):
+            return None
+        by_hand = f"Run git rebase origin/{base}, {{}}, prepare with --restart-review REASON, then get the new head approved."
+        tree = git(self.root, "rev-parse", f"{onto}^{{tree}}")
+        for each in git(self.root, "rev-list", "--reverse", f"{onto}..{head}").split():
+            landed = self.merged_tree(tree, each, f"--merge-base={each}^")
+            if landed is None:
+                raise Refusal(f"{each[:12]} conflicts with origin/{base} at {onto[:12]}; no gate ran",
+                              code="merge_conflict", boundary="ci", state="operator_decision",
+                              next_action=by_hand.format("resolve the conflict"))
+            if landed == tree:
+                raise Refusal(f"origin/{base} at {onto[:12]} already holds what {each[:12]} changes, so a rebase drops "
+                              "it and its trailers; no gate ran", code="empty_commit", boundary="ci",
+                              state="operator_decision", next_action=by_hand.format("which drops the commit"))
+            tree = landed
+        if tree != self.merged_tree(onto, head):
+            raise Refusal(f"replaying {head[:12]} on origin/{base} at {onto[:12]} lands another tree than merging it, "
+                          "which the approved diff does not show; no gate ran", code="merge_conflict", boundary="ci",
+                          state="operator_decision", next_action=by_hand.format("check what it changes"))
+        return onto, self.joined_commit(tree, onto, head, f"Replay {head} on {base}, for its gate")
+
+    def merge_local_gate(self, observed: dict, base: str, head: str, protection: dict) -> None:
+        """The merge's `sd/local-gate` at `head` under `repo.ci = local`, saved on the receipt; refuse a failure.
+
+        A rebase head behind its base is gated as `landing_commit` merges it, and the pass is saved as
+        `landing_gate`: the last reads and reconcile compare the base and the landed tree with it.
+        """
         # A BEHIND branch cannot merge whatever the gate says, and the gate
         # takes minutes: name it first (sd:2023).
         refuse_behind(observed, base)
         # Prepare ran this same gate and left a receipt at this head; a
         # matching one answers instead of a second run (sd:2041).
-        gate = sd_local_gate.local_gate(self.api, self.root, head, base=base, database=self.database)
-        self.save(local_gate=gate)
-        sd_local_gate.refuse_failure(gate, head, f"the ship receipt's local_gate; `{self.observe_command()}` prints it")
+        landing = self.landing_commit(base, head, protection)
+        gate = sd_local_gate.local_gate(self.api, self.root, head, base=base, database=self.database,
+                                        at=landing and landing[1])
+        passed = {"head": head, "onto": landing[0], "tree": git(self.root, "rev-parse", f"{landing[1]}^{{tree}}")} \
+            if landing and gate.get("status") == "success" else None
+        self.save(local_gate=gate, landing_gate=passed)
+        sd_local_gate.refuse_failure(gate, f"{head} merged into {base} at {landing[0][:12]}" if landing else head,
+                                     f"the ship receipt's local_gate; `{self.observe_command()}` prints it")

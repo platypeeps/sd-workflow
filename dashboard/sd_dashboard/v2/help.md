@@ -963,12 +963,14 @@ months ago, for reasons the file does not record.
 - Gate and review slots share one lock pool per machine. Each slot taken or given back copies its holders to Health's Service status, one row per host: a hint, since the local lock decides.
 - A reviewer can be a model server on this machine: see Local models, under Configuration.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
+- When main changed a file the branch changes too, the lane reviews the merge in full. A blocker on lines the merge left as the lead's clean review read them becomes a "Review follow-up" item and the branch lands. It still blocks when it can lose data, leak a secret or cross a trust boundary, when the merge changed a cited line, when git cannot compare, or when any other blocker stands. A lead review that rests on rulings, a branch with a newer commit of its own, or no lead review files nothing (sd:15149).
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
+- In a repository that merges by rebase, has local CI and does not require strict checks, main can move after the approval. The lane then pushes nothing, so the approval stays: merge gates the branch merged into the new main and posts `sd/local-gate` on the approved head (sd:13039).
 - While an entry waits, up to two deep, the lane gates its predicted landing and then reviews it. The Queue row shows that verdict as `review`. A passing one stands at the entry's turn when the catch-up holds the same trees; a wrong prediction gets the full review.
 - Up to six queued items of one repository land as one train: one gate at its tip, one pull request (`sd.lane_train`). A red tip is split in halves until the first failing item is found; the items before it land, and it is gated alone on its own turn.
 - A fix to the lane itself can jump the queue. Set Hotfix to Hot on the item's Details, or on its bundle's row in the Queue, or run `sd task edit N --hotfix hot`. The mark is for pack and system items only. Its entry then goes first, behind earlier hot entries. A retry that only merges main again keeps the review that passed, and the gate still runs. Super also pins the hub to the fix before it merges: in the item's worktree, run `sd-ship hotfix pin --item N`. It needs a passing `sd-review --scope branch` at the head and a passing gate there, refuses a change to `lib/sd_db`, and marks the item Super once the hub moved. The hub goes back to main when the entry merges or is cancelled, or after 24 h.
 - A gate that failed only in tests is remembered for 6 h. When the next head changes only `test_*.py` files under `tests/` or `dashboard/tests/`, its gate runs the precheck, then `make test` on the failed and touched test files and the tests that import them, as a scoped lane gate selects them, and reuses the shards that passed. It needs a passing nightly full run, and an installer test always takes the full gate. Its receipt names what ran and what it reused. Any other change runs the full gate (sd:14153).
-- A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824).
+- A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824). Here that includes the house-rule tests: vocabulary, file ceilings, skill shape, hub-only marks, suite shape and help text (sd:15149).
 - At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
@@ -1538,6 +1540,10 @@ a pull request whose repository was re-created and now 404s. It acknowledges
 the row's active events and moves it to `closed`. New attention shows it again
 until acknowledged; a lifecycle change (open, closed, merged) ends the dismissal.
 Nothing dismisses a row automatically. A row with an item closes through its task.
+
+A comment stays on you after you reply, and its reason then ends in "you replied
+after this". sd does not guess which comment a reply answers: press Acknowledge
+on the row, or run `ack` with its event, to close it.
 
 Use `edit` to attach metadata to an existing Task. Use `sd store item 42 --json`
 for its current item revision. A changes file is a UTF-8 JSON object, limited

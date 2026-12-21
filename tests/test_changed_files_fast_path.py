@@ -56,8 +56,8 @@ def load_selector() -> types.ModuleType:
 # they are kept as this checkout's, so a reader comparing the two sees the
 # same words. `test_retired` is here because sd:1389 is that a whole-tree
 # grep was left out of the hand-typed tuple and narrowed away by every fast
-# path. The slow whole-tree modules and the citation sweep left the set with
-# sd:11313; the fixture keeps them as ordinary modules naming nothing.
+# path. The root walk and the citation sweep left the set with sd:11313; the
+# fixture keeps them, and two shape modules, as ordinary modules naming nothing.
 # The import gateway, the citation-free docs and the killpg sweep joined
 # with sd:12838: each takes under 5 s, walks the tree, and failed ~20 lane
 # gates its builder's narrowed run had skipped.
@@ -66,6 +66,13 @@ ALWAYS_RUN_NAMES = (
     "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
     "test_retired", "test_sd_db_import_gateway", "test_sd_env_names",
     "test_verb_inventory", "test_workflow_policy",
+)
+
+#: This checkout's repository-shape modules, always run too: 16 of 20 lane gate
+#: failures in a week included one, which no builder had run (sd:15149).
+SHAPE_NAMES = (
+    "sd_db.test_hub_only", "test_bin_help", "test_code_health",
+    "test_skill_shape", "test_suite_shape", "test_vocabulary",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a
@@ -766,9 +773,9 @@ class TheSelectorHere(unittest.TestCase):
         declared = selector.always_run(selector.test_modules(REPO_ROOT))
 
         missing = [name for name in declared
-                   if not (REPO_ROOT / "tests" / f"{name.split('.')[1]}.py").is_file()]
+                   if not (REPO_ROOT / f"{name.replace('.', '/')}.py").is_file()]
         self.assertEqual(missing, [], "a declared module is not a file")
-        self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES})
+        self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES + SHAPE_NAMES})
 
     def test_one_changed_file_runs_every_declared_module(self) -> None:
         """sd:12838: `make check CHANGED=<one file>` runs the fast
