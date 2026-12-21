@@ -41,7 +41,7 @@ The approval stays while the published head stays, so prepare keeps it and merge
 6. **Tip check:** merge compares the tip with the stored `Closes:` set, so a debt that arose later waits for the next landing.
 7. **Reconcile:** the tip's `Reviewed-base:` names the old base, so `landed_hold` still reports a hold.
    When the landed commit's tree is `landing_gate.tree`, the gate saw exactly what landed, and the item is delivered.
-   `settle_closes` then owes the item a `Closes:` on the next landing, because git readers go by the trailer.
+   `owe_close` then owes the item a `Closes:` on the next landing, because git readers go by the trailer.
 
 Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base, so each move of the base needs a push and a new approval.
 
@@ -73,6 +73,7 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
 | `PUT` | base branch | Crash after the merge, before reconcile | The next merge sees it merged and reconciles from the receipt | `test_a_crash_after_the_put_reconciles` |
 | Reconcile | item row | The base moved between the last read and the `PUT` | The trees differ, so `hold_at_merge` holds | `test_a_landed_tree_that_was_not_gated_is_held` |
 | Reconcile | receipt | The trees match and the trailer names the old base | Deliver; `closing_owed` pays git later | `test_a_gated_landing_delivers_and_owes_closes` |
+| Reconcile | receipt | The delivery write fails after the landing | No `closing_owed` is saved; the next reconcile delivers, then owes it | `test_a_gated_landing_owes_nothing_until_it_is_delivered` |
 | Merge | none | A debt arose since prepare | The stored set is compared; the debt waits | `test_a_later_debt_keeps_the_tip` |
 | Bundle drop before prepare | new branch | An item leaves the bundle | Unchanged | `test_dropping_a_member_keeps_the_others_commits_alone_and_builds_it_alone` |
 | Bundle drop after prepare | none | A rewritten commit carries `Refs:`, which names no owner | `drop_sides` refuses, and nothing is lost | `test_a_dropped_item_no_commit_cites_refuses_an_uncited_commit` |

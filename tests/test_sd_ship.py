@@ -8309,13 +8309,13 @@ roles:
         with lint, contextlib.redirect_stderr(io.StringIO()), contextlib.suppress(ship.Refusal):
             self.prepare("--deliver", "--item", str(kept))
         self.remote.merge(self.operation().state["pull_request"]["number"])
-        read, settle = [], ship.Ship.settle_closes
+        read, settle = [], ship.Ship.pay_closes
 
         def reading(operation, *args, **kwargs):
             read.append(list(operation.co_delivered()))
             return settle(operation, *args, **kwargs)
 
-        with patch.object(ship.Ship, "settle_closes", reading), patch.object(ship.time, "sleep"), \
+        with patch.object(ship.Ship, "pay_closes", reading), patch.object(ship.time, "sleep"), \
                 contextlib.suppress(ship.Refusal):
             self.operation("reconcile").reconcile()
         return read, kept, dropped
@@ -8531,13 +8531,13 @@ roles:
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
-        settle = ship.Ship.settle_closes
+        settle = ship.Ship.pay_closes
 
         def retitled(operation, *args, **kwargs):
             set_item_fields(self.connection, self.item, title="retitled during the merge")
             return settle(operation, *args, **kwargs)
 
-        with patch.object(ship.Ship, "settle_closes", retitled), patch.object(ship.time, "sleep"):
+        with patch.object(ship.Ship, "pay_closes", retitled), patch.object(ship.time, "sleep"):
             with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*merged at.*close it with `sd task status") \
                     as caught:
                 self.merge()

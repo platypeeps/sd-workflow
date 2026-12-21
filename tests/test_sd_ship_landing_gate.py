@@ -8,6 +8,7 @@ needs one approval and does not require strict checks.
 from __future__ import annotations
 
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -323,6 +324,17 @@ class LandingGate(unittest.TestCase):
                          {"item": self.item, "commit": commit, "branch": "topic"})
         self.assertNotEqual(ship.sd_lib.delivered(self.operator, f"sd:{self.item}"), ship.sd_lib.YES)
         self.assertFalse(self.operation("reconcile").reconcile()["delivery_pending"], "a second reconcile agrees")
+
+    def test_a_gated_landing_owes_nothing_until_it_is_delivered(self):
+        """A debt saved before a delivery that fails would put `Closes:` for an open item on the next landing."""
+        self.deliver()
+        self.main_moves()
+        with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
+            self.assertTrue(self.merge()["delivery_pending"])
+        self.assertEqual(self.status(), "in_progress")
+        self.assertFalse(self.receipt().get("closing_owed"))
+        self.assertFalse(self.operation("reconcile").reconcile()["delivery_pending"])
+        self.assertEqual((self.status(), self.receipt()["closing_owed"]["item"]), ("done", self.item))
 
     def test_a_later_debt_keeps_the_tip(self):
         head = self.deliver()
