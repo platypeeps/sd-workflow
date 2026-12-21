@@ -842,6 +842,19 @@ class LockTests(PluginFixture):
         self.assertIn("unknown key(s): tabs, tile", entry["dashboardError"])
         self.assertIn("kinds", entry)
 
+    def test_a_bad_payload_or_key_keeps_the_rest_of_the_listing(self) -> None:
+        """The installer refuses on `manifestError`; the kinds of the same manifest are still read."""
+        root = self.kinded()
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
+        for extra, why in (({"skills": None}, "`skills` is not a non-empty list"),
+                           ({"skils": ["sd-example"]}, "closed vocabulary: skils ")):
+            with self.subTest(extra):
+                (root / "sd-plugin.json").write_text(json.dumps({**manifest, **extra}), encoding="utf-8")
+                entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+                self.assertIn(why, entry.get("manifestError", ""))
+                self.assertIn("kinds", entry)
+
     def test_changed_vendored_content_is_named_by_check(self) -> None:
         root = self.kinded(vendor={"up": {"source": "o/up", "path": "vendor"}})
         self.assertEqual(self.run_sd("plugin", "lock", str(root)).returncode, 0)

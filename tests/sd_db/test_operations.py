@@ -758,7 +758,8 @@ class Operations(unittest.TestCase):
         lead = create_build(self.db, role="author", status="queued", item=item)
         member = create_build(self.db, role="author", status="queued", item=other)
         self.db.execute("UPDATE build SET scope = 'build' WHERE id IN (?, ?)", (lead, member))
-        self.db.execute("UPDATE build SET parent = ? WHERE id = ?", (lead, member))
+        # Its count is the lead's newest run, as the claim moves it (`_open_run`).
+        self.db.execute("UPDATE build SET parent = ?, run_count = 2 WHERE id = ?", (lead, member))
         self.assertEqual(build_end(self.db, lead), {"worktree": None, "report": None})
         for run, (ident, path) in enumerate((("r1", "/w/one"), ("r2", "/w/two")), 1):
             self.db.execute(
@@ -769,6 +770,10 @@ class Operations(unittest.TestCase):
         add_note(self.db, item, "comment", "Build run r2 report:\nBuilt sd:1.\nTests OK.")
         self.assertEqual(build_end(self.db, lead), {"worktree": "/w/two", "report": "Built sd:1.\nTests OK."})
         self.assertEqual(build_end(self.db, member), build_end(self.db, lead))
+        # Review of build/sd-4582: a Fix left the member out of the second run, so its count stays at the first.
+        # The read took the lead's newest run, and the member's report became the Fix's.
+        self.db.execute("UPDATE build SET run_count = 1 WHERE id = ?", (member,))
+        self.assertEqual(build_end(self.db, member), {"worktree": "/w/one", "report": "old"})
         self.assertEqual((newest_build(self.db, item), newest_build(self.db, other)), (lead, member))
         lone = capture_task(self.db, title="Unbuilt", who="operator")["item"]["id"]
         with self.assertRaisesRegex(WorkflowError, "has no build"):
