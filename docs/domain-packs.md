@@ -74,7 +74,7 @@ run — `sd config get <prefix>.<key>`.
 | `dashboard` | no | `pages`, a folder of page modules, and `actions` the dashboard may offer | `validate_pages`, `validate_actions` |
 | `vendor` | no | upstream content this checkout carries a copy of, named and hashed | `validate_vendor` |
 | `workflow` | no | the kinds kept as rows, each ladder word mapped to a row status | `validate_workflow` |
-| `skills`, `agents` | no | names under `skills/<name>/SKILL.md` and `agents/<name>.md` that `sd_install.py --user` copies into `~/.claude` beside the pack's; a name the pack or another plugin installs refuses | `validate_payload` |
+| `skills`, `agents`, `bin` | no | names under `skills/<name>/SKILL.md` and `agents/<name>.md` that `sd_install.py --user` copies into `~/.claude` beside the pack's, and executables under `bin/<name>` it links onto PATH beside the pack's commands; a name the pack or another plugin installs refuses | `validate_payload` |
 
 All validators are in `lib/sd_pack/sd_main_manifest.py`. An empty block is refused rather than treated as
 absent — `"kinds": {}` is a block somebody meant to fill.
@@ -218,6 +218,12 @@ domain's own verbs and the pack never installs, renders or lists them —
 about a domain repo's. Name them `<prefix>-<verb>` so a reader of the directory
 can tell them from the machine-wide ones. A skill the plugin wants on every
 session goes under its manifest's `skills` instead.
+
+**Library modules.** A module in the plugin's `lib/` named `sd_<prefix>` or
+`sd_<prefix>_<rest>` is one core can call: the dashboard's `pack_module` looks
+in core first, then in the `lib/` of the plugin registered under that prefix,
+and names the plugin when it is not registered. A running dashboard reads an
+updated module at its next restart.
 
 **Templates.** One file per kind with `sections`, anywhere inside the checkout;
 `acme-writing` keeps them in `templates/`. The path is checked at

@@ -432,6 +432,8 @@ class PluginPayload:
 
     skills: list[Surface] = field(default_factory=list)
     agents: list[Surface] = field(default_factory=list)
+    #: The `bin` commands, linked beside the pack's (sd:15130).
+    bins: list[Path] = field(default_factory=list)
     #: One line per registered plugin that installs nothing, and why.
     skipped: list[str] = field(default_factory=list)
 
@@ -463,6 +465,7 @@ def plugin_payload(ctx: Context) -> PluginPayload:
                            for name in entry.get("skills", [])]
         payload.agents += [Surface(name, root / "agents" / f"{name}.md", checkout=ctx.checkout)
                            for name in entry.get("agents", [])]
+        payload.bins += [root / "bin" / name for name in entry.get("bin", [])]
     return payload
 
 
@@ -1071,7 +1074,8 @@ class LinkFailed(Exception):
     """A link could not be made; whatever this run linked has been unlinked."""
 
 
-def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = None) -> list[Link]:
+def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = None,
+              plugin_bins: Iterable[Path] = ()) -> list[Link]:
     """Classify `bin_dir/<name>` for every command, before anything is written.
 
     "Ours" is a symlink, absolute or relative, that resolves to this checkout's
@@ -1087,9 +1091,9 @@ def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = N
     """
     recorded = recorded or {}
     plans: list[Link] = []
-    for name in bin_commands(checkout):
+    for target in [checkout / "bin" / name for name in bin_commands(checkout)] + list(plugin_bins):
+        name = target.name
         path = bin_dir / name
-        target = checkout / "bin" / name
         if not path.is_symlink() and not path.exists():
             state = "absent"
         elif path.is_symlink() and _resolves_to(path, target):
@@ -1827,10 +1831,20 @@ def cmd_user(ctx: Context, out) -> int:
     # as one from the working checkout before sd:3009; any other checkout
     # still refuses them, so a worktree's `--user` moves no machine link (sd:3141).
     serving = ctx.checkout.resolve() == serving_tree(ctx.home, ctx.environ).resolve()
+    # Before any write: a refusal here leaves the last install whole (sd:15129).
+    try:
+        plugins = plugin_payload(ctx)
+        refuse_duplicates([Surface(path.name, path) for path in [
+            ctx.checkout / "bin" / name for name in bin_commands(ctx.checkout)] + plugins.bins], "command")
+    except MetadataRefused as problem:
+        print(f"error: {problem}", file=out)
+        return 1
+    for skipped_plugin in plugins.skipped:
+        print(f"warning: {skipped_plugin}", file=out)
     plans = link_plan(ctx.checkout, bin_dir, {
         row["path"]: row["target"] for row in owned_entries(recorded)
         if row.get("kind") == "link" and isinstance(row.get("path"), str) and isinstance(row.get("target"), str)
-    } if serving else None)
+    } if serving else None, plugins.bins)
     for plan in plans:
         if plan.state == "foreign":
             print(
@@ -1901,16 +1915,8 @@ def cmd_user(ctx: Context, out) -> int:
     # an `except` clause, and Python unbinds it at the end of that clause, so
     # reusing the name here is a read of a deleted variable on every path that
     # took the refusal.
-    try:
-        plugins = plugin_payload(ctx)
-    except MetadataRefused as problem:
-        print(f"error: {problem}", file=out)
-        return 1
-    for skipped_plugin in plugins.skipped:
-        print(f"warning: {skipped_plugin}", file=out)
     surfaces += plugins.skills
     agents = discover_agents(ctx.checkout) + plugins.agents
-
     for uncited in missing_citations(surfaces):
         print(f"warning: {uncited} is cited but not shipped", file=out)
 
@@ -2282,8 +2288,12 @@ def verify_commands(ctx: Context, receipt: dict) -> tuple[list[dict], dict[str, 
     recorded = {row["path"]: row for row in receipt["owned"] if row["kind"] == "link"}
     resolved = {}
     results = []
-    for name in bin_commands(ctx.checkout):
-        source = ctx.checkout / "bin" / name
+    try:
+        theirs = plugin_payload(ctx).bins
+    except MetadataRefused:
+        theirs = []  # `verify_rendered` reports the registry that does not read, in this same run
+    for source in [ctx.checkout / "bin" / name for name in bin_commands(ctx.checkout)] + theirs:
+        name = source.name
         link = link_directory(ctx, receipt) / name
         row = recorded.pop(str(link), {})
         found = shutil.which(name, path=search)

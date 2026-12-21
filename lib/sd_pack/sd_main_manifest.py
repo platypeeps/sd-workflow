@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 
@@ -48,10 +49,10 @@ def read_manifest(path: pathlib.Path) -> dict[str, object]:
 #: the same: a key added to one without the other either refuses a manifest
 #: that works or accepts one nothing reads. `workflow` is the ninth, by the
 #: decision recorded on sd:1425; `skills` and `agents` the tenth and eleventh
-#: (sd:15129).
+#: (sd:15129), `bin` the twelfth (sd:15130).
 MANIFEST_KEYS = frozenset(
     {"prefix", "interface", "kinds", "store", "config", "issues", "dashboard", "vendor",
-     "workflow", "skills", "agents"}
+     "workflow", "skills", "agents", "bin"}
 )
 
 
@@ -552,26 +553,30 @@ def validate_vendor(manifest: dict[str, object], root: pathlib.Path) -> dict[str
 
 
 #: Each payload key's file inside the plugin, by name: what `bin/sd_install.py` copies (sd:15129).
-PAYLOAD_FILES = {"skills": "skills/{}/SKILL.md", "agents": "agents/{}.md"}
+PAYLOAD_FILES = {"skills": "skills/{}/SKILL.md", "agents": "agents/{}.md", "bin": "bin/{}"}
 
 
 def validate_payload(manifest: dict[str, object], root: pathlib.Path) -> dict[str, list[str]]:
-    """`skills` and `agents`: names whose files `sd_install.py --user` copies into ~/.claude beside the pack's.
+    """`skills`, `agents` and `bin`: names whose files `sd_install.py --user` copies into ~/.claude beside the
+    pack's, or links onto PATH beside its commands (sd:15130).
 
     Each name is a path segment there, so it answers to NAME_PATTERN, and its
     file must sit inside the plugin now: a listed skill nobody shipped is a
-    skill that installs nowhere.
+    skill that installs nowhere, and a command must be executable.
     """
 
     found: dict[str, list[str]] = {}
-    for key, value in (("skills", manifest.get("skills")), ("agents", manifest.get("agents"))):
+    for key, value in (("skills", manifest.get("skills")), ("agents", manifest.get("agents")),
+                       ("bin", manifest.get("bin"))):
         if value is None:
             continue
         names = name_list(value, f"`{key}`")
         for name in names:
             if not NAME_PATTERN.fullmatch(name):
                 raise Refusal(f"`{key}` holds {name!r}, which is not {NAME_PATTERN.pattern}")
-            inside(root, PAYLOAD_FILES[key].format(name), f"{key}[{name!r}]", regular_file=True)
+            path = inside(root, PAYLOAD_FILES[key].format(name), f"{key}[{name!r}]", regular_file=True)
+            if key == "bin" and not os.access(path, os.X_OK):
+                raise Refusal(f"bin[{name!r}] is not executable")
         found[key] = names
     return found
 

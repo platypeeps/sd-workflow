@@ -4725,13 +4725,45 @@ class PluginPayloadTests(InstallerHarness):
         self.assertIn(str(root / "skills" / "sd-probe" / sd_install.SKILL_FILE), out.getvalue())
         self.assertFalse((self.home / ".claude" / "skills").exists(), "a refusal renders nothing")
 
+    def test_a_listed_command_links_beside_the_packs_and_verifies(self):
+        """sd:15130: a plugin's `bin` goes on PATH as the pack's commands do."""
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(bin=["sd-example-kit"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        bin_dir = self.home / ".local" / "bin"
+        ctx = sd_install.Context(checkout=checkout, home=self.home,
+                                 environ={**os.environ, "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin"})
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(ctx, out), 0, out.getvalue())
+        self.assertEqual((bin_dir / "sd-example-kit").resolve(), (root / "bin" / "sd-example-kit").resolve())
+        commands, _ = sd_install.verify_commands(ctx, self.receipt)
+        self.assertEqual([row["name"] for row in commands if row["status"] == "passed"], ["sd", "sd-example-kit"])
+        self.assertEqual([row for row in commands if row["status"] != "passed"], [])
+
+    def test_a_command_named_like_a_pack_command_refuses_with_both_paths(self):
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(bin=["sd"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd").chmod(0o755)
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+        self.assertIn(f"command 'sd': {checkout / 'bin' / 'sd'} and {root / 'bin' / 'sd'}", out.getvalue())
+        self.assertFalse((self.home / ".local" / "bin").exists(), "a refusal links nothing")
+
     def test_a_registry_that_does_not_read_refuses(self):
-        checkout = self.committed_checkout()
+        checkout = self.checkout_with_commands("sd")
         self.plugin()
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
         (self.home / ".config" / "sd-ai-command-pack" / "config.json").write_text('{"plugins": 3}', encoding="utf-8")
         out = io.StringIO()
         self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
         self.assertIn("error: the plugin registry does not read", out.getvalue())
+        verified = io.StringIO()
+        self.assertEqual(sd_install.cmd_verify(self.context_for(checkout), verified), 1)
+        self.assertIn("source_payload_invalid", verified.getvalue())
 
     def test_an_unreadable_plugin_installs_nothing_and_says_why(self):
         checkout = self.committed_checkout()

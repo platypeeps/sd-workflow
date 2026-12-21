@@ -690,6 +690,18 @@ class IssuesAndVendorTests(PluginFixture):
         self.assertEqual((entry["skills"], entry["agents"]), (["sd-example"], ["sd-example-agent"]))
         self.assert_refused(self.plugin("upper", prefix="up", skills=["Sd_x"]), "is not ^[a-z]")
 
+    def test_a_listed_command_must_be_an_executable_inside_the_plugin(self) -> None:
+        """sd:15130: `bin` names what `sd_install.py --user` links onto PATH."""
+        root = self.plugin("kit", bin=["sd-example-kit"])
+        self.assert_refused(root, "bin['sd-example-kit']")
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.assert_refused(root, "is not executable")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual(entry["bin"], ["sd-example-kit"])
+
 
 # `WELL_FORMED_KIND`'s ladder is inbox, approved, declined and published: its
 # `initial-status` plus every word its `transitions` name.
