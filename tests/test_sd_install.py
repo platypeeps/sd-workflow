@@ -4470,6 +4470,12 @@ class StrictVerificationTests(InstallerHarness):
         (self.checkout / "skills" / "sd-probe" / "SKILL.md").write_text("---\nno end")
         self.assertEqual(sd_install.verify_rendered(self.ctx, self.receipt)[0]["code"], "source_payload_invalid")
 
+    def test_a_path_naming_a_skill_with_no_source_folder_fails(self):
+        self.write_paths(self.checkout, "sd-probe", "sd-absent")
+        result = sd_install.verify_rendered(self.ctx, self.receipt)
+        self.assertEqual([(row["code"], row.get("detail")) for row in result],
+                         [("source_payload_invalid", "missing source skills: sd-absent")])
+
     def test_receipt_and_live_hook_drift_are_detected(self):
         receipt = self.receipt
         receipt["owned"] = [row for row in receipt["owned"] if row["kind"] != "hook"]
