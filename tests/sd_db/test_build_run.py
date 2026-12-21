@@ -952,6 +952,22 @@ class Stacked(Case):
         [review] = self.calls("sd-review")
         self.assertNotIn("--base", review["argv"])
 
+    def test_a_head_shared_with_a_pull_request_to_main_stays_stacked(self):
+        """sd:15109: one head open against main and a feature branch is ambiguous: it blocks, never lands."""
+        tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
+        feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
+        topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
+        support.git(self.repo, "push", "-q", "origin", f"{feature}:refs/heads/feature/x", f"{topic}:refs/heads/topic")
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": f"https://github.com/fixture/repo/pull/{number}", "head": "topic", "base": base, "state": "open",
+             "sha": topic} for number, base in ((9, "main"), (7, "feature/x"))]))
+        (self.plans / "stack.txt").write_text(topic)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
+
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
         self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])

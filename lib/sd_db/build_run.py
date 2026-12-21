@@ -711,7 +711,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     def stacked(self) -> tuple[str, str] | None:
         """sd:14233: `(base, url)` of the nearest open pull request whose head this branch holds, when it
         targets a branch other than `default_base`: a builder reset the branch onto a stacked pull request.
-        A nearer one that targets the default base, or ties, outranks an older stacked one (sd:15109). None
+        A nearer one into the default base outranks an older stacked one; a tie stays stacked (sd:15109). None
         before the worktree exists, off GitHub, when no origin branch but the default base is under the head
         (no gh call then), or when no such pull request is open. A head the default base holds too is no
         stack. A failed read raises `Unread`, never a guessed base; the base is fetched once found.
@@ -745,9 +745,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if not held:  # the pull requests into the default base are read only to outrank a stack (sd:15109)
             return None
         held += [row for row in self.open_pulls if f"origin/{row['baseRefName']}" == default and holds(row)]
-        nearest = min(held, key=lambda row: (int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
-                                                        f"{row['headRefOid']}..HEAD"], env=self.env)),
-                                             f"origin/{row['baseRefName']}" != default))
+        nearest = min(held, key=lambda row: int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
+                                                       f"{row['headRefOid']}..HEAD"], env=self.env)))
         base = nearest["baseRefName"]
         if f"origin/{base}" == default:
             return None
