@@ -665,11 +665,7 @@ class GapVocabularyTests(unittest.TestCase):
         import sd_db.protection as system  # noqa: PLC0415 - provisioned by `make setup`
         import sd_fleet  # noqa: PLC0415
 
-        with mock.patch.dict(os.environ):
-            os.environ.pop("SD_BASELINE_OWNERS", None)
-            default = importlib.reload(system).BASELINE_OWNERS
-        importlib.reload(system)
-        self.assertIsNone(default, "unset is unknown, read from the pack's owners by `sync`")
+        self.assertFalse(hasattr(system, "BASELINE_OWNERS"), "the owners are read by `sync`, never assumed")
         # The row is in the workflow database under `HOME` (sd:3989): an empty home has none.
         with (tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}),
               mock.patch.object(status.sd_lib, "machine_config", lambda path: {}),
@@ -686,10 +682,10 @@ class GapVocabularyTests(unittest.TestCase):
         for protection, classic_present, ci in [(None, False, None), (classic, True, None), (ruleset, False, None),
                                                 (ruleset, True, None), (ruleset, False, "local"),
                                                 ({"source": "combined"}, True, "local")]:
-            with (self.subTest(protection=protection, classic_present=classic_present, ci=ci),
-                  mock.patch.object(system, "BASELINE_OWNERS", frozenset({"example-org"}))):
+            with self.subTest(protection=protection, classic_present=classic_present, ci=ci):
                 self.assertEqual(status._baseline_flags(protection, True, classic_present, ci),
-                                 system.baseline_flags(protection, "example-org", classic_present, ci))
+                                 system.baseline_flags(protection, "example-org", classic_present, ci,
+                                                       owners=frozenset({"example-org"})))
 
 
 class AcknowledgementTests(unittest.TestCase):

@@ -79,7 +79,7 @@ so classic alone is never reported stronger than it is.
 
 **The fleet baseline (sd:1741).** Two more flags ride in the same
 `merge_settings` list, for the repositories the operator owns
-(`BASELINE_OWNERS`): `protection_source`, raised unless classic protection
+(`baseline_owners`): `protection_source`, raised unless classic protection
 alone protects the branch, with no active ruleset beside it (sd:5406), and
 `required_check`, raised unless `ci` is among the required contexts --
 present, not sole, so `route` or `body-lint` may stand beside it. A repository whose `repo.ci` is `local` runs no Actions, so for
@@ -143,14 +143,6 @@ MERGE_FLAG_IDS = ("squash_message", "rebase_merge")
 #: The two fleet-baseline flags (sd:1741), reported in `merge_settings`
 #: beside the merge flags and, like them, never acknowledgeable.
 BASELINE_FLAG_IDS = ("protection_source", "required_check")
-#: The owners whose repositories the baseline applies to, space-separated in
-#: `SD_BASELINE_OWNERS`. Another owner's baseline is not this fleet's to set.
-#: Unset is `None`, which is unknown and never "no owner": `sync` then reads
-#: `baseline_owners`, and a sweep that still cannot name them judges afresh
-#: each repository a stored row marks as owned, so no finding is dropped.
-BASELINE_OWNERS: frozenset[str] | None = (
-    frozenset(os.environ["SD_BASELINE_OWNERS"].lower().split())
-    if "SD_BASELINE_OWNERS" in os.environ else None)
 #: Every owner: what a sweep that cannot name the owners passes for a
 #: repository whose stored row carries baseline flags, so the flags are
 #: judged afresh instead of dropped or copied. `*` is no GitHub login.
@@ -283,8 +275,8 @@ def reserve(connection: sqlite3.Connection) -> int:
     """
     polled = _fleet_size(connection)
     return ((REQUESTS_PER_REPO + BYPASS_MARGIN_PER_REPO + ALERT_REQUESTS_PER_MANAGED) * polled
-            # `baseline_owners` may read the token's login when the variable is unset.
-            + (1 if polled and BASELINE_OWNERS is None else 0))
+            # `baseline_owners` may read the token's login when no setting names the owners.
+            + (1 if polled else 0))
 
 
 def reserve_seconds(connection: sqlite3.Connection, max_seconds: float) -> float:
@@ -1000,13 +992,10 @@ def baseline_check(ci: str | None) -> str:
 def baseline_owners(connection: sqlite3.Connection, client) -> tuple[frozenset[str] | None, str]:
     """The owners whose repositories carry the baseline, else `None` and why.
 
-    `SD_BASELINE_OWNERS` first, then what the pack's fleet stamp reads: the
-    `sd.fleet_owners` row, the machine config's deprecated `fleet.owners`
-    list, then the login the token belongs to. A source that is present and
-    does not read is unknown; the next one is not asked.
+    What the pack's fleet stamp reads: the `sd.fleet_owners` row, the machine config's
+    deprecated `fleet.owners` list, then the login the token belongs to. A source that
+    is present and does not read is unknown; the next one is not asked.
     """
-    if BASELINE_OWNERS is not None:
-        return BASELINE_OWNERS, ""
     from .contribution_github import Unavailable
     from .errors import SdDbError
     from .writes import read_settings
@@ -1057,7 +1046,7 @@ def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
                    ruleset_present: bool | None = None,
                    owners: frozenset[str] | None = None) -> list[dict[str, Any]]:
     """The two fleet-baseline flags (sd:1741, S1), or none for a repository
-    outside `BASELINE_OWNERS`: its baseline is not this fleet's to set.
+    outside `owners`: its baseline is not this fleet's to set.
 
     `protection_source` is raised unless classic protection alone protects
     the branch (sd:5406): a ruleset, combined, none at all, a classic object
@@ -1069,7 +1058,6 @@ def baseline_flags(protection: dict[str, Any] | None, owner: str | None,
     `baseline_check(ci)` is among the required contexts; other names may
     stand beside it (decision D5).
     """
-    owners = BASELINE_OWNERS if owners is None else owners
     if owners is None:
         # Unknown is not empty: an empty answer here would drop the flags.
         from .errors import SdDbError
@@ -2050,7 +2038,7 @@ def sync(connection: sqlite3.Connection, *, client, observed_at: str,
                 # owned has its flags judged afresh: neither dropped nor copied.
                 unjudged = True
                 summary["errors"].append(f"{why}; judged only the repositories a stored row marks as owned; "
-                                         "set SD_BASELINE_OWNERS or sd.fleet_owners")
+                                         "set sd.fleet_owners")
                 owners = frozenset()
         seen: dict[str, Any] = {}
         row = observe(client, str(registered["path"]), *slug, observed_at=observed_at, ci=policy_ci(registered["declarations"]),

@@ -235,12 +235,11 @@ DANGLING_RULE_IDS: frozenset[str] = frozenset()
 #: Each id moved into a registry row takes one entry out; `git log -L` holds the history.
 #: A set, not a count: a count passes when one id is resolved and another stranded.
 #: A live document that newly cites an archived ruling fails by name.
-#: R11-D31, D32, D34 and D38 are the 2026-09-06 `BIN_CAP` re-derivations; their
-#: prd moved to the archive with its finished work (sd:11731), and a test fixture,
-#: a test comment and `docs/workflow-control-capacity.md` still cite them.
-#: R11-D41 joined when sd:13587 deleted `tests/test_loc_caps.py`, which
-#: defined it; `docs/workflow-control-capacity.md` still cites it.
-STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38", "R11-D41"})
+#: R11-D31, D32 and D34 are 2026-09-06 `BIN_CAP` re-derivations; their prd moved
+#: to the archive with its finished work (sd:11731), and a test fixture and a test
+#: comment still cite them. D38 and D41 left when sd:13612 deleted the capacity
+#: record that was their last live citation.
+STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34"})
 
 # --------------------------------------------------------------------------
 # Enumeration

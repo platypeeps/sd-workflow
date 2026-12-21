@@ -271,6 +271,33 @@ class Sessions(ScreenCase):
         row = self.read([agent()], work=lambda path: {"branch": f"sd{item}-fix", "dirty": 0, "unpushed": 0})["sessions"][0]
         self.assertEqual([(t["item"], t["via"]) for t in row["tasks"]], [(item, f"branch sd{item}-fix")])
 
+    def test_a_build_branch_names_its_build_rows_item_not_the_build_id(self):
+        """pack sd:15116: `build/sd-<n>` names build n; its item is that row's, and one with no row names none."""
+        self.transcript()
+        collided = self.item("An item whose id is the build's")
+        built = self.item("The build's item")
+        orphan = self.item("An item whose id no build holds")
+        self.connection.execute("INSERT INTO build (id, item, role, status) VALUES (?, ?, 'author', 'running')",
+                                (collided, built))
+        self.connection.commit()
+        self.subagent(LEAD, "b", FINISHED, description=f"Build sd:{built}")
+        def trees(area):
+            return {"worktrees": [{"path": "/wt/build", "branch": f"build/sd-{collided}", "live": True},
+                                  {"path": "/wt/orphan", "branch": f"build/sd-{orphan}", "live": True}]}
+        held = {"/work/system": {"branch": f"build/sd-{collided}", "dirty": 0, "unpushed": 0},
+                "/wt/build": {"branch": f"build/sd-{collided}", "dirty": 0, "unpushed": 1},
+                "/wt/orphan": {"branch": f"build/sd-{orphan}", "dirty": 0, "unpushed": 0}}
+        row = self.read([agent()], fleet=trees, work=held.__getitem__)["sessions"][0]
+        self.assertEqual([(t["item"], t["via"]) for t in row["tasks"]], [(built, f"branch build/sd-{collided}")])
+        self.assertEqual(row["safe"], {"state": "no", "why": ["/wt/build holds 1 unpushed commit"]})
+        held["/work/system"] = {"branch": f"build/sd-{orphan}", "dirty": 0, "unpushed": 0}
+        row = self.read([agent()], fleet=trees, work=held.__getitem__)["sessions"][0]
+        self.assertEqual([], row["tasks"])
+        # An explicit `sd-<n>` wins over a later number (pack sd:15116 review).
+        held["/work/system"] = {"branch": f"sd-{orphan}-retry-{built}", "dirty": 0, "unpushed": 0}
+        row = self.read([agent()], fleet=trees, work=held.__getitem__)["sessions"][0]
+        self.assertEqual([(t["item"], t["via"]) for t in row["tasks"]], [(orphan, f"branch sd-{orphan}-retry-{built}")])
+
     def test_another_sessions_agents_are_not_this_sessions(self):
         """Evidence: a session reads only the transcript and subagents under its own id."""
         self.transcript()

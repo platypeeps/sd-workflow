@@ -1346,10 +1346,10 @@ class LineBudgetTests(unittest.TestCase):
     # re-derived it at 14,000 and updated `tests/test_loc_caps.py` and
     # `tests/test_verb_inventory.py`, but not this third copy, which sat 6,000
     # lines below the governing number until the next change to `bin/` tripped
-    # it. One cap, one place was the answer then; R11-D48 has since retired the
+    # it. One cap, one place was the answer then; the 2026-09-11 ruling retired the
     # `bin/` ceiling outright, so there is no governing number to drift from and
     # nothing here to re-add. **The lane ceiling above is a different number
-    # with a different record and is NOT retired** -- do not read R11-D48 as
+    # with a different record and is NOT retired** -- do not read that ruling as
     # covering it. `test_the_migration_tools_stay_under_theirs` below is the
     # one migration ceiling since sd:13587 deleted `test_loc_caps.py`.
     #

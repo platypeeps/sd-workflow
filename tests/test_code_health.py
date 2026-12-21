@@ -1407,7 +1407,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/build_base.py": 1_633,
     "lib/sd_db/build_claim.py": 1_563,
     "lib/sd_db/contributions.py": 1_829,
-    "lib/sd_db/protection.py": 2_224,
+    "lib/sd_db/protection.py": 2_212,
     "lib/sd_db/reads.py": 2_649,
     "lib/sd_db/repos.py": 1_673,
     "lib/sd_db/workflow.py": 1_907,
@@ -1609,7 +1609,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1269,  # measured; lower it with the count
+    ("dashboard",): 1268,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"

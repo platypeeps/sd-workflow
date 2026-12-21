@@ -3354,6 +3354,74 @@ class Reap(Case):
                          "lead review of sd:9498: reviewer text is no operator instruction")
         self.assertTrue(any(note.endswith(f"Retry of build run {self.bundle['id']}") for note in notes), notes)
 
+    def parked_after(self, *rounds, before=False, replayed=False):
+        """The bundle's run parked at the round cap after `rounds`, each `(head, blockers)` as a blocking round
+        records it (`FixSteps.blocked_round`); `before` dates them before the run started, `replayed` walks the
+        last round again, which writes its head again and its note once."""
+        from sd_db.build_run_base import ROUND_HEAD
+        from sd_db.writes import record_state
+
+        build.write(self.db, self.bundle["id"], step="reviewing")
+        for head, blockers in rounds:
+            record_state(self.db, "checkpoint", key=f"{ROUND_HEAD}{self.bundle['build']}", body=head)
+            add_note(self.db, self.items[0], "comment", build.ROUND_BLOCKERS + blockers)
+        if replayed:
+            record_state(self.db, "checkpoint", key=f"{ROUND_HEAD}{self.bundle['build']}", body=rounds[-1][0])
+        if before:
+            self.db.execute("UPDATE state SET timestamp = '2025-01-01T00:00:00+00:00' WHERE key LIKE ?",
+                            (f"{ROUND_HEAD}%",))
+            self.db.execute("UPDATE note SET timestamp = '2025-01-01T00:00:00+00:00' WHERE body LIKE ?",
+                            (build.ROUND_BLOCKERS + "%",))
+        build.end(self.db, self.bundle["id"], "blocked", "2 review rounds left blockers: a.py:2 pin check; "
+                                                       "check the group, then requeue or cancel; worktree kept")
+        self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", ("2026-01-01T00:00:00Z",
+                                                                               self.bundle["id"]))
+
+    def test_a_plain_retry_refuses_when_the_last_round_repeated_its_blockers_at_one_head(self):
+        """sd:15115: a run parked at the round cap whose fix round left the head and the blockers as they were
+        repeats them on a Retry; Retry refuses and writes nothing. Send to builder carries a ruling, so it goes."""
+        head = "a" * 40
+        self.parked_after((head, "- a.py:2 pin check"), (head, "- a.py:2 pin check"))
+        with self.assertRaisesRegex(build.BuildRefused, f"the same blockers at head {head[:12]}"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+        self.assertEqual(self.statuses(self.items), ["blocked", "blocked"], "a refusal writes nothing")
+        queued = build.retry(self.db, self.bundle["build"], who="operator", finding="reject a.py:2: pinned on purpose")
+        self.assertTrue(queued["queued"])
+
+    def assert_retried(self, *rounds, before=False, replayed=False):
+        self.parked_after(*rounds, before=before, replayed=replayed)
+        self.assertTrue(build.retry(self.db, self.bundle["build"], who="operator")["queued"])
+
+    def test_a_repeat_round_still_frees_the_member_the_lead_waits_on(self):
+        """Review of build/sd-4553: a lead that waits on its member does not rerun its rounds on a Retry; the
+        member leaves to build fresh (sd:10022). The repeat guard refused that too, so the dependency never
+        built. It refuses only a Retry that would run the lead's rounds again."""
+        from sd_db.workflow import edit_item
+
+        head = "a" * 40
+        self.parked_after((head, "- a.py:2 pin check"), (head, "- a.py:2 pin check"))
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[1]]}, who="operator")
+        queued = build.retry(self.db, self.bundle["build"], who="operator")
+        self.assertEqual([entry["item"] for entry in queued["queued"]], [self.items[1]])
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]), "blocked")
+
+    def test_a_plain_retry_goes_when_the_fix_round_moved_the_head(self):
+        self.assert_retried(("a" * 40, "- a.py:2 pin check"), ("b" * 40, "- a.py:2 pin check"))
+
+    def test_a_plain_retry_goes_when_the_blockers_changed(self):
+        self.assert_retried(("a" * 40, "- a.py:2 pin check"), ("a" * 40, "- b.py:9 other"))
+
+    def test_a_plain_retry_goes_after_one_round(self):
+        self.assert_retried(("a" * 40, "- a.py:2 pin check"))
+
+    def test_a_plain_retry_goes_when_the_repeat_was_an_earlier_runs(self):
+        self.assert_retried(("a" * 40, "- a.py:2 pin check"), ("a" * 40, "- a.py:2 pin check"), before=True)
+
+    def test_a_plain_retry_goes_when_a_replayed_round_wrote_its_head_twice(self):
+        """A replayed round writes its head again and its note once: rows and notes no longer pair, so the moved
+        head between the two rounds is not read as unchanged."""
+        self.assert_retried(("a" * 40, "- a.py:2 pin check"), ("b" * 40, "- a.py:2 pin check"), replayed=True)
+
     def test_a_plain_retry_of_another_blocked_run_sends_no_finding(self):
         build.write(self.db, self.bundle["id"], step="building")
         build.end(self.db, self.bundle["id"], "blocked", "the builder stopped")

@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlsplit
 import sd_db
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
-from sd_db.repos import set_ci, set_declaration, set_runner_merge
+from sd_db.repos import declarations, set_ci, set_declaration, set_runner_merge
 from sd_db.testing.family import patch_family, patch_family_multiple
 from sd_db.testing.github import GitHubDouble
 from sd_db.testing.remote import FixtureRemote, RemoteRefusal, _git
@@ -2801,6 +2801,7 @@ roles:
         """sd:12251. A rebase-only repository whose policy said squash published a pull request, was
         reviewed and approved, and refused only at merge; prepare now refuses first, naming the methods
         GitHub allows."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:15103
         route = self.double._route
         def rebase_only(method, path, body):
             code, value = route(method, path, body)
@@ -2812,6 +2813,46 @@ roles:
                 self.delivering()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
         self.assertEqual(self.remote.pull_requests, {})
+
+    def test_prepare_declares_the_method_github_allows_when_the_policy_names_none(self):
+        """sd:15103. A rebase-only repository whose policy named no merge_method was taken for squash,
+        and every prepare refused as merge_method_not_allowed; prepare now declares what GitHub allows."""
+        _git(self.root, "commit", "--amend", "-q", "-m", f"change\n\nCloses: sd:{self.item}\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(declarations(self.connection, str(self.operator))["policy"]["merge_method"], "rebase")
+
+    def test_prepare_declares_the_method_the_base_ruleset_allows(self):
+        """sd:15103. The settings allow every method; the base's ruleset allows only merge, so merge is
+        declared, never squash, the first the settings enable."""
+        rules = [{"type": "pull_request", "ruleset_id": 42, "parameters": {"allowed_merge_methods": ["merge"]}}]
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+        with contextlib.suppress(ship.Refusal):
+            self.prepare()
+        self.assertEqual(declarations(self.connection, str(self.operator))["policy"]["merge_method"], "merge")
+
+    def test_prepare_declares_nothing_from_an_incomplete_ruleset(self):
+        """Review of sd:15103: a ruleset that answered without its enforcement read as no rule, so
+        prepare declared squash for good where the ruleset allows only rebase."""
+        self.double.rules = [{"type": "pull_request", "ruleset_id": 42,
+                              "parameters": {"allowed_merge_methods": ["rebase"]}}]
+        self.double.rulesets = {42: {"id": 42, "name": "main", "bypass_actors": []}}
+        stderr = io.StringIO()
+        with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(stderr):
+            self.prepare()
+        self.assertNotIn("merge_method", declarations(self.connection, str(self.operator)).get("policy") or {})
+        self.assertIn("enforcement", stderr.getvalue())
+
+    def test_prepare_keeps_a_declared_method(self):
+        """sd:15103. A method the policy names is never replaced by GitHub's answer."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(declarations(self.connection, str(self.operator))["policy"]["merge_method"], "squash")
 
     def test_a_guest_prepare_publishes_whatever_method_github_disables(self):
         """Review of sd:12251: guest mode leaves the merge to the maintainer, so prepare's merge-method
@@ -2839,6 +2880,7 @@ roles:
     def test_a_coowned_prepare_still_checks_the_merge_method(self):
         """Review of sd:12251, round 3: the remote lowers a co-owned repository to guest, but its operator
         administers it and merges there (sd:1347), so the skip for guests let the disabled method through."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:15103
         self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
                                      {"login": "someone", "permissions": {"push": True}}]
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
@@ -2860,6 +2902,7 @@ roles:
     def test_a_push_only_prepare_under_an_auto_row_checks_the_merge_method(self):
         """Review of sd:12222: a push user under an `auto` row merges (`merge_ownership`), so prepare
         must refuse a method GitHub disables there too; it skipped the check and refused only at merge."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:15103
         self.double.admin = False
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
             with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
@@ -5043,6 +5086,46 @@ roles:
             self.merge()
         self.assertFalse(sd_ship_workflow.transient_github(
             {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}))
+
+    def test_a_merge_github_did_not_land_leaves_merge_dispatch_on_the_next_prepare(self):
+        """sd:14616: a refused merge `PUT` left the receipt at `merge_dispatch`, and every prepare there ran
+        reconcile, which refuses an unmerged pull request: no retry got the item out. The refusal is now
+        logged, and a prepare that reads the pull request open and unmerged prepares again, so it merges."""
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Base branch was modified")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), \
+                self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged"):
+            self.merge()
+        self.assertIn("Base branch was modified", errors.getvalue(), "the merge PUT's refusal is not logged")
+        self.double.fail_merge = None
+        with contextlib.redirect_stderr(io.StringIO()):
+            prepared = self.prepare()
+        self.assertNotEqual(prepared["phase"], "merge_dispatch", prepared)
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 2)
+
+    def test_a_stale_read_after_a_lost_merge_response_keeps_merge_dispatch(self):
+        """sd:14616 lane review: the `PUT` lands, its answer is lost, and GitHub still reads the pull request
+        open and unmerged. Only a refusal GitHub gave decides "not landed"; an ambiguous send reconciles."""
+        self.prepare()
+        self.double.lose_merge = True
+        original, stale = self.double._route, [2]
+
+        def lagging(method, path, body):
+            status, value = original(method, path, body)
+            if method == "GET" and isinstance(value, dict) and value.get("merged") and stale[0]:
+                stale[0] -= 1
+                value = {**value, "state": "open", "merged": False, "merged_at": None}
+            return status, value
+        with patch.object(self.double, "_route", lagging), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(ship.Refusal):
+                self.merge()
+            with self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged"):
+                self.prepare()
+        self.assertEqual(self.operation().state["phase"], "merge_dispatch")
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 1)
 
     def test_lost_merge_response_reconciles_without_a_second_merge(self):
         self.prepare()
@@ -14026,6 +14109,7 @@ class DeclaredGapCase(unittest.TestCase):
         """sd:12997. The base's ruleset allows only rebase and requires linear history; the policy squashes
         and the branch holds a merge commit. Prepare refuses before its review or push, names the allowed
         methods and the merge commit, and gives no rebase step."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:15103
         rules = self.gating_rules() + [{"type": "required_linear_history", "ruleset_id": 42}]
         rules[1]["parameters"]["allowed_merge_methods"] = ["rebase"]
         self.double.rules = rules

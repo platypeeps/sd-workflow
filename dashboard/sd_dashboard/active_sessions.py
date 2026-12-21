@@ -13,8 +13,9 @@ Six readers, each one the tree already had, joined per work item; this module ad
   processes  the same read's `sd` and `sd-*` commands, with the elapsed time `ps` gave.
   builds     the open build and teammate runs (`sd_db.build`, `sd_db.teammate`): each one's worktree.
 
-The join, in order. A worktree names its item through the newest lane entry for its path, else through an item number
-in its branch name (`sd3456-fix-action`, `sessions-view-3466`). A process names its item through `--item N`, else
+The join, in order. A worktree names its item through the newest lane entry for its path, else through its branch,
+read by `sd_db.sessions.item_of`: an item number (`sd3456-fix-action`, `sessions-view-3466`), or for `build/sd-<n>`
+the item of build n's row. A process names its item through `--item N`, else
 through `-C <dir>` inside a worktree that named one. A herdr agent names its item through its pane's launch note, else
 through a cwd inside a worktree that named one. Each row's `via` says which tie made it, so a reader can check it. A row
 is kept only when its item exists and is not done: a worktree left after its merge is cleanup, not work.
@@ -43,6 +44,7 @@ from pathlib import Path
 
 from sd_db import paths, reads
 from sd_db.errors import SdDbError
+from sd_db.sessions import item_of
 
 from . import fix_session
 
@@ -50,8 +52,6 @@ __all__ = ["document", "elapsed", "herdr_agents"]
 
 #: One herdr control call's bound; a herdr that does not answer within it is an unknown, not an empty list.
 HERDR_SECONDS = 5
-#: An item number in a branch name: digits after the start, `sd`, `-`, `_` or `/`, and before the end or a separator.
-BRANCH_ITEM = re.compile(r"(?:^|[-_/]|sd)(\d+)(?=$|[-_/])", re.ASCII)
 #: Fix's note, read back: the pattern is `fix_session.NOTE` with its four fields as groups.
 LAUNCH = re.compile("^" + re.escape(fix_session.NOTE)
                     .replace(r"\{session\}", r"(?P<session>\S+)").replace(r"\{item\}", r"(?P<item>\d+)")
@@ -248,7 +248,7 @@ def herdr_agents() -> list[dict]:
     return agents
 
 
-def _fleet(sessions: dict, now: datetime) -> tuple[list[dict], list[dict], str]:
+def _fleet(sessions: dict, now: datetime, connection) -> tuple[list[dict], list[dict], str]:
     """Live worktrees and `sd-*` processes, each parsed for the join, and the process table's reason.
 
     A process the table cannot parse is that reason, and the worktrees still join.
@@ -263,9 +263,9 @@ def _fleet(sessions: dict, now: datetime) -> tuple[list[dict], list[dict], str]:
     parsed = []
     for tree in trees:
         if tree["live"]:
-            number = BRANCH_ITEM.search(tree["branch"])
+            # `build/sd-<n>` names build n, so its item is that build row's (pack sd:15116).
             parsed.append({"real": _real(tree["path"]), "name": Path(tree["path"]).name, "branch": tree["branch"],
-                           "item": _item_id(number[1]) if number else None, "at": _when(tree.get("created"))})
+                           "item": _item_id(item_of(tree["branch"], connection)), "at": _when(tree.get("created"))})
     error = sessions.get("processes_error")
     if not isinstance(error, (str, type(None))):
         error = "it answered a reason that is not text"
@@ -445,7 +445,7 @@ def document(connection, *, now: str, sessions: dict, sessions_error: str = "", 
             return empty
 
     trees, procs = [], []
-    fleet = None if sessions_error else read("fleet", lambda: _fleet(sessions, clock), None)
+    fleet = None if sessions_error else read("fleet", lambda: _fleet(sessions, clock, connection), None)
     if fleet:
         trees, procs, sources["fleet"] = fleet
     entries = read("lane", lambda: _lane(connection), [])

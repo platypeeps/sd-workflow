@@ -544,7 +544,7 @@ RULES: tuple[Rule, ...] = (
     #:   docstring as the point at which `kinds` was "never enforced". The
     #:   enforcement that docstring says arrived later is the closed kind
     #:   vocabulary, and that is `R11-D14`'s live row above, not this id's.
-    #: - `R11-D15`: the `bin/` cap at 14,000; retired by `R11-D48` on
+    #: - `R11-D15`: the `bin/` cap at 14,000; retired by the ruling of
     #:   2026-09-11 (the deleted `tests/test_loc_caps.py`); cited by the 2026-09-05
     #:   item's pages and a `tests/test_sd_review_boundary.py` comment.
     #: - `R11-D17`: the plugin table contract, the loader's markup filter
@@ -563,9 +563,9 @@ RULES: tuple[Rule, ...] = (
     #: - `R11-D24`: the dashboard cap at 4,300 split into a total and a
     #:   code-only ceiling; the three dashboard constants deleted at sd:719
     #:   step 7. Its clause "a cap is never raised in the pull request that
-    #:   busts it" survives as prose in
-    #:   `docs/workflow-control-capacity.md` with no checker; cited there,
-    #:   by the 2026-09-05 item's pages and by sd:719's.
+    #:   busts it" survived as prose in a capacity record, with no checker,
+    #:   until sd:13612 deleted it; cited by the 2026-09-05 item's pages and
+    #:   by sd:719's.
     #: - `R11-D25`: the read-only Queues tab; deleted; cited by the
     #:   2026-09-05 item's prd.
     #: - `R11-D29` and `R11-D30`: the dashboard total re-derived at 4,350

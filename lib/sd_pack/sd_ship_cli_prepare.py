@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import sd_lib
+import sd_protection
 import sd_ship_body
 from sd_ship_cli_base import (
     PULL_HEAD_ATTEMPTS,
@@ -106,7 +107,28 @@ class PrepareSteps(ShipState):
                           code="train_landed", boundary="runtime", state="retryable_failure",
                           next_action="Run the command again; it reconciles once GitHub shows the merge.")
 
+    def merge_not_landed(self) -> None:
+        """sd:14616. A lone merge sent from `merge_dispatch` that GitHub refused with a 4xx (`merge_refused`),
+        and the pull request still reads open and unmerged. The receipt goes back to `ci_passed`, the phase
+        before the send, so this prepare runs in full and the next merge sends again; else no command left
+        the phase. A lost or 5xx answer may hide a landed merge a stale read still shows open, so it
+        reconciles instead. A train member's merge is
+        the train's (`train_landed`), and a read that fails raises, as reconcile's would. Only from the
+        record's own branch: a no-item record validates from the default branch once its branch is gone
+        (`reconciles_from_default`), and a full prepare there would publish that branch's head."""
+        reference = self.state.get("pull_request")
+        if self.state.get("phase") != "merge_dispatch" or self.state.get("train_commit") or not isinstance(reference, dict) \
+                or not self.state.get("merge_refused") or self.checkout_branch != self.branch:
+            return
+        pull = self.api.pull(reference["number"])
+        if pull.get("merged") is not False or pull.get("state") != "open":
+            return
+        self.save(phase="ci_passed", merge_refused=None)
+        print(f"sd-ship: the merge sent for #{reference['number']} did not land: GitHub reads it open and "
+              "unmerged, so the receipt leaves merge_dispatch and prepares again (sd:14616)", file=sys.stderr)
+
     def prepare_head(self) -> dict:
+        self.merge_not_landed()
         if self.state.get("phase") in ("merged", "merge_dispatch"):
             if self.args.deliver and not self.state.get("deliver"):
                 # A merge prepared associate-only carries `Item:` and no
@@ -150,6 +172,7 @@ class PrepareSteps(ShipState):
             raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
         merges_here = self.merges_here()
         if merges_here:  # before review, not at merge, and before a catch-up commits (sd:12251)
+            self.declare_github_method(metadata, base)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -462,6 +485,28 @@ class PrepareSteps(ShipState):
         if lowered is not None:
             self.note_demotion(lowered)
         return mode
+
+    def declare_github_method(self, metadata: dict, base: str) -> None:
+        """Declare the method GitHub lands on `base` when the policy, and its owner's preset, name none
+        (sd:15103): squash was assumed, and a rebase-only repository refused every prepare. A rules read
+        that fails, no method that fits, or a write the row refuses declares nothing and says so on
+        stderr; the checks after it then refuse as before."""
+        if (self.declared_policy() or {}).get("merge_method"):
+            return
+        try:
+            read = self.api.rulesets_observed(base)
+        except Refusal as refused:  # a request that never answered is unread, as `refuse_unlandable` reads it
+            read = {"error": str(refused)}
+        method, gap = sd_protection.github_method(metadata, read), sd_protection.declaration_gap(metadata, read)
+        if method is None:
+            print(f"sd-ship: the policy declares no merge_method and GitHub's answer for {base} names none "
+                  f"to declare{': ' + gap if gap else ''}", file=sys.stderr)
+            return
+        try:
+            path = sd_lib.registered_base(self.root, sd_lib.import_sd_db().module, self.connection)
+            sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").declare_merge_method(self.connection, path, method)
+        except Exception as error:  # noqa: BLE001 - the row's refusal is named; the method checks still run
+            print(f"sd-ship: merge_method {method} was not declared: {error}", file=sys.stderr)
 
     def merges_here(self) -> bool:
         """Whether this account merges in the repository, so the policy's merge method must be one GitHub

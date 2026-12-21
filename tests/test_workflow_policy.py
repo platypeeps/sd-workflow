@@ -57,8 +57,8 @@ import sd_lib  # noqa: E402
 from tests.governed import GOVERNED  # noqa: E402
 
 WORKFLOW = REPO_ROOT / "WORKFLOW.md"
-#: The rules in full; WORKFLOW.md is the guide that summarizes each section (sd:11290).
-REFERENCE = REPO_ROOT / "docs" / "workflow-reference.md"
+#: The rules in full, in the dashboard's Help; WORKFLOW.md is the guide that summarizes each section (sd:11290).
+REFERENCE = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 TABLE_HEADER = "| Flow | Point | What it checks | Cap |"
@@ -92,7 +92,7 @@ BARE_VENDOR = re.compile(
 PRODUCT_NAME = re.compile(r"Claude(?:[ \t]+|[ \t]*\r?\n[ \t]*)Code\b")
 
 #: An indented `key: value` line inside a fenced-free block.
-KEY_LINE = re.compile(r"^ {4}([a-z][a-z_]*):")
+KEY_LINE = re.compile(r"^(?: {4}|- `)([a-z][a-z_]*):")
 
 
 def governed_grep(pattern: str) -> list[str]:
@@ -177,7 +177,7 @@ def section(text: str, heading: str) -> str:
 
 
 def documented_keys(text: str) -> set[str]:
-    """Every `    key:` line in an indented block."""
+    """Every `    key:` line in an indented block, or `- `key:` line in Help's code bullets."""
     return {m.group(1) for m in (KEY_LINE.match(line) for line in text.splitlines()) if m}
 
 

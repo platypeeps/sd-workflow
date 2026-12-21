@@ -64,7 +64,7 @@ import sd_registry  # noqa: E402
 
 SKILL = REPO_ROOT / "skills/sd-ship/references/procedure.md"
 #: The workflow rules in full; WORKFLOW.md summarizes them (sd:11290).
-WORKFLOW = REPO_ROOT / "docs" / "workflow-reference.md"
+WORKFLOW = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 SKILL_TEXT = SKILL.read_text(encoding="utf-8")
@@ -518,9 +518,9 @@ class TheNeededByTrailer(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.policy = bullet_containing(
-            WORKFLOW.read_text(encoding="utf-8"), "Needed-by:"
-        )
+        # Help's Defaults: the installer section above it names the trailer too.
+        defaults = WORKFLOW.read_text(encoding="utf-8").split("\n## Defaults\n", 1)[1].split("\n## ", 1)[0]
+        self.policy = bullet_containing(defaults, "Needed-by:")
         self.passage = next(
             body for body in steps().values() if "Needed-by:" in body
         )

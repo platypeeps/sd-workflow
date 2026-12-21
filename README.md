@@ -19,7 +19,7 @@ Prerequisites:
 - To ship, that repository's `origin` on github.com, which your `gh` login can administer.
   `sd-ship` refuses any other origin, and merge refuses a repository you do not administer.
 - To merge, branch protection on its default branch that requires pull requests, current CI and up-to-date branches.
-  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](docs/workflow-reference.md#defaults) names the one accepted gap.
+  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](dashboard/sd_dashboard/v2/help.md#defaults) names the one accepted gap.
 - Tailscale only when a second machine joins; one machine needs none.
 
 The block below works through `sd-check` without `gh`, Codex or an `origin`; only shipping needs them.
@@ -86,8 +86,8 @@ own rows — and three exist today. What a manifest may declare, and what the
 other halves are, is in [domain packs](docs/domain-packs.md).
 
 What the installer writes on a machine and in a repository, the three modes,
-and the platforms it does not render to are in the
-[pack reference](docs/pack-reference.md#what-it-writes-on-a-machine).
+and the platforms it does not render to are in the dashboard's
+[Help](dashboard/sd_dashboard/v2/help.md#what-it-writes-on-a-machine).
 
 ## Standing operator authorization
 
@@ -119,10 +119,10 @@ sd task status 42 done
 ```
 
 Closing a task with its commit, repeating tasks, references, the backlog,
-repository work, writing and jobs are in the
-[pack reference](docs/pack-reference.md#daily-workflow-in-detail).
+repository work, writing and jobs are in the dashboard's
+[Help](dashboard/sd_dashboard/v2/help.md#daily-workflow-in-detail).
 
-Parallel sessions and workers follow [Parallel work](docs/workflow-reference.md#parallel-work):
+Parallel sessions and workers follow [Parallel work](dashboard/sd_dashboard/v2/help.md#parallel-work):
 one writer per checkout, read-only fan-out, one merge lane, and a budget on
 every worker.
 
@@ -146,12 +146,12 @@ off `main` or over uncommitted changes.
 A second checkout can serve the commands while you work in the first:
 see [Advanced: a dedicated serving tree](docs/advanced.md#a-dedicated-serving-tree).
 
-Every installer mode, the pre-commit hooks and what the installer owns are in the
-[pack reference](docs/pack-reference.md#installer-modes).
+Every installer mode, the pre-commit hooks and what the installer owns are in the dashboard's
+[Help](dashboard/sd_dashboard/v2/help.md#installer-modes).
 
 ## Commands
 
-Each is one `SKILL.md` under `skills/` or `contrib/`; the [pack reference](docs/pack-reference.md#commands-in-detail) says how they render.
+Each is one `SKILL.md` under `skills/` or `contrib/`; the dashboard's [Help](dashboard/sd_dashboard/v2/help.md#commands-in-detail) says how they render.
 
 | Command | Runs as | Purpose |
 |---|---|---|
@@ -187,8 +187,8 @@ make check   # test + lint + audit + docs-lint
 make precheck   # lint + the always-run test modules, about a minute
 ```
 
-The local gate, branch protection and the coverage gates are in the
-[pack reference](docs/pack-reference.md#maintaining-in-detail).
+The local gate, branch protection and the coverage gates are in the dashboard's
+[Help](dashboard/sd_dashboard/v2/help.md#maintaining-in-detail).
 The [current architecture](docs/current-architecture.md) describes the design.
 
 ## License

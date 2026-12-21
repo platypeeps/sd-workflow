@@ -92,7 +92,9 @@ FAKE = textwrap.dedent('''
     queue = json.loads(plan.read_text()) if plan.exists() else []
     # `gh repo view` (the visibility read) takes no plan: plans/visibility.txt answers it.
     viewing = role == "gh" and sys.argv[1:3] == ["repo", "view"]
-    mode = queue.pop(0) if queue and not viewing else "default"
+    # `gh pr list` with no `--head` (the stacked read, sd:14233) takes no plan either.
+    listing = role == "gh" and sys.argv[1:3] == ["pr", "list"] and "--head" not in sys.argv
+    mode = queue.pop(0) if queue and not viewing and not listing else "default"
     plan.write_text(json.dumps(queue))
     if viewing:  # `gh repo view R --json isPrivate`: public unless plans/visibility.txt says otherwise
         said = (plans / "visibility.txt").read_text().strip() if (plans / "visibility.txt").exists() else "public"
@@ -200,6 +202,8 @@ FAKE = textwrap.dedent('''
             db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'decision', ?)",
                        (rule["item"], datetime.now(UTC).isoformat(timespec="seconds"), rule["body"]))
             db.commit()
+        if mode == "stack":  # sd:14233: the builder resets its branch onto a pull request's head first
+            git("reset", "-q", "--hard", (plans / "stack.txt").read_text().strip())
         # A function per round: a change outside any function holds every later blocker (sd:9769).
         added = f"def {mode}(): pass\\n"
         # `rule_apart`: a ruling round whose fix commits to a file no blocker names (sd:10286)
@@ -471,6 +475,10 @@ FAKE = textwrap.dedent('''
         argv = sys.argv[1:]
         def opt(name):
             return argv[argv.index(name) + 1]
+        if listing:
+            print(json.dumps([{"url": row["url"], "baseRefName": row["base"], "headRefOid": row["sha"]}
+                              for row in pulls if row["state"] == "open" and row.get("sha")]))
+            sys.exit(0)
         if argv[:2] == ["pr", "list"]:
             # As GitHub answers: `--head` matches the name in forks too; the head is the branch's tip now.
             def tip(name):
@@ -711,11 +719,11 @@ class Case(unittest.TestCase):
         self.plans.mkdir()
         tools = self.root / "tools"
         tools.mkdir()
-        for role in ("claude", "sd-review", "sd-ship", "sd-docs-lint"):
+        for role in ("claude", "sd-review", "sd-ship", "sd-docs-lint", "gh"):
             (tools / f"{role}.py").write_text(FAKE, encoding="utf-8")
         self.tools = build_run.Tools(**{name: [sys.executable, str(tools / f"{role}.py")] for name, role in
                                         (("claude", "claude"), ("review", "sd-review"), ("ship", "sd-ship"),
-                                         ("lint", "sd-docs-lint"))})
+                                         ("lint", "sd-docs-lint"), ("gh", "gh"))})
         self.env = {**os.environ, "FAKE_PLANS": str(self.plans), "FAKE_DB": str(self.database),
                     "FAKE_BIN": str(BIN)}
         self.logs = self.root / "bulk"
@@ -895,6 +903,41 @@ class Judge(unittest.TestCase):
         found = [ast.literal_eval(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
                  and any(isinstance(target, ast.Name) and target.id == "RATE_LIMIT_MARKERS" for target in node.targets)]
         self.assertEqual([build_run.RATE_LIMIT_MARKERS], found)
+
+
+class Stacked(Case):
+    """sd:14233: a branch reset onto a pull request stacked on a feature branch is measured from that branch."""
+
+    def test_a_stacked_branch_reviews_from_its_pull_requests_base_and_blocks_before_the_lane(self):
+        tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
+        feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
+        topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
+        support.git(self.repo, "push", "-q", "origin", f"{feature}:refs/heads/feature/x", f"{topic}:refs/heads/topic")
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": "https://github.com/fixture/repo/pull/7", "head": "topic", "base": "feature/x", "state": "open",
+             "sha": topic},
+            {"url": "https://github.com/fixture/repo/pull/8", "head": "other", "base": "release", "state": "open",
+             "sha": support.git(self.repo, "rev-parse", "origin/main")}]))  # main holds its head: no stack
+        (self.plans / "stack.txt").write_text(topic)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("stacked on feature/x: land by hand", ended["blocked"])
+        self.assertIn("https://github.com/fixture/repo/pull/7", ended["blocked"])
+        [review] = self.calls("sd-review")
+        self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
+        self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
+
+    def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
+        """A failed GitHub read stops only a build some origin branch under the head may stack on."""
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
 
 
 class Supervise(Case):
@@ -7513,7 +7556,7 @@ class ItemCap(Case):
         self.plan(claude=["rule_apart"], sd_review=["clean"])
         ended = self.supervisor().run()
         self.assertNotIn("did not read", self.latest()["detail"] or "")
-        self.assertEqual(ended["step"], "enqueued", ended)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
 
     def test_a_hung_archive_mount_does_not_stall_the_round_file_read(self):
         """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the
@@ -7706,7 +7749,8 @@ class ItemCap(Case):
 
     def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
         """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
-        review blockers, so an item the capped bundle never held lost blockers parked before the answer."""
+        review blockers, so an item the capped bundle never held lost blockers parked before the answer.
+        Also the regression check of sd:14934, the same defect filed from build/sd-4275's review."""
         def elsewhere():
             # A newer cap question on items[0], asked by another bundle that never held items[1], answered.
             [question] = self.questions()
@@ -8466,7 +8510,7 @@ class Unmanaged(Case):
         ended = self.supervisor(checks=lambda work: [PASS]).run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("git push", ended["blocked"])
-        self.assertEqual(([c for c in self.calls("gh") if c["argv"][0] == "pr"], self.pulls()), ([], []))
+        self.assertEqual(([c for c in self.calls("gh") if "--head" in c["argv"]], self.pulls()), ([], []))
 
     def test_a_refused_create_blocks(self):
         self.press()
@@ -8518,7 +8562,7 @@ class Unmanaged(Case):
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         ended = self.supervisor(checks=lambda work: [PASS]).run()
-        self.assertEqual(ended["step"], "enqueued", ended)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
         own = self.pulls()[-1]["url"]
         self.assertNotEqual(own, fork)
         self.assertEqual(self.contribution(self.items[0]).get("pull_url"), own)
@@ -8737,6 +8781,7 @@ class Unmanaged(Case):
             self.assertIn("--body-only", lint["argv"])
 
     def test_a_managed_run_never_calls_gh_or_its_checks(self):
+        """No origin branch but the default base sits under the head: no stack, no gh read (sd:14233)."""
         self.db.execute("UPDATE repo SET managed = 1")
         self.press()
         self.write_pr()

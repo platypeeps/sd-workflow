@@ -65,7 +65,7 @@ run — `sd config get <prefix>.<key>`.
 
 | Key | Required | What it buys | Validator |
 |---|---|---|---|
-| `prefix` | yes | two to five lowercase letters, unique across registered plugins; `sd` and `se` are reserved | `validate_prefix` |
+| `prefix` | yes | two to eight lowercase letters, unique across registered plugins; `sd`, `se` and the core settings namespaces are reserved | `validate_prefix` |
 | `interface` | no | the integer `sd plugin lock` pins alongside the manifest digest | `compute_lock` |
 | `kinds` | no | notes this plugin stores, their fields and their status ladders | `validate_kinds` |
 | `store` | no | which driver holds those kinds, and where | `validate_store` |
