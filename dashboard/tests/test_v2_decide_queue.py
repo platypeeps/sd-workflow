@@ -320,6 +320,32 @@ shellRun(cmd('queue.decline'), o); await flush(); await flush();""")
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/triage/decline", {
             "kind": "lead", "score": 10, "days": 14, "items": [{"item": 701, "revision": "d" * 64}]}]])
 
+    def test_decline_opens_its_dialog_when_the_defaults_match_no_lead(self):
+        """sd:15134: the dialog is where the score and age change, so Decline is on while any lead waits; the dialog
+        names how many leads the typed values move, none at the defaults, and OK posts those."""
+        lead = {"item": 702, "title": "New lead", "score": 9.0, "age": 3, "revision": "d" * 64}
+        self.leads = [200, {"pool": [lead], "declined": [], "defaults": {"score": 10, "days": 14}}]
+        out = self.run_page("""const o = C.get('queue:lead'), c = cmd('queue.decline'); R.list = ELS['leads-list'].html; R.off = C.offWhy(c, o);
+R.said = [c.consequence(o, {}), c.consequence(o, { score: '10', days: '2' })];
+shellRun(c, o); await flush(); R.posts = OUT.posts.length;
+FIELD_VALUES = { days: '2' }; shellRun(c, o); await flush(); await flush();""")
+        r = out["R"]
+        self.assertEqual(r["off"], "")
+        self.assertNotIn("disabled", r["list"])
+        self.assertEqual(out["confirms"], ["queue.decline"] * 2)
+        self.assertIn("Decline 0 below score 10 older than 14 days in News leads: none.", r["said"][0])
+        self.assertIn("Decline 1 below score 10 older than 2 days in News leads: #702 New lead.", r["said"][1])
+        self.assertEqual(r["posts"], 0, "OK at the defaults moves no lead, so it posts nothing")
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/triage/decline", {
+            "kind": "lead", "score": 10, "days": 2, "items": [{"item": 702, "revision": "d" * 64}]}]])
+
+    def test_decline_is_off_when_no_lead_waits(self):
+        self.leads = [200, {"pool": [], "defaults": {"score": 10, "days": 14}, "declined": [
+            {"item": 700, "title": "Gone lead", "at": NOW, "by": "dashboard"}]}]
+        out = self.run_page("R.off = C.offWhy(cmd('queue.decline'), C.get('queue:lead')); R.list = ELS['leads-list'].html;")
+        self.assertEqual(out["R"]["off"], "no row waits")
+        self.assertIn('disabled title="no lead waits"', out["R"]["list"])
+
     def test_a_declined_lead_shows_the_local_day(self):
         self.leads = [200, {"pool": [], "defaults": {"score": 10, "days": 14}, "declined": [
             {"item": 703, "title": "Gone lead", "at": "2026-12-16T00:11:00+00:00", "by": "dashboard"}]}]
