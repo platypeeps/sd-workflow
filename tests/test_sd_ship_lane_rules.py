@@ -89,13 +89,20 @@ class MovedLaneRules(unittest.TestCase):
         reports what ended before it started, then exits 1 again at once. The rule names the exits a watch has."""
         watch = (REPO_ROOT / "lib" / "sd_pack" / "sd_lane_watch.py").read_text(encoding="utf-8")
         self.assertNotIn("succeed", watch, "a watch prints `ok: true` now; the restart rule may name it")
-        bullets = [line for line in RULES.read_text(encoding="utf-8").splitlines() if "`sd-ship lane watch" in line]
+        bullets = [line for line in RULES.read_text(encoding="utf-8").splitlines() if MOVED["lane enqueue and watch"] in line]
         self.assertEqual(len(bullets), 1)
         self.assertNotIn("`ok: true`", bullets[0])
         for phrase in ("exits 0 once every one merged", "1 at the first end that is not a delivered merge",
                        "`ok: false`", "After exit 1"):
             self.assertIn(phrase, bullets[0])
         self.assertIn("exits 1 again at once", bullets[0].split("`--mine`", 1)[1])
+
+    def test_the_build_watch_rule_names_the_watch_that_waits_on_a_teammate_build(self) -> None:
+        """sd:14993: the rule named no command, so the lane watch above it was used; that one does not wait on a
+        teammate build (`WatchMine.test_no_lane_watch_waits_on_a_running_teammate_build` of test_sd_lane)."""
+        rule = next(line for line in RULES.read_text(encoding="utf-8").splitlines() if MOVED["build watch"] in line)
+        self.assertIn(MOVED["build watch"] + ", `sd builds watch --item N`", rule)
+        self.assertIn("Never use `sd-ship lane watch` for a teammate build", rule)
 
 
     def test_the_copilot_rule_lets_a_stale_review_be_requested_again(self) -> None:
