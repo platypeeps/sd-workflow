@@ -84,7 +84,8 @@ def register_checkout(repo: pathlib.Path, out: TextIO, dry_run: bool) -> None:
                 and not repos.same_remote(remote, row["remote"])):
             # the row's declarations, merge permission included, were set for the repository it names
             raise SetupError(
-                f"origin {remote} names another repository than the row for {row['path']} ({row['remote']}), "
+                f"origin {shown_remote(repos, remote)} names another repository than the row for {row['path']} "
+                f"({shown_remote(repos, row['remote'])}), "
                 f"so the row is kept as it is; to register the new one on purpose, run "
                 f"`bin/sd db repo remove {shlex.quote(str(repo))} --who NAME --reason 'origin moved'`, which previews "
                 f"what goes, then run this again")
@@ -96,6 +97,12 @@ def register_checkout(repo: pathlib.Path, out: TextIO, dry_run: bool) -> None:
             print(f"registered {repos.add(connection, repo)}", file=out)
     finally:
         connection.close()
+
+
+def shown_remote(repos: Any, remote: str) -> str:
+    """The repository a remote names, for a message: a URL's user and token never reach the screen."""
+    bare = re.sub(r"^([a-zA-Z][\w+.-]*://)[^/@]*@", r"\1", remote)
+    return repos.remote_identity(bare) or bare
 
 
 def privacy_file() -> pathlib.Path:

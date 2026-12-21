@@ -188,6 +188,24 @@ class RepoSetup(unittest.TestCase):
         self.assertIn("names another repository", output)
         self.assertIn(f"bin/sd db repo remove {self.repo} --who", output)
 
+    def assert_mismatch_hides_credentials(self, host: str, old: str, new: str) -> None:
+        """A remote URL can carry a token; the refusal names each side by host/owner/repo alone."""
+        self.git("remote", "add", "origin", f"https://operator:OLDTOKEN@{host}/{old}.git")
+        self.run_setup()
+        self.git("remote", "set-url", "origin", f"https://operator:NEWTOKEN@{host}/{new}.git")
+        code, output = self.run_setup()
+        self.assertEqual(code, 1, output)
+        self.assertIn("names another repository", output)
+        self.assertNotIn("TOKEN", output)
+        self.assertIn(f"{host}/{new}", output)
+        self.assertIn(f"{host}/{old}", output)
+
+    def test_the_mismatch_on_github_never_prints_credentials(self) -> None:
+        self.assert_mismatch_hides_credentials("github.com", SLUG, "operator/other")
+
+    def test_the_mismatch_on_another_host_never_prints_credentials(self) -> None:
+        self.assert_mismatch_hides_credentials("git.example.test", "operator/old", "operator/new")
+
     def test_another_spelling_of_the_same_origin_is_the_same_repository(self) -> None:
         self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
         self.run_setup()
