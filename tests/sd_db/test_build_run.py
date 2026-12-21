@@ -943,12 +943,10 @@ class Stacked(Case):
 
     def test_a_nearer_pull_request_to_main_outranks_an_older_stacked_one(self):
         """sd:15109: a head on a stacked pull request, then a nearer one targeting main, is not stacked."""
-        tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
-        feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
-        topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
-        near = support.git(self.repo, "commit-tree", tree, "-p", topic, "-m", "near")
-        support.git(self.repo, "push", "-q", "origin", f"{feature}:refs/heads/feature/x",
-                    f"{topic}:refs/heads/topic", f"{near}:refs/heads/near")
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        near = support.git(self.repo, "commit-tree", f"{topic}^{{tree}}", "-p", topic, "-m", "near")
+        support.git(self.repo, "push", "-q", "origin", f"{near}:refs/heads/near")
         (self.plans / "pulls.json").write_text(json.dumps([
             {"url": "https://github.com/fixture/repo/pull/7", "head": "topic", "base": "feature/x", "state": "open",
              "sha": topic},
@@ -965,14 +963,11 @@ class Stacked(Case):
 
     def test_a_head_shared_with_a_pull_request_to_main_stays_stacked(self):
         """sd:15109: one head open against main and a feature branch is ambiguous: it blocks, never lands."""
-        tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
-        feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
-        topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
-        support.git(self.repo, "push", "-q", "origin", f"{feature}:refs/heads/feature/x", f"{topic}:refs/heads/topic")
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
         (self.plans / "pulls.json").write_text(json.dumps([
             {"url": f"https://github.com/fixture/repo/pull/{number}", "head": "topic", "base": base, "state": "open",
              "sha": topic} for number, base in ((9, "main"), (7, "feature/x"))]))
-        (self.plans / "stack.txt").write_text(topic)
         self.press()
         self.write_pr()
         self.plan(claude=["stack"], sd_review=["clean"])
