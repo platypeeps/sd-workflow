@@ -7747,10 +7747,9 @@ class ItemCap(Case):
             f"Build run {'a' * 32} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: work.txt:1 a blocker"))
         self.assertNotIn("a.py:2 pin check", prompt)
 
-    def test_a_held_split_member_claimed_apart_carries_the_cap_answer(self):
-        """Pack sd:14933: a held split's member claimed in a bundle of its own read cap questions on its own
-        items alone; the question sits on the lead, so the member lost the lead's answer, and its window,
-        reaching back to the Retry's, sent the parked blockers that answer rejected."""
+    def held_split_apart_brief(self, *, between=None):
+        """`held_split_brief`, with the held split's member claimed in a bundle of its own: its brief.
+        `between` writes once the held split queued its kept items, before their claims."""
         self.capped_run(members=3)
         self.release()
         [question] = self.questions()
@@ -7760,15 +7759,46 @@ class ItemCap(Case):
         self.plan(claude=["pass"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run()["outcome"], "cancelled", self.latest()["detail"])
         self.release()
+        if between:
+            between()
         with mock.patch("sd_db.build_claim.bundle_max", return_value=1):
             self.claim_again()
             self.assertEqual([member["item"] for member in self.bundle["members"]], self.items[:1])
             self.release()  # one run per repository at once: the lead's ends first
             self.claim_again()
         self.assertEqual([member["item"] for member in self.bundle["members"]], self.items[1:2])
-        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        return build_run.BRIEF.format(**self.supervisor().brief())
+
+    def test_a_held_split_member_claimed_apart_carries_the_cap_answer(self):
+        """Pack sd:14933: a held split's member claimed in a bundle of its own read cap questions on its own
+        items alone; the question sits on the lead, so the member lost the lead's answer, and its window,
+        reaching back to the Retry's, sent the parked blockers that answer rejected."""
+        prompt = self.held_split_apart_brief()
         self.assertIn("1: reject - covered", prompt)
         self.assertNotIn("a.py:2 pin check", prompt)
+
+    def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
+        """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
+        answer of another bundle that held it, not the held split's, was carried and bounded its blockers."""
+        def elsewhere():
+            # Another capped bundle, led by another item, that held items[1]; its question is newer.
+            [question] = self.questions()
+            other = create_item(self.db, kind="task", title="Build me elsewhere", repo=str(self.repo), status="ready")
+            lead = self.db.execute("INSERT INTO build (item, role, scope, status, run_count) SELECT ?, role, "
+                                   "scope, 'cancelled', 1 FROM build WHERE id = ?",
+                                   (other, self.bundle["build"])).lastrowid
+            self.db.execute("INSERT INTO build (item, parent, role, scope, status, run_count) SELECT ?, ?, role, "
+                            "scope, 'cancelled', 1 FROM build WHERE id = ?", (self.items[1], lead, lead))
+            run = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+            run.update(id="c" * 32, build=lead, run=1, branch="build/elsewhere")
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(run)}) VALUES ({', '.join('?' for _ in run)})",
+                            tuple(run.values()))
+            asked = add_note(self.db, other, "question", re.sub(r"\A(Build run )[0-9a-f]{32}", r"\g<1>" + "c" * 32,
+                                                                question["body"]))
+            add_note(self.db, other, "decision", f"Ruling on note #{asked}: 1: reject - moved")
+        prompt = self.held_split_apart_brief(between=elsewhere)
+        self.assertNotIn("1: reject - moved", prompt)
+        self.assertIn("1: reject - covered", prompt)
 
     def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
         """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's
