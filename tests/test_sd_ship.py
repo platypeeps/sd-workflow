@@ -2279,20 +2279,10 @@ roles:
         self.rebase_branch()
         _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
         queued = _git(self.root, "rev-parse", "HEAD")
-        provider = self.programs / "review-fixture"
-        clean = provider.read_text()
-        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
-            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
-            "family": "correctness", "summary": "value is wrong",
-            "evidence": "python3 src.py: Traceback",
-        }]}}
-        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
-        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
-            self.delivering()
+        self.blocked()
         reviewed = self.operation().state["passes"][-1]["head"]
         self.assertNotEqual(reviewed, queued)
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), reviewed)
-        provider.write_text(clean)
         self.changed("fix.py")
         _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
         self.delivering()
