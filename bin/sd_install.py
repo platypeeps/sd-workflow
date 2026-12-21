@@ -2118,7 +2118,7 @@ def verify_receipt(ctx: Context, receipt: dict) -> dict:
     return verify_result("receipt", path=str(ctx.receipt))
 
 
-def verification_payload(ctx: Context, receipt: dict) -> list:
+def verification_payload(ctx: Context) -> list:
     """What `--user` renders from this checkout, without opening the live database."""
     plugins = plugin_payload(ctx)
     surfaces = discover_surfaces(ctx.checkout)
@@ -2135,7 +2135,7 @@ def verification_payload(ctx: Context, receipt: dict) -> list:
 
 def verify_rendered(ctx: Context, receipt: dict) -> list[dict]:
     try:
-        payload = verification_payload(ctx, receipt)
+        payload = verification_payload(ctx)
     except (OSError, MetadataRefused, PathsRefused) as error:
         return [verify_result("renders", "source_payload_invalid", detail=str(error))]
     recorded = {row["path"]: row for row in receipt["owned"] if row["kind"] not in ("link", "hook")}
@@ -2336,7 +2336,7 @@ def cmd_status(ctx: Context, out) -> int:
         # What `--user` renders, agents too, once the receipt is this
         # checkout's (sd:3494).
         if verify_receipt(ctx, receipt)["status"] == "passed":
-            planned = verification_payload(ctx, receipt)
+            planned = verification_payload(ctx)
         else:
             planned = (render_plan(surfaces, ctx.homes, "skill")
                        + render_plan(discover_agents(ctx.checkout), ctx.agents, "agent"))
