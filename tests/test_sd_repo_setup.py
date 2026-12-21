@@ -175,6 +175,27 @@ class RepoSetup(unittest.TestCase):
         self.run_setup()
         self.assertEqual(self.rows()[0][1], f"https://github.com/{SLUG}.git")
 
+    def test_an_origin_that_names_another_repository_keeps_the_row(self) -> None:
+        """Re-registering would carry the row's merge permission to the other repository."""
+        self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
+        self.run_setup()
+        self.declare({"policy": {"merge": "auto"}})
+        before = self.rows(), self.row_settings()
+        self.git("remote", "set-url", "origin", "https://github.com/operator/other.git")
+        code, output = self.run_setup()
+        self.assertEqual(code, 1, output)
+        self.assertEqual((self.rows(), self.row_settings()), before)
+        self.assertIn("names another repository", output)
+        self.assertIn(f"bin/sd db repo remove {self.repo} --who", output)
+
+    def test_another_spelling_of_the_same_origin_is_the_same_repository(self) -> None:
+        self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
+        self.run_setup()
+        self.git("remote", "set-url", "origin", f"git@github.com:{SLUG}.git")
+        code, output = self.run_setup()
+        self.assertNotIn("names another repository", output)
+        self.assertEqual(self.rows()[0][1], f"git@github.com:{SLUG}.git")
+
     def test_a_folder_inside_the_checkout_registers_the_checkout(self) -> None:
         (self.repo / "docs").mkdir()
         checkout, self.repo = self.repo, self.repo / "docs"

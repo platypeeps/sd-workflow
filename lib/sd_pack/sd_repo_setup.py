@@ -80,6 +80,14 @@ def register_checkout(repo: pathlib.Path, out: TextIO, dry_run: bool) -> None:
     try:
         row = repos.row_for(connection, repo)
         remote, mode = repos.detect(repo)
+        if (row is not None and row["remote"] and remote and remote != row["remote"]
+                and not repos.same_remote(remote, row["remote"])):
+            # the row's declarations, merge permission included, were set for the repository it names
+            raise SetupError(
+                f"origin {remote} names another repository than the row for {row['path']} ({row['remote']}), "
+                f"so the row is kept as it is; to register the new one on purpose, run "
+                f"`bin/sd db repo remove {shlex.quote(str(repo))} --who NAME --reason 'origin moved'`, which previews "
+                f"what goes, then run this again")
         if row is not None and remote in (None, row["remote"]) and mode in (None, row["mode"]):
             print(f"{row['path']} is already registered", file=out)
         elif dry_run:

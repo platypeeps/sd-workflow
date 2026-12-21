@@ -233,6 +233,7 @@ because P1 has not passed and there is no all half to check yet.
 - `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
   - Write the marked block into `CLAUDE.local.md` of the checkout `PATH` is in, and ask which reviewers may see the code.
   - Create the workflow database if there is none, and register the checkout or refresh its row's remote. It never migrates an existing database.
+    An origin that now names another repository leaves the row as it is, and the run names the command that re-registers it.
   - Start the privacy-pattern file with your home directory, if it is absent or holds no pattern.
   - Offer to protect the branch pull requests target, `policy.base` or else GitHub's default, if nothing protects it. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
     No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
