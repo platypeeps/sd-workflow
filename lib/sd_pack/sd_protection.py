@@ -122,7 +122,7 @@ def read_rulesets(fetch: Fetch, prefix: str, branch: str) -> dict[str, Any]:
 
     Returns `{"rules": [...], "rulesets": {id: object}, "error": str}`.
     `error` is non-empty when something could not be observed -- the rules
-    endpoint did not answer 200 with a list, or a cited ruleset did not
+    endpoint did not answer 200 with a list of objects, or a cited ruleset did not
     answer 200 with an object -- and then `rules` and `rulesets` hold what
     was read before the fault. A caller that gates a merge refuses on it; a
     caller that reports names it. Only a 200 is an answer here: the rules
@@ -141,7 +141,9 @@ def read_rulesets(fetch: Fetch, prefix: str, branch: str) -> dict[str, Any]:
             message = body.get("message") if isinstance(body, dict) else None
             return {"rules": rules, "rulesets": {},
                     "error": f"{message or 'branch rulesets could not be observed'} (HTTP {status})"}
-        rules.extend(rule for rule in body if isinstance(rule, dict))
+        if not all(isinstance(rule, dict) for rule in body):  # a rule not read, not one absent (sd:15103)
+            return {"rules": rules, "rulesets": {}, "error": f"a branch rule answered as no object (page {page})"}
+        rules.extend(body)
         if len(body) < PAGE_SIZE:
             break
     else:
@@ -503,6 +505,71 @@ def landing_rules(rules: list, rulesets: dict[int, dict]) -> tuple[list[str] | N
     active = active_rules(rules, rulesets)
     methods = _merge_methods([_parameters(rule) for rule in active if rule.get("type") == "pull_request"])
     return methods, any(rule.get("type") == "required_linear_history" for rule in active)
+
+
+#: Each merge method's repository setting, in the order a method is picked when GitHub allows several.
+ALLOW_FIELD = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+
+
+#: The `enforcement` values a ruleset answers with; any other, or none, is an answer not read.
+ENFORCEMENTS = ("active", "evaluate", "disabled")
+
+
+def ruleset_gap(read: dict[str, Any]) -> str:
+    """What `read` (`read_rulesets`' answer) leaves unknown about the base's rules, "" for nothing.
+
+    The gate reads a rule it cannot place as not enforced; a declaration lasts, so here each such rule
+    is a gap (review of sd:15103): no list of rules, a rule that is no object, names no or a blank type
+    or cites no ruleset id, a ruleset with no known `enforcement`, and a `pull_request` rule whose method
+    list is absent or of another shape. An absent list the gate reads as "every method"; here it is
+    unknown.
+    """
+    if read.get("error"):
+        return str(read["error"])
+    rules = read.get("rules")
+    if not isinstance(rules, list):
+        return "the rules answer is no list"
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("ruleset_id"), int) \
+                or not isinstance(rule.get("type"), str) or not rule["type"].strip():
+            return f"a rule names no ruleset or type: {rule!r}"[:200]
+        ruleset = (read.get("rulesets") or {}).get(rule["ruleset_id"])
+        if not isinstance(ruleset, dict) or ruleset.get("enforcement") not in ENFORCEMENTS:
+            return f"ruleset {rule['ruleset_id']} answered no known enforcement"
+        parameters = rule.get("parameters")
+        methods = parameters.get("allowed_merge_methods") if isinstance(parameters, dict) else None
+        if rule["type"] == "pull_request" and not (
+                isinstance(methods, list) and all(isinstance(name, str) for name in methods)):
+            return f"ruleset {rule['ruleset_id']}'s pull_request rule names no list of merge methods"
+    return ""
+
+
+def declaration_gap(metadata: Any, read: dict[str, Any]) -> str:
+    """What the settings (`metadata`) and `read` leave unknown for a declaration, "" for nothing.
+
+    A declaration lasts, so it is made from a complete read alone (ruling on sd:15103): settings that
+    leave a merge field out, or report it as no bool, would pick a later method in the order.
+    """
+    if not isinstance(metadata, dict):
+        return "the repository settings answered as no object"
+    unread = [field for field in ALLOW_FIELD.values() if not isinstance(metadata.get(field), bool)]
+    if unread:
+        return f"the repository settings do not report {', '.join(unread)}"
+    return ruleset_gap(read)
+
+
+def github_method(metadata: Any, read: dict[str, Any]) -> str | None:
+    """The merge method GitHub lands on the base branch, for a policy that declares none (sd:15103).
+
+    Of squash, rebase and merge, the first the repository settings (`metadata`) enable and the base's
+    active rulesets (`read`, `read_rulesets`' answer) allow; linear history leaves out merge. None when
+    the read is not complete (`declaration_gap`) or no method fits: the caller declares nothing.
+    """
+    if declaration_gap(metadata, read):
+        return None
+    methods, linear = landing_rules(read["rules"], read["rulesets"])
+    return next((name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True
+                 and (methods is None or name in methods) and not (linear and name == "merge")), None)
 
 
 def _merge_methods(parameter_sets: list[dict[str, Any]]) -> list[str] | None:

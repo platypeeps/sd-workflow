@@ -1316,6 +1316,63 @@ class PackLibrary(unittest.TestCase):
         self.assertEqual(marker.read_text(), str(self.source))
 
 
+class PluginModules(unittest.TestCase):
+    """`pack_module` finds a module a registered plugin ships in its `lib/`, after core (sd:15130).
+
+    The name spells the plugin: `sd_<prefix>` or `sd_<prefix>_<rest>`, so `sd_example_part` is the `example` plugin's.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="dashboard-plugin-module-")
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}).start()
+        path = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), path))
+        self.addCleanup(lambda: [sys.modules.pop(name, None) for name in ("sd_example", "sd_example_part")])
+
+    def register(self, *roots):
+        config = self.home / "config" / "sd-ai-command-pack" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"plugins": [str(root) for root in roots]}))
+
+    def plugin(self):
+        root = self.home / "plugin"
+        (root / "lib").mkdir(parents=True)
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}))
+        (root / "lib" / "sd_example.py").write_text("from sd_example_part import PART\nVALUE = 'plugin ' + PART\n")
+        (root / "lib" / "sd_example_part.py").write_text("PART = 'engine'\n")
+        return root
+
+    def test_a_registered_plugins_lib_module_loads_beside_its_siblings(self):
+        from sd_dashboard import pack_module
+
+        self.register(self.plugin())
+        self.assertEqual(pack_module("sd_example").VALUE, "plugin engine")
+        self.assertEqual(pack_module("sd_example_part").PART, "engine")
+
+    def test_without_the_plugin_the_lookup_names_it(self):
+        from sd_dashboard import pack_module
+
+        self.register()
+        with self.assertRaisesRegex(ImportError, "the example plugin, which is not registered"):
+            pack_module("sd_example")
+        root = self.plugin()
+        (root / "lib" / "sd_example.py").unlink()
+        self.register(root)
+        with self.assertRaisesRegex(ImportError, f"the example plugin at {root} ships no lib/sd_example.py"):
+            pack_module("sd_example")
+
+    def test_core_answers_first_and_a_name_no_plugin_spells_refuses(self):
+        from sd_dashboard import pack_folders, pack_module
+
+        self.assertEqual(Path(pack_module("sd_lib").__file__).parent, pack_folders()[1])
+        for name in ("os", "sd_x", "sd_example.part", "sd_Example"):
+            with self.subTest(name=name), self.assertRaisesRegex(ImportError, "nor a plugin's"):
+                pack_module(name)
+
+
 class LaunchEnvironment(unittest.TestCase):
     """The LaunchAgent carries the installing shell's personal settings."""
 
