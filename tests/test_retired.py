@@ -117,6 +117,9 @@ DENIED = (
     # `sd db VERB` is the command; the shim is gone (sd:13764). Output prefixes (`sd-db: `) and the
     # distribution name stay: system's machine-setup parses the first.
     ("the `sd-db` command (sd:13764)", r"(?:bin/|`)sd-db(?=[ `])", (*PROSE, *CODE), "run `sd-db repo list`"),
+    # CODE leaves lib/sd_db out; the schema's comments are prose a reader runs (sd:15136).
+    ("the `sd-db` command in a schema comment (sd:15136)", r"(?:bin/|`)sd-db(?=[ `])",
+     ("lib/sd_db/schema",), "-- stopped, after `bin/sd-db backup`."),
     # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
     ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
      "- **`repo.merge_policy`** is the runner's switch"),

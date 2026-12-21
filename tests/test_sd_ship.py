@@ -2295,25 +2295,72 @@ roles:
         self.rebase_branch()
         _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
         queued = _git(self.root, "rev-parse", "HEAD")
-        provider = self.programs / "review-fixture"
-        clean = provider.read_text()
-        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
-            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
-            "family": "correctness", "summary": "value is wrong",
-            "evidence": "python3 src.py: Traceback",
-        }]}}
-        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
-        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
-            self.delivering()
+        self.blocked()
         reviewed = self.operation().state["passes"][-1]["head"]
         self.assertNotEqual(reviewed, queued)
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), reviewed)
-        provider.write_text(clean)
         self.changed("fix.py")
         _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
         self.delivering()
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
         self.assertIn("fix: the finding", _git(self.root, "log", "--format=%s", "-3"))
+
+    def blocked(self, *flags):
+        """A rebase prepare whose review blocks, then a fix on the head it read: the branch keeps the rewrite."""
+        provider = self.programs / "review-fixture"
+        clean = provider.read_text()
+        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
+            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+            "family": "correctness", "summary": "value is wrong", "evidence": "python3 src.py: Traceback"}]}}
+        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
+        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
+            self.prepare(*flags)
+        provider.write_text(clean)
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def test_a_rebase_push_replaces_a_pushed_ancestor_of_the_head_a_blocked_review_rewrote(self):
+        """sd:15068. Origin held an earlier commit of the branch; autosquash rewrote it, the review blocked,
+        and the fix sat on the rewrite, so the lease refused origin's own ancestor as never held."""
+        self.rebase_branch()
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        self.assertNotEqual(pushed, _git(self.root, "rev-parse", "HEAD"))
+        self.blocked()
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.assertFalse(ship.sd_ship_squash.reaches(self.root, pushed, "HEAD"))
+        self.delivering()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_rebase_push_follows_two_blocked_rewrites_back_to_the_pushed_head(self):
+        """sd:15069. Two blocked reviews, each fix a `fixup!` the next prepare folds: the first rewrite is in no
+        later history, so the lease must walk the recorded rewrites back, one from the next."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        flags: list[str] = []
+        rewrites = []
+        for value in (3, 4):
+            rewrites.append(self.blocked(*flags))
+            (self.root / "src.py").write_text(f"value = {value}\n")
+            _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
+            flags = ["--restart-review", "a fold rewrote the reviewed head"]
+        self.assertFalse(ship.sd_ship_squash.reaches(self.root, rewrites[0], "HEAD"))
+        self.prepare(*flags)
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_rebase_push_refuses_another_writers_commit_after_a_blocked_rewrite(self):
+        """sd:15068, sd:15069. The walk takes only this branch's own heads: a commit pushed on top of one refuses."""
+        self.rebase_branch()
+        self.blocked()
+        self.remote.commit_on("topic", "someone else\n\nAuthored-with: human", files={"other.py": "x = 1\n"})
+        theirs = _git(self.remote.path, "rev-parse", "topic")
+        _git(self.root, "fetch", "-q", "origin", "topic")
+        self.changed("fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the finding\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        with self.assertRaisesRegex(ship.Refusal, "which this checkout never held"):
+            self.prepare()
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), theirs)
 
     def test_a_rebase_push_refuses_a_remote_head_the_branch_only_passed_through(self):
         """sd:14929 review. The branch's reflog names every head it was at, another writer's commit it
@@ -8325,13 +8372,13 @@ roles:
         with lint, contextlib.redirect_stderr(io.StringIO()), contextlib.suppress(ship.Refusal):
             self.prepare("--deliver", "--item", str(kept))
         self.remote.merge(self.operation().state["pull_request"]["number"])
-        read, settle = [], ship.Ship.settle_closes
+        read, settle = [], ship.Ship.pay_closes
 
         def reading(operation, *args, **kwargs):
             read.append(list(operation.co_delivered()))
             return settle(operation, *args, **kwargs)
 
-        with patch.object(ship.Ship, "settle_closes", reading), patch.object(ship.time, "sleep"), \
+        with patch.object(ship.Ship, "pay_closes", reading), patch.object(ship.time, "sleep"), \
                 contextlib.suppress(ship.Refusal):
             self.operation("reconcile").reconcile()
         return read, kept, dropped
@@ -8547,13 +8594,13 @@ roles:
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
-        settle = ship.Ship.settle_closes
+        settle = ship.Ship.pay_closes
 
         def retitled(operation, *args, **kwargs):
             set_item_fields(self.connection, self.item, title="retitled during the merge")
             return settle(operation, *args, **kwargs)
 
-        with patch.object(ship.Ship, "settle_closes", retitled), patch.object(ship.time, "sleep"):
+        with patch.object(ship.Ship, "pay_closes", retitled), patch.object(ship.time, "sleep"):
             with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*merged at.*close it with `sd task status") \
                     as caught:
                 self.merge()
@@ -10016,6 +10063,185 @@ roles:
         self.assertIn("lead review not reused: it changed more than a clean merge of origin/main", said.getvalue())
         self.assertNotIn("reused across a clean merge", said.getvalue())
         self.assertTrue(calls.exists(), "no reader reviewed the merge of an unmarked item")
+
+    #: A blocker on the branch's own first line of `SHARED`, which main's edit of its last line leaves alone.
+    UNMOVED = {"path": "shared.py", "line": 1, "severity": "high", "family": "correctness", "instances": ["shared.py:1"],
+               "summary": "top breaks its caller", "evidence": "python3 shared.py: Traceback", "trigger": "caller"}
+
+    def main_moved_after_the_lead_pass(self, *findings: dict) -> pathlib.Path:
+        """sd:15149. The lead passed the branch, main then edits the same file, and the lane's reader reports
+        `findings` on the clean merge."""
+        calls = self.shared_reviewed_branch()
+        self.merge_main({"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        self.reader_reports(calls, *findings)
+        return calls
+
+    def reader_reports(self, calls: pathlib.Path, *findings: dict) -> None:
+        found = {"type": "result", "subtype": "success",
+                 "structured_output": {"findings": list(findings), "verdicts": []}}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nimport pathlib\n"
+            f"pathlib.Path({str(calls)!r}).open('a').write('call\\n')\nprint({json.dumps(found)!r})\n")
+
+    def follow_ups(self) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT id, title, status, repo, fields FROM item WHERE title LIKE 'Review follow-up from build %' ORDER BY id")]
+
+    def assert_still_blocks(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+        self.assertEqual(self.follow_ups(), [], "a blocker that stands was filed too")
+
+    def test_a_finding_on_lines_the_merge_left_alone_is_filed_and_does_not_block(self):
+        """sd:15149: main touched a branch file, so the lane reviewed again in full and blocked on a line the
+        lead's pass had read as it is. 103 of 105 such blockers in a week cited lines the merge left alone.
+        The review still runs; the finding becomes an item that waits on nothing, and the gate decides."""
+        calls = self.main_moved_after_the_lead_pass(self.UNMOVED)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["phase"], "ready_to_send")
+        self.assertTrue(calls.exists(), "the full review did not run")
+        [filed] = self.follow_ups()
+        self.assertEqual((filed["title"], filed["status"], filed["repo"]),
+                         ("Review follow-up from build tiered: shared.py:1 top breaks its caller", "planning",
+                          str(self.operator)))
+        self.assertNotIn("blocked_by", filed["fields"] or "", "the follow-up waits on the item it came from")
+        self.assertIn(f"filed as follow-up sd:{filed['id']}", said.getvalue())
+        [note] = self.connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (filed["id"],)).fetchall()
+        self.assertIn("python3 shared.py: Traceback", note[0])
+        self.assertEqual(self.operation().state["adjudicated_gate"]["status"], "pass", "the gate did not run")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(len(self.follow_ups()), 1, "a second prepare filed the finding again")
+
+    def test_a_repeat_after_main_moves_again_adds_to_the_open_follow_up(self):
+        """sd:15149, a step run twice: the next merge of main is reviewed again and the reader repeats the
+        finding with fresh evidence; it goes on the item already filed, not on a second one."""
+        calls = self.main_moved_after_the_lead_pass(self.UNMOVED)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+            self.merge_main({"shared.py": self.SHARED.replace("bottom = 1", "bottom = 3")})
+            self.reader_reports(calls, {**self.UNMOVED, "evidence": "python3 shared.py: another Traceback"})
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the second merge was not reviewed")
+        [filed] = self.follow_ups()
+        notes = [body for (body,) in self.connection.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id", (filed["id"],))]
+        self.assertEqual(["another Traceback" in body for body in notes], [False, True])
+
+    def repeat_of_an_uncleared_filing(self, trigger: str) -> None:
+        """The finding is filed and prepare stops before its clearance; main then moves elsewhere, so the next
+        prepare reviews that head, where the reader repeats the finding with `trigger` and fresh evidence."""
+        calls = self.main_moved_after_the_lead_pass(self.UNMOVED)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(ship.Ship, "check_review", side_effect=ship.Refusal("stopped")), \
+                    self.assertRaises(ship.Refusal):
+                self.prepare()
+            self.assertEqual(len(self.follow_ups()), 1)
+            self.merge_main({"far/away.py": "value = 1\n"})
+        self.reader_reports(calls, {**self.UNMOVED, "trigger": trigger, "evidence": "python3 shared.py: rows are gone"})
+
+    def test_a_filed_finding_repeated_as_data_loss_blocks(self):
+        """Lane review of build/sd-4621: a filing carried as any rebuttal does, by place and summary, so it
+        cleared fresh evidence of data loss with its trigger unread."""
+        self.repeat_of_an_uncleared_filing("loss_or_leak")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the merge was not reviewed")
+
+    def test_a_filed_finding_repeated_with_a_filed_trigger_carries(self):
+        self.repeat_of_an_uncleared_filing("recorded")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertIn("the rebuttals carry forward", said.getvalue())
+        self.assertEqual(len(self.follow_ups()), 1, "a carried filing was filed again")
+
+    def test_a_filing_carries_only_to_a_trigger_that_may_be_filed(self):
+        """Lane review of build/sd-4621. A rebuttal that is no filing carries whatever the trigger, as before,
+        and so does a ruling that filed this very trigger; a filing marked as carried is one still."""
+        self.shared_reviewed_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        filed, carried = "filed as follow-up sd:9: why", "Carried from the review of 0123456789ab, same finding, file unchanged: "
+        for reason, ruled, fresh, holds in (
+                (filed, "caller", "recorded", True), (filed, "caller", "loss_or_leak", False),
+                (filed, "caller", "untrusted", False), (filed, "caller", None, False), (filed, "caller", ["caller"], False),
+                (carried + filed, "caller", "loss_or_leak", False), (filed, "loss_or_leak", "loss_or_leak", True),
+                ("it cannot happen", "caller", "loss_or_leak", True)):
+            with self.subTest(reason=reason, ruled=ruled, fresh=fresh):
+                row = ship.sd_ship_dispositions.carried_row(
+                    self.root, head, head, {"raw_finding": {**self.UNMOVED, "trigger": fresh}},
+                    [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason}])
+                self.assertEqual(row is not None, holds)
+
+    def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
+        """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
+        moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}
+        self.main_moved_after_the_lead_pass(self.UNMOVED, moved)
+        self.assert_still_blocks()
+
+    def test_a_data_loss_finding_on_an_unmoved_line_still_blocks(self):
+        """sd:15149: the lines stand as the lead read them, and the finding loses data."""
+        self.main_moved_after_the_lead_pass({**self.UNMOVED, "trigger": "loss_or_leak"})
+        self.assert_still_blocks()
+
+    def test_a_merge_that_does_not_read_still_blocks(self):
+        """sd:15149: git cannot say what the merge changed, so no line is known to stand."""
+        self.main_moved_after_the_lead_pass(self.UNMOVED)
+        with patch("sd_db.build_run_judge.changed_lines", return_value=None):
+            self.assert_still_blocks()
+
+    def test_a_lead_pass_that_rests_on_rulings_files_nothing(self):
+        """sd:15149: rulings judged the lead's head alone, so the review after a merge blocks as before."""
+        self.main_moved_after_the_lead_pass(self.UNMOVED)
+        self.rewrite_lead_record(head_only=True, settled_by="build run fixture")
+        self.assert_still_blocks()
+
+    def test_a_branch_with_its_own_commit_since_the_lead_pass_files_nothing(self):
+        """sd:15149: the lead read no such commit, though the finding's own line stands."""
+        self.main_moved_after_the_lead_pass(self.UNMOVED)
+        self.commit_files({"src.py": "value = 3\n"})
+        self.assert_still_blocks()
+
+    def test_a_branch_with_no_lead_pass_files_nothing(self):
+        """sd:15149: no lead pass read the line, so the lane's review is the first."""
+        self.main_moved_after_the_lead_pass(self.UNMOVED)
+        self.connection.execute("DELETE FROM state WHERE key = ?", (self.LEAD_KEY,))
+        self.assert_still_blocks()
+
+    def test_a_filing_whose_ruling_does_not_save_leaves_no_item(self):
+        """sd:15149, a step interrupted halfway: the items and the ruling that clears them are one write."""
+        self.main_moved_after_the_lead_pass(self.UNMOVED)
+        with patch("sd_ship_dispositions.record_accepted", side_effect=ship.Refusal("ship receipt changed")):
+            self.assert_still_blocks()
+
+    def test_a_place_that_cannot_be_compared_did_not_stand(self):
+        """sd:15149: each citation is outside input. One that names no line of a file at the head, has no known
+        trigger, or is an earlier blocker at its old line number stands for nothing."""
+        self.shared_reviewed_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        stands = lambda changed=None, **row: ship.sd_ship_dispositions.stands(  # noqa: E731
+            self.root, head, {**self.UNMOVED, **row}, changed or {})
+        self.assertTrue(stands())
+        self.assertTrue(stands({"shared.py": {10}}))
+        self.assertTrue(stands(line=None), "a whole file main left alone")
+        for name, changed, row in (
+                ("the line changed", {"shared.py": {1}}, {}), ("the file changed whole", {"shared.py": set()}, {}),
+                ("no line in a changed file", {"shared.py": {10}}, {"line": None}),
+                ("an instance changed", {"shared.py": {10}}, {"instances": ["shared.py:1", "shared.py:10"]}),
+                ("a missing file", {}, {"path": "gone.py"}), ("a folder", {}, {"path": "docs"}),
+                ("past the end", {}, {"line": 99}), ("line zero", {}, {"line": 0}), ("a bool", {}, {"line": True}),
+                ("text for a line", {}, {"line": "1"}), ("an absolute path", {}, {"path": "/shared.py"}),
+                ("a climbing path", {}, {"path": "../shared.py"}), ("no path", {}, {"path": None}),
+                ("instances of another type", {}, {"instances": "shared.py:1"}),
+                ("an instance of another type", {}, {"instances": [7]}),
+                ("a line range", {}, {"instances": ["shared.py:1-3"]}),
+                ("an untrusted input", {}, {"trigger": "untrusted"}), ("no trigger", {}, {"trigger": None}),
+                ("a trigger of another type", {}, {"trigger": ["caller"]}),
+                ("an earlier blocker", {}, {"prior_blocker": "B1"})):
+            with self.subTest(name):
+                self.assertFalse(stands(changed, **row))
 
     def predicted_landing(self) -> tuple[str, str]:
         """sd:13935. The speculation's commits: L, origin/main's tree on the fork as a landing the lane

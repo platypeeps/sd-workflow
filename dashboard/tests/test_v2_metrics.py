@@ -958,6 +958,25 @@ class TheReviewerAccuracy(Fixture):
                     "response_disposition": disposition, "reason": "r", "raw_finding": self.blocker("codex")}]}})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
 
+    def test_a_lane_blocker_filed_as_a_follow_up_counts_as_filed(self):
+        """sd:15149: prepare clears a blocker it filed with a `rebutted` row, so `sd-review` holds its repeat
+        back; the finding was right, so its reviewer is not charged a rejection. A carried one the same."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        for index, mark in enumerate(("", "Carried from the review of 0123456789ab, same finding, file unchanged: ")):
+            record_state(self.connection, "checkpoint", key=f"ship:filed-{index}", timestamp=day, body={
+                "item": 14, "repository": "example/repo", "branch": f"build/sd-14-{index}", "passes": [
+                    {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                        "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("codex")]}}]})
+            record_state(self.connection, "checkpoint", key=f"ship-adjudication:filed-{index}", timestamp=day, body={
+                "decision": "accepted", "proposal": {
+                    "bindings": {"repository": "example/repo", "branch": f"build/sd-14-{index}", "item": 14},
+                    "findings": [{"response_disposition": "rebutted", "reason": f"{mark}filed as follow-up sd:99: why",
+                                  "raw_finding": self.blocker("codex")}]}})
+        [row] = self.doc()["accuracy"]["reviewers"]
+        self.assertEqual((row["filed"], row["rejected"], row["open"]), (2, 0, 0))
+
     def test_a_repeat_whose_summary_carries_a_note_is_still_raised(self):
         """Lead review of build/sd-2446 at 9408e79fa (reads.py:2089): `sd-review` appends a bracketed note to a
         downgraded finding's summary, so the advisory repeat missed the key and counted as fixed."""
@@ -2196,6 +2215,29 @@ class ThePhases(Fixture):
         self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
         with mock.patch.object(reads, "lane_reviews_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
+
+
+class ThePhaseLook(unittest.TestCase):
+    """sd:15135: every phase `metrics_screen.PHASES` names has a fill, a legend swatch and a table column; the
+    tripped phase had none, so its rect drew in the SVG default, black."""
+
+    CSS = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
+    HTML = (V2 / "metrics.html").read_text(encoding="utf-8")
+
+    def test_each_phase_has_a_token_fill_and_a_legend_swatch(self):
+        for phase in (*metrics_screen.PHASES, "gated"):
+            with self.subTest(phase=phase):
+                self.assertTrue(re.search(rf"(?<![-\w])\.ph-{phase}\s*\{{[^}}]*fill:\s*var\(--", self.CSS))
+                self.assertTrue(re.search(rf"\.ph-legend i\.ph-{phase}\s*\{{[^}}]*background:\s*var\(--", self.CSS))
+
+    def test_the_table_has_a_column_and_a_cell_per_phase(self):
+        head = re.search(r'id="ph-table".*?</thead>', self.HTML, re.S)
+        assert head is not None
+        self.assertIn(">Breaker hold</th>", head.group(0))
+        for phase in metrics_screen.PHASES:
+            with self.subTest(phase=phase):
+                self.assertIn(f"cell(M.{phase}", METRICS_JS)
+                self.assertIn(f"cell(r.phases.{phase}", METRICS_JS)
 
 
 class TheWaste(Fixture):

@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import build, paths, shadow_sync, teammate
+from . import build, contribution_attention, paths, shadow_sync, teammate
 from .database import transaction
 from .errors import SdDbError
 from .runner import OWNING
@@ -1540,7 +1540,7 @@ def _projection_row(heartbeats, row, metadata, sources) -> dict:
     dismissed = None if row.get("id") else source.get("dismissed")
     url = metadata.get("pull_url") or metadata.get("issue_url") or _observed_url(source["key"])
     active = [{"key": s["key"], "revision": s["revision"], "event_ids": [e["id"] for e in s["attention"]],
-               "reasons": [e["reason"] for e in s["attention"]]} for s in sources if s["attention"]]
+               "reasons": contribution_attention.reasons(s)} for s in sources if s["attention"]]
     active.sort(key=lambda a: (0 if any(e["kind"] == "newly_unblocked" for s in sources if s["key"] == a["key"] for e in s["attention"]) else 1, a["key"]))
     primary = active[0] if active else {"key": source["key"], "revision": source["revision"], "event_ids": [], "reasons": []}
     waiting = bool(metadata.get("blocked_on") or metadata.get("depends_on"))
@@ -1560,7 +1560,7 @@ def _projection_row(heartbeats, row, metadata, sources) -> dict:
             draft_verified = True
         except WorkflowError:
             pass
-    reasons = list(dict.fromkeys(reason for a in active for reason in a["reasons"]))
+    reasons = contribution_attention.merged(active)
     if drafted:
         reasons.append(DRAFTED)
     if not url and draft:

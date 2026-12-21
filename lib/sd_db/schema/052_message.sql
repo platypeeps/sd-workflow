@@ -5,7 +5,7 @@
 -- operator sent. `at` and `filed_at` are UTC, in the shape `writes.now()` writes.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. It also clears the page's read marks
+-- stopped, after `sd db backup`. It also clears the page's read marks
 -- and summaries: a reapply numbers messages from 1 again, so a kept mark
 -- would hide that many new ones.
 --
