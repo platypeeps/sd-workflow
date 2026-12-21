@@ -26,11 +26,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack")]
 
 import sd_install  # noqa: E402
+import sd_lib  # noqa: E402
 
 SLUG = "operator/project"
 MISSING = ("codex login", "a reviewer allowed to see this code", "a check entrypoint", "gh login", "a github.com origin",
            "admin rights", "branch protection", "a managed repository row")
-#: The part of GitHub the setup reads: the login, one repository, its classic protection and no ruleset.
+#: The part of GitHub the setup reads: the login, one repository, each branch's classic protection and no ruleset.
 GH = '''#!{python}
 import json, pathlib, sys
 state_file = pathlib.Path({state!r})
@@ -48,20 +49,21 @@ if method != "GET":
     state["writes"].append([method, path])
 status, body = 404, {{"message": "Not Found"}}
 if path == base:
-    status, body = 200, {{"default_branch": "main", "fork": False, "permissions": {{"admin": state["admin"], "push": True}}}}
-elif path == base + "/branches/main/protection":
+    status, body = 200, {{"default_branch": "main", "fork": state["fork"], "permissions": {{"admin": state["admin"], "push": True}}}}
+elif path.startswith(base + "/branches/") and path.endswith("/protection"):
+    branch = path.split("/")[-2]
     if method == "PUT" and not state["refuse_put"]:
         asked = json.load(sys.stdin)
-        state["protection"] = {{"required_status_checks": asked["required_status_checks"],
+        state["protection"][branch] = {{"required_status_checks": asked["required_status_checks"],
                                "enforce_admins": {{"enabled": asked["enforce_admins"]}},
                                "required_pull_request_reviews": asked["required_pull_request_reviews"]}}
     if method == "PUT" and state["refuse_put"]:
         status, body = 403, {{"message": "refused by the fixture"}}
-    elif state["protection"]:
-        status, body = 200, state["protection"]
+    elif state["protection"].get(branch):
+        status, body = 200, state["protection"][branch]
     else:
         body = {{"message": "Branch not protected"}}
-elif path.startswith(base + "/rules/branches/main"):
+elif path.startswith(base + "/rules/branches/"):
     status, body = 200, []
 state_file.write_text(json.dumps(state))
 if include:
@@ -90,9 +92,10 @@ class RepoSetup(unittest.TestCase):
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=clean_environment(), capture_output=True)
 
-    def github(self, **state: object) -> None:
-        self.state.write_text(json.dumps({"login": True, "admin": True, "protection": None, "refuse_put": False,
-                                          "writes": [], **state}))
+    def github(self, protection: object = None, **state: object) -> None:
+        """GitHub as `state` says; `protection` is what guards main."""
+        self.state.write_text(json.dumps({"login": True, "admin": True, "fork": False, "protection": {"main": protection},
+                                          "refuse_put": False, "writes": [], **state}))
         shim = self.bin / "gh"
         shim.write_text(GH.format(python=sys.executable, state=str(self.state)))
         shim.chmod(0o755)
@@ -282,6 +285,70 @@ class RepoSetup(unittest.TestCase):
         code, output = self.run_setup("--reviewers", "codex", terminal=True)
         self.assertEqual((code, self.writes()), (0, []), output)
         self.assertEqual(self.missing(output), ["admin rights", "branch protection", "a managed repository row"], output)
+
+    def test_a_machine_that_denies_every_reviewer_is_named(self) -> None:
+        """`sd-review` reads the machine's `deny` before any `reviewers` line, so a consent here changes nothing."""
+        self.ready()
+        self.github()
+        self.answers = ["yes\n"]
+        self.run_setup("--reviewers", "codex", terminal=True)
+        config = self.home / ".config" / sd_lib.CONFIG_RELATIVE_PATH
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"config": {"sd": {"external_reviews": "deny"}}}))
+        code, output = self.run_setup()
+        self.assertEqual((code, self.missing(output)), (0, ["a reviewer allowed to see this code"]), output)
+        self.assertIn("sd config set sd.external_reviews configured", output)
+
+    def test_the_base_the_row_declares_is_the_branch_checked_and_protected(self) -> None:
+        """`sd-ship` merges into `policy.base`; main, GitHub's default, is protected here and `nightly` is not."""
+        self.ready()
+        self.github()
+        self.answers = ["yes\n"]
+        self.run_setup("--reviewers", "codex", terminal=True)
+        with contextlib.closing(sqlite3.connect(self.home / ".local/share/sd/sd.db")) as store, store:
+            store.execute("UPDATE repo SET declarations = ?", (json.dumps({"policy": {"base": "nightly"}}),))
+        code, output = self.run_setup()
+        self.assertEqual((code, self.missing(output)), (0, ["branch protection"]), output)
+        self.assertIn("branch protection on nightly", output)
+        code, output = self.run_setup(terminal=True)
+        self.assertEqual((code, self.writes()[1:]), (0, [["PUT", f"repos/{SLUG}/branches/nightly/protection"]]), output)
+        self.assertIn("nothing is missing for review or for ship", output)
+
+    def test_a_base_that_does_not_read_leaves_protection_unchecked(self) -> None:
+        """An unread policy is not "none declared": asking about main could protect a branch nobody ships to."""
+        self.ready()
+        self.github()
+        with mock.patch("sd_lib.policy_base", side_effect=sd_lib.ConfigError("the fixture's store is down")):
+            code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.writes()), (0, []), output)
+        self.assertIn("branch protection (not checked: the fixture's store is down)", output)
+
+    def test_an_administrator_of_a_fork_is_not_told_it_can_ship(self) -> None:
+        """`sd-ship merge` refuses a fork whoever administers it, so its protection is neither offered nor enough."""
+        self.ready()
+        self.github(fork=True)
+        self.answers = ["yes\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertNotIn("nothing is missing", output)
+        self.assertIn(f"an origin that is not a fork, which {SLUG} is", output)
+        self.assertEqual((code, self.writes()), (0, []), output)
+
+    def test_a_folder_inside_the_checkout_reads_and_writes_the_consent_review_reads(self) -> None:
+        self.ready()
+        self.github()
+        self.run_setup("--reviewers", "")
+        checkout, self.repo = self.repo, self.repo / "docs"
+        self.repo.mkdir()
+        code, output = self.run_setup("--reviewers", "codex")
+        self.assertIn("a reviewer allowed to see this code", self.missing(output), "the checkout's file denies: " + output)
+        self.assertEqual((code, list(self.repo.iterdir())), (0, []), "no second file beside the one review reads")
+        self.assertTrue((checkout / "CLAUDE.local.md").is_file())
+
+    def test_a_mistyped_path_does_not_set_the_checkout_around_it_up(self) -> None:
+        checkout, self.repo = self.repo, self.repo / "dcos"
+        with self.assertRaises(FileNotFoundError):
+            self.run_setup("--reviewers", "")
+        self.assertFalse((checkout / "CLAUDE.local.md").exists())
 
 
 if __name__ == "__main__":

@@ -230,10 +230,10 @@ because P1 has not passed and there is no all half to check yet.
 - `python3 bin/sd_install.py --serve`: In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this
 - `python3 bin/sd_install.py --uninstall`: Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links
 - `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
-  - Write the marked block into `PATH/CLAUDE.local.md`, and ask which reviewers may see the code.
+  - Write the marked block into `CLAUDE.local.md` of the checkout `PATH` is in, and ask which reviewers may see the code.
   - Create the workflow database if there is none, and register the checkout or refresh its row's remote. It never migrates an existing database.
   - Start the privacy-pattern file with your home directory, if it is absent or holds no pattern.
-  - Offer to protect an unprotected default branch. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
+  - Offer to protect the branch pull requests target, `policy.base` or else GitHub's default, if nothing protects it. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
     No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
   - List all that review and ship still lack, each with its fix. It exits 1 only when a step failed.
 

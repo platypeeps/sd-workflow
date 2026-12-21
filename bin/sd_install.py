@@ -2682,15 +2682,15 @@ def cmd_uninstall(ctx: Context, out) -> int:
 
 
 def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int:
-    repo = sibling("sd_lib").main_worktree_root(repo)
-    try:
+    lib = sibling("sd_lib")
+    try:  # a folder in a checkout means the checkout, whose file review reads; a mistyped one stays an error
+        repo = lib.main_worktree_root((lib.repo_root(repo) if repo.is_dir() else None) or repo)
         consent = repo_consent(ctx, repo, reviewers, out)
-    except (OSError, sibling("sd_lib").ConfigError, sibling("sd_registry").ConsentRefusal) as error:
+    except (OSError, lib.ConfigError, sibling("sd_registry").ConsentRefusal) as error:
         print(f"error: {error}", file=out)
         return 2
     action = write_local_block(repo, dry_run=ctx.dry_run, consent=consent)
-    prefix = "would have " if ctx.dry_run else ""
-    print(f"{prefix}{action} the sd block in {repo / LOCAL_BLOCK_FILE}", file=out)
+    print(f"{'would have ' if ctx.dry_run else ''}{action} the sd block in {repo / LOCAL_BLOCK_FILE}", file=out)
     return sibling("sd_repo_setup").finish(repo, consent, home_environ(ctx), out, dry_run=ctx.dry_run)
 
 

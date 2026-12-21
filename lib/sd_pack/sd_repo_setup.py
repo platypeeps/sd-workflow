@@ -147,7 +147,12 @@ def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
             gaps.append(Gap("review", "codex login", "install the Codex CLI, then run `codex login`"))
         elif not login["ok"]:
             gaps.append(Gap("review", f"codex login ({login['reason']})", "run `codex login` with a ChatGPT plan"))
-    if not consent and (consent == "" or sd_lib.core_setting("external_reviews") != "configured"):
+    policy = sd_lib.core_setting("external_reviews")
+    if policy == "deny":  # `sd-review` reads it before any `reviewers` line, so no consent here lifts it
+        gaps.append(Gap("review", "a reviewer allowed to see this code (this machine's sd.external_reviews denies every one)",
+                        "run `sd config set sd.external_reviews configured`, which allows every enabled reviewer in each "
+                        "repository without a `reviewers` line"))
+    if not consent and (consent == "" or policy is None):
         again = f"python3 bin/sd_install.py --repo {shlex.quote(str(repo))} --reviewers codex"
         gaps.append(Gap("review", "a reviewer allowed to see this code", f"run `{again}`" if consent is None else
                         f"delete the `reviewers` line in {sd_lib.LOCAL_FILE_NAME}, then run `{again}`"))
@@ -162,6 +167,17 @@ def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
 
 
 # --- what ship lacks -------------------------------------------------------------
+
+
+def merge_right_gaps(slug: str, found: dict[str, Any]) -> list[Gap]:
+    """What stops this login merging into `slug`, whose repository object is `found`."""
+    gaps = []
+    if found.get("fork") is not False:  # as `GitHub.owned` reads it: merge refuses a fork, whoever administers it
+        gaps.append(Gap("ship", f"an origin that is not a fork, which {slug} is",
+                        "point origin at a repository of your own that is not a fork; `sd-ship merge` refuses a fork"))
+    if (found.get("permissions") or {}).get("admin") is not True:
+        gaps.append(Gap("ship", f"admin rights on {slug}", "ask an owner for the admin role, or ship from a repository you own"))
+    return gaps
 
 
 def ship_gaps(repo: pathlib.Path, offer: Callable[..., str]) -> list[Gap]:
@@ -187,19 +203,21 @@ def ship_gaps(repo: pathlib.Path, offer: Callable[..., str]) -> list[Gap]:
         return raw(method, path.replace(sd_lib.REPOSITORY_QUERY, f"repos/{slug}"), body)
 
     status, found = origin_call("GET", sd_lib.REPOSITORY_QUERY)
-    branch = found.get("default_branch") if status == 200 and isinstance(found, dict) else None
-    if not branch:
+    default = found.get("default_branch") if status == 200 and isinstance(found, dict) else None
+    if not default:
         said = found.get("message") if isinstance(found, dict) else None
         return [Gap("ship", f"{what} (not checked: {said or 'GitHub named no default branch'})",
                     f"check that this login can read {slug}, then run this again")
                 for what in ("admin rights", "branch protection")]
-    if (found.get("permissions") or {}).get("admin") is not True:
-        return [Gap("ship", f"admin rights on {slug}", "ask an owner for the admin role, or ship from a repository you own"),
-                Gap("ship", "branch protection (not checked: only an administrator can read it)",
-                    f"ask an administrator of {slug}")]
+    if gaps := merge_right_gaps(slug, found):
+        return [*gaps, Gap("ship", "branch protection (not checked)", "supply the ship entries above, then run this again")]
+    try:
+        branch = sd_lib.policy_base(repo) or default  # the branch `sd-ship` merges into
+    except sd_lib.ConfigError as error:
+        return [Gap("ship", f"branch protection (not checked: {error})", "resolve that error, then run this again")]
 
     def unprotected() -> sd_ship_remote.Refusal | None:
-        """Why `sd-ship merge` would refuse the default branch as it stands, or None."""
+        """Why `sd-ship merge` would refuse `branch` as it stands, or None."""
         try:
             sd_ship_remote.GitHub(repo, slug).gate(branch, "")
         except sd_ship_remote.Refusal as error:
