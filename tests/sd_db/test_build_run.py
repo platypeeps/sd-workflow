@@ -10651,6 +10651,12 @@ class Tick(Case):
         add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
         read["carried"] = [note["id"] for note in build.carried_rulings(self.db, self.items[1], 0)]
         self.assertEqual(read, {"bundle_asked": "", "carried": []})
+        # Review of build/sd-4582: the member's report stays its own run's, not the Fix's, which is the lead's.
+        for ident, said in ((run["id"], "built both"), (fixed["id"], "fixed the lead")):
+            add_note(self.db, self.items[0], "comment", f"Build run {ident} report:\n{said}")
+        member = build.run(self.db, run["id"])["members"][1]["id"]
+        self.assertEqual([operations.build_end(self.db, row)["report"] for row in (run["build"], member)],
+                         ["fixed the lead", "built both"])
 
     def test_a_fresh_rebuild_after_a_partial_fix_starts_at_the_fix_branch(self):
         """Review of build/sd-4582: a Fix left member B out, so its run moved B's count no more; `rides` read
