@@ -77,6 +77,7 @@ from .build_base import (
     park,
     parked_why,
     paused,
+    picked,
     refuse_paused,
     riders,
     run,
@@ -903,15 +904,16 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
     """Bundle drop's writes, once its branch holds the kept commits alone (pack sd:9709), in one transaction: the
     dropped members leave their bundle (`ALONE`), the kept members queue as fresh rows under the new lead with
     `note` as the finding, and each dropped item queues alone as a fresh build, its `left` note on it. A round-cap
-    split resolves its question first (`asked`, sd:15113). Each queued build, the kept first."""
+    split resolves its question first (`asked`, sd:15113), and an auto-pickup bundle's builds stay its (`picked`).
+    Each queued build, the kept first."""
     with transaction(connection):
-        # The whole plan, read again: a kept member moved during the split (to planning and back, its build
-        # cancelled) leaves the lead's revision as it was, and would queue again (round 10).
+        # The whole plan, read again: a kept member moved and back during the split keeps the lead's revision (round 10).
         if drop_plan(connection, plan["item"], also=tuple(plan["also"]), asked=plan["asked"]) != {
                 key: plan[key] for key in plan if key not in RESERVED_KEYS}:
             raise BuildRefused(f"Drop refused: build {plan['lead']} changed since the drop read it; drop again")
         stamp, lead = clock(), plan["new_lead"]
         dropped = [plan["item"], *plan["also"]]
+        auto = plan["asked"] is not None and picked(connection, plan["lead"])
         if plan["asked"] is not None:
             # Before the queue reads it: open on the lead, it would hold every dropped item's own build.
             resolve_note(connection, plan["asked"])
@@ -926,9 +928,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
         for gone in plan["builds"]:
             connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
-        # The old rows stay in the ended run's bundle, cancelled out of it (`ALONE`) at the count of its last run,
-        # which `run` and the sweep read; fresh rows queue under the reserved lead, and a claim takes a lead that
-        # counts a run as its own bundle (`_bundle`). No run row backs the count.
+        # The old rows stay in the ended run's bundle, cancelled (`ALONE`) at its last run's count, which `run` reads.
         members: list[dict] = []
         for member in plan["kept"]:
             connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
@@ -957,6 +957,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
                     "SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()[0] == "in_progress":
                 transition(connection, member["item"], "ready", who=who, reason=how)
         items = reads.items_by_ids(connection, list(items))
+        if auto:
+            add_note(connection, members[0]["item"], "comment", f"Build {lead} queued by {PICKUP}")
         queued = _queue_members(connection, members, items, lead=lead, who=who, finding=note, parked="",
                                 how=how, verb="Drop")
         # Each item the drop leaves off the kept branch ends ready, its old branch cleared, so the next build takes
@@ -1004,10 +1006,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             if connection.execute("SELECT status FROM item WHERE id = ?", (one,)).fetchone()[0] == "blocked":
                 transition(connection, one, "ready", who=who, reason=how)
             add_note(connection, one, "comment", left[one])
-            alone = queue(connection, [one], who=who)
-            # Built alone, as the drop promises: a claim bundles only fresh rows (no parent, `run_count` 0)
-            # together, and takes a row that counts a run as its own bundle, its lead (`_bundle`). No run row
-            # backs the count.
+            alone = queue(connection, [one], who=PICKUP if auto else who)
+            # Built alone: a claim takes a row that counts a run as its own bundle (`_bundle`); no run row backs it.
             connection.execute("UPDATE build SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
             queued += [{"id": row["id"], "item": row["item"], "status": row["status"]} for row in alone]
         return queued

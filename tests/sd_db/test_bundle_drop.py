@@ -2163,6 +2163,30 @@ class RoundCapSplit(Repo):
             self.assertEqual(self.latest(item)["status"], "queued")
         notes = [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ?", (items[0],))]
         self.assertTrue(any(body.startswith(f"Round-cap split: question note #{asked} resolved") for body in notes))
+        self.assertFalse(any(build.picked(self.db, self.latest(item)["id"]) for item in items), "pressed by hand")
+
+    def test_a_split_of_auto_pickups_bundle_stays_auto_pickups(self):
+        """Lane review of build/sd-4600: the split's own name on the new builds lost auto-pickup's, so their merges
+        skipped the health check."""
+        items, ids, run = self.bundle()
+        add_note(self.db, items[0], "comment", f"Build {ids[0]} queued by {build.PICKUP}")
+        self.cap_question(run, items[0])
+        self.assertEqual(self.split(run, items, [items[0]]), [run["id"]])
+        self.assertEqual([build.picked(self.db, self.latest(item)["id"]) for item in items], [True] * 3)
+
+    def test_a_split_bundle_still_counts_as_blocked_for_the_stop_rule(self):
+        """Lane review of build/sd-4600: the split cancels its bundle's rows, so the next blocked auto-pickup bundle
+        read as the first, and auto-pickup stayed on."""
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        items, ids, run = self.bundle()
+        add_note(self.db, items[0], "comment", f"Build {ids[0]} queued by {build.PICKUP}")
+        self.cap_question(run, items[0])
+        self.split(run, items, [items[0]])
+        self.assertIsNone(build.stop_on_blocks(self.db), "one blocked bundle stops nothing")
+        last = self.latest(items[1])["id"]  # a second auto-pickup bundle, which ends blocked
+        self.db.execute("UPDATE build SET status = 'blocked', started = ?1, ended = ?1 WHERE id = ?2",
+                        (build.clock(), last))
+        self.assertIn("ended blocked in a row", build.stop_on_blocks(self.db) or "")
 
     def test_an_uncapped_lead_builds_alone_and_a_capped_member_leads(self):
         items, ids, run = self.bundle()
