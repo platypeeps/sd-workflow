@@ -908,7 +908,8 @@ class Judge(unittest.TestCase):
 class Stacked(Case):
     """sd:14233: a branch reset onto a pull request stacked on a feature branch is measured from that branch."""
 
-    def test_a_stacked_branch_reviews_from_its_pull_requests_base_and_blocks_before_the_lane(self):
+    def stack(self) -> str:
+        """A topic pull request stacked on `feature/x`, the builder's reset target; the feature commit."""
         tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
         feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
         topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
@@ -919,6 +920,10 @@ class Stacked(Case):
             {"url": "https://github.com/fixture/repo/pull/8", "head": "other", "base": "release", "state": "open",
              "sha": support.git(self.repo, "rev-parse", "origin/main")}]))  # main holds its head: no stack
         (self.plans / "stack.txt").write_text(topic)
+        return feature
+
+    def test_a_stacked_branch_reviews_from_its_pull_requests_base_and_blocks_before_the_lane(self):
+        feature = self.stack()
         self.press()
         self.write_pr()
         self.plan(claude=["stack"], sd_review=["clean"])
@@ -929,6 +934,21 @@ class Stacked(Case):
         [review] = self.calls("sd-review")
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
+
+    def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
+        """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
+        reads from its fork off the pull request's base, not the default branch."""
+        feature = self.stack()
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        ended = self.supervisor().run()
+        self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
+        _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
+        self.assertIn("--verify-report", verify)
+        self.assertNotIn("--verify-report", retry)
+        self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
+        self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
 
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
