@@ -2060,6 +2060,14 @@ class Runner(Lane):
         again = sd_lane.retry(self.repo, 1, self.environ)
         self.assertEqual((again["expected_head"], again.get("resume")), (head, "merge"))
 
+    def test_a_retry_refuses_a_worktree_with_a_commit_past_the_merges_head(self) -> None:
+        """sd:15119: a commit made after the merge stopped is neither merged unreviewed nor left behind."""
+        tree, _ = self.held_at_merge()
+        git(tree, "commit", "-q", "--allow-empty", "-m", "one more")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((caught.exception.code, len(self.entries())), (sd_lane.HEAD_MOVED, 1))
+
     def test_a_retry_at_a_catch_up_of_the_merges_head_prepares(self) -> None:
         """sd:15119: a caught-up head has no approval to keep and no review of its own yet."""
         tree, head = self.held_at_merge()
