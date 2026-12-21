@@ -17,7 +17,7 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import paths, repos, status_notes
+from . import hygiene, paths, repos, status_notes
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
@@ -1162,7 +1162,7 @@ def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dic
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; what it waits on cannot be set here")
-    if named == fields.get("blocked_by", []):
+    if fields.pop(hygiene.CLEARED_WAITS, None) is None and named == fields.get("blocked_by", []):  # a set drops them
         return values, None  # no change: no write, no note, the revision holds
     if named and row["status"] == "done":
         raise WorkflowError(f"item {item} is done; a done item waits on nothing")

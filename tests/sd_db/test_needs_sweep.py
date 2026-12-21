@@ -329,15 +329,18 @@ class TheSweep(unittest.TestCase):
     def test_a_followup_on_a_done_item_stays_open(self):
         """Review round 2: a closed item proves nothing about a followup's own work; the sweep leaves followups alone.
 
-        `done` through `workflow` resolves what was owed (sd:3505); one open on a done item was written after, or
-        reached done another way, and nothing says it was addressed.
+        `done` through `workflow` resolves what was owed (sd:3505), and since sd:13586 any done move resolves
+        what no close kept; one written after the move stays open, and nothing says it was addressed.
         """
         before, after = self.task(), self.task("done")
-        early = add_note(self.db, before, "action", "send the summary", session="operator")
+        early = add_note(self.db, before, "action", "Build blocked: no commit", session=None)  # a build's own
+        owed = add_note(self.db, before, "action", "send the summary", session="operator")
         transition(self.db, before, "done", who="operator")
         late = add_note(self.db, after, "action", "send the summary", session="operator")
         out = self.sweep()
-        self.assertEqual((self.note(early)["resolved_at"], self.note(late)["resolved_at"]), (None, None))
+        self.assertIsNotNone(self.note(early)["resolved_at"])  # the done move's, not the sweep's (sd:13586)
+        self.assertIsNone(self.note(owed)["resolved_at"])  # the operator's own stays owed (ruling on note #146811)
+        self.assertIsNone(self.note(late)["resolved_at"])
         self.assertEqual([row for row in out["closed"] + out["kept"] if row["kind"] == "followup"], [])
 
     def racing(self, change):

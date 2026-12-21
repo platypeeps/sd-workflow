@@ -555,6 +555,51 @@ def _environ(environ: dict | None, ident: str) -> dict:
     return env
 
 
+#: What a builder's child gets beside `sd_registry.BASE_ENV` and the thread caps, each with its reason (sd:15148).
+#: A key the dispatcher holds and this does not name stays with the dispatcher.
+BUILDER_ENV = {
+    "CLAUDE_CODE_OAUTH_TOKEN": "the login `claude` itself runs on",
+    "SD_BUILD_RUN": "machine hooks and shell setup tell a builder by it",
+    "SHELL": "the shell Claude Code runs a Bash call in",
+    "LC_ALL": "the encoding a tool reads and writes text in",
+    "LC_CTYPE": "the same, where only the character type is set",
+    "SSH_AUTH_SOCK": "`git fetch` over ssh, for a fix that merges the base",
+    "GIT_CONFIG_GLOBAL": "the git config that names the commit's author, where it is not the home's",
+    "GIT_CONFIG_SYSTEM": "the same, for the system's git config",
+    # The hub and the machine's settings: `sd task show` and `sd task note` read them.
+    "XDG_CONFIG_HOME": "the folder of the `sd.*` settings",
+    "XDG_STATE_HOME": "the folder of the receipts and the gate slots",
+    "XDG_CACHE_HOME": "the folder of the gate cache",
+    "SYSTEM_TOOLS_CONFIG": "the machine's private config folder, the leak guard's patterns in it",
+    "SYSTEM_TOOLS_ROOT": "the system checkout",
+    "SD_REPO_ROOT": "the folder of the checkouts",
+    "ALL_PROXY": "a satellite's SOCKS way to the hub (`remote`)",
+    "all_proxy": "the same, as the lower-case spelling",
+    "NO_PROXY": "the hosts that way leaves out",
+    "no_proxy": "the same, as the lower-case spelling",
+    # A builder's own test run waits for a gate slot: it counts the slots every other run counts.
+    "SD_GATE_SLOTS": "how many gates run at once",
+    "SD_GATE_SLOTS_DIR": "where their locks are",
+    "SD_GATE_LOAD_MAX": "the load that holds a start",
+    "SD_GATE_SETTLE_SECONDS": "the time between two starts",
+    # Claude Code's own telemetry (sd:6943). OTEL_EXPORTER_OTLP_HEADERS stays out: it carries a key.
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "the switch",
+    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "the switch for traces",
+    "OTEL_RESOURCE_ATTRIBUTES": "the run and its items",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "where it sends",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "how it sends",
+    "OTEL_LOGS_EXPORTER": "whether logs go",
+    "OTEL_METRICS_EXPORTER": "whether metrics go",
+    "OTEL_TRACES_EXPORTER": "whether traces go",
+    "OTEL_LOG_USER_PROMPTS": "whether a log holds the prompt",
+    "OTEL_LOG_TOOL_DETAILS": "whether a log holds a call's arguments",
+    "OTEL_LOG_TOOL_CONTENT": "whether a trace holds a call's output",
+    # Tools a repository's checks run.
+    "UV_CACHE_DIR": "uv's cache, where it is not the default",
+    "COREPACK_ENABLE_AUTO_PIN": "keeps corepack from writing a pin into package.json",
+}
+
+
 #: The test thread counts a builder's child gets at its cap (sd:10393): the gate's own (`CPU_VARIABLES`), pytest-xdist's
 #: `-n auto`, and the pack's `run-tests.sh` workers. Unity reads none, so the brief names its flag.
 THREAD_VARIABLES = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "TEST_WORKERS")
@@ -572,14 +617,25 @@ def _gate_slots():
 
 
 @functools.cache
-def _ship_body():
-    """`lib/sd_pack/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
-    import importlib  # noqa: PLC0415 - only a delivery needs it
+def _pack_module(name: str):
+    """A `lib/sd_pack/` module by its bare name; it imports its `bin/` siblings."""
+    import importlib  # noqa: PLC0415 - only a spawn or a delivery needs one
     # `bin/` and `lib/sd_pack/`, where the helper modules moved (sd:11310).
     for folder in (str(PACK / "bin"), str(PACK / "lib" / "sd_pack")):
         if folder not in sys.path:
             sys.path.append(folder)
-    return importlib.import_module("sd_ship_body")
+    return importlib.import_module(name)
+
+
+def _ship_body():
+    """The lane's own reader of a body's `Refs:` lines."""
+    return _pack_module("sd_ship_body")
+
+
+def builder_environment(env: dict) -> dict[str, str]:
+    """`env` cut to what a builder's child needs, by the filter each reviewer's child passes through (sd:15148)."""
+    registry = _pack_module("sd_registry")
+    return registry.provider_environment(registry.Provider("claude", "", "", env=tuple(BUILDER_ENV)), env)
 
 
 def with_refs(body: str, items: Collection[int]) -> str | None:

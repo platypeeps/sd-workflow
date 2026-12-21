@@ -16,6 +16,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .hygiene import RUN_NOTE, UNKEPT, WAITS_READ
+
 #: The newest row of each ship receipt key, the one `ship.read` takes.
 _NEWEST_RECEIPT = (
     "FROM state AS receipt WHERE receipt.kind = 'checkpoint' AND substr(receipt.key, 1, 5) = 'ship:' "
@@ -35,6 +37,20 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
        " AND json_type(receipt.body, '$.closing') IS NULL AND json_type(receipt.body, '$.pending.closing') IS NULL"),
     ("cost reservation with no call id", "rewritten",
      "SELECT COUNT(*) FROM cost WHERE call_id IS NULL AND source IN ('reserved', 'sending')"),
+    ("open action note a run wrote on a done item no close kept (sd:13586, 064)", "rewritten",
+     "SELECT COUNT(*) FROM note JOIN item ON item.id = note.item WHERE note.kind = 'action'"
+     " AND note.resolved_at IS NULL AND item.status = 'done'"
+     " AND NOT (note.session IS 'sd-lane' AND substr(note.body, 1, 12) = 'Post-merge: ')"
+     f" AND {UNKEPT} AND {RUN_NOTE}"
+     " AND note.id < (SELECT MAX(moved.id) FROM note AS moved WHERE moved.item = note.item"
+     " AND moved.kind = 'status_change')"),
+    ("open item waiting on a done item (sd:13586, 064)", "rewritten",
+     "SELECT COUNT(*) FROM item WHERE status != 'done' AND json_valid(fields)"
+     f" AND json_type(fields, '$.blocked_by') = 'array' AND {WAITS_READ} AND EXISTS (SELECT 1 FROM json_each(item.fields,"
+     " '$.blocked_by') AS named JOIN item AS done ON done.id = named.value WHERE done.status = 'done'"
+     " AND named.type = 'integer')"),
+    ("cost run row with no provider or bill (sd:12595, 065)", "rewritten",
+     "SELECT COUNT(*) FROM cost WHERE provider IS NULL AND bill IS NULL AND source = 'run'"),
     ("unmerged ship receipt bound before manifest schema 2", "counted",
      "SELECT COUNT(*) " + _NEWEST_RECEIPT
      + " AND json_extract(receipt.body, '$.phase') IS NOT 'merged'"
