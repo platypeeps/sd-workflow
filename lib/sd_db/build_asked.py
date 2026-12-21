@@ -33,18 +33,20 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     the newer build is the later run, then its higher run: a run number counts inside one build, so read
     first it put a delivered second run ahead of the fresh build that followed it. A delivered row stays in
     its bundle, so a later run of its lead (a Retry of the lead it was delivered beside) rides it too: that
-    run's work and question are the lead's, never the delivered row's (blocker 1 of ruling #140985)."""
+    run's work and question are the lead's, never the delivered row's (blocker 1 of ruling #140985). Every
+    delivered row, not the newest: a Retry of an older bundle that delivered it rides it too (sd:14931)."""
     rows = connection.execute(
         f"SELECT runner_run.id, runner_run.build, runner_run.outcome, build.id AS row, build.status, lead.item "
         f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
         "WHERE build.item = ? AND build.scope = ? "
         "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
-    landed = next((row for row in rows if row["outcome"] == "done" and row["status"] == "done"), None)
+    landed = [row for row in rows if row["outcome"] == "done" and row["status"] == "done"]
+    delivered = {row["row"] for row in landed}
     rode: dict[str, Any] = {}
     for row in rows:
-        if row is landed:
+        if landed and row is landed[0]:
             break
-        if row["build"] != besides and (landed is None or row["row"] != landed["row"]):
+        if row["build"] != besides and row["row"] not in delivered:
             rode.setdefault(row["id"], row)
     return list(rode.values())
 
