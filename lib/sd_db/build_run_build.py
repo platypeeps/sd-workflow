@@ -26,14 +26,23 @@ from .build_run_base import (
     CARRIED,
     CHECKLIST_DAYS,
     CHECKLIST_TOP,
+    CUT,
     DESIGNS,
+    NO_CUT,
     RESUME,
     TITLE_MAX,
     Cancelled,
     Lost,
 )
 from .build_run_dispatch import THREAD_VARIABLES, _gate_slots, thread_cap
-from .build_run_judge import Unread, _read, kept_files, standing_rulings, unfinished
+from .build_run_judge import (
+    Unlisted,
+    Unread,
+    _read,
+    kept_files,
+    standing_rulings,
+    unfinished,
+)
 from .database import transaction
 from .writes import add_note, now
 
@@ -321,7 +330,16 @@ class BuildSteps:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
             f"SELECT id, title FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
-        return {"worktree": self.work, "branch": self.row["branch"], "base": self.builder_base(),
+        try:
+            base, cut = self.base(), CUT
+        except Unlisted as unlisted:
+            # No commit stands in for the base of a branch that may be stacked: the brief checks the commits
+            # from its own head on and cuts nothing (sd:15024). The review and the lane read the base again.
+            base, cut, why = self.head(), NO_CUT, str(unlisted)
+            self.once("unlisted", lambda: add_note(
+                self.db, self.lead, "comment", f"Build run {self.ident}: warning: the open pull requests were not "
+                f"listed, so the builder runs no cut pass; the review reads them again: {why}"))
+        return {"worktree": self.work, "branch": self.row["branch"], "base": base, "cut": cut.format(base=base),
                 "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),

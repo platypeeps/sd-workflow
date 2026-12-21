@@ -989,11 +989,14 @@ class Stacked(Case):
         self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
         self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
 
-    def test_an_unlisted_stack_never_widens_the_builders_scope_to_the_parent(self):
-        """Review of build/sd-4607: with the listing failed, a stacked branch's brief named main, so the builder
-        was told to cut the parent pull request's code too. It names the nearest origin commit under the head."""
-        self.stack()
+    def test_an_unlisted_stack_gets_no_cut_pass_so_a_merged_parent_stays_out_of_scope(self):
+        """Review of build/sd-4607, rounds 1 and 2: with the listing failed the brief guessed a base for its cut
+        pass, first main, then the nearest origin commit, which a merge of the moved parent branch puts on the
+        wrong side. No commit is the base of an unlisted stack, so its brief has no cut pass."""
+        feature = self.stack()
         topic = (self.plans / "stack.txt").read_text()
+        moved = support.git(self.repo, "commit-tree", f"{feature}^{{tree}}", "-p", feature, "-m", "feature moved")
+        support.git(self.repo, "push", "-q", "origin", f"{moved}:refs/heads/feature/x")
         self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
         self.press()
         supervisor = self.supervisor()
@@ -1001,10 +1004,14 @@ class Stacked(Case):
         self.assertEqual(supervisor.worktree(), "building")
         work = Path(self.bundle["work_path"])
         support.git(work, "reset", "-q", "--hard", topic)
-        self.assertEqual(supervisor.brief()["base"], topic)
+        support.git(work, "merge", "-q", "--no-edit", moved)
+        head = support.git(work, "rev-parse", "HEAD")
+        self.assertNotIn(head, (topic, moved))
+        prompt = " ".join(build_run.BRIEF.format(**supervisor.brief()).split())
+        self.assertEqual(re.findall(r"skill on the diff against (\S+),", prompt), [])
+        self.assertIn("`Cut: base not known`", prompt)
+        self.assertIn(f"check the commits since {head} and the body", prompt)
         self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
-        support.git(work, "commit", "-q", "--allow-empty", "-m", "own work")
-        self.assertEqual(supervisor.brief()["base"], topic)
 
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
@@ -6073,14 +6080,14 @@ class Supervise(Case):
     def test_the_brief_runs_a_delete_pass_before_the_body(self):
         """sd:14564: no step looked for code to delete before a reviewer saw a change; the builder runs
         ponytail-review on its own diff after the tests pass and lists each cut in the body's Summary."""
-        rule = build_run.BRIEF.index("`ponytail:ponytail-review`")
-        self.assertLess(rule, build_run.BRIEF.index("Write the pull-request body"))
+        self.assertLess(build_run.BRIEF.index("{cut}"), build_run.BRIEF.index("Write the pull-request body"))
+        self.assertIn("`ponytail:ponytail-review`", build_run.CUT)
         for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
                        "docs-only or deletion-only", "trust boundary"):
             with self.subTest(needle=needle):
-                self.assertIn(needle, build_run.BRIEF[rule:rule + 700])
+                self.assertIn(needle, build_run.CUT)
         # Review round 1: a cut moves the head the gate runs, so precheck runs again after the cuts.
-        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.BRIEF[rule:rule + 700].split()))
+        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.CUT.split()))
 
     def test_the_brief_names_the_builds_own_base(self):
         """sd:14564 review round 1: the delete pass and the commit check read the diff against origin/main
