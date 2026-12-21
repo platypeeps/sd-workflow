@@ -33,7 +33,7 @@ The approval stays while the published head stays, so prepare keeps it and merge
    - The receipt's pull request is open on GitHub at this head and onto this base.
    - The base's rules were read and do not require strict checks.
 3. **Merge gate:** when a rebase head is behind, merge fetches the base and replays the branch on it in memory, commit by commit, as GitHub does.
-   A merge of both can hold another tree: a value the branch set and put back keeps the base's change.
+   A merge of both can hold another tree: a value the branch set and put back keeps the base's change. Then merge refuses, as the approved diff does not show what the replay undoes.
    `git merge-tree` and `git commit-tree` need no worktree and write no ref. A train join uses the same helpers.
    The local gate checks out that commit. Its status goes on the head, which is the commit GitHub holds.
 4. **Receipt:** a pass saves `landing_gate = {head, onto, tree}` before the merge `PUT`.
@@ -64,7 +64,7 @@ Rejected: landing lines a builder writes. Their `Reviewed-base:` names one base,
 | Later prepare | remote branch | The rules are strict or unread, or CI is remote | Old path | `test_strict_or_unread_rules_take_the_old_path` |
 | Later prepare | remote branch | The pull request is not open at this head | Old path | `test_a_pull_request_not_open_at_the_tip_takes_the_old_path` |
 | Landing gate | none | The head is behind the base and replays clean | Gate the replay, post on the head | `test_a_behind_head_gates_the_merge_tree` |
-| Landing gate | none | The replay's tree is not the merge's | The replay is gated, so the landed tree is the gated one | `test_the_gate_checks_the_tree_a_rebase_lands_not_the_merge` |
+| Landing gate | none | The replay's tree is not the merge's, so it undoes a change of the base | Refuse `merge_conflict` before the gate; rebase by hand, restart the review, get a new approval | `test_a_replay_that_undoes_main_refuses_before_the_gate` |
 | Landing gate | none | The base already holds a commit's change, and the rebase drops it with its trailers | Refuse `empty_commit` before the gate; rebase by hand | `test_a_commit_main_already_holds_refuses_before_the_gate` |
 | Landing gate | none | The head conflicts with the base | Refuse `merge_conflict` before the gate; rebase by hand, restart the review, get a new approval | `test_a_landing_conflict_refuses_before_the_gate` |
 | Landing gate | commit status | The gate fails or is killed | No `landing_gate` is saved; merge runs the gate again | `test_a_failed_landing_gate_saves_no_receipt` |

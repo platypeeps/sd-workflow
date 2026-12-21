@@ -955,8 +955,9 @@ class MergeSteps(ShipState):
     def landing_commit(self, base: str, head: str, protection: dict) -> tuple[str, str] | None:
         """`(origin/<base>, the branch replayed on it)` for a rebase head behind a base that lets it land, else None.
 
-        GitHub replays commit by commit, and that tree can differ from the merge of both, so each commit is
-        replayed here the same way. One the base already holds would be dropped with its trailers (sd:13039).
+        GitHub replays commit by commit, so each commit is replayed here the same way. One the base already
+        holds would be dropped with its trailers, and a replay that is not the merge of both undoes a change of
+        the base that the approved diff does not show: both refuse (sd:13039).
         """
         if self.merge_method() != "rebase" or not lands_behind(protection):
             return None
@@ -977,6 +978,10 @@ class MergeSteps(ShipState):
                               "it and its trailers; no gate ran", code="empty_commit", boundary="ci",
                               state="operator_decision", next_action=by_hand.format("which drops the commit"))
             tree = landed
+        if tree != self.merged_tree(onto, head):
+            raise Refusal(f"replaying {head[:12]} on origin/{base} at {onto[:12]} lands another tree than merging it, "
+                          "which the approved diff does not show; no gate ran", code="merge_conflict", boundary="ci",
+                          state="operator_decision", next_action=by_hand.format("check what it changes"))
         return onto, self.joined_commit(tree, onto, head, f"Replay {head} on {base}, for its gate")
 
     def merge_local_gate(self, observed: dict, base: str, head: str, protection: dict) -> None:

@@ -216,19 +216,18 @@ class LandingGate(unittest.TestCase):
             _git(self.root, "commit", "-q", "-m", f"fix: {', '.join(files)}\n\nRefs: sd:{self.item}\nAuthored-with: human")
         _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
 
-    def test_the_gate_checks_the_tree_a_rebase_lands_not_the_merge(self):
-        """The branch sets a value and puts it back; main sets it too. A merge keeps main's, a rebase does not."""
+    def test_a_replay_that_undoes_main_refuses_before_the_gate(self):
+        """The branch sets a value and puts it back; main sets it too. A merge keeps main's value, a rebase undoes
+        it, and the approved diff shows neither."""
         self.remote.commit_on("main", LATER, files={"x.py": "x = 0\n"})
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "rebase", "-q", "origin/main")
         self.commits({"x.py": "x = 1\n", "y.py": "y = 1\n"}, {"x.py": "x = 0\n"})
-        self.deliver()
+        head = self.deliver()
         self.main_moves({"x.py": "x = 1\n"})
         self.deliver()
-        result = self.merge()
-        self.assertEqual((result["phase"], result["delivery_pending"]), ("merged", False), result)
-        self.assertEqual(self.remote.rev_parse("main^{tree}"), self.receipt()["landing_gate"]["tree"])
-        self.assertEqual(_git(self.remote.path, "show", "main:x.py"), "x = 0")
+        self.assertIn("--restart-review", self.refused("merge_conflict").workflow["next_action"])
+        self.assertEqual((self.gate_posts(), self.puts(), self.published()), ([], 0, head))
 
     def test_a_commit_main_already_holds_refuses_before_the_gate(self):
         """The rebase would drop the tip as empty, and the item's trailers with it."""

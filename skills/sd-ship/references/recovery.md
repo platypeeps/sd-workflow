@@ -94,6 +94,7 @@ Merge gates the branch replayed on the base as it is now, commit by commit, and 
 The receipt's `landing_gate` names the head, the base commit and the tree that passed.
 A base that moves during that gate refuses `base_moved`: run merge again, and it gates the new base.
 A conflict refuses `merge_conflict` before the gate: rebase by hand, prepare with `--restart-review REASON`, then get the new head approved.
+A replay that lands another tree than the merge refuses `merge_conflict` too: it undoes a change the approved diff does not show.
 A commit the base already holds refuses `empty_commit` the same way: a rebase drops it with its trailers.
 GitHub can still refuse to rebase a branch that replays clean; nothing lands, and the same rebase by hand is the way on.
 Reconcile delivers when the landed tree is the gated one, and the next landing carries the item's owed `Closes:`.
