@@ -5,6 +5,9 @@ places only: the glossary's own line that retires it, a migration file (it
 renames the old name, so it must say it), and a mypy error code.
 """
 
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
+
 import re
 import subprocess
 import unittest

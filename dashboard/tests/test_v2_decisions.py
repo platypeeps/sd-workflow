@@ -24,7 +24,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from sd_dashboard import decisions, realm_sweep, v2
+from sd_dashboard import decisions, v2
 from sd_db import draft, records, workflow, writes
 from sd_db.errors import SdDbError
 from sd_db.writes import create_build
@@ -315,7 +315,7 @@ class TheAnswer(ScreenCase):
 
 
 class TheSweepWaitAnswer(ScreenCase):
-    """sd:13023 round 8, class: each option the sweep's wait question offers (`realm_sweep.WAIT_QUESTION`) acts on
+    """sd:13023 round 8, class: each option the sweep's wait question offers (`workflow.SWEEP_WAIT_QUESTION`) acts on
     the followup it asks about. `Close it` resolved the question and left the followup open, and the next sweep
     skips an asked wait, so it never closed. Each test posts the page's body through the handler's `request`."""
 
@@ -323,7 +323,7 @@ class TheSweepWaitAnswer(ScreenCase):
         super().setUp()
         self.wait = self.item("Reply from the landlord", kind="followup", status="ready",
                               external_id="personal-sweep:gmail-m1", fields={"owed_by": "others"})
-        self.asked = self.note(self.wait, realm_sweep.WAIT_QUESTION.format(realm="personal"), kind="question")
+        self.asked = self.note(self.wait, workflow.SWEEP_WAIT_QUESTION.format(realm="personal"), kind="question")
 
     def post(self, option, note=None, item=None):
         item = item or self.wait
@@ -357,7 +357,7 @@ class TheSweepWaitAnswer(ScreenCase):
         self.post("Close it (Recommended)", note=other)
         self.assertEqual(self.status(), "ready")
         task = self.item("A task", kind="task", status="ready")
-        asked = self.note(task, realm_sweep.WAIT_QUESTION.format(realm="work"), kind="question")
+        asked = self.note(task, workflow.SWEEP_WAIT_QUESTION.format(realm="work"), kind="question")
         self.post("Close it (Recommended)", note=asked, item=task)
         self.assertEqual(self.status(task), "ready")
 

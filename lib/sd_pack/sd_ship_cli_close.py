@@ -407,16 +407,14 @@ class CloseSteps(ShipState):
         return body, {
             "carried_closes": carried, "closes_left": [debt["item"] for debt in left]}
 
-    def settle_closes(self, held: bool, commit: str, evidence: dict) -> None:
-        """Owe a held hand delivery its `Closes:`, or pay what an unheld squash carried (sd:1600).
+    def owe_close(self, commit: str, evidence: dict) -> None:
+        """Owe a held delivery its `Closes:` (sd:1600).
 
-        Reconcile reaches this past the hold, so a held `--deliver` squash here
-        was delivered by hand. No git reader takes its `Delivers:`, so the next
-        squash in this repository owes it a `Closes:`.
+        Reconcile reaches this past the hold and the delivery, so a held `--deliver`
+        landing here is delivered, by hand or by its landing gate. No git reader takes
+        its `Delivers:`, so the next squash in this repository owes it a `Closes:`.
         """
-        if not held:
-            self.pay_closes(commit)
-        elif not self.args.no_item and self.state.get("deliver") and not self.state.get("closing_paid"):
+        if not self.args.no_item and self.state.get("deliver") and not self.state.get("closing_paid"):
             self.save(closing_owed={"item": self.args.item, "commit": commit, "branch": self.branch})
             evidence["closing_owed"] = self.state["closing_owed"]
 

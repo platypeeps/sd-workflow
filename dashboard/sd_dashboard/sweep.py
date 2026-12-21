@@ -1,22 +1,15 @@
-"""Run sweep: one click runs a realm's standard sweep, headless, end to end. Two realms (`REALMS`), work and personal
-(sd:5096, sd:5097), on the Tasks page's Work and Personal views: `realm_sweep run <realm>` from this checkout. It
-leaves a brief, sd followups and Gmail drafts, and commits to no repository.
+"""A detached run under one lock: the parts a sweep, a place page or an experiment starts and reads its run with.
 
-This module only starts a run and reads it back, as `adversarial` starts the gate. `start` answers
-`POST /api/tasks/sweep {"realm"}` in two steps, and answers 202 at once:
+`spawn` starts a headless run in the background: the state folder's `lock`, taken without waiting (a second start is a
+409 naming when the first began), then the runner in a session of its own, holding the lock's descriptor, so the lock is
+released only when the run exits. Its stdout and stderr go to `<state>/start.log`: a run that dies before it writes its
+record leaves its reason there.
 
-1. The realm's lock, `<state>/lock`, taken without waiting: a second start of that realm while a run holds it is a 409
-   naming when it started. Each realm has its own state folder, so the Work and Personal sweeps may run together.
-2. The runner, `REALM_RUNNER`, in a session of its own, holding the lock's descriptor, so the lock is released only when
-   the run exits. Its stdout and stderr go to `<state>/start.log`: a run that dies before it writes its record leaves
-   its reason there.
+`_judged` reads a run back from its record and the lock. A start newer than the record's own start, with the lock free,
+means the run ended without a record of its own: that reads `failed`, naming `start.log`, never the older run's outcome.
 
-`status` answers `GET /api/tasks/sweep/status` (and `/api/tasks`' `sweeps`) with `realm_sweep.status`, read in process,
-plus whether this dashboard's lock is held. A start newer than the record's own start, with the lock free, means the
-run ended without a record of its own: that reads `failed`, naming `start.log`, never the older run's outcome.
-
-`state_dir`, `spawn`, `_held` and `_judged` name no realm: a plugin page's own sweep, such as the hoa plugin's, runs
-through them (sd:14967), as `research_experiments` does through `spawn`.
+`state_dir`, `spawn`, `_held` and `_judged` name no realm: `place_tiles`, `research_experiments` and the hoa, research
+and mail plugins run through them (sd:14967). The mail plugin runs the two `REALMS` of Tasks' Run sweep (sd:13652).
 """
 
 from __future__ import annotations
@@ -25,20 +18,18 @@ import datetime
 import fcntl
 import os
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
-__all__ = ["REALMS", "REALM_RUNNER", "request_realm", "spawn", "start", "state_dir", "status"]
+__all__ = ["REALMS", "spawn", "state_dir"]
 
+#: The realms Tasks sweeps, through the mail plugin; a followup one filed carries its `<realm>-sweep:` ref.
 REALMS = ("work", "personal")
-#: The Work and Personal runner, before its `run <realm>`; it runs from `DASHBOARD`.
-REALM_RUNNER = (sys.executable, "-m", "sd_dashboard.realm_sweep")
 DASHBOARD = Path(__file__).resolve().parent.parent
 
 
 def state_dir(realm: str) -> Path:
-    """`st_state_dir <realm>-sweep`: what the dashboard's starts, and the Work and Personal runs, write."""
+    """`st_state_dir <realm>-sweep`: what a realm sweep's start and its run write."""
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "system" / f"{realm}-sweep"
 
 
@@ -57,18 +48,8 @@ def _environment() -> dict:
     return environment
 
 
-def _command(realm: str) -> str:
-    """The run's command as the page shows it."""
-    return f"python3 -m sd_dashboard.realm_sweep run {realm}"
-
-
-def start(realm: str):
-    """Steps 1 and 2: `(202, {"started", "repo", "command"})`, or `(409, {"error"})` while a run holds the lock."""
-    return spawn(state_dir(realm), DASHBOARD, [*REALM_RUNNER, "run", realm], _command(realm), f"A {realm} sweep")
-
-
 def spawn(state: Path, place: Path, argv: list[str], command: str, what: str, prepare=None):
-    """Steps 1 and 2, for any headless run: `state`'s lock without waiting, then `argv` in `place`, in its own session,
+    """Any headless run: `state`'s lock without waiting, then `argv` in `place`, in its own session,
     holding the lock. `prepare()` runs under the lock before the start, so a refused start writes nothing of its own.
     `what` names the run in the 409 (`A work sweep`); `research_experiments` starts its runs here too (sd:5296)."""
     state.mkdir(parents=True, exist_ok=True)
@@ -103,17 +84,9 @@ def spawn(state: Path, place: Path, argv: list[str], command: str, what: str, pr
         handle.close()
 
 
-def request_realm(values: dict):
-    """`POST /api/tasks/sweep`'s checks: one field, `realm`, work or personal."""
-    realm = values.get("realm")
-    if set(values) != {"realm"} or realm not in REALMS:
-        raise ValueError("Run sweep takes one field, realm: work or personal.")
-    return lambda connection: start(realm)
-
-
 def _held(state: Path, name: str = "lock") -> str | None:
     """The lock's start time while a run holds it, else None. A lock file not there is not held. `name` is another
-    lock in `state`, such as a Work or Personal run's own `sweep.lock`."""
+    lock in `state`, such as a run's own."""
     try:
         handle = open(state / name, encoding="utf-8")
     except FileNotFoundError:
@@ -132,20 +105,6 @@ def _since(text) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
-def status(realm: str) -> dict:
-    """The sweep's state for the page: `running`, `last` (the record), `error`, `command`, `repo`, `start_log`."""
-    from . import realm_sweep
-
-    state = state_dir(realm)
-    out = {"running": False, "last": None, "error": "", "command": _command(realm), "repo": str(DASHBOARD),
-           "start_log": str(state / "start.log")}
-    try:
-        record = realm_sweep.status(realm)
-    except (OSError, ValueError) as error:
-        record, out["error"] = None, f"{state / 'last.json'} did not read: {error}"
-    return _judged(out, state, record)
 
 
 def _judged(out: dict, state: Path, record: dict | None) -> dict:

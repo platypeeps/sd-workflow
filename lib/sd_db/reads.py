@@ -2456,7 +2456,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             if not isinstance(raw, dict):
                 continue
             # the newest record of a copy decides: a later other disposition voids an older ruling (sd:11352)
-            given = row.get("response_disposition")
+            given = "parked" if "filed as follow-up sd:" in str(row.get("reason")) else row.get("response_disposition")
             outcome = {"rebutted": "rejected", "parked": "filed"}.get(given) if isinstance(given, str) else None
             if outcome:
                 ruled.setdefault((stream, *_place(raw)), {})[raw.get("line")] = (
