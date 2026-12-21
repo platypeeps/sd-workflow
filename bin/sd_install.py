@@ -1060,6 +1060,11 @@ def bin_commands(checkout: Path) -> list[str]:
                   and entry.is_file() and os.access(entry, os.X_OK) and entry.name not in hooks)
 
 
+def command_sources(checkout: Path, plugin_bins: Iterable[Path] = ()) -> list[Path]:
+    """The pack's `bin/` commands, then each plugin's `bin` (sd:15130): what `--user` links and verify checks."""
+    return [checkout / "bin" / name for name in bin_commands(checkout)] + list(plugin_bins)
+
+
 @dataclass(frozen=True)
 class Link:
     """One command's link: where it goes, what it points at, what is there now."""
@@ -1091,7 +1096,7 @@ def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = N
     """
     recorded = recorded or {}
     plans: list[Link] = []
-    for target in [checkout / "bin" / name for name in bin_commands(checkout)] + list(plugin_bins):
+    for target in command_sources(checkout, plugin_bins):
         name = target.name
         path = bin_dir / name
         if not path.is_symlink() and not path.exists():
@@ -1834,8 +1839,8 @@ def cmd_user(ctx: Context, out) -> int:
     # Before any write: a refusal here leaves the last install whole (sd:15129).
     try:
         plugins = plugin_payload(ctx)
-        refuse_duplicates([Surface(path.name, path) for path in [
-            ctx.checkout / "bin" / name for name in bin_commands(ctx.checkout)] + plugins.bins], "command")
+        refuse_duplicates([Surface(path.name, path) for path in command_sources(ctx.checkout, plugins.bins)],
+                          "command")
     except MetadataRefused as problem:
         print(f"error: {problem}", file=out)
         return 1
@@ -2292,7 +2297,7 @@ def verify_commands(ctx: Context, receipt: dict) -> tuple[list[dict], dict[str, 
         theirs = plugin_payload(ctx).bins
     except MetadataRefused:
         theirs = []  # `verify_rendered` reports the registry that does not read, in this same run
-    for source in [ctx.checkout / "bin" / name for name in bin_commands(ctx.checkout)] + theirs:
+    for source in command_sources(ctx.checkout, theirs):
         name = source.name
         link = link_directory(ctx, receipt) / name
         row = recorded.pop(str(link), {})
