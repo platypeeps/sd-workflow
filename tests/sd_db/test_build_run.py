@@ -7805,6 +7805,14 @@ class ItemCap(Case):
         self.assertIn("1: reject - covered", prompt)
         self.assertIn(f"left these blockers: {self.RULED}; a.py:2 pin check", prompt)
 
+    def test_a_cap_answer_hides_no_parked_blocker_its_question_cut(self):
+        """Review of build/sd-4601: the question cuts a long blocker (`CAP_LINE`), so with its parked note
+        hidden a FIX ruling reached the member's builder without the blocker's end, its failing input."""
+        with patch_family(build_run, "CAP_LINE", 20):
+            prompt = self.held_split_apart_brief(parked=self.RULED, ruling="1: fix - check the pin")
+        self.assertIn("1: fix - check the pin", prompt)
+        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {self.RULED}", prompt)
+
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
         answer of another bundle that held it, not the held split's, was carried and bounded its blockers."""

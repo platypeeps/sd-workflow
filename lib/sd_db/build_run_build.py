@@ -601,20 +601,17 @@ class BuildSteps:
         return carried, bounds
 
     def parked_named(self, item: int, question: Any, answer: int) -> bool:
-        """Whether the round that round-cap `question` asks about names every blocker of the newest note parked on
-        `item` before `answer`, so the answer rules them (lane review of build/sd-4579). Read from that round's
-        `ROUND_BLOCKERS` note, as the question cuts a long line; a blocker worded another way is not named, and
-        the builder checks it against the code."""
-        said, parked = (self.db.execute(
+        """Whether round-cap `question` names, whole, every blocker of the newest note parked on `item` before
+        `answer`, so the answer rules them (lane review of build/sd-4579). A line the question cut (`CAP_LINE`)
+        names none: the parked note alone holds that blocker whole, its failing input too (review of
+        build/sd-4601). Nor does a blocker worded another way: the builder checks it against the code."""
+        parked = self.db.execute(
             "SELECT body FROM note WHERE item = ? AND id < ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
-            (on, before, prefix + "%")).fetchone() for on, before, prefix in (
-                (question["item"], question["id"], build.ROUND_BLOCKERS), (item, answer, build.REVIEWED)))
-        if said is None or parked is None:
-            return False
-        named = "|".join(re.escape(" ".join(line.split())) for line in
-                         f"\n{said['body'][len(build.ROUND_BLOCKERS):]}".split("\n- ")[1:])
-        return re.fullmatch(rf"(?:The last review round left these blockers: )?(?:{named})(?:; (?:{named}))*",
-                            " ".join(parked["body"][len(build.REVIEWED):].split())) is not None
+            (item, answer, build.REVIEWED + "%")).fetchone()
+        named = "|".join(map(re.escape, re.findall(r"^[0-9]{1,6}\. (.+)$", question["body"] or "", re.M)))
+        return bool(parked and named) and re.fullmatch(
+            rf"(?:The last review round left these blockers: )?(?:{named})(?:; (?:{named}))*",
+            " ".join(parked["body"][len(build.REVIEWED):].split())) is not None
 
     def cap_ruling(self) -> dict | None:
         """The lead's answer to the round cap's question that this run carries out as its ruling round, before
