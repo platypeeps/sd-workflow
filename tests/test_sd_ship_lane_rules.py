@@ -32,7 +32,7 @@ MOVED = {
     "Dependabot": "Land Dependabot PRs through `sd-ship`",
     "shift left": "Shift failures left: each builder merges `origin/main` and reports",
     "lane enqueue and watch": "then keep one background `sd-ship lane watch",
-    "build watch": "Keep one background `sd-ship lane watch --item N` on every build you own",
+    "build watch": "Keep one background watch on every build you own",
     "Copilot": "Request Copilot only on a PR the operator names",
     "gate counting": "Count gates with `sd gate status --json`",
     "builder merge-main": "Before a builder merges main, stop every queued ship for that item",
@@ -97,21 +97,12 @@ class MovedLaneRules(unittest.TestCase):
             self.assertIn(phrase, bullets[0])
         self.assertIn("exits 1 again at once", bullets[0].split("`--mine`", 1)[1])
 
-    def test_the_build_watch_rule_waits_on_a_teammates_running_build(self) -> None:
-        """sd:14993, review of build/sd-4455: `--mine` follows only builds and entries this session's notes
-        name, so it missed a teammate's running build and, when the session started none, exited 0 at once
-        (`nothing session ... started runs`). The build watch names `--item`, which waits while a build runs."""
-        watch = (REPO_ROOT / "lib" / "sd_pack" / "sd_lane_watch.py").read_text(encoding="utf-8")
-        self.assertIn("nothing session {session} started runs", watch)
-        lines = RULES.read_text(encoding="utf-8").splitlines()
-        build = [line for line in lines if line.startswith("- Keep one background")]
-        self.assertEqual(len(build), 1)
-        self.assertIn("`sd-ship lane watch --item N`", build[0])
-        self.assertIn("a teammate's too", build[0])
-        self.assertNotIn("--mine", build[0])
-        mine = [line for line in lines if MOVED["lane enqueue and watch"] in line][0].split("`--mine`", 1)[1]
-        for phrase in ("misses a build a teammate", "exits 0 at once", "`nothing session … started runs`"):
-            self.assertIn(phrase, mine)
+    def test_the_build_watch_rule_names_the_watch_that_waits_on_a_teammate_build(self) -> None:
+        """sd:14993: the rule named no command, so the lane watch above it was used; that one does not wait on a
+        teammate build (`WatchMine.test_no_lane_watch_waits_on_a_running_teammate_build` of test_sd_lane)."""
+        rule = next(line for line in RULES.read_text(encoding="utf-8").splitlines() if MOVED["build watch"] in line)
+        self.assertIn(MOVED["build watch"] + ", `sd builds watch --item N`", rule)
+        self.assertIn("Never use `sd-ship lane watch` for a teammate build", rule)
 
 
 if __name__ == "__main__":
