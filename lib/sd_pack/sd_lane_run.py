@@ -233,9 +233,10 @@ def lane_checkout(path: pathlib.Path) -> pathlib.Path:
         raise LaneError(f"git gave no answer for {path}'s lane: {error}") from None
     if top is None:
         return path
-    if sd_lib.git_dirs(top) is None:
+    dirs = sd_lib.git_dirs(top)
+    if dirs is None:
         raise LaneError(f"git gave no answer for {top}'s lane: git rev-parse --git-dir failed")
-    return sd_lib.main_worktree_root(top).resolve()
+    return sd_lib.main_worktree_root(top, dirs).resolve()  # one read: a second could time out (sd:14932)
 
 
 def is_skipped(checkout: pathlib.Path, skipped: Collection[pathlib.Path]) -> bool:
