@@ -1,4 +1,5 @@
-"""What a plugin page declares beyond its routes (sd:13737): journal commands, upload bounds and settings rows.
+"""What a plugin page declares beyond its routes (sd:13737): journal commands, upload bounds and settings rows; and,
+since sd:14967, run actions and raw routes, with the HOA sweep a page starts through the core's realm-free parts.
 
 Two fixture plugins take the place of the core HOA and Home pages, as sd:11260 leaves the core: no page of its own at
 those addresses, and no `hoa_screen`, `hoa_download`, `hoa_attach`, `home_map` or `home_koi` module to import.
@@ -7,6 +8,7 @@ those addresses, and no `hoa_screen`, `hoa_download`, `hoa_attach`, `home_map` o
 from __future__ import annotations
 
 import ast
+import http.client
 import io
 import json
 import re
@@ -24,9 +26,11 @@ import sd_dashboard
 from sd_dashboard import (
     command_journal,
     places,
+    run_actions,
     setting_rows,
     settings_screen,
     source_intake,
+    sweep,
     v2,
 )
 from sd_dashboard.v2 import plugins
@@ -34,7 +38,7 @@ from sd_db import runner_exec, votes, writes
 
 from .test_workflow_actions import BrowserSession
 
-GONE = ("hoa_screen", "hoa_download", "hoa_attach", "hoa_phone", "home_map", "home_koi")
+GONE = ("hoa_screen", "hoa_download", "hoa_attach", "hoa_phone", "home_map", "home_koi", "home_screen")
 
 HOA = '''from sd_dashboard.command_journal import Command, Settle
 from sd_dashboard.v2.pages import Api, Page, Setting, Upload, place_views
@@ -84,11 +88,25 @@ PAGE = Page(
 )
 '''
 
-HOME = '''from sd_dashboard.v2.pages import Page, Setting
+HOME = '''from sd_dashboard.run_actions import Step
+from sd_dashboard.v2.pages import Action, Api, Page, Setting
+
+WEB = {"answer": (302, b"", "text/plain; charset=utf-8", {"Location": "https://ha.example.test:8123/"})}
+
+
+def _state(connection, values, jobs):
+    if values.get("entity_id") != "lock.front_door":
+        raise ValueError("Name a tile in the tile list; nothing ran.")
+    assert connection.execute("SELECT 1").fetchone()
+    return Step(line="curl /api/states/lock.front_door", call=lambda: (0, "locked"))
 
 
 PAGE = Page(
     section="Home", routes=("/home",), html="home.html", item="sd:13737",
+    actions=(Action("home.state", "Read state", _state),),
+    raw=(Api("/home/assistant", lambda read: WEB["answer"]),
+         Api(pattern=r"/home/files/[a-z]+", example="/home/files/a", query=True,
+             read=lambda read: (200, (read.path + repr(read.parameters)).encode(), "text/plain; charset=utf-8", {}))),
     settings=(Setting("dashboard.home_map_extent", "The area.", problems=lambda text: [] if text.count(",") == 3 else ["four edges"]),
               Setting("home.drive_folder", "The folder.", pattern=r"[A-Z-]{5,20}")),
 )
@@ -113,6 +131,10 @@ class Hooks(BrowserSession):
             (folder / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title>", encoding="utf-8")
         plugins.install([{"prefix": prefix, "root": str(self.tmp / prefix), "readable": True, "head": None,
                           "pages": str(self.tmp / prefix / "pages"), **(entries or {}).get(prefix, {})} for prefix in ("hoa", "home")])
+
+    def skipped(self, **files):
+        self.install(**files)
+        return [(row["prefix"], row["why"]) for row in plugins.SKIPPED]
 
     def raw(self, path, data, name):
         request = urllib.request.Request(self.base + path, data=data, method="POST", headers={
@@ -284,14 +306,11 @@ class ThePluginHooks(Hooks):
         self.install()
         self.assertEqual(plugins.SKIPPED, [], "a second read does not meet its own keys")
 
-    def skipped(self, **files):
-        self.install(**files)
-        return [(row["prefix"], row["why"]) for row in plugins.SKIPPED]
-
     def test_a_setting_takes_no_row_the_core_holds_off_the_settings_page(self):
         """Review of build/sd-3953: only the rows Settings itself lists were held, so a page's setting could save over
-        Home's tiles, or the shared upload link's hash, past the checks of the code that owns the row."""
-        for key in ("dashboard.home_tiles", "dashboard.shared_upload_link"):
+        the shared upload link's hash, past the checks of the code that owns the row. Home's tiles are the home
+        plugin's row since sd:14967, so the core holds that key no more."""
+        for key in ("dashboard.shared_upload_link",):
             with self.subTest(key=key):
                 writes.set_setting(self.connection, key, "the owner's")
                 self.assertEqual(self.skipped(hoa=HOA.replace("dashboard.hoa_thresholds", key)), [("hoa", f"setting {key} is another page's")])
@@ -327,6 +346,209 @@ class ThePluginHooks(Hooks):
             self.assertEqual(self.skipped(hoa=HOA.replace(upload, '"/api/hoa/core"')), [("hoa", "upload /api/hoa/core is another POST's address")])
         twice = HOA.replace("uploads=(", 'uploads=(Upload("/api/hoa/attach/file", (".pdf",), 1), ')
         self.assertEqual(self.skipped(hoa=twice), [("hoa", "upload /api/hoa/attach/file is another POST's address")])
+
+
+class TheRunActions(Hooks):
+    """sd:14967: `POST /api/actions/run` runs a page's own action beside the core's, under the core's bounds."""
+
+    def state(self, **fields):
+        status, _, body = self.post("/api/actions/run", {"action": "home.state", **fields})
+        return status, body
+
+    def test_a_page_s_action_runs_is_journalled_and_refuses(self):
+        self.assertEqual(self.state(entity_id="lock.front_door"),
+                         (200, {"action": "home.state", "label": "Read state", "line": "curl /api/states/lock.front_door",
+                                "exit": 0, "output": "locked", "cut": False}))
+        [note] = self.notes()
+        self.assertEqual((json.loads(note["body"])["command"], note["exit_code"]), ("Run · home.state lock.front_door", 0))
+        status, body = self.state(entity_id="lock.other")
+        self.assertEqual((status, body["error"]), (400, "Name a tile in the tile list; nothing ran."))
+        self.assertEqual(len(self.notes()), 1, "a refusal ran nothing")
+
+    def test_a_plugin_gone_takes_its_action_with_it(self):
+        plugins.install([])
+        status, body = self.state(entity_id="lock.front_door")
+        self.assertEqual(status, 400)
+        self.assertIn("Choose one of job.log,", body["error"])
+        self.assertNotIn("home.state", body["error"])
+
+    def test_a_bad_action_skips_that_plugin_and_names_why(self):
+        action = 'Action("home.state", "Read state", _state)'
+        for new, why in (('Action("sensor.read", "Read state", _state)', "action sensor.read is not a home.<name>"),
+                         ('Action("home.", "Read state", _state)', "action home. is not a home.<name>"),
+                         ('Action("home.state\\n", "Read state", _state)', "is not a home.<name>"),
+                         (f"{action}, {action}", "action home.state is another action's name"),
+                         ('Action("home.state", 5, _state)', "action home.state takes a label and a check"),
+                         ('Action("home.state", "Read state", None)', "action home.state takes a label and a check"),
+                         ('"home.state"', "an action is a str, not an Action")):
+            with self.subTest(new=new):
+                self.assertEqual(HOME.count(action), 1)
+                [(prefix, said)] = self.skipped(home=HOME.replace(action, new))
+                self.assertEqual(prefix, "home")
+                self.assertIn(why, said)
+
+    def test_an_action_takes_no_name_a_core_action_holds(self):
+        with mock.patch.dict(run_actions.ACTIONS, {"home.state": ("Core", print)}):
+            self.assertEqual(self.skipped(), [("home", "action home.state is another action's name")])
+
+
+class TheRawRoutes(Hooks):
+    """sd:14967: a page's GET outside `/api/` that answers its own bytes and headers, for a session alone."""
+
+    def get(self, path, cookie=True):
+        """One GET, its redirect not followed: status, headers, body."""
+        host, port = self.base.removeprefix("http://").rsplit(":", 1)
+        connection = http.client.HTTPConnection(host, int(port), timeout=30)
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers={"Cookie": self.cookie} if cookie else {})
+        answer = connection.getresponse()
+        return answer.status, answer.headers, answer.read().decode("utf-8")
+
+    def answers(self, answer):
+        sys.modules["sd_plugin_pages_home.home"].WEB["answer"] = answer
+
+    def test_a_raw_route_redirects_with_a_session_only(self):
+        status, headers, _ = self.get("/home/assistant")
+        self.assertEqual((status, headers["Location"]), (302, "https://ha.example.test:8123/"))
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff", "the core's security headers stay")
+        status, headers, body = self.get("/home/assistant", cookie=False)
+        self.assertEqual((status, headers["Location"]), (403, None))
+        self.assertIn("Reload the page to open Home", body)
+
+    def test_a_status_and_a_text_answer_the_error_page(self):
+        self.answers((503, "HA_MCP_URL <not> set"))
+        status, headers, body = self.get("/home/assistant")
+        self.assertEqual((status, headers["Location"]), (503, None))
+        self.assertIn("HA_MCP_URL &lt;not&gt; set", body)
+
+    def test_a_query_reaches_only_a_route_that_takes_one(self):
+        self.assertEqual(self.get("/home/assistant?x=1")[0], 400)
+        status, _, body = self.get("/home/files/deck?file=a%20b")
+        self.assertEqual((status, body), (200, "/home/files/deck{'file': ['a b']}"))
+        self.assertEqual(self.get("/home/files/UP")[0], 404)
+
+    def test_an_answer_of_another_shape_is_a_500_that_sends_none_of_it(self):
+        for answer in ((302, b"", "text/plain", {"Location": "https://ha.example.test/\r\nSet-Cookie: a=b"}),
+                       (200, "text", "text/plain", {}), ("200", b"", "text/plain", {}), (200, b"", None, {}),
+                       (200, b"", "text/plain", {"X-Name": "Réserve"}), None):
+            with self.subTest(answer=answer), redirect_stderr(io.StringIO()):
+                self.answers(answer)
+                status, headers, _ = self.get("/home/assistant")
+                self.assertEqual((status, headers["Location"], headers["Set-Cookie"]), (500, None, None))
+
+    def test_a_bad_raw_route_skips_that_plugin_and_names_why(self):
+        raw = 'Api("/home/assistant", lambda read: WEB["answer"])'
+        for new, why in (('Api("/today", print)', "raw route /today is outside /home/"),
+                         ('Api("/home", print)', "raw route /home is outside /home/"),
+                         ('Api("/home/assistant", write=print)', "raw route /home/assistant takes a read and no write"),
+                         ('Api(pattern=r"/home/x|/today", example="/home/x", read=print)', "raw route /home/x|/today answers a page's address")):
+            with self.subTest(new=new):
+                self.assertEqual(HOME.count(raw), 1)
+                self.assertEqual(self.skipped(home=HOME.replace(raw, new)), [("home", why)])
+                self.assertEqual(self.get("/home/assistant")[0], 404)
+
+
+#: The hoa plugin's Run sweep, as its page declares it: the core's lock, detached start and judging, its own reader.
+SWEEP = '''
+
+def _sweep_state(place):
+    import json
+    from sd_dashboard.sweep import _judged, state_dir
+
+    out = {"running": False, "last": None, "error": "", "start_log": str(state_dir("hoa") / "start.log")}
+    record = place / "last.json"
+    return _judged(out, state_dir("hoa"), json.loads(record.read_text()) if record.exists() else None)
+
+
+def _run_sweep(payload, principal):
+    def start(connection):
+        import sys
+        from pathlib import Path
+        from sd_dashboard.places import checkout
+        from sd_dashboard.sweep import spawn, state_dir
+
+        place = Path(checkout(connection)[1])
+        return spawn(state_dir("hoa"), place, [sys.executable, "tools/sweep.py", "run"], "python3 tools/sweep.py run", "A hoa sweep")
+
+    return start
+
+
+def _sweep_end(handle):
+    from pathlib import Path
+
+    out = _sweep_state(Path(handle["repo"]))
+    return None if out["running"] else (0 if out["last"]["state"] == "done" else 1, f"hoa sweep {out['last']['state']}")
+
+
+def _sweep_status(read):
+    from sd_dashboard.places import checkout
+
+    return _sweep_state(checkout(read.connection)[1])
+
+
+'''
+SWEEPING = (HOA.replace("PAGE = Page(", SWEEP + "PAGE = Page(")
+            .replace("    api=(", '    api=(Api("/api/hoa/sweep", write=_run_sweep), Api("/api/hoa/sweep/status", _sweep_status), ')
+            .replace("commands=(", 'commands=(Command(r"/api/hoa/sweep", "Run sweep", lambda match, payload: "hoa", '
+                                   'run=Settle(lambda answer, record: {"repo": answer["repo"]}, _sweep_end)), '))
+
+#: The hoa checkout's `tools/sweep.py`: it waits for `release`, then writes the record a finished run writes.
+RUNNER = """import json, pathlib, sys, time
+assert sys.argv[1:] == ["run"]
+for _ in range(600):
+    if pathlib.Path("release").exists():
+        break
+    time.sleep(0.05)
+now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1))
+pathlib.Path("last.json").write_text(json.dumps({"state": "done", "exit": 0, "started": now}))
+"""
+
+
+class TheSweep(Hooks):
+    """sd:14967: the core names no HOA realm; the page starts, reads and journals its own sweep."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.dict("os.environ", {"XDG_STATE_HOME": str(self.tmp / "state")}))
+        self.place = self.tmp / "hoa-checkout" / "hoa"
+        (self.place / "tools").mkdir(parents=True)
+        (self.place / "tools" / "sweep.py").write_text(RUNNER, encoding="utf-8")
+        self.repo(str(self.place))
+
+    def read(self):
+        status, _, body = self.request("/api/hoa/sweep/status", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_the_hoa_sweep_runs_through_the_plugin_s_routes(self):
+        self.install(hoa=SWEEPING)
+        self.assertEqual(plugins.SKIPPED, [])
+        self.addCleanup((self.place / "release").touch)
+        status, _, body = self.post("/api/hoa/sweep", {})
+        self.assertEqual((status, body.get("repo")), (202, str(self.place)), body)
+        self.assertTrue(self.read()["running"])
+        status, _, body = self.post("/api/hoa/sweep", {})
+        self.assertEqual(status, 409)
+        self.assertIn("A hoa sweep is already running", body["error"])
+        (self.place / "release").touch()
+        self.assertEqual(self.ended()["exit_code"], 0)
+        self.assertEqual((self.read()["running"], self.read()["last"]["state"]), (False, "done"))
+
+    def test_the_core_s_sweep_reader_calls_a_realm_it_does_not_run_unknown(self):
+        """The hoa plugin before its own reader names `run="sweep"`: a sweep that ended well read as failed."""
+        named = re.sub(r"run=Settle\(lambda answer, record: \{\"repo\".*?_sweep_end\)", 'run="sweep"', SWEEPING)
+        self.assertNotEqual(named, SWEEPING)
+        self.install(hoa=named)
+        self.assertEqual(plugins.SKIPPED, [])
+        (self.place / "release").touch()
+        self.assertEqual(self.post("/api/hoa/sweep", {})[0], 202)
+        note = self.ended()
+        self.assertEqual(note["exit_code"], command_journal.UNKNOWN)
+        self.assertIn("the core runs no hoa sweep", runner_exec.read_execution(self.connection, note["id"])["output"])
+
+    def test_the_core_runs_the_work_and_personal_realms_alone(self):
+        self.assertEqual(sweep.REALMS, ("work", "personal"))
+        self.assertEqual([name for name in ("SCRIPT", "COMMAND", "SECONDS", "request") if hasattr(sweep, name)], [])
 
 
 class TheCutover(unittest.TestCase):

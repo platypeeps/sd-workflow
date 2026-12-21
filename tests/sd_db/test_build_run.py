@@ -941,6 +941,39 @@ class Stacked(Case):
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
 
+    def test_a_nearer_pull_request_to_main_outranks_an_older_stacked_one(self):
+        """sd:15109: a head on a stacked pull request, then a nearer one targeting main, is not stacked."""
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        near = support.git(self.repo, "commit-tree", f"{topic}^{{tree}}", "-p", topic, "-m", "near")
+        support.git(self.repo, "push", "-q", "origin", f"{near}:refs/heads/near")
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": "https://github.com/fixture/repo/pull/7", "head": "topic", "base": "feature/x", "state": "open",
+             "sha": topic},
+            {"url": "https://github.com/fixture/repo/pull/9", "head": "near", "base": "main", "state": "open",
+             "sha": near}]))
+        (self.plans / "stack.txt").write_text(near)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor(checks=lambda work: [PASS]).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        [review] = self.calls("sd-review")
+        self.assertNotIn("--base", review["argv"])
+
+    def test_a_head_shared_with_a_pull_request_to_main_stays_stacked(self):
+        """sd:15109: one head open against main and a feature branch is ambiguous: it blocks, never lands."""
+        self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": f"https://github.com/fixture/repo/pull/{number}", "head": "topic", "base": base, "state": "open",
+             "sha": topic} for number, base in ((9, "main"), (7, "feature/x"))]))
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
+
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""

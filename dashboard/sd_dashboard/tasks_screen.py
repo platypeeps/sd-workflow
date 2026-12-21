@@ -148,7 +148,7 @@ def _document(connection, *, now: str) -> dict:
             "ideas": list(reads.IDEA_KINDS),
             "realms": {key: found[key] for key in ("state", "source", "problems")},
             # The Personal and Work views' Run sweep (sd:5096, sd:5097): each realm's last run, and whether one runs now.
-            "sweeps": {realm: sweep.status(None, realm) for realm in sweep.REALMS[1:]}}
+            "sweeps": {realm: sweep.status(realm) for realm in sweep.REALMS}}
 
 
 #: The followup `fields.owed_by` value of a followup someone else owes the operator (sd:11216); any other is the
