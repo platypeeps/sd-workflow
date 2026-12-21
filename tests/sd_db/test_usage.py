@@ -59,7 +59,7 @@ class TheVerb(UsageCase):
         self.assertEqual([(bill.name, bill.spent, bill.estimated, bill.held, bill.cap) for bill in before.bills],
                          [("capped", 2.0, 2.0, 3.0, 10.0), ("open", 0.5, 0.0, 0.0, None)])
         completed = self.sd_db("usage", "--month", "2026-09")
-        for line in ("usage 2026-09: $5.50 spent, $0.00 held",
+        for line in ("usage 2026-09: $5.50 spent ($5.00 marginal, $0.50 subscription list price), $0.00 held",
                      "capped (company): spent $5.00, estimated $5.00, held $0.00, cap $10.00, room $5.00",
                      "open (subscription): spent $0.50, estimated $0.00, held $0.00, cap —",
                      "capped / kimi / author: 2 call(s), spent $5.00",
@@ -124,7 +124,7 @@ class TheVerb(UsageCase):
 
     def test_a_fresh_store_prints_zeros_and_no_rows(self):
         completed = self.sd_db("usage", "--month", "2026-09")
-        self.assertIn("usage 2026-09: $0.00 spent, $0.00 held", completed.stdout)
+        self.assertIn("usage 2026-09: $0.00 spent ($0.00 marginal, $0.00 subscription list price), $0.00 held", completed.stdout)
         self.assertIn("capped (company): spent $0.00, estimated $0.00, held $0.00, cap $10.00, room $10.00", completed.stdout)
         self.assertIn("bound rows (0)", completed.stdout)
         self.assertNotIn("roles:", completed.stdout)
@@ -229,6 +229,31 @@ class TheRead(UsageCase):
         printed = self.sd_db("usage", "--month", "2026-09").stdout
         self.assertIn("usage 2026-09: $9.50 spent", printed)
         self.assertIn("  no bill: spent $4.00", printed)
+
+    def test_the_month_splits_subscription_list_price_from_marginal_spend(self):
+        """sd:12595: a subscription or plan bill's dollars are its list-price equivalent, a fixed cost already
+        paid; the rest is marginal spend. The total stays their sum; `sd usage` and Metrics show both."""
+        self.month()
+        row = writes.record_cost(self.db, source="run", provider="claude", bill=None, role="author", usd=4.0)
+        self.db.execute("UPDATE cost SET timestamp = '2026-09-13T10:00:00+00:00' WHERE id = ?", (row,))
+        self.db.commit()
+        found = usage.read(self.db, month="2026-09")
+        self.assertEqual((found.spent, found.subscription, found.marginal, found.unbilled), (6.5, 0.5, 2.0, 4.0))
+        self.assertEqual((found.document()["subscription"], found.document()["marginal"]), (0.5, 2.0))
+        self.assertIn("usage 2026-09: $6.50 spent ($2.00 marginal, $0.50 subscription list price, "
+                      "$4.00 on no bill), $3.00 held", usage.text(found))
+
+    def test_a_run_on_no_provider_and_no_bill_is_not_marginal(self):
+        """sd:12595 review: a Claude run written with no provider and no bill (an unreadable registry,
+        `build_run.Supervisor.cost`) after migration 065 is of unknown basis: it stays on no bill,
+        in `spent`, and is not claimed as marginal spend."""
+        self.month()
+        row = writes.record_cost(self.db, source="run", role="author", usd=0.42)
+        self.db.execute("UPDATE cost SET timestamp = '2026-09-13T10:00:00+00:00' WHERE id = ?", (row,))
+        self.db.commit()
+        found = usage.read(self.db, month="2026-09")
+        self.assertEqual((found.spent, found.subscription, found.marginal, found.unbilled), (2.92, 0.5, 2.0, 0.42))
+        self.assertEqual(round(found.marginal + found.subscription + (found.unbilled or 0.0), 6), found.spent)
 
     def test_the_projection_is_one_snapshot(self):
         """A `run` row committed by another connection between two of the

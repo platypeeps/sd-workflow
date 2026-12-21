@@ -129,7 +129,7 @@ DENIED = (
          "Before a head goes to the lane, run `sd gate check`",
          "`sd-review` runs it first")),
      GATE_PAGES, "run `sd gate check --base main`"),
-    # The skill trial (sd:13637): its table leaves in migration 062.
+    # The skill trial (sd:13637): its table leaves in migration 066.
     ("the skill trial (sd:13637)",
      r"expire_trials|active_trials|start_trial|end_trial|skill_use_since"
      r"|skill_try|skills_catalog\.trial|sd skill try|FROM trial\b|'skill\.try'",
