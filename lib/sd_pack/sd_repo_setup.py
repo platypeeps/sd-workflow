@@ -132,31 +132,70 @@ def start_privacy(out: TextIO, dry_run: bool) -> None:
 # --- what review lacks -----------------------------------------------------------
 
 
+def consent_gap(repo: pathlib.Path, line: str | None, refusal: str, registry: Any, **eligibility: Any) -> Gap:
+    """No reviewer on the order may see this code: which entries review passes over and why, or that none was allowed."""
+    import sd_registry  # noqa: PLC0415
+
+    def passed_over(name: str) -> str:
+        try:
+            sd_registry.pick(registry, name, **eligibility)
+        except sd_registry.RegistryError as error:
+            return str(error)
+        return f"{name} is not in the reviewer order"
+
+    what, again = "a reviewer allowed to see this code", f"python3 bin/sd_install.py --repo {shlex.quote(str(repo))}"
+    drop = f"delete the `reviewers` line in {sd_lib.LOCAL_FILE_NAME}, then run `{again}"
+    if line == "":
+        return Gap("review", what, f"{drop} --reviewers codex`")
+    if line is None and refusal:
+        return Gap("review", what, f"run `{again} --reviewers codex`")
+    why = "; ".join(map(passed_over, eligibility["consent"])) or refusal or "the registry enables none"
+    return Gap("review", f"{what} ({why})", f"correct {registry.path}" + (f", or {drop}`" if line else ""))
+
+
+def reader_gaps(repo: pathlib.Path, eligible: list[Any], codex: bool, login: dict[str, Any]) -> list[Gap]:
+    """What keeps the reviewers from running: `login`, where `codex` reads, else what all of `eligible` lack."""
+    import sd_review_readiness  # noqa: PLC0415
+
+    if codex:
+        if shutil.which("codex") is None:
+            return [Gap("review", "codex login", "install the Codex CLI, then run `codex login`")]
+        return [] if login["ok"] else [Gap("review", f"codex login ({login['reason']})", "run `codex login` with a ChatGPT plan")]
+    stopped = [sd_review_readiness.provider_issues(entry, login, os.environ, str(repo), {}) for entry in eligible]
+    if not stopped or not all(stopped):
+        return []
+    said = " ".join(issue["next_action"] for issues in stopped for issue in issues)
+    return [Gap("review", f"a reviewer that can run ({said})", "supply what one of them names")]
+
+
 def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
     """Codex signed in, a reviewer allowed to see the code, and a check entrypoint; no credential is printed."""
     import sd_registry  # noqa: PLC0415
     import sd_status_cli  # noqa: PLC0415
 
     gaps = []
+    review = sys.modules.get("sd_review") or sd_status_cli._sibling("sd-review", "sd_review")
     registry, unread = sd_registry.read_or_report(sd_registry.machine_or_shipped(), with_database=True)  # as `sd-review` reads it
     if unread:
         gaps.append(Gap("review", f"a provider registry ({unread})", "repair what that error names; "
                         f"with no {sd_registry.registry_path()}, review reads the one the pack ships"))
-    if unread or "codex" in [entry.name for entry in registry.order("reviewer")]:
-        login = (sys.modules.get("sd_review") or sd_status_cli._sibling("sd-review", "sd_review")).codex_preflight_state()
-        if shutil.which("codex") is None:
-            gaps.append(Gap("review", "codex login", "install the Codex CLI, then run `codex login`"))
-        elif not login["ok"]:
-            gaps.append(Gap("review", f"codex login ({login['reason']})", "run `codex login` with a ChatGPT plan"))
     policy = sd_lib.core_setting("external_reviews")
+    allowed: dict[str, Any] = {}
+    refusal = ""
+    try:  # a machine's `deny` has its own entry below, so the line is judged as it stands once that is lifted
+        allowed, _ = sd_registry.resolve_consent(registry, consent, "configured" if policy == "deny" else policy)
+    except sd_registry.ConsentRefusal as error:
+        refusal = str(error)
+    eligibility = {"consent": allowed, "readers": review.READERS}
+    eligible = sd_registry.select_reviewers(registry, **eligibility)
+    gaps += reader_gaps(repo, eligible, bool(unread) or "codex" in [entry.name for entry in eligible or registry.order("reviewer")],
+                        review.codex_preflight_state())
     if policy == "deny":  # `sd-review` reads it before any `reviewers` line, so no consent here lifts it
         gaps.append(Gap("review", "a reviewer allowed to see this code (this machine's sd.external_reviews denies every one)",
                         "run `sd config set sd.external_reviews configured`, which allows every enabled reviewer in each "
                         "repository without a `reviewers` line"))
-    if not consent and (consent == "" or policy is None):
-        again = f"python3 bin/sd_install.py --repo {shlex.quote(str(repo))} --reviewers codex"
-        gaps.append(Gap("review", "a reviewer allowed to see this code", f"run `{again}`" if consent is None else
-                        f"delete the `reviewers` line in {sd_lib.LOCAL_FILE_NAME}, then run `{again}`"))
+    if not eligible and (consent == "" or refusal or not unread):
+        gaps.append(consent_gap(repo, consent, refusal, registry, **eligibility))
     try:
         unchecked = "" if sd_lib.detect_entrypoints(repo).commands else "none found"
     except sd_lib.ConfigError as error:
@@ -170,15 +209,36 @@ def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
 # --- what ship lacks -------------------------------------------------------------
 
 
-def merge_right_gaps(slug: str, found: dict[str, Any]) -> list[Gap]:
-    """What stops this login merging into `slug`, whose repository object is `found`."""
+def merge_right_gaps(repo: pathlib.Path, slug: str, found: dict[str, Any]) -> list[Gap]:
+    """What stops this login merging into `slug`, whose repository object is `found`, as `sd-ship merge` decides it."""
+    import sd_lane_train  # noqa: PLC0415
+    import sd_ship_remote  # noqa: PLC0415
+    from sd_lane_base import LaneError  # noqa: PLC0415
+
     gaps = []
+    if sd_lib.written_mode(repo) == "guest":
+        gaps.append(Gap("ship", "a mode that may merge, which guest is not", f"delete `mode: guest` in {sd_lib.LOCAL_FILE_NAME}"))
     if found.get("fork") is not False:  # as `GitHub.owned` reads it: merge refuses a fork, whoever administers it
         gaps.append(Gap("ship", f"an origin that is not a fork, which {slug} is",
                         "point origin at a repository of your own that is not a fork; `sd-ship merge` refuses a fork"))
     if (found.get("permissions") or {}).get("admin") is not True:
         gaps.append(Gap("ship", f"admin rights on {slug}", "ask an owner for the admin role, or ship from a repository you own"))
-    return gaps
+    if gaps:
+        return gaps
+    github = sd_ship_remote.GitHub(repo, slug)
+    try:
+        github.owned()
+        return []
+    except sd_ship_remote.Refusal as error:
+        fix = error.workflow["next_action"]
+        if sd_lib.coownership_only(github.answer) and github.metadata is not None:
+            with contextlib.suppress(LaneError):  # a row that does not read grants nothing
+                if sd_lane_train.default_runner_merge(repo) == "auto":
+                    return []
+            fix = f"if you expect those pushers, run `sd db repo runner-merge {shlex.quote(str(repo))} auto`"
+        elif (named := str(found.get("full_name") or slug)).lower() != slug:
+            fix = f"run `git remote set-url origin {shlex.quote(f'https://github.com/{named}.git')}`, then run this again"
+        return [Gap("ship", f"merge rights on {slug} ({error})", fix)]
 
 
 def ship_gaps(repo: pathlib.Path, offer: Callable[..., str]) -> list[Gap]:
@@ -210,7 +270,7 @@ def ship_gaps(repo: pathlib.Path, offer: Callable[..., str]) -> list[Gap]:
         return [Gap("ship", f"{what} (not checked: {said or 'GitHub named no default branch'})",
                     f"check that this login can read {slug}, then run this again")
                 for what in ("admin rights", "branch protection")]
-    if gaps := merge_right_gaps(slug, found):
+    if gaps := merge_right_gaps(repo, slug, found):
         return [*gaps, Gap("ship", "branch protection (not checked)", "supply the ship entries above, then run this again")]
     try:
         branch = sd_lib.policy_base(repo) or default  # the branch `sd-ship` merges into
@@ -241,7 +301,8 @@ def offer_protection(repo: pathlib.Path, slug: str, branch: str, call: Callable[
 
     Only a branch with no protection at all is offered it: a rule that exists is never rewritten. `sd-ship merge`
     posts the check the rule requires only where `ci` is local and the row is managed, so a yes sets both, in the
-    standard's order: `ci` before the rule, `managed` last. It grants no merge: `runner_merge` stays as it is.
+    standard's order: `ci` before the rule, `managed` last. A rule GitHub refuses puts the row's own `ci` back.
+    It grants no merge: `runner_merge` stays as it is.
     """
     import sd_standard  # noqa: PLC0415
 
@@ -253,7 +314,8 @@ def offer_protection(repo: pathlib.Path, slug: str, branch: str, call: Callable[
 
     sd_lib.import_sd_db()
     from sd_db import repos  # noqa: PLC0415
-    from sd_db.database import connect  # noqa: PLC0415
+    from sd_db.database import connect, transaction  # noqa: PLC0415
+    from sd_db.writes import declared_ci, upsert_repo  # noqa: PLC0415
 
     by_hand = f"require a pull request, strict named checks and administrators in {settings}"
     if creation() is None:
@@ -279,8 +341,18 @@ def offer_protection(repo: pathlib.Path, slug: str, branch: str, call: Callable[
         step = creation()  # again: the answer may have taken minutes, and the write replaces a whole rule
         if step is None:
             return by_hand
-        repos.set_ci(connection, row["path"], "local")
-        step.write()
+        with transaction(connection):  # what the row declares now: the question may have stood for minutes
+            declared = declared_ci(repos.row_for(connection, repo)["declarations"])
+            repos.set_ci(connection, row["path"], "local")
+        try:
+            step.write()
+        except sd_standard.StandardRefusal as error:
+            if not 400 <= error.status < 500:
+                raise SetupError(f"{error}; GitHub may have made the rule all the same, so `ci` stays local") from error
+            with transaction(connection):
+                if declared_ci(repos.row_for(connection, repo)["declarations"]) == "local":  # not a newer choice
+                    upsert_repo(connection, row["path"], ci=declared or "")
+            raise
         repos.set_managed(connection, row["path"], "yes", bypass_standard=True)
     finally:
         connection.close()

@@ -235,6 +235,7 @@ because P1 has not passed and there is no all half to check yet.
   - Start the privacy-pattern file with your home directory, if it is absent or holds no pattern.
   - Offer to protect the branch pull requests target, `policy.base` or else GitHub's default, if nothing protects it. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
     No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
+    It makes no offer where `sd-ship merge` would refuse the repository, and a rule GitHub refuses puts the row's `ci` back.
   - List all that review and ship still lack, each with its fix. It exits 1 only when a step failed.
 
 `--verify` runs no provider, meter, database migration, or installation operation.

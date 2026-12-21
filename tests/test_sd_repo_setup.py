@@ -42,13 +42,17 @@ if not state["login"]:
 include = "--include" in argv
 flag = "--method" if "--method" in argv else "-X"
 method = argv[argv.index(flag) + 1]
-path = next(word for word in argv if word.startswith("repos/"))
+path = next(word for word in argv if word.startswith("repos/") or word == "user")
 base = "repos/operator/project"
 if method != "GET":
     state["writes"].append([method, path])
 status, body = 404, {{"message": "Not Found"}}
-if path == base:
-    status, body = 200, {{"default_branch": "main", "fork": state["fork"], "permissions": {{"admin": state["admin"], "push": True}}}}
+if path == "user":
+    status, body = 200, {{"login": "operator"}}
+elif path.startswith(base + "/collaborators"):
+    status, body = 200, [{{"login": login, "permissions": {{"push": True}}}} for login in ["operator", *state["others"]]]
+elif path == base:
+    status, body = 200, {{"full_name": state["full_name"], "default_branch": "main", "fork": state["fork"], "permissions": {{"admin": state["admin"], "push": True}}}}
 elif path.startswith(base + "/branches/") and path.endswith("/protection"):
     branch = path.split("/")[-2]
     if method == "PUT" and not state["refuse_put"]:
@@ -57,7 +61,7 @@ elif path.startswith(base + "/branches/") and path.endswith("/protection"):
                                "enforce_admins": {{"enabled": asked["enforce_admins"]}},
                                "required_pull_request_reviews": asked["required_pull_request_reviews"]}}
     if method == "PUT" and state["refuse_put"]:
-        status, body = 403, {{"message": "refused by the fixture"}}
+        status, body = state["refuse_put"], {{"message": "refused by the fixture"}}
     elif state["protection"].get(branch):
         status, body = 200, state["protection"][branch]
     else:
@@ -94,7 +98,7 @@ class RepoSetup(unittest.TestCase):
     def github(self, protection: object = None, **state: object) -> None:
         """GitHub as `state` says; `protection` is what guards main."""
         self.state.write_text(json.dumps({"login": True, "admin": True, "fork": False, "protection": {"main": protection},
-                                          "refuse_put": False, "writes": [], **state}))
+                                          "refuse_put": 0, "writes": [], "full_name": SLUG, "others": [], **state}))
         shim = self.bin / "gh"
         shim.write_text(GH.format(python=sys.executable, state=str(self.state)))
         shim.chmod(0o755)
@@ -125,6 +129,23 @@ class RepoSetup(unittest.TestCase):
     def rows(self) -> list[tuple]:
         with contextlib.closing(sqlite3.connect(self.home / ".local/share/sd/sd.db")) as store:
             return store.execute("SELECT path, remote, managed, ci, runner_merge, updated_at FROM repo").fetchall()
+
+    def row_settings(self) -> tuple:
+        """What the row says of its checks: `declarations` too, where a declared `github` skips the local gate."""
+        with contextlib.closing(sqlite3.connect(self.home / ".local/share/sd/sd.db")) as store:
+            return store.execute("SELECT managed, ci, runner_merge, declarations FROM repo").fetchone()
+
+    def declare(self, declarations: dict) -> None:
+        with contextlib.closing(sqlite3.connect(self.home / ".local/share/sd/sd.db")) as store, store:
+            store.execute("UPDATE repo SET declarations = ?", (json.dumps(declarations, separators=(",", ":")),))
+
+    def registry(self, before: str, after: str) -> None:
+        """The machine's registry: the shipped one with `before` changed to `after`."""
+        shipped = (ROOT / "providers.yaml").read_text()
+        self.assertIn(before, shipped)
+        path = self.home / sd_install.REGISTRY_RELATIVE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(shipped.replace(before, after, 1))
 
     def writes(self) -> list:
         return json.loads(self.state.read_text())["writes"]
@@ -258,12 +279,28 @@ class RepoSetup(unittest.TestCase):
 
     def test_a_refused_write_fails_the_run_and_stays_listed(self) -> None:
         self.ready()
-        self.github(refuse_put=True)
+        self.github(refuse_put=403)
+        self.run_setup("--reviewers", "codex")
+        for declared in ({}, {"policy": {"ci": {"provider": "github"}}}):
+            with self.subTest(declared=declared):
+                self.declare(declared)
+                before = self.row_settings()
+                self.answers = ["y\n"]
+                code, output = self.run_setup(terminal=True)
+                self.assertEqual(code, 1)
+                self.assertIn("refused by the fixture", output)
+                self.assertEqual(self.missing(output), ["branch protection", "a managed repository row"], output)
+                (managed, ci, merge, held), (*columns, was) = self.row_settings(), before
+                self.assertEqual(((managed, ci, merge), json.loads(held or "{}")), (tuple(columns), json.loads(was)))
+
+    def test_a_write_with_no_clear_answer_keeps_local_checks_and_says_so(self) -> None:
+        """After a 502 the rule may stand, and it requires the check only `ci` local posts."""
+        self.ready()
+        self.github(refuse_put=502)
         self.answers = ["y\n"]
         code, output = self.run_setup("--reviewers", "codex", terminal=True)
-        self.assertEqual(code, 1)
-        self.assertIn("refused by the fixture", output)
-        self.assertEqual(self.missing(output), ["branch protection", "a managed repository row"], output)
+        self.assertEqual((code, self.row_settings()[:2]), (1, (0, "local")), output)
+        self.assertIn("GitHub may have made the rule all the same, so `ci` stays local", output)
 
     def test_protection_that_exists_is_never_rewritten(self) -> None:
         self.ready()
@@ -291,6 +328,63 @@ class RepoSetup(unittest.TestCase):
         code, output = self.run_setup("--reviewers", "codex", terminal=True)
         self.assertEqual((code, self.writes()), (0, []), output)
         self.assertEqual(self.missing(output), ["admin rights", "branch protection", "a managed repository row"], output)
+
+    def refused_ownership(self, **state: object) -> str:
+        """Setup with a yes ready, on a repository `sd-ship merge` refuses: no question, no write, the row as it was."""
+        self.ready()
+        self.github(**state)
+        self.answers = ["yes\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.writes(), self.row_settings()[:2]), (0, [], (0, "github")), output)
+        self.assertNotIn("turn on branch protection", output)
+        self.assertIn("branch protection (not checked)", output)
+        return output
+
+    def test_an_origin_that_was_renamed_is_offered_nothing(self) -> None:
+        output = self.refused_ownership(full_name="operator/renamed")
+        self.assertIn(f"merge rights on {SLUG} (GitHub ownership did not match origin)", output)
+        self.assertIn("git remote set-url origin https://github.com/operator/renamed.git", output)
+
+    def test_a_repository_others_push_to_is_offered_nothing_until_its_row_merges(self) -> None:
+        output = self.refused_ownership(others=["colleague"])
+        self.assertIn(f"merge rights on {SLUG} ({SLUG} lets colleague push too)", output)
+        self.assertIn(f"sd db repo runner-merge {self.repo} auto", output)
+        self.declare({"policy": {"merge": "auto"}})
+        code, output = self.run_setup(terminal=True)
+        self.assertEqual((code, len(self.writes())), (0, 1), output)
+        self.assertIn("nothing is missing for review or for ship", output)
+
+    def test_guest_mode_is_offered_nothing(self) -> None:
+        with mock.patch("sd_lib.written_mode", return_value="guest"):
+            self.assertIn("a mode that may merge", self.refused_ownership())
+
+    def consented(self, before: str, after: str) -> str:
+        """A repository ready for review by codex, then the registry changed under its `reviewers` line."""
+        self.ready()
+        self.github()
+        self.answers = ["yes\n"]
+        _, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertIn("nothing is missing", output)
+        self.registry(before, after)
+        code, output = self.run_setup()
+        self.assertEqual((code, self.missing(output)), (0, ["a reviewer allowed to see this code"]), output)
+        return output
+
+    def test_a_consented_reviewer_the_registry_disabled_is_named(self) -> None:
+        output = self.consented("codex:   { ", 'codex:   { enabled: false, reason: "off in the fixture", ')
+        self.assertIn("'codex' is disabled: off in the fixture", output)
+
+    def test_a_consented_reviewer_whose_command_changed_is_named(self) -> None:
+        self.assertIn("fingerprints as", self.consented('"codex exec"', '"codex exec --other"'))
+
+    def test_a_consented_reviewer_outside_the_order_is_named(self) -> None:
+        self.assertIn("codex is not in the reviewer order", self.consented("reviewer: [codex, agy, claude]", "reviewer: [agy, claude]"))
+
+    def test_a_consented_reviewer_that_is_not_installed_is_named(self) -> None:
+        self.ready()
+        self.github()
+        _, output = self.run_setup("--reviewers", "claude")
+        self.assertIn("a reviewer that can run (Install the configured executable for claude.)", output)
 
     def test_a_machine_that_denies_every_reviewer_is_named(self) -> None:
         """`sd-review` reads the machine's `deny` before any `reviewers` line, so a consent here changes nothing."""
