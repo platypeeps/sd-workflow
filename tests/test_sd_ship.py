@@ -2299,6 +2299,37 @@ roles:
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
         self.assertIn("fix: the finding", _git(self.root, "log", "--format=%s", "-3"))
 
+    def blocked(self, *flags):
+        """A rebase prepare whose review blocks, then a fix on the head it read: the branch keeps the rewrite."""
+        provider = self.programs / "review-fixture"
+        clean = provider.read_text()
+        payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [{
+            "path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+            "family": "correctness", "summary": "value is wrong", "evidence": "python3 src.py: Traceback"}]}}
+        provider.write_text("#!/usr/bin/env python3\nimport json\nprint(" + repr(json.dumps(payload)) + ")\n")
+        with self.assertRaisesRegex(ship.Refusal, "local review blocking"):
+            self.prepare(*flags)
+        provider.write_text(clean)
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def test_a_rebase_push_follows_two_blocked_rewrites_back_to_the_pushed_head(self):
+        """sd:15069. Two blocked reviews, each fix a `fixup!` the next prepare folds: the first rewrite is in no
+        later history, so the lease must walk the recorded rewrites back, one from the next."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        pushed = _git(self.remote.path, "rev-parse", "topic")
+        flags: list[str] = []
+        rewrites = []
+        for value in (3, 4):
+            rewrites.append(self.blocked(*flags))
+            (self.root / "src.py").write_text(f"value = {value}\n")
+            _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
+            flags = ["--restart-review", "a fold rewrote the reviewed head"]
+        self.assertFalse(ship.sd_ship_squash.reaches(self.root, rewrites[0], "HEAD"))
+        self.prepare(*flags)
+        self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
     def test_a_rebase_push_refuses_a_remote_head_the_branch_only_passed_through(self):
         """sd:14929 review. The branch's reflog names every head it was at, another writer's commit it
         pulled and then left too; the lease took any of them, and the push dropped that commit."""

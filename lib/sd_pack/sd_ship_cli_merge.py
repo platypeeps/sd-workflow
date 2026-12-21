@@ -612,10 +612,14 @@ class MergeSteps(ShipState):
         known = {head, before, str(self.state.get("head") or "")} | {
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
         # A head a prepare rewrote is in its rewrite, tree for tree: it is this branch's while that rewrite
-        # is in the history pushed from. Never the reflog, which names heads the branch only passed
+        # is in the history pushed from, or in a later head that a prepare rewrote in turn, so the pairs are
+        # walked newest first (sd:15069). Never the reflog, which names heads the branch only passed
         # through, another writer's pulled commit too (sd:14929 review).
-        known |= {was for was, rewrite in rewrites_of(self.state.get("rebase_tip"))
-                  if was == remote and sd_ship_squash.reaches(self.root, rewrite, before)}
+        held = [before]
+        for was, rewrite in reversed(rewrites_of(self.state.get("rebase_tip"))):
+            if any(sd_ship_squash.reaches(self.root, rewrite, one) for one in held):
+                held.append(was)
+        known |= set(held)
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
             where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
