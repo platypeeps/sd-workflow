@@ -262,7 +262,7 @@ class TheSteps(ScreenCase):
         ours = {**older, "last": {"state": "failed", "started": "2026-10-20T12:00:01+00:00", "exit": 3, "reason": "no mail"}}
         with mock.patch("sd_dashboard.sweep.status", return_value=older) as status:
             self.assertTrue(command_journal.settle(self.connection, note))
-        status.assert_called_once_with(Path("/x"), "work")
+        status.assert_called_once_with("work")
         self.assertEqual(self.connection.execute("SELECT exit_code FROM note WHERE id=?", (note,)).fetchone()[0],
                          command_journal.UNKNOWN)
         again = self.opened("/api/tasks/sweep", {"realm": "work"}, (202, {"started": started, "repo": "/x", "command": "c"}))
@@ -335,7 +335,7 @@ class TheSteps(ScreenCase):
         self.assertNotIn(command_journal.HOLDER_TITLE, detail.values())
 
     def test_a_route_that_journals_itself_or_runs_nothing_is_no_command(self):
-        """Home writes its own record on its own item (`home_screen._journal`); a chat question runs nothing."""
+        """The home plugin writes its own record on its own item; a chat question runs nothing."""
         for path in ("/api/home/service", "/api/chat", "/api/palette/prepare"):
             self.assertIsNone(command_journal.command(path, {}), path)
 

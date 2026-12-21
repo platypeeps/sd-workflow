@@ -9,8 +9,9 @@ A plugin whose pages cannot serve is skipped whole, and Health names why (`SKIPP
 carries an error, a module raises on import, a route or API path sits outside `/<prefix>` and `/api/<prefix>/`, a
 route, section or static name collides with a core one, its HTML is not a file inside the folder, a file does not
 read, or what `PAGE` declares beyond its routes does not check (`_undeclarable`, sd:13737): a journal command or an
-upload outside `/api/<prefix>/`, an upload at another POST's address, or a setting row another page, the core or a
-manifest's `config` holds. Core pages and the other plugins keep serving. A plugin's HTML and static bytes are read
+upload outside `/api/<prefix>/`, an upload at another POST's address, a setting row another page, the core or a
+manifest's `config` holds, a Run action not named `<prefix>.<name>` or named twice, or a raw route outside `/<prefix>/`
+or at a page's address (sd:14967). Core pages and the other plugins keep serving. A plugin's HTML and static bytes are read
 here, with its routes, so all three change together, on the next start (lane review of sd:12211). `LOADED` names each
 plugin read and the commit its checkout was at, for Health's row beside the served commit: a lifecycle verb needs a
 restart, and a stale load shows there.
@@ -101,6 +102,14 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
             return f"API route {api.path or api.pattern} is outside /api/{prefix}/"
     if page.count and not page.count.startswith(f"/api/{prefix}/"):
         return f"badge read {page.count} is outside /api/{prefix}/"
+    for entry in page.raw:
+        where, under = entry.path or entry.pattern, f"/{prefix}/"
+        if not where.startswith(under) or not entry.matches(entry.path or entry.example):
+            return f"raw route {where} is outside {under}"
+        if entry.read is None or entry.write is not None:
+            return f"raw route {where} takes a read and no write"
+        if any(entry.matches(route) for route in (*core_routes, *page.routes)):
+            return f"raw route {where} answers a page's address"
     for name in (page.html, *(html for _, html in page.more)):
         html = (folder / name).resolve()
         if folder not in html.parents or not html.is_file():
@@ -108,13 +117,14 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
     return ""
 
 
-def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: set[str]) -> str:
-    """Why the core cannot take the page's commands, uploads and settings (sd:13737), or "".
+def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: set[str], actions: set[str]) -> str:
+    """Why the core cannot take the page's commands, uploads, settings (sd:13737) and actions (sd:14967), or "".
 
     What another owner holds is refused: `held` is the setting keys taken so far, `configured` the keys a manifest's
-    `config` declares, and `posts` the routes that answer a POST. The page's own keys and uploads join them."""
+    `config` declares, `posts` the routes that answer a POST, and `actions` the Run actions' names. The page's own keys,
+    uploads and actions join them."""
     from ..command_journal import SETTLE, Command, Settle
-    from .pages import Api, Setting, Upload
+    from .pages import Action, Api, Setting, Upload
 
     under = f"/api/{prefix}/"
     for entry in page.commands:
@@ -156,6 +166,16 @@ def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: se
             return f"setting {entry.key} takes a text, lines true or false, and a function for problems"
         re.compile(entry.pattern)
         held.add(entry.key)
+    for entry in page.actions:
+        if not isinstance(entry, Action):
+            return f"an action is a {type(entry).__name__}, not an Action"
+        if not re.fullmatch(rf"{prefix}\.[a-z][a-z0-9_.-]{{0,99}}", entry.name):
+            return f"action {entry.name} is not a {prefix}.<name>"
+        if entry.name in actions:
+            return f"action {entry.name} is another action's name"
+        if not isinstance(entry.label, str) or not callable(entry.check):
+            return f"action {entry.name} takes a label and a check"
+        actions.add(entry.name)
     return ""
 
 
@@ -190,6 +210,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
 
     Static files map a published name to its bytes and type, HTML an absolute path to its text. Nothing global moves.
     """
+    from ..run_actions import ACTIONS
     from ..settings_screen import core_keys
     from .pages import Api, Page, collect
 
@@ -231,9 +252,10 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             # plugin alone, as an import failure does; it must not stop the dashboard's start.
             try:
                 posts = core_posts + [api for page in found for api in page.api if api.write]
+                actions = set(ACTIONS)  # another plugin's names start with its own prefix
                 for page in found:
                     problem = (problem or _problem(page, prefix, folder, core_routes, core_sections)
-                               or _undeclarable(page, prefix, keys, posts, configured))
+                               or _undeclarable(page, prefix, keys, posts, configured, actions))
                 if not problem:
                     files, problem = _static(prefix, folder, types, core_assets)
             except Exception as error:  # noqa: BLE001 - named on Health with the plugin
