@@ -82,7 +82,7 @@ class TheCoreHoldsNoMail(unittest.TestCase):
         self.assertEqual(gone, [])
         # The hoa, research and mail plugins import these two for a headless run's shared parts.
         kept = [name for name in ("PROMPT", "MCP_READS", "DRAFT", "ask_waits", "run", "main") if hasattr(realm_sweep, name)]
-        kept += [name for name in ("REALM_RUNNER", "request_realm", "request", "start") if hasattr(sweep, name)]
+        kept += [name for name in ("REALM_RUNNER", "request_realm", "request", "start", "status") if hasattr(sweep, name)]
         self.assertEqual(kept, [])
 
 
@@ -126,7 +126,7 @@ class WithThePlugin(MailCase):
         self.assertIn("sd_mail_sweep did not load from the mail plugin", self.read("/api/tasks")["sweeps"]["work"]["error"])
 
     def test_the_journal_reads_a_realm_sweeps_end_from_the_plugin(self):
-        handle = {"started": "2026-09-06T12:01:00+00:00", "repo": "/x", "realm": "work"}
+        handle = {"started": "2026-09-06T12:01:00+00:00", "realm": "work"}
         with self.assertRaisesRegex(ImportError, ABSENT):
             command_journal._sweep(handle)
         self.register(sd_mail_sweep="def status(realm):\n    return {'running': False, 'error': '', 'start_log': '/none', 'last': "

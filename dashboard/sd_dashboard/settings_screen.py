@@ -215,10 +215,10 @@ def _scalars() -> dict:
 def core_keys() -> set[str]:
     """Every key the core's own rows hold: a page's setting may take none of them (`v2.plugins`, sd:13737).
 
-    Two are rows Settings does not list, each saved by its own code: Home's tiles and the shared upload link's hash."""
-    from . import home_screen, issues, setting_rows, upload_link
+    One is a row Settings does not list, saved by its own code: the shared upload link's hash."""
+    from . import issues, setting_rows, upload_link
 
-    return {*setting_rows.LISTS, *_scalars(), issues.CATEGORIES_SETTING, home_screen.KEY, upload_link.KEY}
+    return {*setting_rows.LISTS, *_scalars(), issues.CATEGORIES_SETTING, upload_link.KEY}
 
 
 def _declared(lines: bool) -> dict:

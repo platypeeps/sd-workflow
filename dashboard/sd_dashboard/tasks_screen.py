@@ -56,7 +56,7 @@ from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
 from sd_db.writes import parked_since, status_under_park
 
-from . import issue_filing, pack_module
+from . import issue_filing, pack_module, sweep
 from .markup import href
 from .now_screen import ADVISORY_REFS
 
@@ -151,17 +151,13 @@ def _document(connection, *, now: str) -> dict:
             "sweeps": sweeps()}
 
 
-#: The realms whose sweep the mail plugin runs; a followup one filed carries its `<realm>-sweep:` ref.
-SWEEP_REALMS = ("work", "personal")
-
-
 def sweeps() -> dict:
     """Each realm sweep's state, read by the mail plugin (sd:13652); without it, each names why it was not read."""
     try:
         read = pack_module("sd_mail_sweep").status
     except ImportError as error:
-        return {realm: {"running": False, "last": None, "error": str(error), "command": ""} for realm in SWEEP_REALMS}
-    return {realm: read(realm) for realm in SWEEP_REALMS}
+        return {realm: {"running": False, "last": None, "error": str(error), "command": ""} for realm in sweep.REALMS}
+    return {realm: read(realm) for realm in sweep.REALMS}
 
 
 def mail_module(name: str):
@@ -176,7 +172,7 @@ def _swept_by(row) -> str | None:
     """The realm sweep that filed the item, by its ref's source part exactly (`<realm>-sweep:...`), or None."""
     ref = row["external_id"] if row["source"] == "task-ref" and isinstance(row["external_id"], str) else ""
     source = ref.split(":", 1)[0]
-    return next((realm for realm in SWEEP_REALMS if source == f"{realm}-sweep"), None)
+    return next((realm for realm in sweep.REALMS if source == f"{realm}-sweep"), None)
 
 
 #: The followup `fields.owed_by` value of a followup someone else owes the operator (sd:11216); any other is the

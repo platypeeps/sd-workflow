@@ -93,7 +93,7 @@ addEventListener('DOMContentLoaded', () => {
   let PLACE = asked === 'all' ? 'all' : window.shell.view.current() || window.PAGE_VIEWS[0].id, REALMS = null;
   const place = () => PLACE;
   document.addEventListener('shell:view', e => { if (e.detail.id === PLACE) return; PLACE = e.detail.id; L.page = 1; if (READ) { subhead(); render(); } });
-  // sd:5096, sd:5097: the Personal and Work sweeps, as /api/tasks' `sweeps` reads them (sweep.status): running, the last run.
+  // sd:5096, sd:5097: the Personal and Work sweeps, as /api/tasks' `sweeps` reads them (the mail plugin's status): running, the last run.
   let SWEEPS = null, sweepTimer = 0;
   const SWEEP_NAME = { personal: 'Personal', work: 'Work' }, SWEEP_POLL = 15000;
   const sweepOf = o => SWEEPS?.[String(o.id).slice(6)] || null;

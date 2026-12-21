@@ -1,38 +1,34 @@
-"""A detached run under one lock, for the realm and place pages, and the HOA sweep's last run.
+"""A detached run under one lock: the parts a sweep, a place page or an experiment starts and reads its run with.
 
 `spawn` starts a headless run in the background: the state folder's `lock`, taken without waiting (a second start is a
 409 naming when the first began), then the runner in a session of its own, holding the lock's descriptor, so the lock is
 released only when the run exits. Its stdout and stderr go to `<state>/start.log`: a run that dies before it writes its
-record leaves its reason there. `place_tiles`, `research_experiments` and the hoa, research and mail plugins start runs
-with it.
+record leaves its reason there.
 
-`status` reads the HOA sweep's last run (sd:5095) for the execution journal, with the hoa checkout's `SCRIPT status
---json`, bounded by `SECONDS`, and whether this dashboard's lock is held; the hoa plugin starts it. A start newer than the
-record's own start, with the lock free, means the run ended without a record of its own: that reads `failed`, naming
-`start.log`, never the older run's outcome (`_judged`). The Work and Personal sweeps are the mail plugin's (sd:13652).
+`_judged` reads a run back from its record and the lock. A start newer than the record's own start, with the lock free,
+means the run ended without a record of its own: that reads `failed`, naming `start.log`, never the older run's outcome.
+
+`state_dir`, `spawn`, `_held` and `_judged` name no realm: `place_tiles`, `research_experiments` and the hoa, research
+and mail plugins run through them (sd:14967). The mail plugin runs the two `REALMS` of Tasks' Run sweep (sd:13652).
 """
 
 from __future__ import annotations
 
 import datetime
 import fcntl
-import json
 import os
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
-__all__ = ["COMMAND", "SCRIPT", "SECONDS", "spawn", "state_dir", "status"]
+__all__ = ["REALMS", "spawn", "state_dir"]
 
-SCRIPT = "tools/sweep.py"
-COMMAND = f"python3 {SCRIPT} run"
-#: How long `SCRIPT status --json` may take before the read names it as not read.
-SECONDS = 10
+#: The realms Tasks sweeps, through the mail plugin; a followup one filed carries its `<realm>-sweep:` ref.
+REALMS = ("work", "personal")
 DASHBOARD = Path(__file__).resolve().parent.parent
 
 
-def state_dir(realm: str = "hoa") -> Path:
+def state_dir(realm: str) -> Path:
     """`st_state_dir <realm>-sweep`: what a realm sweep's start and its run write."""
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "system" / f"{realm}-sweep"
 
@@ -109,36 +105,6 @@ def _since(text) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
-def status(place: Path | None) -> dict:
-    """The HOA sweep's state: `running`, `last` (the record), `error`, `command`, `repo`, `start_log`."""
-    state = state_dir()
-    out = {"running": False, "last": None, "error": "", "command": COMMAND, "repo": str(place or ""),
-           "start_log": str(state / "start.log")}
-    if place is None:
-        out["error"] = "no checkout: no repo named hoa is registered"
-        return out
-    script = place / SCRIPT
-    if not script.is_file():
-        out["error"] = f"{SCRIPT} is not in the checkout"
-        return out
-    try:
-        done = subprocess.run([sys.executable, str(script), "status", "--json"], cwd=place, capture_output=True,
-                              text=True, timeout=SECONDS, check=False)
-        record = json.loads(done.stdout) if done.returncode == 0 else None
-        if record is not None and not isinstance(record, dict):
-            raise TypeError("the status is not an object")
-    except subprocess.TimeoutExpired:
-        record, out["error"] = None, f"{SCRIPT} status ran past its {SECONDS} seconds"
-    except OSError as error:
-        record, out["error"] = None, f"{SCRIPT} status did not start: {error}"
-    except (ValueError, TypeError) as error:
-        record, out["error"] = None, f"{SCRIPT} status printed no record: {error}"
-    else:
-        if record is None:
-            out["error"] = f"{SCRIPT} status exited {done.returncode}: {(done.stderr.strip().splitlines() or [''])[0]}"
-    return _judged(out, state, record)
 
 
 def _judged(out: dict, state: Path, record: dict | None) -> dict:

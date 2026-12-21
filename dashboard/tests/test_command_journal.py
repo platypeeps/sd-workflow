@@ -335,7 +335,7 @@ class TheSteps(ScreenCase):
         self.assertNotIn(command_journal.HOLDER_TITLE, detail.values())
 
     def test_a_route_that_journals_itself_or_runs_nothing_is_no_command(self):
-        """Home writes its own record on its own item (`home_screen._journal`); a chat question runs nothing."""
+        """The home plugin writes its own record on its own item; a chat question runs nothing."""
         for path in ("/api/home/service", "/api/chat", "/api/palette/prepare"):
             self.assertIsNone(command_journal.command(path, {}), path)
 
