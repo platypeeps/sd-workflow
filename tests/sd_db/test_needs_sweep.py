@@ -333,11 +333,13 @@ class TheSweep(unittest.TestCase):
         what no close kept; one written after the move stays open, and nothing says it was addressed.
         """
         before, after = self.task(), self.task("done")
-        early = add_note(self.db, before, "action", "send the summary", session="operator")
+        early = add_note(self.db, before, "action", "send the summary", session=None)  # a build's: no session
+        owed = add_note(self.db, before, "action", "send the summary", session="operator")
         transition(self.db, before, "done", who="operator")
         late = add_note(self.db, after, "action", "send the summary", session="operator")
         out = self.sweep()
         self.assertIsNotNone(self.note(early)["resolved_at"])  # the done move's, not the sweep's (sd:13586)
+        self.assertIsNone(self.note(owed)["resolved_at"])  # the operator's own stays owed (ruling on note #146811)
         self.assertIsNone(self.note(late)["resolved_at"])
         self.assertEqual([row for row in out["closed"] + out["kept"] if row["kind"] == "followup"], [])
 
