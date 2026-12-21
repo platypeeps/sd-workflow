@@ -173,8 +173,8 @@ addEventListener('DOMContentLoaded', () => {
     const o = { id: 'queue:lead', type: 'queue', kind: 'lead', label: 'News leads', scored: true, pool, defaults: LEADS.defaults };
     C.put(o);
     const item = r => html`<td class="what"><a href="${S.itemHref(r.item)}"><span class="id">#${r.item}</span> ${r.title}</a></td>`;
-    const none = !window.commands.declinePick(o).rows.length, label = window.commands.declineLabel(o);
-    put($('leads-list'), html`<p><button class="btn sm risky" type="button" data-cmd="queue.decline" data-obj="${o.id}"${none ? html` disabled title="no lead is that old and low"` : ''}>${label}</button></p>
+    const label = window.commands.declineLabel(o);
+    put($('leads-list'), html`<p><button class="btn sm risky" type="button" data-cmd="queue.decline" data-obj="${o.id}"${!pool.length ? html` disabled title="no lead waits"` : ''}>${label}</button></p>
       ${pool.length ? html`<details class="ruling-group"><summary class="ruling-session">Waiting ${pool.length}</summary><table class="ledger decisions" aria-label="Waiting news leads"><tbody>${pool.map(r => html`<tr>${item(r)}
         <td>${r.score == null ? 'no score' : `score ${r.score}`}</td><td>${r.age == null ? 'age not known' : `${plural(r.age, 'day')} old`}</td></tr>`)}</tbody></table></details>` : ''}
       ${gone.length ? html`<details class="ruling-group"><summary class="ruling-session">Declined ${gone.length}</summary><table class="ledger decisions" aria-label="Declined news leads"><tbody>${gone.map(r => html`<tr>${item(r)}
