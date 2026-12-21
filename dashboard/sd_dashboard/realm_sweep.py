@@ -183,3 +183,8 @@ def alive(pid) -> bool:
     except PermissionError:
         return True
     return True
+
+
+if __name__ == "__main__":  # the command this module was: refuse, so an old caller does not read success
+    sys.exit("the Work and Personal sweeps moved to the mail plugin: run its lib/sd_mail_realm_sweep.py, "
+             "or Run sweep on Tasks")

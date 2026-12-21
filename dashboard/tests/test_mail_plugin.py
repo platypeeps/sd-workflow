@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -159,6 +160,15 @@ class TheAccount(MailCase):
 
 
 class TheSharedRun(unittest.TestCase):
+    def test_the_old_command_fails_and_names_the_plugin(self):
+        """`python3 -m sd_dashboard.realm_sweep run work` ran the sweep: it must not now exit 0 and do nothing."""
+        for args in (("run", "work"), ("status", "personal", "--json")):
+            with self.subTest(args=args):
+                done = subprocess.run([sys.executable, "-m", "sd_dashboard.realm_sweep", *args], cwd=PACKAGE.parent,
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("sd_mail_realm_sweep.py", done.stderr)
+
     def test_a_malformed_final_failure_after_an_ok_fails_the_run(self):
         """`research_experiments` judges its runs by `ask`: the reply's last line alone decides."""
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
