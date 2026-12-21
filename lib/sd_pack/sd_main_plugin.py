@@ -230,7 +230,7 @@ def module(prefix: str, name: str) -> ModuleType:
     second look at the registry, so a long-lived server reads no manifest per request. `ImportError` says what is missing.
     """
     if name in sys.modules:
-        return sys.modules[name]
+        return importlib.import_module(name)  # waits while another thread is still loading it
     try:
         found = scan(registry(sd_lib.machine_config()), prefix)
     except (sd_lib.ConfigError, Refusal) as error:

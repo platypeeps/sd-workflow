@@ -2209,5 +2209,32 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.run_sd("plugin", "add", str(moved / "alpha")).returncode, 0)
         self.assertEqual(self.run_sd("config", "get", "aa.google_account").stdout.strip(), "alias")
 
+
+class ModuleTests(PluginFixture):
+    """`sd_main_plugin.module`: core code calls an engine a registered plugin ships (sd:13594)."""
+
+    def test_a_second_thread_waits_for_a_module_the_first_is_still_loading(self) -> None:
+        """The dashboard answers on threads: one that took the half-loaded module read a missing name."""
+        load_sd()
+        loader = importlib.import_module("sd_main_plugin")
+        root = self.plugin("slow", prefix="slow")
+        (root / "lib").mkdir()
+        (root / "lib" / "sd_slow_engine.py").write_text(
+            "import time\ntime.sleep(0.5)\nQUEUE = 'ready'\n", encoding="utf-8")
+        self.write_config({"plugins": [str(root)]})
+        self.addCleanup(sys.modules.pop, "sd_slow_engine", None)
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.config_home)}), \
+                mock.patch.object(sys, "path", list(sys.path)):
+            first = threading.Thread(target=loader.module, args=("slow", "sd_slow_engine"))
+            first.start()
+            self.addCleanup(first.join)
+            deadline = time.monotonic() + 10
+            while "sd_slow_engine" not in sys.modules and time.monotonic() < deadline:
+                time.sleep(0.005)
+            second = loader.module("slow", "sd_slow_engine")
+            self.assertEqual(getattr(second, "QUEUE", None), "ready")
+            first.join()
+
+
 if __name__ == "__main__":
     unittest.main()
