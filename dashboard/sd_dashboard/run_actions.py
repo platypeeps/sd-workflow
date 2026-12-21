@@ -1,9 +1,10 @@
 """Run (sd:5886, sd:5887): a button that gave a line to copy runs that line here, and Details shows the output.
 
 Every page posts `/api/actions/run` with `{"action": <name>, ...fields}`. `ACTIONS` is the one registry: each name maps to a
-check that reads its fields against what the server holds now and answers one `Step`. The page never sends a
+check that reads its fields against what the server holds now and answers one `Step`; a plugin page's `Page.actions`
+(`pages.Action`, sd:14967) join it while the plugin serves. The page never sends a
 command: a step's argv is fixed text and values the check found -- an installed job, a configured storage folder, a
-mounted volume, a port number, a Home Assistant tile, a registered repo row, a contribution row. No step runs a shell.
+mounted volume, a port number, a registered repo row, a contribution row. No step runs a shell.
 
 | action             | checked against                              | step                                          |
 | ------------------ | -------------------------------------------- | --------------------------------------------- |
@@ -16,7 +17,6 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | credentials.probe  | nothing                                      | `credentials.check`, as `sd db credentials`   |
 | credentials.signin | a probe `credentials.signin` finds on disk   | its consent URL, or its login in herdr        |
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
-| sensor.read        | a tile in Home's tile list                   | `GET /api/states/<entity>`                    |
 | skill.scan         | nothing                                      | `sd skill scan`                               |
 | needs.sweep        | nothing                                      | `sd reports sweep`                            |
 | idea.capture       | `notes_screen.quick_text`'s rules            | `sd store add sdw.blog-idea <text> ...`       |
@@ -375,34 +375,6 @@ def check_run(connection, values, jobs=None) -> Step:
     if found is None:
         raise ValueError(f"{row} has no read the dashboard runs; Re-check reads Health again.")
     return found(connection, row)
-
-
-def sensor_read(connection, values, jobs=None):
-    """One tile's state, as Home reads it after a service call: the tile must be in the tile list."""
-    from . import home_screen
-
-    entity = _text(_fields(values, {"entity_id"})["entity_id"], "tile")
-    if not home_screen.ENTITY.fullmatch(entity):
-        raise ValueError(f"{entity!r} is not an entity id (domain.object_id); nothing ran.")
-    try:
-        _, text = home_screen._current(connection, home_screen.CONFIG)
-    except home_screen._Unread as unread:
-        return 503, {"error": f"The tile list was not read: {unread}; nothing ran."}
-    headline, groups, _ = home_screen.parse(text or "")
-    if entity not in {tile["id"] for tile in ([headline] if headline else []) + [t for g in groups for t in g["tiles"]]}:
-        raise ValueError(f"{entity} is not a tile in the tile list; nothing ran.")
-
-    def call():
-        try:
-            base, token = home_screen._settings(os.environ)
-        except home_screen._Failed as failed:
-            return 1, failed.reason
-        state, unread = home_screen._reread(base, token, entity, home_screen.TIMEOUT)
-        return (1, unread) if state is None else (0, json.dumps({"entity_id": entity, **state}, indent=2))
-
-    # The copied line sends the token on curl's stdin (`-H @-`), never in its argument list, which any process on the
-    # machine reads (sd:13907); printf is a shell builtin, so it starts no process that holds the token either.
-    return Step(line=f"printf 'Authorization: Bearer %s\\n' \"$HA_TOKEN\" | curl -H @- \"$HA_URL/api/states/{entity}\"", call=call)
 
 
 def skill_scan(connection, values, jobs=None) -> Step:
@@ -886,7 +858,6 @@ ACTIONS = {
     "credentials.probe": ("Probe again", credentials_probe),
     "credentials.signin": ("Sign in", credentials_signin),
     "check.run": ("Re-check", check_run),
-    "sensor.read": ("Read state", sensor_read),
     "skill.scan": ("Scan", skill_scan),
     "needs.sweep": ("Clean up", needs_sweep),
     "idea.capture": ("Capture idea", idea_capture),
@@ -919,6 +890,13 @@ def _studio():
 _studio()
 
 
+def _all() -> dict:
+    """The core's actions and each page's own (`Page.actions`, sd:14967)."""
+    from . import v2
+
+    return {**ACTIONS, **v2.run_actions()}
+
+
 def _tool_env() -> dict:
     """The server's environment, its PATH led by `TOOL_DIRS` it does not already hold."""
     path = os.environ.get("PATH", "")
@@ -928,7 +906,7 @@ def _tool_env() -> dict:
 
 def run(name: str, step: Step) -> tuple[int, dict]:
     """The step, bounded: 200 with its exit and output tail, or 504 when it ran past its bound."""
-    answer = {"action": name, "label": ACTIONS[name][0], "line": step.line}
+    answer = {"action": name, "label": _all()[name][0], "line": step.line}
     extra: dict = {}
     if step.call is not None:
         code, output, *more = step.call()
@@ -955,10 +933,10 @@ def run(name: str, step: Step) -> tuple[int, dict]:
 def request(values: dict, *, jobs=None):
     """`POST /api/actions/run`'s checks before the server opens a writer; the write, as `action_route` takes it."""
     values = dict(values)
-    name = values.get("action")
-    if not isinstance(name, str) or name not in ACTIONS:
-        raise ValueError(f"Choose one of {', '.join(ACTIONS)}; nothing ran.")
-    check = ACTIONS[name][1]
+    name, actions = values.get("action"), _all()
+    if not isinstance(name, str) or name not in actions:
+        raise ValueError(f"Choose one of {', '.join(actions)}; nothing ran.")
+    check = actions[name][1]
 
     def write(connection):
         step = check(connection, values, jobs)
