@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,6 +109,12 @@ def sibling(name: str):
     here = Path(__file__).resolve().parent
     sys.path[:0] = [str(here), str(here.parent / "lib" / "sd_pack")]
     return importlib.import_module(name)
+
+
+_codex = sibling("sd_install_codex")
+MetadataRefused = _codex.MetadataRefused
+metadata_rows, invocation_bool = _codex.metadata_rows, _codex.invocation_bool
+codex_policy, codex_payload = _codex.codex_policy, _codex.codex_payload
 
 
 # ------------------------------------------------------------------- location
@@ -382,29 +389,85 @@ def discover_surfaces(checkout: Path) -> list[Surface]:
         entry = root / name
         if not entry.is_dir():
             entry = checkout / CONTRIB_DIR / name
-        if not entry.is_dir():
-            continue
-        skill = entry / SKILL_FILE
-        if not skill.is_file():
-            continue
-        # Everything beside the skill, at the path it already has. Wider than
-        # the `templates/*.md` this used to look for, and derived rather than
-        # named: a skill that grows a `references/` or a `scripts/` directory
-        # ships it without the installer needing to learn the word. `evals/`
-        # is the one word it knows: `claude plugin eval` runs it from here.
-        extras = [
-            Extra(str(path.relative_to(entry)), path)
-            for path in sorted(entry.rglob("*"))
-            if path.is_file() and path != skill and path.relative_to(entry).parts[0] != "evals"
-        ]
-        local = {extra.relative for extra in extras}
-        for cited in sorted(set(CITATION.findall(skill.read_text(encoding="utf-8")))):
-            relative = f"references/{cited}"
-            if relative in local or cited not in shared:
-                continue
-            extras.append(Extra(relative, shared[cited]))
-        surfaces.append(Surface(entry.name, skill, sorted(extras, key=lambda e: e.relative), checkout))
+        if entry.is_dir() and (entry / SKILL_FILE).is_file():
+            surfaces.append(surface_at(entry, shared, checkout))
     return surfaces
+
+
+def surface_at(entry: Path, shared: dict[str, Path], checkout: Path) -> Surface:
+    """The skill in directory `entry`, with what ships beside it; a plugin's skill too (sd:15129)."""
+    skill = entry / SKILL_FILE
+    # Everything beside the skill, at the path it already has. Wider than
+    # the `templates/*.md` this used to look for, and derived rather than
+    # named: a skill that grows a `references/` or a `scripts/` directory
+    # ships it without the installer needing to learn the word. `evals/`
+    # is the one word it knows: `claude plugin eval` runs it from here.
+    extras = [
+        Extra(str(path.relative_to(entry)), path)
+        for path in sorted(entry.rglob("*"))
+        if path.is_file() and path != skill and path.relative_to(entry).parts[0] != "evals"
+    ]
+    local = {extra.relative for extra in extras}
+    for cited in sorted(set(CITATION.findall(skill.read_text(encoding="utf-8")))):
+        relative = f"references/{cited}"
+        if relative in local or cited not in shared:
+            continue
+        extras.append(Extra(relative, shared[cited]))
+    return Surface(entry.name, skill, sorted(extras, key=lambda e: e.relative), checkout)
+
+
+@dataclass
+class PluginPayload:
+    """What the loaded plugins' manifests list for `--user` to install (sd:15129)."""
+
+    skills: list[Surface] = field(default_factory=list)
+    agents: list[Surface] = field(default_factory=list)
+    #: The `bin` commands, linked beside the pack's (sd:15130).
+    bins: list[Path] = field(default_factory=list)
+
+
+def plugin_payload(ctx: Context) -> PluginPayload:
+    """Each registered plugin's `skills` and `agents`, read as `sd plugin list` reads them (sd:15129).
+
+    `described` bounds each root's read, so a stalled mount cannot hold the
+    install. A registry or a plugin that does not read refuses: installing
+    without it would prune what it installed last time. Each surface keeps the
+    pack checkout, the one its "the sd-workflow checkout" citations name.
+    """
+    lib, plugin = sibling("sd_lib"), sibling("sd_main_plugin")
+    path = config_home(ctx.home, ctx.environ) / lib.CONFIG_RELATIVE_PATH
+    try:
+        roots = plugin.registry(lib.machine_config(path))
+    except (lib.ConfigError, plugin.Refusal) as error:
+        raise MetadataRefused(f"the plugin registry does not read: {error}") from None
+    entries = plugin.described(roots)
+    unread = [f"plugin {e['root']}: {e.get('why') or e['manifestError']}"
+              for e in entries if e.get("why") or e.get("manifestError")]
+    if unread:
+        raise MetadataRefused("a registered plugin does not read; fix it or `sd plugin remove` it, then "
+                              "re-run:\n  " + "\n  ".join(unread))
+    payload = PluginPayload()
+    shared = shared_references(ctx.checkout)
+    for entry in entries:
+        root = Path(entry["root"])
+        payload.skills += [surface_at(root / "skills" / name, shared, ctx.checkout)
+                           for name in entry.get("skills", [])]
+        payload.agents += [Surface(name, root / "agents" / f"{name}.md", checkout=ctx.checkout)
+                           for name in entry.get("agents", [])]
+        payload.bins += [root / "bin" / name for name in entry.get("bin", [])]
+    return payload
+
+
+def refuse_duplicates(surfaces: list[Surface], kind: str) -> None:
+    """One installed name per surface: a plugin's skill or agent named like the pack's, or another plugin's, refuses."""
+    seen: dict[str, Path] = {}
+    clashes = []
+    for surface in surfaces:
+        if surface.name in seen:
+            clashes.append(f"{kind} {surface.name!r}: {seen[surface.name]} and {surface.skill}")
+        seen.setdefault(surface.name, surface.skill)
+    if clashes:
+        raise MetadataRefused("two sources install one name; rename one:\n  " + "\n  ".join(clashes))
 
 
 def missing_citations(surfaces: list[Surface]) -> list[str]:
@@ -521,102 +584,6 @@ class Written:
     path: Path
     sha256: str
     kind: str
-
-
-class MetadataRefused(ValueError):
-    """Invocation metadata cannot be translated without changing its meaning."""
-
-
-def metadata_rows(data: bytes, label: str, indent: str = "") -> tuple[list[str], dict]:
-    """Read plain block-mapping keys; retain other sections as opaque bytes.
-
-    This is deliberately not YAML. Invocation controls accept lowercase booleans
-    and plain keys only. Flow mappings, aliases, quoted keys, and duplicate keys
-    refuse instead of acquiring a second interpretation.
-    """
-    try:
-        lines = data.decode("utf-8").splitlines(keepends=True)
-    except UnicodeError as error:
-        raise MetadataRefused(f"{label}: metadata is not UTF-8") from error
-    fields: dict[str, tuple[int, str]] = {}
-    for index, line in enumerate(lines):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if not line.startswith(indent):
-            raise MetadataRefused(f"{label}: unsupported indentation")
-        part = line[len(indent):].rstrip("\r\n")
-        if part.startswith(" "):
-            if not fields:
-                raise MetadataRefused(f"{label}: unsupported indentation")
-            if next(reversed(fields)) in ("disable-model-invocation", "allow_implicit_invocation"):
-                raise MetadataRefused(f"{label}: invocation controls cannot have scalar continuation lines")
-            continue
-        match = re.fullmatch(r"([a-zA-Z_][\w-]*):(?:[ \t]+(.*))?", part)
-        if match is None:
-            raise MetadataRefused(f"{label}: unsupported mapping syntax: {part}")
-        key, value = match.group(1), match.group(2) or ""
-        if key in fields:
-            raise MetadataRefused(f"{label}: duplicate {key}")
-        fields[key] = (index, value)
-    return lines, fields
-
-
-def invocation_bool(value: str, label: str) -> bool:
-    match = re.fullmatch(r"(true|false)(?:[ \t]+#.*)?", value.strip())
-    if match is None:
-        raise MetadataRefused(f"{label}: expected plain true or false")
-    return match.group(1) == "true"
-
-
-def codex_policy(data: bytes, allow: bool | None) -> bytes:
-    """Preserve interface/dependency bytes and insert one compatible policy."""
-    lines, fields = metadata_rows(data, "agents/openai.yaml")
-    entry = f"  allow_implicit_invocation: {str(allow).lower()}\n"
-    if "policy" not in fields:
-        if allow is None:
-            return data
-        separator = b"" if not data or data.endswith(b"\n") else b"\n"
-        return data + separator + b"policy:\n" + entry.encode()
-    start, value = fields["policy"]
-    if value.split("#", 1)[0].strip():
-        raise MetadataRefused("agents/openai.yaml: policy requires a block mapping")
-    end = min((row[0] for row in fields.values() if row[0] > start), default=len(lines))
-    _, policy = metadata_rows("".join(lines[start + 1:end]).encode(), "policy", "  ")
-    if "allow_implicit_invocation" in policy:
-        actual = invocation_bool(policy["allow_implicit_invocation"][1], "policy")
-        if allow is not None and actual != allow:
-            raise MetadataRefused("agents/openai.yaml: conflicting invocation policy")
-        return data
-    if allow is None:
-        return data
-    if not lines[start].endswith("\n"):
-        lines[start] += "\n"
-    lines.insert(start + 1, entry)
-    return "".join(lines).encode()
-
-
-def codex_payload(surface: Surface) -> tuple[bytes, dict[str, bytes], bool]:
-    """Translate only the Claude command marker, never the Markdown body."""
-    body = surface.skill.read_bytes()
-    extras = {extra.relative: extra.source.read_bytes() for extra in surface.extras}
-    if not body.startswith(b"---\n") and not body.startswith(b"---\r\n"):
-        return body, extras, False
-    match = re.match(br"\A---\r?\n(.*?)^---[ \t]*\r?\n", body, re.M | re.S)
-    if match is None:
-        raise MetadataRefused(f"{surface.name}: unterminated frontmatter")
-    lines, fields = metadata_rows(match.group(1), surface.name)
-    marker = fields.get("disable-model-invocation")
-    if marker is None:
-        if "agents/openai.yaml" in extras:
-            codex_policy(extras["agents/openai.yaml"], None)
-        return body, extras, False
-    index, value = marker
-    allow = not invocation_bool(value, surface.name)
-    del lines[index]
-    body = body[:match.start(1)] + "".join(lines).encode() + body[match.end(1):]
-    key = "agents/openai.yaml"
-    extras[key] = codex_policy(extras.get(key, b""), allow)
-    return body, extras, True
 
 
 #: A skill's citation of a file in the pack checkout, which an installed copy does not sit in (sd:11300):
@@ -1082,6 +1049,11 @@ def bin_commands(checkout: Path) -> list[str]:
                   and entry.is_file() and os.access(entry, os.X_OK) and entry.name not in hooks)
 
 
+def command_sources(checkout: Path, plugin_bins: Iterable[Path] = ()) -> list[Path]:
+    """The pack's `bin/` commands, then each plugin's `bin` (sd:15130): what `--user` links and verify checks."""
+    return [checkout / "bin" / name for name in bin_commands(checkout)] + list(plugin_bins)
+
+
 @dataclass(frozen=True)
 class Link:
     """One command's link: where it goes, what it points at, what is there now."""
@@ -1096,7 +1068,8 @@ class LinkFailed(Exception):
     """A link could not be made; whatever this run linked has been unlinked."""
 
 
-def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = None) -> list[Link]:
+def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = None,
+              plugin_bins: Iterable[Path] = ()) -> list[Link]:
     """Classify `bin_dir/<name>` for every command, before anything is written.
 
     "Ours" is a symlink, absolute or relative, that resolves to this checkout's
@@ -1111,9 +1084,9 @@ def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = N
     """
     recorded = recorded or {}
     plans: list[Link] = []
-    for name in bin_commands(checkout):
+    for target in command_sources(checkout, plugin_bins):
+        name = target.name
         path = bin_dir / name
-        target = checkout / "bin" / name
         if not path.is_symlink() and not path.exists():
             state = "absent"
         elif path.is_symlink() and _resolves_to(path, target):
@@ -1799,10 +1772,18 @@ def cmd_user(ctx: Context, out) -> int:
     # as one from the working checkout before sd:3009; any other checkout
     # still refuses them, so a worktree's `--user` moves no machine link (sd:3141).
     serving = ctx.checkout.resolve() == serving_tree(ctx.home, ctx.environ).resolve()
+    # Before any write: a refusal here leaves the last install whole (sd:15129).
+    try:
+        plugins = plugin_payload(ctx)
+        refuse_duplicates([Surface(path.name, path) for path in command_sources(ctx.checkout, plugins.bins)],
+                          "command")
+    except MetadataRefused as problem:
+        print(f"error: {problem}", file=out)
+        return 1
     plans = link_plan(ctx.checkout, bin_dir, {
         row["path"]: row["target"] for row in owned_entries(recorded)
         if row.get("kind") == "link" and isinstance(row.get("path"), str) and isinstance(row.get("target"), str)
-    } if serving else None)
+    } if serving else None, plugins.bins)
     for plan in plans:
         if plan.state == "foreign":
             print(
@@ -1864,11 +1845,14 @@ def cmd_user(ctx: Context, out) -> int:
     # an `except` clause, and Python unbinds it at the end of that clause, so
     # reusing the name here is a read of a deleted variable on every path that
     # took the refusal.
+    surfaces += plugins.skills
+    agents = discover_agents(ctx.checkout) + plugins.agents
     for uncited in missing_citations(surfaces):
         print(f"warning: {uncited} is cited but not shipped", file=out)
 
-    agents = discover_agents(ctx.checkout)
     try:
+        refuse_duplicates(surfaces, "skill")
+        refuse_duplicates(agents, "agent")
         render_files = render_plan(surfaces, ctx.homes, "skill")
         render_files += render_plan(agents, ctx.agents, "agent")
         render_collisions(render_files, owned_entries(recorded))
@@ -2136,13 +2120,17 @@ def verify_receipt(ctx: Context, receipt: dict) -> dict:
 
 def verification_payload(ctx: Context, receipt: dict) -> list:
     """What `--user` renders from this checkout, without opening the live database."""
+    plugins = plugin_payload(ctx)
     surfaces = discover_surfaces(ctx.checkout)
     found = {surface.name for surface in surfaces}
     missing = named_skills(ctx.checkout) - found
     if missing:
         raise MetadataRefused("missing source skills: " + ", ".join(sorted(missing)))
-    return (render_plan(surfaces, ctx.homes, "skill")
-            + render_plan(discover_agents(ctx.checkout), ctx.agents, "agent"))
+    surfaces += plugins.skills
+    agents = discover_agents(ctx.checkout) + plugins.agents
+    refuse_duplicates(surfaces, "skill")
+    refuse_duplicates(agents, "agent")
+    return render_plan(surfaces, ctx.homes, "skill") + render_plan(agents, ctx.agents, "agent")
 
 
 def verify_rendered(ctx: Context, receipt: dict) -> list[dict]:
@@ -2217,8 +2205,12 @@ def verify_commands(ctx: Context, receipt: dict) -> tuple[list[dict], dict[str, 
     recorded = {row["path"]: row for row in receipt["owned"] if row["kind"] == "link"}
     resolved = {}
     results = []
-    for name in bin_commands(ctx.checkout):
-        source = ctx.checkout / "bin" / name
+    try:
+        theirs = plugin_payload(ctx).bins
+    except MetadataRefused:
+        theirs = []  # `verify_rendered` reports the registry that does not read, in this same run
+    for source in command_sources(ctx.checkout, theirs):
+        name = source.name
         link = link_directory(ctx, receipt) / name
         row = recorded.pop(str(link), {})
         found = shutil.which(name, path=search)

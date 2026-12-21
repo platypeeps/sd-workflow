@@ -908,7 +908,8 @@ class Judge(unittest.TestCase):
 class Stacked(Case):
     """sd:14233: a branch reset onto a pull request stacked on a feature branch is measured from that branch."""
 
-    def test_a_stacked_branch_reviews_from_its_pull_requests_base_and_blocks_before_the_lane(self):
+    def stack(self) -> str:
+        """A topic pull request stacked on `feature/x`, the builder's reset target; the feature commit."""
         tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
         feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
         topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
@@ -919,6 +920,10 @@ class Stacked(Case):
             {"url": "https://github.com/fixture/repo/pull/8", "head": "other", "base": "release", "state": "open",
              "sha": support.git(self.repo, "rev-parse", "origin/main")}]))  # main holds its head: no stack
         (self.plans / "stack.txt").write_text(topic)
+        return feature
+
+    def test_a_stacked_branch_reviews_from_its_pull_requests_base_and_blocks_before_the_lane(self):
+        feature = self.stack()
         self.press()
         self.write_pr()
         self.plan(claude=["stack"], sd_review=["clean"])
@@ -929,6 +934,21 @@ class Stacked(Case):
         [review] = self.calls("sd-review")
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
+
+    def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
+        """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
+        reads from its fork off the pull request's base, not the default branch."""
+        feature = self.stack()
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        ended = self.supervisor().run()
+        self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
+        _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
+        self.assertIn("--verify-report", verify)
+        self.assertNotIn("--verify-report", retry)
+        self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
+        self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
 
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
@@ -7699,6 +7719,22 @@ class ItemCap(Case):
         them no more, as `test_an_applied_cap_ruling_is_no_standing_ruling_after` holds for the same build."""
         question, _prompt = self.fresh_build_after_answer(self.MIXED)
         add_note(self.db, self.items[0], "comment", f"Build run {'0' * 32} ruling 1 at {'a' * 40}: FIX, x")
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
+
+    def test_a_reopened_item_carries_no_cap_ruling_of_shipped_work(self):
+        """Sd:14952: fresh Build B carried A's cap answer and shipped; reopened, the item's next Build C read
+        the same answer, unapplied by any ruling round, as a standing ruling on new work."""
+        question, prompt = self.fresh_build_after_answer(self.MIXED)
+        self.assertIn(f"Ruling on note #{question['id']}", prompt)
+        # B lands: its run ends done, its row and the item with it (`build_lane.enqueued`).
+        self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = created_at WHERE id = ?",
+                        (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (build.clock(), self.bundle["id"]))
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (self.bundle["build"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (self.items[0],))  # reopened
+        build.queue(self.db, [self.items[0]], who="operator")
+        self.claim_again()
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
 

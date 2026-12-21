@@ -14033,9 +14033,11 @@ class HostedOrder(Lane):
 
     @contextlib.contextmanager
     def git_silent(self, path: pathlib.Path, how: str) -> Iterator[None]:
-        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None."""
+        """git gives no answer in `path`, as under lane load: `repo_root` times out, or `git_dirs` says None,
+        at once or only after its first answer (`git_dirs_later`, a second read that times out, sd:14932)."""
         silent = path.resolve()
         real_root, real_dirs = sd_lib.repo_root, sd_lib.git_dirs
+        answered: list[Any] = []
 
         def repo_root(start: Any = None) -> Any:
             if how == "repo_root" and pathlib.Path(start).resolve() == silent:
@@ -14043,7 +14045,12 @@ class HostedOrder(Lane):
             return real_root(start)
 
         def git_dirs(root: Any) -> Any:
-            return None if how == "git_dirs" and pathlib.Path(root).resolve() == silent else real_dirs(root)
+            if pathlib.Path(root).resolve() != silent or how not in {"git_dirs", "git_dirs_later"}:
+                return real_dirs(root)
+            if how == "git_dirs_later" and not answered:
+                answered.append(root)
+                return real_dirs(root)
+            return None
         with mock.patch.object(sd_lib, "repo_root", repo_root), mock.patch.object(sd_lib, "git_dirs", git_dirs):
             yield
 
@@ -14077,6 +14084,32 @@ class HostedOrder(Lane):
                     self.assertRaisesRegex(sd_lane.LaneError, "git gave no answer"):
                 sd_lane.run_hosted(self.environ, self.ship, skip=[named])
         self.assertEqual(order, [])
+
+    def test_a_runner_whose_skip_git_reads_once_names_its_lane(self) -> None:
+        """sd:14932: `lane_checkout` read `git_dirs` and then `main_worktree_root` read it again; a second
+        read that timed out kept a linked worktree, the skip named no lane, and the run merged its own
+        lane's entries. One read names the main checkout: the run refuses, every entry stays pending."""
+        self.three_entries()
+        named = self.linked(self.repo, "pack-wt-14932")
+        with self.git_silent(named, "git_dirs_later"), \
+                self.assertRaisesRegex(sd_lane.LaneError, "--skip names this lane"):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, skip=[named])
+        self.assertEqual((self.merged_items(), [row["status"] for row in self.entries()]), ([], ["pending"] * 3))
+
+    def test_a_hosted_run_whose_skip_git_reads_once_leaves_its_lane(self) -> None:
+        """sd:14932: the tick's skip, a linked worktree whose second `git_dirs` read timed out, named no
+        lane, so the tick started the lane its own job runs. One read names it: the tick leaves it alone."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        named = self.linked(later, "zeta-wt-14932")
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with self.git_silent(named, "git_dirs_later"), patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[named])
+        self.assertEqual(order, [self.repo])
+        self.assertIn({"path": str(later), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
 
     def test_a_hosted_lane_git_cannot_read_is_neither_started_nor_waited_for(self) -> None:
         """sd:14109 lane review: with skips set, a hosted lane whose own checkout git cannot read may be one
