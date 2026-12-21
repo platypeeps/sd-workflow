@@ -709,11 +709,12 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         return f"origin/{stacked[0]}" if stacked else self.default_base()
 
     def stacked(self) -> tuple[str, str] | None:
-        """sd:14233: `(base, url)` of the open pull request whose head this branch holds and that targets a
-        branch other than `default_base`: a builder reset the branch onto a stacked pull request. None before
-        the worktree exists, off GitHub, when no origin branch but the default base is under the head (no gh
-        call then), or when no such pull request is open. A head the default base holds too is no stack. A
-        failed read raises `Unread`, never a guessed base; the base is fetched once found.
+        """sd:14233: `(base, url)` of the nearest open pull request whose head this branch holds, when it
+        targets a branch other than `default_base`: a builder reset the branch onto a stacked pull request.
+        A nearer one that targets the default base, or ties, outranks an older stacked one (sd:15109). None
+        before the worktree exists, off GitHub, when no origin branch but the default base is under the head
+        (no gh call then), or when no such pull request is open. A head the default base holds too is no
+        stack. A failed read raises `Unread`, never a guessed base; the base is fetched once found.
         """
         if not (self.work / ".git").exists():  # a folder git has not made a worktree yet holds no refs to read
             return None
@@ -737,14 +738,19 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                     isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key]
                                                   for key in ("url", "baseRefName", "headRefOid")) for row in rows):
                 raise Unread("gh pr list gave no pull requests with a url, base and head")
-            self.open_pulls = [row for row in rows if f"origin/{row['baseRefName']}" != default]
-        held = [row for row in self.open_pulls
-                if self.ancestor(row["headRefOid"], "HEAD") and not self.ancestor(row["headRefOid"], default)]
-        if not held:
+            self.open_pulls = rows
+        def holds(row: dict) -> bool:
+            return self.ancestor(row["headRefOid"], "HEAD") and not self.ancestor(row["headRefOid"], default)
+        held = [row for row in self.open_pulls if f"origin/{row['baseRefName']}" != default and holds(row)]
+        if not held:  # the pull requests into the default base are read only to outrank a stack (sd:15109)
             return None
-        nearest = min(held, key=lambda row: int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
-                                                       f"{row['headRefOid']}..HEAD"], env=self.env)))
+        held += [row for row in self.open_pulls if f"origin/{row['baseRefName']}" == default and holds(row)]
+        nearest = min(held, key=lambda row: (int(_read([*self.tools.git, "-C", str(self.work), "rev-list", "--count",
+                                                        f"{row['headRefOid']}..HEAD"], env=self.env)),
+                                             f"origin/{row['baseRefName']}" != default))
         base = nearest["baseRefName"]
+        if f"origin/{base}" == default:
+            return None
         if base not in self.stack_fetched:
             _read([*self.tools.git, "-C", str(self.work), "check-ref-format", "--branch", base], env=self.env)
             _read([*self.tools.git, "-C", str(self.work), "fetch", "-q", "--no-tags", "origin",

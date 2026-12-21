@@ -930,6 +930,28 @@ class Stacked(Case):
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
 
+    def test_a_nearer_pull_request_to_main_outranks_an_older_stacked_one(self):
+        """sd:15109: a head on a stacked pull request, then a nearer one targeting main, is not stacked."""
+        tree = support.git(self.repo, "rev-parse", "origin/main^{tree}")
+        feature = support.git(self.repo, "commit-tree", tree, "-p", "origin/main", "-m", "feature")
+        topic = support.git(self.repo, "commit-tree", tree, "-p", feature, "-m", "topic")
+        near = support.git(self.repo, "commit-tree", tree, "-p", topic, "-m", "near")
+        support.git(self.repo, "push", "-q", "origin", f"{feature}:refs/heads/feature/x",
+                    f"{topic}:refs/heads/topic", f"{near}:refs/heads/near")
+        (self.plans / "pulls.json").write_text(json.dumps([
+            {"url": "https://github.com/fixture/repo/pull/7", "head": "topic", "base": "feature/x", "state": "open",
+             "sha": topic},
+            {"url": "https://github.com/fixture/repo/pull/9", "head": "near", "base": "main", "state": "open",
+             "sha": near}]))
+        (self.plans / "stack.txt").write_text(near)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["stack"], sd_review=["clean"])
+        ended = self.supervisor(checks=lambda work: [PASS]).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        [review] = self.calls("sd-review")
+        self.assertNotIn("--base", review["argv"])
+
     def test_an_unstacked_build_proceeds_on_the_default_base_while_gh_fails(self):
         """A failed GitHub read stops only a build some origin branch under the head may stack on."""
         self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
