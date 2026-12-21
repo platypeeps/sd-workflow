@@ -520,8 +520,9 @@ def ruleset_gap(read: dict[str, Any]) -> str:
 
     The gate reads a rule it cannot place as not enforced; a declaration lasts, so here each such rule
     is a gap (review of sd:15103): no list of rules, a rule that is no object, names no or a blank type
-    or cites no ruleset id, a ruleset with no known `enforcement`, and a `pull_request` rule whose method list is
-    absent or of another shape. An absent list the gate reads as "every method"; here it is unknown.
+    or cites no ruleset id, a ruleset with no known `enforcement`, and a `pull_request` rule whose method
+    list is absent or of another shape. An absent list the gate reads as "every method"; here it is
+    unknown.
     """
     if read.get("error"):
         return str(read["error"])
