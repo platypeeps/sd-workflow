@@ -93,7 +93,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sd_db import operations, reads, today
+from sd_db import lane_rows, operations, reads, today
 from sd_db.errors import SdDbError
 from sd_db.runner import queue_state as runner_state
 
@@ -662,7 +662,8 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
-                who = reads.lane_reviewers(entry) or \
+                waits = lane_rows.waits_on_pr(entry)  # held for an approval or a running check, not failed (sd:15119)
+                who = reads.lane_reviewers(entry) or ("checks" if waits else None) or \
                     WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")  # sd:12011, sd:12463
                 reason = (str(entry.get("reason") or "").strip().splitlines() or [status])[0]
                 head = str(entry.get("expected_head") or "")
@@ -672,7 +673,7 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                           "log": str(log or "") or None, **_review_fields(entry, lane, reviews)
                           } if status == "failed" else {}
                 blocked.append({**base, "state": "blocked", "status": status, "step": entry.get("step"),
-                                "reason": reason, "who": who, "finished": entry.get("finished_at"),
+                                "reason": reason, "who": who, "waits": waits, "finished": entry.get("finished_at"),
                                 "head": head[:12], "expected_head": head, **failed})
         elif status == "cancelled" and latest.get(item) is entry:
             finished = _when(entry.get("finished_at"))
@@ -751,7 +752,8 @@ def _blocked(connection, row: dict) -> dict:
 
 #: The lane states that keep an item's row in the lane: its pull request waits there, not on review (pack sd:7859).
 #: A `prepared` blocked entry is the exception: in a repo whose `runner_merge` is manual the lane stops there and the
-#: pull request waits on a person's review, so its row shows the wait beside its Approve. A landed row is the lane's
+#: pull request waits on a person's review, so its row shows the wait beside its Approve; so is one whose merge waits
+#: on the pull request (`waits`, sd:15119). A landed row is the lane's
 #: last word until the next sync notes the merge (sd:7863): a just-merged item read "blocked: PR". A cancelled entry
 #: left its pull request open, so its wait still shows.
 LANED = ("merging", "next", "tripped", "blocked", "landed")
@@ -763,14 +765,15 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
     """Pack sd:7859: each item whose linked pull request is open in a waiting lane, `{"rows", "error"}`.
 
     An item with a lane row in `LANED` keeps its lane state and is left out; so is a `done` one. A
-    blocked row that stopped `prepared` waits on review: its item is a row here, and the page draws the two as one.
+    blocked row that stopped `prepared`, or whose merge `waits` on the pull request (sd:15119), is a row here too:
+    the page draws the two as one.
     A read that failed is its `error` and no rows, never an empty answer; an item it skipped is named in `error`
     beside the other rows (sd:7863).
     """
     from sd_db import contributions, today
 
-    laned = {row.get("item") for lane in lanes for row in lane["rows"]
-             if row.get("state") in LANED and not (row.get("state") == "blocked" and row.get("status") == "prepared")}
+    laned = {row.get("item") for lane in lanes for row in lane["rows"] if row.get("state") in LANED
+             and not (row.get("state") == "blocked" and (row.get("status") == "prepared" or row.get("waits")))}
     skipped: list[str] = []
     try:
         waits = contributions.pr_waits(connection, now=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(clock)),

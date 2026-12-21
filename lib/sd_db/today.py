@@ -18,6 +18,7 @@ from typing import Any, Iterable
 
 from . import hub
 from .build import HEALTH, LANE_STEPS, waiting_on
+from .lane_rows import WAITS_ON_PR, waits_on_pr
 from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
@@ -45,7 +46,7 @@ from .workflow import BUILD_FOLLOWUP, is_item_id
 #: `sd_lane.KEY_PREFIX`: a lane entry is the newest `checkpoint` row of its key.
 LANE_KEY_PREFIX = "lane:v1:"
 #: Lane states in the order `landing` lists them; the queue holds the first two.
-LANE_ORDER = ("running", "pending", "prepared", "tripped", "handed_back", "failed", "skipped")
+LANE_ORDER = ("running", "pending", "prepared", WAITS_ON_PR, "tripped", "handed_back", "failed", "skipped")
 #: The section keys of `sections`, in the order every renderer prints them.
 ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered", "planned", "blocked", "unscheduled", "actions", "work")
 #: A choice line of a decision, as the dashboard's Decisions reads one (sd:3012).
@@ -490,7 +491,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     and `gate`, the machine's gate slots.
 
     An entry carries `entry` (its lane id), `repository` (GitHub `owner/name`),
-    `status`, `step`, `place`, `since` and `why`: what a prepared entry's item
+    `status` (`waits on PR` for a merge its pull request holds, `lane_rows.waits_on_pr`),
+    `step`, `place`, `since` and `why`: what a prepared entry's item
     waits on (`_wait_reason`), written after the entry's enqueue, else "". Newest is by the order the hub took
     the entries in, as `sd_lane.newest_entry` reads it; an entry of a done
     item shows only while it is still queued. `place` counts the
@@ -560,7 +562,9 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         if entry.get("status") in queued:
             place = places[repository] = places.get(repository, 0) + 1
         found.append({"id": entry.get("item"), "repo": keys.get(repository.lower()), "entry": entry["id"],
-                      "repository": repository, "status": entry.get("status"), "step": entry.get("step"),
+                      "repository": repository, "step": entry.get("step"),
+                      # A merge held for an approval or a running check waits; it did not fail (sd:15119).
+                      "status": WAITS_ON_PR if waits_on_pr(entry) else entry.get("status"),
                       "reviewers": lane_reviewers(entry),
                       "place": place, "since": entry.get("started_at") or entry["queued_at"],
                       "title": row["title"] if row is not None else entry.get("title", ""),

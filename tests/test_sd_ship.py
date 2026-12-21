@@ -8657,6 +8657,23 @@ roles:
         self.assertIn(["gh", "pr", "checks"], calls)
         self.assertNotEqual(str(refusal), "stopped at readiness")
 
+    def test_a_watch_that_runs_out_waits_on_the_checks(self):
+        """sd:15119: `gh pr checks --watch` past its limit ended the merge as `command_failed`; the checks still run.
+        A watch that ends on a failed check keeps its own refusal."""
+        real = ship.run
+        for command, code in ((["sleep", "5"], "ci_pending"), (["false"], None)):
+            self.doCleanups()
+            self.setUp()
+            self.prepare()
+            def slow(root, argv, _command=command, **options):
+                watching = argv[:3] == ["gh", "pr", "checks"]
+                return real(root, _command, timeout=0.2) if watching else real(root, argv, **options)
+            with self.subTest(code=code), patch.object(ship.sd_lib, "repo_ci", return_value="github"), \
+                    patch_family(ship, "run", slow), self.assertRaises(ship.Refusal) as caught:
+                self.merge("--watch")
+            found = caught.exception.workflow["blocker"]["code"]
+            self.assertEqual(found == "ci_pending", code == "ci_pending", found)
+
     def test_forged_delivery_trailer_cannot_turn_a_slice_into_completion(self):
         """sd:2999: the body's `Delivers:` line is stripped, so only `--deliver` delivers."""
         body = self.directory / "body.txt"
@@ -13853,7 +13870,28 @@ class DeclaredGapCase(unittest.TestCase):
         self.local_ci()
         self.local_green()
         self.optional_check_open()
-        self.refuse(r"CI is not passing on .*: Analyze \(python\)", "ci_not_passing")
+        self.refuse(r"CI is not passing on .*: Analyze \(python\)", "ci_pending")
+
+    def test_a_required_check_that_still_runs_is_a_wait_not_a_failure(self):
+        """sd:15119: a running required check, a pending required status and GitHub's `blocked` for either were
+        `ci_not_passing` or `merge_rules_unconfirmed`, which read as a failed merge. One failed check beside a
+        running one is a failure still, and so is a `blocked` that no running check explains."""
+        running, passed, failed = ("in_progress", None), ("completed", "success"), ("completed", "failure")
+        for label, route, state, code in (
+            ("running", (running,), "CLEAN", "ci_pending"),
+            ("running, blocked", (running,), "BLOCKED", "ci_pending"),
+            ("a failed run beside a running one", (running, failed), "CLEAN", "ci_not_passing"),
+            ("failed, blocked", (failed,), "BLOCKED", "merge_rules_unconfirmed"),
+            ("passed, blocked", (passed,), "BLOCKED", "merge_rules_unconfirmed"),
+        ):
+            with self.subTest(label=label), patch.object(ship.time, "sleep"):
+                self.restart()
+                self.ruleset_protection()
+                self.green()
+                pull = next(iter(self.remote.pull_requests.values()))
+                pull.checks = [self.check("route", status=status, conclusion=conclusion) for status, conclusion in route]
+                pull.merge_state_status = state
+                self.refuse("", code)
 
     def test_a_blocked_answer_after_the_gate_post_is_read_again_until_clean(self):
         self.declare()
@@ -14522,17 +14560,18 @@ class DeclaredGapCase(unittest.TestCase):
                 self.assertEqual(self.puts(), 0)
 
     def test_status_history_is_read_newest_first_per_context(self):
-        for history, puts in (("success,pending", 1), ("success,failure", 1), ("failure,success", 0), ("pending,success", 0)):
+        for history, code in (("success,pending", None), ("success,failure", None), ("failure,success", "ci_not_passing"),
+                              ("pending,success", "ci_pending")):
             with self.subTest(history=history):
                 self.restart()
                 self.declare()
                 self.green()
                 self.double.statuses = [{"context": "legacy", "state": state, "sha": self.head()} for state in history.split(",")]
-                if puts:
+                if code is None:
                     self.merge()
                     self.assertEqual(self.puts(), 1)
                 else:
-                    self.refuse("status is not passing", "ci_not_passing")
+                    self.refuse("status is not passing", code)
 
     def test_nothing_validated_the_head_refuses(self):
         self.declare()

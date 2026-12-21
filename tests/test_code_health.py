@@ -645,7 +645,6 @@ COMPLEX = frozenset({
     "lib/sd_pack/sd_registry.py::parse",  # 26
     "lib/sd_pack/sd_registry.py::url_response",  # 26
     "lib/sd_pack/sd_research_pins.py::report",  # 25
-    "lib/sd_pack/sd_ship_remote.py::GitHub.ready",  # 29
     "lib/sd_pack/sd_writing.py::register",  # 22
     "lib/sd_pack/sd_writing.py::run",  # 37
 })

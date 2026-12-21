@@ -87,6 +87,7 @@ from urllib.parse import quote
 
 from sd_db import operations, progress, reads
 from sd_db.errors import SdDbError
+from sd_db.lane_rows import WAITS_ON_PR
 
 from . import (
     active_sessions,
@@ -524,7 +525,7 @@ def _owed_by(row) -> str | None:
 
 def lane_rows(lanes: list[dict]) -> list[dict]:
     """Each lane's blocked and tripped entries as Needs you rows (sd:5921, sd:14254): broken, and keyed on the head the
-    entry ended at. A tripped one waits on the lead's split or Release in Queue, and carries its hold as `tripped`.
+    entry ended at; one whose merge waits on its pull request asks for a look (sd:15119). A tripped one waits on the lead's split or Release in Queue, and carries its hold as `tripped`.
 
     The row carries what Queue's Retry and Approve post (`/api/queue/move`): the repo path, the item, the lane's
     revision and the full head, so Today's Retry acts on the entry the read showed and nothing newer; and, from a failed
@@ -536,10 +537,10 @@ def lane_rows(lanes: list[dict]) -> list[dict]:
             if row.get("state") not in ("blocked", "tripped"):
                 continue
             where = row.get("step") or row.get("status") or "the lane"
-            tripped = row["state"] == "tripped"
-            out.append({"rank": FAILED, "kind": "lane", "id": f"lane:{lane['repo']}:{row['item']}:{row.get('head') or ''}",
-                        "what": f"{lane['repo']} sd:{row['item']} " + ("tripped the lane circuit breaker" if tripped
-                                                                       else f"blocked at {where}"),
+            tripped, waits = row["state"] == "tripped", bool(row.get("waits"))
+            out.append({"rank": ATTENTION if waits else FAILED, "kind": "lane", "id": f"lane:{lane['repo']}:{row['item']}:{row.get('head') or ''}",
+                        "what": f"{lane['repo']} sd:{row['item']} " + ("tripped the lane circuit breaker" if tripped else WAITS_ON_PR
+                                                                       if waits else f"blocked at {where}"),
                         "detail": row.get("tripped") if tripped else
                         f"{row.get('who') or 'lane'}: {row.get('reason') or row.get('status')}",
                         "tripped": row.get("tripped"),

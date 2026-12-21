@@ -1205,6 +1205,9 @@ The merge lane:
   A hand-run prepare-and-merge chain jumps the queue and leaves no log. Verbs: `enqueue|list|retry|cancel|move|hold|release|run|watch|prune`.
 - `lane retry <item>` queues a failed, skipped or prepared entry again at its head; a cancelled one needs `--expected-head`.
   It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
+- An entry that stopped at its merge resumes there: the retry merges the pull request's head and runs no prepare,
+  so an approval keeps its head. It prepares again only when that head cannot merge as it is, such as a moved base.
+- `waits on PR`: the merge waits on an approval or on a check that still runs. It did not fail; retry once it is done.
 - Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head, not retry it:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
 - A plain Retry refuses a run parked at the round cap whose last two review rounds left the same blockers at one
@@ -1335,6 +1338,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
   - Review: the pull request waits on a person: on you (changes asked for, a failing check, a comment to answer) or on reviewers.
   - Blocked: a build, a review or a lane entry failed, or the build waits on another item. The row says why and who acts.
+    A row that says `waits on PR` did not fail: its merge waits on an approval or on a check that still runs.
   - Advisory: a review filed the item for a later fix. Show advisories lists these rows.
   - Parked: the item is set aside, by hand or by the nightly prune. The Parked filter lists these rows.
 - Each move:
