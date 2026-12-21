@@ -158,7 +158,8 @@ class ReviewSteps:
             unknown += 1
             answer = None
             if prior:  # `sd-review` can refuse a verify plan (input past its bound): retry the branch in full
-                argv, prior = argv[:argv.index("--verify-report")], None  # verify args close the argv
+                # verify args close the argv; a stacked branch's full review keeps its fork base (sd:15105)
+                argv, prior = [*argv[:argv.index("--verify-report")], *self.stacked_base(head)], None
         if answer is None:
             return self.finish("blocked", f"the review gave no answer twice at {head[:12]}; see {self.out('review')}")
         # A blocking report this run settles to a pass is no pass `sd-review` recorded for the lane (sd:10919).
@@ -310,12 +311,16 @@ class ReviewSteps:
         else:
             prior = self.prior_review(head)
         verify = ["--verify-report", str(self.out("prior")), "--base", prior["subject"]["head"]] if prior else []
-        if not prior and self.stacked():  # a stacked branch's own change, from its fork off the PR base (sd:14233)
-            verify = ["--base", _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head],
-                                      env=self.env).strip()]
         # The gate runs `make precheck` alone; the lane prepare runs the suites (sd:11147).
         return [*self.tools.review, "-C", str(self.work), "--scope", "branch", "--json", "--precheck-only",
-                *verify], prior
+                *(verify or self.stacked_base(head))], prior
+
+    def stacked_base(self, head: str) -> list[str]:
+        """A full review's `--base`: a stacked branch's own change, from its fork off the PR base (sd:14233)."""
+        if not self.stacked():
+            return []
+        return ["--base", _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head],
+                                env=self.env).strip()]
 
     def verified_digest(self) -> str | None:
         """The digest of the prior report this round's review verified, from its own report; None if none."""
