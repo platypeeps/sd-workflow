@@ -2964,8 +2964,11 @@ class Supervise(Case):
         (tests / "test_caps.py").write_text("# select-tests: always-run\nimport unittest\n")
         (tests / "test_names.py").write_text("x = 1\n# select-tests: always-run  \n")
         (tests / "test_other.py").write_text("# select-tests: always-run, not this one\n")
+        (tests / "sd_db").mkdir()
+        (tests / "sd_db" / "test_marks.py").write_text("# select-tests: always-run\n")
         prompt = build_run.BRIEF.format(**supervisor.brief())
-        self.assertIn("python3 -m unittest tests.test_caps tests.test_names\n", prompt)
+        self.assertIn("python3 -m unittest tests.sd_db.test_marks tests.test_caps tests.test_names\n", prompt)
+        self.assertIn("after each merge of main", " ".join(prompt.split()), "main can tighten a rule (sd:15149)")
         self.assertNotIn("test_other", prompt)
 
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
@@ -7477,14 +7480,14 @@ class ItemCap(Case):
         assert bundle is not None
         self.bundle = bundle
 
-    def runs_before(self, *rounds, members=1):
+    def runs_before(self, *rounds, members=1, parked="a.py:2 pin check"):
         """A build of `members` items blocked in earlier runs, `rounds` blocking review rounds each, each run its
-        own builder session; then the Retry's run, claimed."""
+        own builder session, that left the blockers `parked`; then the Retry's run, claimed."""
         self.press(members)
         for at, count in enumerate(rounds):
             self.db.execute("UPDATE runner_run SET review_round = ?, session_id = ? WHERE id = ?",
                             (count, f"session-{at}", self.bundle["id"]))
-            build.end(self.db, self.bundle["id"], "blocked", f"{count} review rounds left blockers: a.py:2 pin check")
+            build.end(self.db, self.bundle["id"], "blocked", f"{count} review rounds left blockers: {parked}")
             self.release()
             build.retry(self.db, self.bundle["build"], who="operator")
             self.claim_again()
@@ -7494,9 +7497,9 @@ class ItemCap(Case):
         return [dict(row) for row in self.db.execute(
             "SELECT id, body FROM note WHERE item = ? AND kind = 'question' ORDER BY id", (self.items[0],))]
 
-    def capped_run(self, review="blocking", members=1):
+    def capped_run(self, review="blocking", members=1, **before):
         """A run after 3 blocking rounds over 2 runs whose first review blocks: past the cap."""
-        self.runs_before(2, 1, members=members)
+        self.runs_before(2, 1, members=members, **before)
         self.plan(claude=["pass", "fix1"], sd_review=[review, "clean"])
         return self.supervisor().run()
 
@@ -7825,7 +7828,8 @@ class ItemCap(Case):
         """Sd:14275, the other side: once a ruling round recorded its rulings, a later fresh Build carries
         them no more, as `test_an_applied_cap_ruling_is_no_standing_ruling_after` holds for the same build."""
         question, _prompt = self.fresh_build_after_answer(self.MIXED)
-        add_note(self.db, self.items[0], "comment", f"Build run {'0' * 32} ruling 1 at {'a' * 40}: FIX, x")
+        [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+        add_note(self.db, self.items[0], "comment", f"Build run {asker} ruling 1 at {'a' * 40}: FIX, x")
         prompt = build_run.BRIEF.format(**self.supervisor().brief())
         self.assertNotIn(f"Ruling on note #{question['id']}", prompt)
 
@@ -7865,13 +7869,13 @@ class ItemCap(Case):
         self.assertNotIn("a.py:2 pin check", prompt)
         self.assertNotIn("Class pass", prompt)
 
-    def held_split_brief(self, *, between=None, members=3):
+    def held_split_brief(self, *, between=None, members=3, ruling="1: reject - covered", **before):
         """The capped bundle's lead answers its question, `between` writes after the answer, then a subset
         Retry holds its split, and the fresh Build's brief."""
-        self.capped_run(members=members)
+        self.capped_run(members=members, **before)
         self.release()
         [question] = self.questions()
-        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: reject - covered")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {ruling}")
         if between:
             between()
         build.queue_again(self.db, self.items[:2], who="operator")
@@ -7889,6 +7893,110 @@ class ItemCap(Case):
             self.db, self.items[0], "comment",
             f"Build run {'a' * 32} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: work.txt:1 a blocker"))
         self.assertNotIn("a.py:2 pin check", prompt)
+
+    #: The blocker `capped_run`'s last review finds, as a parked run's detail words it (`summary`).
+    RULED = "work.txt:1 a blocker (class correctness; instances: src.py:1)"
+
+    def held_split_apart_brief(self, *, between=None, ruling="1: reject - covered", **before):
+        """`held_split_brief`, with the held split's member claimed in a bundle of its own: its brief.
+        `between` writes once the held split queued its kept items, before their claims."""
+        self.capped_run(members=3, **before)
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {ruling}")
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "cancelled", self.latest()["detail"])
+        self.release()
+        if between:
+            between()
+        with mock.patch("sd_db.build_claim.bundle_max", return_value=1):
+            self.claim_again()
+            self.assertEqual([member["item"] for member in self.bundle["members"]], self.items[:1])
+            self.release()  # one run per repository at once: the lead's ends first
+            self.claim_again()
+        self.assertEqual([member["item"] for member in self.bundle["members"]], self.items[1:2])
+        return build_run.BRIEF.format(**self.supervisor().brief())
+
+    def test_a_held_split_member_claimed_apart_carries_the_cap_answer(self):
+        """Pack sd:14933: a held split's member claimed in a bundle of its own read cap questions on its own
+        items alone; the question sits on the lead, so the member lost the lead's answer, and its window,
+        reaching back to the Retry's, sent the parked blockers that answer rejected."""
+        prompt = self.held_split_apart_brief(parked=self.RULED)
+        self.assertIn("1: reject - covered", prompt)
+        self.assertNotIn("The last review round left these blockers", prompt)
+
+    def test_an_unrelated_ruling_on_the_former_lead_hides_nothing_of_the_member(self):
+        """Lane review of build/sd-4579: any later ruling on the former lead read as the cap answer applied, so
+        the member's fix was dropped, and its parked blocker, one the answer never named, stayed hidden."""
+        def elsewhere():
+            # The lead's separate build rules another blocker in its own ruling round (`rule`).
+            lead = self.db.execute("INSERT INTO build (item, role, scope, status, run_count) SELECT item, role, "
+                                   "scope, 'cancelled', 1 FROM build WHERE id = ?",
+                                   (self.bundle["build"],)).lastrowid
+            run = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+            run.update(id="c" * 32, build=lead, run=1, branch="build/elsewhere")
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(run)}) VALUES ({', '.join('?' for _ in run)})",
+                            tuple(run.values()))
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {'c' * 32} ruling 1 at {'b' * 12}: REJECT, moved. Blocker: c.py:3 another blocker")
+        prompt = self.held_split_apart_brief(between=elsewhere, ruling="1: fix - check the pin")
+        self.assertIn("1: fix - check the pin", prompt)
+        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: a.py:2 pin check", prompt)
+
+    def test_a_cap_answer_hides_a_members_parked_blockers_only_when_it_names_each(self):
+        """The same review: two parked blockers, one of them ruled; the note stays, as the other has no ruling."""
+        prompt = self.held_split_apart_brief(parked=f"{self.RULED}; a.py:2 pin check")
+        self.assertIn("1: reject - covered", prompt)
+        self.assertIn(f"left these blockers: {self.RULED}; a.py:2 pin check", prompt)
+
+    def test_a_cut_question_line_loses_no_blocker_of_a_held_split(self):
+        """Review of build/sd-4601: the question cuts a long blocker (`CAP_LINE`), and the answer hid its parked
+        note, so a FIX ruling reached the builder without the blocker's end, its failing input: first for a
+        member built apart, then for a split that keeps its lead. The ruling carries the round's note, which
+        holds the blocker whole; with that note cut or lost, the parked one stays."""
+        rounds = "UPDATE note SET body = {} WHERE body LIKE 'Review round blockers: %'"
+        lost = {"whole": None, "cut": rounds.format(f"substr(body || printf('%{build.FINDING_MAX}s', 'x'), 1, "
+                                                    f"{build.FINDING_MAX})"),
+                "lost": rounds.format("'Review round blockers: - b.py:9 another round'")}
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            for case, change in lost.items():
+                with self.subTest(brief=brief.__name__, round_note=case):
+                    self.setUp()
+                    with patch_family(build_run, "CAP_LINE", 20):
+                        prompt = brief(parked=self.RULED, ruling="1: fix - check the pin",
+                                       between=(lambda sql=change: self.db.execute(sql)) if change else None)
+                    self.assertIn("1: fix - check the pin", prompt)
+                    parked = f"- sd:{self.items[1]}: The last review round left these blockers: {self.RULED}"
+                    if change:
+                        self.assertIn(parked, prompt)
+                    else:
+                        self.assertNotIn(parked, prompt)
+                        self.assertIn(f"Review round blockers: - {self.RULED}", prompt)
+
+    def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
+        """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
+        answer of another bundle that held it, not the held split's, was carried and bounded its blockers."""
+        def elsewhere():
+            # Another capped bundle, led by another item, that held items[1]; its question is newer.
+            [question] = self.questions()
+            other = create_item(self.db, kind="task", title="Build me elsewhere", repo=str(self.repo), status="ready")
+            lead = self.db.execute("INSERT INTO build (item, role, scope, status, run_count) SELECT ?, role, "
+                                   "scope, 'cancelled', 1 FROM build WHERE id = ?",
+                                   (other, self.bundle["build"])).lastrowid
+            self.db.execute("INSERT INTO build (item, parent, role, scope, status, run_count) SELECT ?, ?, role, "
+                            "scope, 'cancelled', 1 FROM build WHERE id = ?", (self.items[1], lead, lead))
+            run = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+            run.update(id="c" * 32, build=lead, run=1, branch="build/elsewhere")
+            self.db.execute(f"INSERT INTO runner_run ({', '.join(run)}) VALUES ({', '.join('?' for _ in run)})",
+                            tuple(run.values()))
+            asked = add_note(self.db, other, "question", re.sub(r"\A(Build run )[0-9a-f]{32}", r"\g<1>" + "c" * 32,
+                                                                question["body"]))
+            add_note(self.db, other, "decision", f"Ruling on note #{asked}: 1: reject - moved")
+        prompt = self.held_split_apart_brief(between=elsewhere)
+        self.assertNotIn("1: reject - moved", prompt)
+        self.assertIn("1: reject - covered", prompt)
 
     def test_a_carried_cap_answer_bounds_only_the_items_its_bundle_held(self):
         """Pack sd:14790, from sd:11230's question #142504: the newest carried answer bounded every item's

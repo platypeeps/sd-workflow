@@ -8,6 +8,7 @@ Part of `build`, split by verb (pack sd:11310); it imports `build_base` only.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from .build_base import DESIGN_KIND, SCOPE, open_question, rides, work_kind
@@ -113,6 +114,14 @@ def own_asked(connection, items: list[int], since: str, passing: int) -> set[int
         "SELECT id, item FROM note WHERE kind = 'question' AND resolved_at IS NULL AND id != ? AND timestamp >= ? "
         f"AND item IN ({', '.join('?' for _ in items)})", (passing, since, *items)).fetchall()
         if standing_ruling(connection, row) is None}
+
+
+def cap_asked(connection, item: int, builds: Collection[int]) -> list[Any]:
+    """The round-cap questions the runs of `builds` that `item` rode in asked (`_rode`, `_asked_by`), oldest
+    first, each on its run's lead: a member built apart from its lead finds its held bundle's cap answer here,
+    and no other bundle's (pack sd:14933)."""
+    runs = [ran for ran in _rode(connection, item) if ran["build"] in builds]
+    return [row for row in _asked_by(connection, runs) if CAP_QUESTION.match(row["body"] or "")]
 
 
 def carried_rulings(connection, item: int, bundle: int) -> list[Any]:

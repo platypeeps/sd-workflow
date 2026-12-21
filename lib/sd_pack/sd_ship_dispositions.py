@@ -577,7 +577,9 @@ def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int
     from sd_db.database import transaction  # noqa: PLC0415
     with transaction(operation.connection):
         source_revision, source_state = operation.store.read(operation.connection, operation.key)
-        if source_revision != operation.revision or source_state != operation.state:
+        # `ship.save` stamps the protocol; a receipt this very prepare began holds none in memory.
+        if source_revision != operation.revision \
+                or {"protocol": 1, **source_state} != {"protocol": 1, **operation.state}:
             raise Refusal("ship receipt changed before the dispositions were recorded")
         where = recorded_key(operation, proposal["bindings"])
         previous, prior = operation.store.read(operation.connection, where)
@@ -788,10 +790,15 @@ def kept_citations(operation: Any) -> list[dict]:
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
     """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
     It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
-    rests on, and the next carry reads only what this row records (sd:13044)."""
+    rests on, and the next carry reads only what this row records (sd:13044). A filing (`FILED`) judged the
+    trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149)."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     cited = ruled_files([match]) if match is not None else None
     if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+        return None
+    fresh = row["raw_finding"].get("trigger")
+    if FILED.search(match["reason"]) and not may_file(fresh) and (
+            fresh is None or fresh != match["raw_finding"].get("trigger")):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
@@ -821,12 +828,136 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     return {row["index"]: carried for row, carried in found if carried is not None}
 
 
+#: How a filed blocker's reason names its item; a carried one keeps it behind `carried_reason`'s mark.
+FILED = re.compile(r"filed as follow-up sd:([0-9]{1,18})\b")
+#: One place a finding cites, `path` or `path:line`.
+PLACE = re.compile(r"(.+?)(?::([0-9]+))?")
+
+
+def lead_passed(operation: Any, head: str) -> str | None:
+    """sd:15149. The head the lead's review passed when `head` adds only clean merges of the base to it, else
+    None: no lead pass, one that rests on rulings (`head_only`), a commit of the branch's own, or a failed read.
+
+    `branch_lead_review` asked at the pass's own head says whether it stands there: its tools, base and kind."""
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    root, base = operation.root, operation.state.get("base")
+    found = operation.connection.execute(
+        "SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key = ?)",
+        (sd_lib.lead_review_key(operation.repository, operation.branch),)).fetchone()
+    if not found or not isinstance(base, str) or not base:
+        return None
+    try:
+        reviewed = json.loads(found[0])["head"]
+        record = sd_ship_review.branch_lead_review(operation.connection, root, operation.repository, operation.branch,
+                                                   reviewed, base, sd_lib.lead_review_binding(root))[0]
+        merged = record is not None and not record.get("head_only") and sd_ship_review.is_ancestor(
+            root, reviewed, head) and sd_ship_review.clean_merges(root, reviewed, head, f"refs/remotes/origin/{base}")
+    except (Refusal, KeyError, TypeError, ValueError, RecursionError):
+        return None
+    return reviewed if merged else None
+
+
+def may_file(trigger: Any) -> bool:
+    """Whether a blocker of `trigger` may be filed: not one that loses or leaks data or crosses a trust
+    boundary, nor an unknown one (`FILED_TRIGGERS`)."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run_review import FILED_TRIGGERS  # noqa: PLC0415
+
+    return isinstance(trigger, str) and trigger in FILED_TRIGGERS
+
+
+def cited_places(raw: dict) -> list[tuple[str, int | None]] | None:
+    """The place blocker `raw` names and each `path:line` instance, or None when one is not a plain relative path
+    with an optional line: a reader's answer is outside input."""
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    named, line = raw.get("instances") or [], raw.get("line")
+    if (not isinstance(named, list) or not all(isinstance(entry, str) for entry in named)
+            or not (line is None or type(line) is int)
+            or not sd_ship_review.cited_files({"findings": [dict(raw, disposition="blocking")]})):
+        return None
+    matches = [PLACE.fullmatch(entry.strip()) for entry in named]
+    return None if None in matches else [(raw.get("path") or "", line), *(
+        (match[1], int(match[2]) if match[2] else None) for match in matches if match)]
+
+
+def stands(root: pathlib.Path, head: str, raw: dict, changed: dict[str, set[int]]) -> bool:
+    """sd:15149. Whether blocker `raw` may be filed: its trigger is one to file (`may_file`), and `changed`,
+    the lines the merges of the base changed, holds no place it cites. A place that is no line of a file at `head` was not compared, so it does
+    not stand; nor does an earlier pass's blocker, which keeps the line number it had there."""
+    places = cited_places(raw)
+    if places is None or not may_file(raw.get("trigger")) or raw.get("prior_blocker"):
+        return False
+    for path, line in places:
+        text = sd_lib.git_output(["cat-file", "blob", f"{head}:{path}"], root)
+        if text is None or (line is not None and not 1 <= line <= text.count("\n") + 1):
+            return False
+        if path in changed and (line is None or not changed[path] or line in changed[path]):
+            return False
+    return True
+
+
+def filed_since_lead(operation: Any, head: str, rows: list[dict]) -> dict | None:
+    """sd:15149. What `file_rows` needs to file every one of `rows`, or None when one of them still blocks.
+
+    After a clean merge of the base into the lead's passed head the lane reviews in full, and 103 of 105
+    blockers in a week cited lines that merge left alone. All or none: a review that blocks on one row sends
+    every row to the builder, who fixes them together."""
+    item = getattr(operation.identity, "item", None)
+    reviewed = lead_passed(operation, head) if item is not None else None
+    if reviewed is None:
+        return None
+    sd_lib.import_sd_db()
+    from sd_db import build_run_judge  # noqa: PLC0415
+
+    repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
+    changed = build_run_judge.changed_lines(("git",), str(operation.root), reviewed, head)
+    if not repo or not repo[0] or changed is None or not all(
+            stands(operation.root, head, row["raw_finding"], changed) for row in rows):
+        return None
+    return {"item": item, "repo": repo[0], "reviewed": reviewed}
+
+
+def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
+    """File each of `rows` as a follow-up item and name it in the row's reason, in the caller's transaction.
+
+    A finding filed at the same place by an earlier pass of this history goes on that item while it is open:
+    each merge of the base is reviewed again, and a reader repeats itself."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run_review import follow_up_item  # noqa: PLC0415
+    from sd_db.writes import add_note  # noqa: PLC0415
+
+    def place_of(raw: dict) -> tuple[Any, Any]:
+        return raw.get("path"), raw.get("line")
+    last = last_rebuttals(operation)
+    earlier = {place_of(row["raw_finding"]): int(match[1]) for row in (last[1] if last else [])
+               if isinstance(row.get("raw_finding"), dict) and (match := FILED.search(row["reason"]))}
+    db, item = operation.connection, where["item"]
+    for row in rows:
+        [raw] = blocking_findings({"findings": [row["raw_finding"]]})
+        # A lone surrogate a reader wrote does not store.
+        raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"))
+        filed = earlier.get(place_of(raw))
+        if filed is None or not db.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
+            filed = follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
+        add_note(db, filed, "comment",
+                 f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: the lead's review "
+                 f"passed {where['reviewed'][:12]}, and the merge of main since left these lines alone (pack "
+                 f"sd:15149). sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
+                 f"{place(raw)} {raw['text']} (instances: {', '.join(raw.get('instances') or ['none'])}; evidence: "
+                 f"{raw.get('evidence') or 'none'})")
+        row["reason"] = (f"filed as follow-up sd:{filed}: the merge of main since the lead's pass of "
+                         f"{where['reviewed'][:12]} left its lines alone (pack sd:15149)")
+
+
 def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     """sd:11974. Record the last accepted rebuttals again for a new blocking review of `head`.
 
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
     cost a lane round. When every blocking finding carries (`carried_rows`),
+    or is one to file since the lead's pass (`filed_since_lead`, sd:15149),
     the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
@@ -840,15 +971,27 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
         return False, frozenset()
     carried = carried_rows(operation, head, bindings, rows)
     digests = frozenset(row["finding_digest"] for row in carried.values())
-    if len(carried) != len(rows):
+    filed = [dict(row, response_disposition="rebutted", reason="filed as follow-up", test=[])
+             for row in rows if row["index"] not in carried]
+    where = filed_since_lead(operation, head, filed) if filed else {}
+    if where is None:
         return False, digests
-    proposal = {"schema_version": 1, "bindings": bindings, "findings": [carried[row["index"]] for row in rows]}
+    proposal = {"schema_version": 1, "bindings": bindings,
+                "findings": sorted([*carried.values(), *filed], key=lambda row: row["index"])}
+    from sd_db.database import transaction  # noqa: PLC0415
     try:
-        record_accepted(operation, proposal, validate(operation, head, proposal, run_tests=True))
+        validate(operation, head, proposal, run_tests=True)  # before the write lock: a row's test may run minutes
+        with transaction(operation.connection):  # the items and the ruling that clears them, or neither
+            if filed:
+                file_rows(operation, head, filed, where)
+            record_accepted(operation, proposal, digest(proposal))
     except Refusal as refusal:
         print(f"sd-ship: the rebuttals carried to {head[:12]} do not hold there ({refusal.args[0]}); "
               "nothing is recorded and the review blocks", file=sys.stderr)
         return False, frozenset()
-    print(f"sd-ship: each blocking finding at {head[:12]} is one rebutted earlier on an unchanged file; "
-          "the rebuttals carry forward", file=sys.stderr)
+    if carried:
+        print(f"sd-ship: {len(carried)} blocking finding(s) at {head[:12]} repeat one rebutted earlier on an unchanged "
+              "file; the rebuttals carry forward", file=sys.stderr)
+    for row in filed:
+        print(f"sd-ship: {row['raw_finding']['path']}:{row['raw_finding'].get('line')} {row['reason']}", file=sys.stderr)
     return True, digests
