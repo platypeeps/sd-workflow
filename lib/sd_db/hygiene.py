@@ -35,11 +35,13 @@ UNKEPT = f"""CASE WHEN item.fields IS NULL OR item.fields = '' THEN 1
 JOB_SESSIONS = ("sd-lane", "cron", "contribution-observer")
 
 #: SQL, over `note`: a session or a job wrote the action, so a done move may resolve it (ruling on note #146811).
-#: A build records no session; an agent records its harness id, alone, with `:agent`, or as `harness_session`;
+#: A build records no session and opens `Build blocked: ` (`workflow.machine_followup`); `sd note add` records
+#: no session either, so any other sessionless action is the operator's. An agent records its harness id, alone, with `:agent`, or as `harness_session`;
 #: a job records its name. A harness id is lowercase hex, 8-4-4-4-12 (`H`). Anything else, the dashboard or a
 #: login name, is the operator's: it stays owed until someone answers it. Names match whole. One text for the
 #: move, migration 064 and its dry run.
-RUN_NOTE = f"""(note.session IS NULL OR note.harness_session IS NOT NULL
+RUN_NOTE = f"""((note.session IS NULL AND substr(note.body, 1, 15) = 'Build blocked: ')
+    OR note.harness_session IS NOT NULL
     OR note.session IN ({", ".join(f"'{name}'" for name in JOB_SESSIONS)})
     OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH', 'H', '[0-9a-f]')
     OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH:?*', 'H', '[0-9a-f]'))"""

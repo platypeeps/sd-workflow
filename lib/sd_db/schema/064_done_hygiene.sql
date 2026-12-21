@@ -38,14 +38,16 @@
 --  value says nothing of what a close kept, so its notes stay open. The
 --  CASE is `hygiene.UNKEPT`, the text a done move and the dry run read.
 --  Only a note a session or job wrote is resolved: the operator's own
---  stays owed (ruling on note #146811). A build writes no session, an
---  agent its harness id (`H`: lowercase hex) or `harness_session`, a job
---  its name; the dashboard and a login name are the operator's. The
---  test is `hygiene.RUN_NOTE`.
+--  stays owed (ruling on note #146811). A build writes no session
+--  and opens `Build blocked: `, an agent its harness id (`H`: lowercase
+--  hex) or `harness_session`, a job its name; the dashboard, a login
+--  name and `sd note add` (no session) are the operator's. The test is
+--  `hygiene.RUN_NOTE`.
 UPDATE note
 SET resolved_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
 WHERE kind = 'action' AND resolved_at IS NULL
-    AND (note.session IS NULL OR note.harness_session IS NOT NULL
+    AND ((note.session IS NULL AND substr(note.body, 1, 15) = 'Build blocked: ')
+    OR note.harness_session IS NOT NULL
     OR note.session IN ('sd-lane', 'cron', 'contribution-observer')
     OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH', 'H', '[0-9a-f]')
     OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH:?*', 'H', '[0-9a-f]'))

@@ -333,7 +333,7 @@ class TheSweep(unittest.TestCase):
         what no close kept; one written after the move stays open, and nothing says it was addressed.
         """
         before, after = self.task(), self.task("done")
-        early = add_note(self.db, before, "action", "send the summary", session=None)  # a build's: no session
+        early = add_note(self.db, before, "action", "Build blocked: no commit", session=None)  # a build's own
         owed = add_note(self.db, before, "action", "send the summary", session="operator")
         transition(self.db, before, "done", who="operator")
         late = add_note(self.db, after, "action", "send the summary", session="operator")

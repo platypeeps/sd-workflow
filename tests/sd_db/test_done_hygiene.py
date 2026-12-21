@@ -21,7 +21,13 @@ from sd_db import schema as schema_module
 from sd_db.database import connect
 from sd_db.hygiene import JOB_SESSIONS, RUN_NOTE, UNKEPT, WAITS_READ
 from sd_db.migrate import initialise, migrate
-from sd_db.workflow import LANE_SESSION, capture_task, change_status, edit_item
+from sd_db.workflow import (
+    BUILD_FOLLOWUP,
+    LANE_SESSION,
+    capture_task,
+    change_status,
+    edit_item,
+)
 from sd_db.writes import add_note, set_item_fields, transition
 
 STAMP = "2026-12-01T00:00:00+00:00"
@@ -32,9 +38,11 @@ QUESTION = "Which store?\nOption: Rows (Recommended)\nOption: Files"
 HARNESS = "0f3c2a1e-5b6d-4c7e-8f90-a1b2c3d4e5f6"
 #: Ruling on note #146811: who wrote an open action, by its `(session, harness_session)`. A close resolves
 #: a session's or a job's; the operator's (the dashboard, a login name, anything else) stays owed.
-RUN_WRITTEN = ((None, None), (LANE_SESSION, None), ("cron", None), ("contribution-observer", None),
+RUN_WRITTEN = ((LANE_SESSION, None), ("cron", None), ("contribution-observer", None),
                (HARNESS, None), (HARNESS + ":builder", None), ("operator", HARNESS))
-OPERATOR_WRITTEN = (("operator", None), ("dashboard", None), ("caf\u00e9\n<b>", None), ("", None),
+#: `sd note add` records no session, so a sessionless action is a build's only by its opening (`BUILT`).
+BUILT = BUILD_FOLLOWUP + "build run 0f3c ended at step building"
+OPERATOR_WRITTEN = ((None, None), ("operator", None), ("dashboard", None), ("caf\u00e9\n<b>", None), ("", None),
                     (HARNESS.upper(), None), (HARNESS.replace("-", ""), None), (HARNESS + "x", None),
                     (HARNESS + ":", None), (HARNESS[:-1] + "g", None), ("sd-lane-x", None), ("cron ", None),
                     ("x" * 4096, None))
@@ -138,7 +146,9 @@ class ADoneMove(Case):
         notes = {(session, harness): add_note(self.db, item, "action", "Send the summary after merge",
                                               session=session, harness_session=harness)
                  for session, harness in (*RUN_WRITTEN, *OPERATOR_WRITTEN)}
+        built = add_note(self.db, item, "action", BUILT, session=None)
         transition(self.db, item, "done", who="build", reason="its draft pull request merged")
+        self.assertNotIn(built, self.open_notes(item))
         still = {who for who, note in notes.items() if note in self.open_notes(item)}
         self.assertEqual(still, set(OPERATOR_WRITTEN))
         transition(self.db, item, "in_progress", who="operator")
@@ -463,6 +473,8 @@ class Migration063(Case):
         notes = {who: raw.execute("INSERT INTO note (item, timestamp, kind, body, session, harness_session) "
                                   "VALUES (?, ?, 'action', 'Send the summary after merge', ?, ?)",
                                   (done, STAMP, *who)).lastrowid for who in (*RUN_WRITTEN, *OPERATOR_WRITTEN)}
+        built = raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'action', ?)",
+                            (done, STAMP, BUILT)).lastrowid
         raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
                     "VALUES (?, ?, 'status_change', 'planning -> done by build', NULL)", (done, STAMP))
         raw.commit()
@@ -471,11 +483,12 @@ class Migration063(Case):
         self.db.row_factory = sqlite3.Row
         self.addCleanup(self.db.close)
         count = next(name for name in self.left() if "action" in name)
-        self.assertEqual(self.left()[count], len(RUN_WRITTEN))  # the dry run counts the same rows
+        self.assertEqual(self.left()[count], len(RUN_WRITTEN) + 1)  # the dry run counts the same rows
         self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
         still = {who for who, note in notes.items() if self.db.execute(
             "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
         self.assertEqual(still, set(OPERATOR_WRITTEN))
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (built,)).fetchone()[0])
 
     def test_63_and_the_dry_run_read_the_writer_with_the_rule_a_done_move_reads(self):
         def flat(text):
@@ -484,6 +497,7 @@ class Migration063(Case):
         script = (Path(schema_module.__file__).parent / "schema" / "064_done_hygiene.sql").read_text()
         count = next(query for name, _, query in old_shapes.SHAPES if "action" in name and "sd:13586" in name)
         self.assertIn(flat(RUN_NOTE), flat(script))
+        self.assertIn(f"'{BUILD_FOLLOWUP}'", RUN_NOTE)  # `workflow.machine_followup`'s opening
         self.assertIn(flat(RUN_NOTE), flat(count))
 
     def test_63_rewrites_no_wait_list_that_does_not_read(self):
