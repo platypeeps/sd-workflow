@@ -10067,6 +10067,51 @@ roles:
             "SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id", (filed["id"],))]
         self.assertEqual(["another Traceback" in body for body in notes], [False, True])
 
+    def repeat_of_an_uncleared_filing(self, trigger: str) -> None:
+        """The finding is filed and prepare stops before its clearance; main then moves elsewhere, so the next
+        prepare reviews that head, where the reader repeats the finding with `trigger` and fresh evidence."""
+        calls = self.main_moved_after_the_lead_pass(self.UNMOVED)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(ship.Ship, "check_review", side_effect=ship.Refusal("stopped")), \
+                    self.assertRaises(ship.Refusal):
+                self.prepare()
+            self.assertEqual(len(self.follow_ups()), 1)
+            self.merge_main({"far/away.py": "value = 1\n"})
+        self.reader_reports(calls, {**self.UNMOVED, "trigger": trigger, "evidence": "python3 shared.py: rows are gone"})
+
+    def test_a_filed_finding_repeated_as_data_loss_blocks(self):
+        """Lane review of build/sd-4621: a filing carried as any rebuttal does, by place and summary, so it
+        cleared fresh evidence of data loss with its trigger unread."""
+        self.repeat_of_an_uncleared_filing("loss_or_leak")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the merge was not reviewed")
+
+    def test_a_filed_finding_repeated_with_a_filed_trigger_carries(self):
+        self.repeat_of_an_uncleared_filing("recorded")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertIn("the rebuttals carry forward", said.getvalue())
+        self.assertEqual(len(self.follow_ups()), 1, "a carried filing was filed again")
+
+    def test_a_filing_carries_only_to_a_trigger_that_may_be_filed(self):
+        """Lane review of build/sd-4621. A rebuttal that is no filing carries whatever the trigger, as before,
+        and so does a ruling that filed this very trigger; a filing marked as carried is one still."""
+        self.shared_reviewed_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        filed, carried = "filed as follow-up sd:9: why", "Carried from the review of 0123456789ab, same finding, file unchanged: "
+        for reason, ruled, fresh, holds in (
+                (filed, "caller", "recorded", True), (filed, "caller", "loss_or_leak", False),
+                (filed, "caller", "untrusted", False), (filed, "caller", None, False), (filed, "caller", ["caller"], False),
+                (carried + filed, "caller", "loss_or_leak", False), (filed, "loss_or_leak", "loss_or_leak", True),
+                ("it cannot happen", "caller", "loss_or_leak", True)):
+            with self.subTest(reason=reason, ruled=ruled, fresh=fresh):
+                row = ship.sd_ship_dispositions.carried_row(
+                    self.root, head, head, {"raw_finding": {**self.UNMOVED, "trigger": fresh}},
+                    [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason}])
+                self.assertEqual(row is not None, holds)
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}

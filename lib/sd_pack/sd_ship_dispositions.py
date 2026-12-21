@@ -790,10 +790,15 @@ def kept_citations(operation: Any) -> list[dict]:
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
     """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
     It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
-    rests on, and the next carry reads only what this row records (sd:13044)."""
+    rests on, and the next carry reads only what this row records (sd:13044). A filing (`FILED`) judged the
+    trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149)."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     cited = ruled_files([match]) if match is not None else None
     if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+        return None
+    fresh = row["raw_finding"].get("trigger")
+    if FILED.search(match["reason"]) and not may_file(fresh) and (
+            fresh is None or fresh != match["raw_finding"].get("trigger")):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
@@ -853,6 +858,15 @@ def lead_passed(operation: Any, head: str) -> str | None:
     return reviewed if merged else None
 
 
+def may_file(trigger: Any) -> bool:
+    """Whether a blocker of `trigger` may be filed: not one that loses or leaks data or crosses a trust
+    boundary, nor an unknown one (`FILED_TRIGGERS`)."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run_review import FILED_TRIGGERS  # noqa: PLC0415
+
+    return isinstance(trigger, str) and trigger in FILED_TRIGGERS
+
+
 def cited_places(raw: dict) -> list[tuple[str, int | None]] | None:
     """The place blocker `raw` names and each `path:line` instance, or None when one is not a plain relative path
     with an optional line: a reader's answer is outside input."""
@@ -869,15 +883,11 @@ def cited_places(raw: dict) -> list[tuple[str, int | None]] | None:
 
 
 def stands(root: pathlib.Path, head: str, raw: dict, changed: dict[str, set[int]]) -> bool:
-    """sd:15149. Whether blocker `raw` may be filed: its trigger is none that loses or leaks data or crosses a
-    trust boundary (`FILED_TRIGGERS`, unknown ones block), and `changed`, the lines the merges of the base
-    changed, holds no place it cites. A place that is no line of a file at `head` was not compared, so it does
+    """sd:15149. Whether blocker `raw` may be filed: its trigger is one to file (`may_file`), and `changed`,
+    the lines the merges of the base changed, holds no place it cites. A place that is no line of a file at `head` was not compared, so it does
     not stand; nor does an earlier pass's blocker, which keeps the line number it had there."""
-    sd_lib.import_sd_db()
-    from sd_db.build_run_review import FILED_TRIGGERS  # noqa: PLC0415
-
     places = cited_places(raw)
-    if places is None or raw.get("trigger") not in tuple(FILED_TRIGGERS) or raw.get("prior_blocker"):
+    if places is None or not may_file(raw.get("trigger")) or raw.get("prior_blocker"):
         return False
     for path, line in places:
         text = sd_lib.git_output(["cat-file", "blob", f"{head}:{path}"], root)
