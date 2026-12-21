@@ -73,7 +73,7 @@ the wrong lines. The cost is one builder run and one review on the new lead.
 | tick | record resolved | stop before the drop | no split; question stands, bundle whole | test_a_held_run_splits_only_once_the_reap_releases_it |
 | tick | nothing | a member waits on its own question | left out of the set, stays on the new lead | test_a_member_with_an_open_question_is_not_split_off |
 | plan | nothing | a commit cites no item, a member moved, a design | DropRefused: comment on lead, question stands | test_a_refused_round_cap_split_leaves_the_question_for_the_bundle |
-| plan | nothing | another question waits | refused: only `asked` is passed over | test_the_set_drop_passes_over_only_the_named_question |
+| plan | nothing | another question waits | refused: only `asked` is passed over | test_the_split_passes_over_only_its_own_question |
 | reserve | reserved build row | stop after | existing: drop_release on refusal | existing drop tests |
 | split | new branch, worktree | cherry-pick fails | undo_split removes both, row released | existing drop tests |
 | writes | rows, question | plan changed or question answered meanwhile | refused in the transaction; split undone; question stands | test_an_answer_before_the_writes_refuses_the_split |
