@@ -167,7 +167,7 @@ class SkillStates(BrowserSession):
         the mutation surfaces. The arms are the handlers the route tables
         give the two skill addresses (sd:13600), so a moved route still lands."""
         arms = [inspect.getsource(routes.route_for("POST", path)[0].handler)
-                for path in ("/api/skills/sd-review/try", "/api/skill-reviews/1/apply")]
+                for path in ("/api/skills/sd-review/review", "/api/skill-reviews/1/apply")]
         self.assertEqual(len(set(arms)), 2, arms)
         banned = re.compile(r"--method|git push|pr create|subprocess")
         for text in [inspect.getsource(skills_screen), *arms]:
