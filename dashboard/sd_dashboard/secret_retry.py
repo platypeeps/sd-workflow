@@ -11,6 +11,7 @@ evidence for why the start read missed. The tries are few: under launchd `op rea
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -24,6 +25,9 @@ DELAYS = (15, 60, 300, 900)
 RETRY_SECONDS = 60.0
 #: Variable -> why it is still unset, read by Health; a name leaves once its value is set.
 UNSET: dict[str, str] = {}
+#: A `: "${NAME:=@secret:ref}"` default, a name dashboard.sh's `_st_names` reads and `read_env` does not.
+_DEFAULT_REF = re.compile(r'^[ \t]*:[ \t]+"?\$\{([A-Za-z_][A-Za-z0-9_]*):?=' + re.escape(config.SECRET_REF)
+                          + r"([A-Za-z0-9._-]+)\}", re.M)
 
 
 def missed(environ: MutableMapping[str, str]) -> dict[str, str]:
@@ -31,13 +35,19 @@ def missed(environ: MutableMapping[str, str]) -> dict[str, str]:
 
     dashboard.sh sets each ref that resolved and keeps an exported value, an empty one too, so the ones left are
     exactly those it unset. A .env that does not read retries nothing and says so."""
+    path = config.config_dir("project-dashboard", environ) / ".env"
     try:
         values = config.read_env("project-dashboard", environ)
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
     except (OSError, ValueError) as error:
         print(f"sd-dashboard: no @secret retry: the project-dashboard .env did not read: {error}",
               file=sys.stderr, flush=True)
         return {}
-    return {var: dict.__getitem__(values, var)[len(config.SECRET_REF):] for var in values.pending}
+    names = {var: dict.__getitem__(values, var)[len(config.SECRET_REF):] for var in values.pending}
+    for var, ref in _DEFAULT_REF.findall(text):
+        if var not in environ:
+            names.setdefault(var, ref)
+    return names
 
 
 def start(environ: MutableMapping[str, str] | None = None, *, delays: tuple[float, ...] = DELAYS,

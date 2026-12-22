@@ -45,6 +45,19 @@ class SecretRetryTest(unittest.TestCase):
             env.update(A="resolved", B="")
             self.assertEqual(secret_retry.missed(env), {"C": "c"})
 
+    def test_a_shell_default_ref_is_retried_as_the_launcher_reads_it(self):
+        # Review of build/sd-4701: dashboard.sh's `_st_names` reads `: "${NAME:=...}"` defaults, which
+        # read_env skips, so such a ref the launcher unset was never retried.
+        with tempfile.TemporaryDirectory() as directory:
+            env = _fake(Path(directory), "printf s3cret-value",
+                        ': "${F:=@secret:f}"\n  : ${G=@secret:g}\n: "${H:=@secret:h}"\n: "${I:=plain}"\n# : "${J:=@secret:j}"\n')
+            env["H"] = ""
+            self.assertEqual(secret_retry.missed(env), {"F": "f", "G": "g"})
+            thread = secret_retry.start(env, delays=(0,), timeout=5)
+            assert thread is not None
+            thread.join(10)
+        self.assertEqual((env.get("F"), env.get("G"), env["H"]), ("s3cret-value", "s3cret-value", ""))
+
     def test_one_still_unset_is_named_on_health_without_its_value(self):
         with tempfile.TemporaryDirectory() as directory:
             env = _fake(Path(directory), 'printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1',
