@@ -1214,7 +1214,9 @@ def publish_drain_bin(name: str) -> str:
 
 
 def publish_drain_kit() -> str:
-    return f"{sys.executable} {publishing.kit_command()[0]}"
+    """The stand-in engine's `bin/sd-research-kit`, named here: asking `kit_command`, the code under test, let a wrong
+    path pass (sd:15327)."""
+    return f"{sys.executable} {Path(research_engine.__file__).resolve().parent.parent / 'bin' / 'sd-research-kit'}"
 
 
 if __name__ == "__main__":
