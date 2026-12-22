@@ -429,7 +429,6 @@ _DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 #: `created:` and the directory name with this one pattern, so the two reports
 #: cannot date one item differently (sd:1000).
 ITEM_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
-_MAKE_TARGET_RE = re.compile(r"^(?P<names>[^\t#=:]+):(?!=)")
 _TASKFILE_TASKS_RE = re.compile(r"^tasks:\s*$")
 _TASKFILE_ENTRY_RE = re.compile(r"^(?P<indent>\s+)(?P<name>[A-Za-z0-9_][A-Za-z0-9_:.\-]*):")
 
@@ -3037,36 +3036,25 @@ def _local_block_entrypoints(root: pathlib.Path) -> Detection | None:
     )
 
 
-def _makefile_targets(path: pathlib.Path) -> set[str]:
-    targets: set[str] = set()
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return targets
-    for line in text.split("\n"):
-        if not line or line[:1].isspace():
-            continue
-        match = _MAKE_TARGET_RE.match(line)
-        if not match:
-            continue
-        for name in match.group("names").split():
-            if name.startswith(".") or "%" in name or "$" in name:
-                continue
-            targets.add(name)
-    return targets
-
-
 def _makefile_entrypoints(root: pathlib.Path) -> Detection | None:
+    import sd_makefile  # noqa: PLC0415 - sd_lib imports alone (TheCheckoutLibraryAnswersFirst)
     for candidate in ("Makefile", "makefile", "GNUmakefile"):
         path = root / candidate
         if path.is_file():
             break
     else:
         return None
-    targets = _makefile_targets(path)
+    targets = sd_makefile.targets(path)
     commands = {name: ["make", name] for name in CHECK_NAMES if name in targets}
     if not commands:
         return None
+    # A Makefile that only hands its checks to ci-buildtools yields to package.json scripts when they run any.
+    if all(sd_makefile.hands_off(path, name) for name in commands):
+        try:
+            if _package_json_entrypoints(root) is not None:
+                return None
+        except ConfigError:
+            pass  # package.json does not read: keep make, as before
     return Detection(
         source="makefile",
         origin=path,
