@@ -921,16 +921,16 @@ def filed_since_lead(operation: Any, head: str, rows: list[dict]) -> dict | None
 
 
 def blocked_paths(passes: Any) -> set[str]:
-    """The paths a blocking finding cited in each pass of `passes` but the last, the one under review: the item's
-    earlier lane rounds, and any prepare the lead ran by hand. A stored pass is outside input: odd shapes cite none."""
+    """Every file a blocking finding cited, by `path` or `instances`, in each pass of `passes` but the last, the
+    one under review: the item's earlier lane rounds, and any prepare the lead ran by hand. A stored pass is
+    outside input: an odd shape, or a report with a citation that is no plain path, cites none."""
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
     found: set[str] = set()
     for row in passes[:-1] if isinstance(passes, list) else []:
         report = row.get("report") if isinstance(row, dict) else None
-        findings = report.get("findings") if isinstance(report, dict) else None
-        for finding in findings if isinstance(findings, list) else []:
-            if isinstance(finding, dict) and finding.get("disposition") == "blocking" \
-                    and isinstance(finding.get("path"), str) and finding["path"]:
-                found.add(finding["path"])
+        if isinstance(report, dict) and isinstance(report.get("findings"), list):
+            found.update(sd_ship_review.cited_files(report) or [])
     return found
 
 
@@ -938,8 +938,8 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
     """sd:15444. What `file_rows` needs to file every one of `rows`, or None when one of them still blocks.
 
     sd:13614 reached lane round 12 on one finding class, each round released by hand past the breaker. From
-    the breaker's round (`BREAKER_ROUND`, counted as `trip_breaker` counts it), a blocker on a file an earlier
-    pass also blocked is filed, so the rest of the item lands; a loss, leak or trust-boundary blocker still
+    the breaker's round (`BREAKER_ROUND`, counted as `trip_breaker` counts it), a blocker that cites only files an
+    earlier pass also blocked, by `path` and `instances`, is filed, so the rest of the item lands; a loss, leak or trust-boundary blocker still
     goes to the lead (`may_file`, fleet sd:14514). All or none, as `filed_since_lead`."""
     item = getattr(operation.identity, "item", None)
     if item is None:
@@ -953,8 +953,8 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
         return None
     earlier = blocked_paths(operation.state.get("passes"))
     if round_ < sd_lane_base.BREAKER_ROUND or not all(
-            may_file(row["raw_finding"].get("trigger")) and cited_places(row["raw_finding"]) is not None
-            and row["raw_finding"].get("path") in earlier for row in rows):
+            may_file(row["raw_finding"].get("trigger")) and (places := cited_places(row["raw_finding"])) is not None
+            and all(path in earlier for path, _line in places) for row in rows):
         return None
     repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
     if not repo or not repo[0]:

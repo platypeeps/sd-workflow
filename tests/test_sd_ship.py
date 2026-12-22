@@ -10318,6 +10318,24 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(len(self.follow_ups()), len(filed), "a second prepare filed the blockers again")
 
+    def test_a_blocker_past_the_breaker_with_an_instance_in_a_new_file_still_blocks(self):
+        """Review of build/sd-4713: only the blocker's own path was compared, so one on src.py whose instances
+        name other.py, a file no earlier round blocked, was filed."""
+        self.blocked_twice(6, {**self.RECURRING, "instances": ["src.py:1", "other.py:1"]})
+        self.assert_still_blocks()
+
+    def test_an_earlier_blocker_s_instances_count_as_blocked_files(self):
+        """Review of build/sd-4713: every file an earlier blocker cited was blocked, by `path` or `instances`;
+        the pass under review, the last, and a finding that does not block cite none."""
+        earlier = {"findings": [{**self.RECURRING, "instances": ["src.py:1", "other.py:1"], "disposition": "blocking"},
+                                {**self.RECURRING, "path": "advice.py", "instances": [], "disposition": "advisory"}]}
+        current = {"findings": [{**self.RECURRING, "path": "now.py", "instances": [], "disposition": "blocking"}]}
+        self.assertEqual(ship.sd_ship_dispositions.blocked_paths([{"report": earlier}, {"report": current}]),
+                         {"src.py", "other.py"})
+        for odd in (None, "passes", [7, {"report": 7}, {"report": {"findings": 7}}, {}]):
+            with self.subTest(odd=odd):
+                self.assertEqual(ship.sd_ship_dispositions.blocked_paths(odd), set())
+
     def test_a_recurring_blocker_before_the_breaker_still_blocks(self):
         self.blocked_twice(5, self.RECURRING)
         self.assert_still_blocks()
