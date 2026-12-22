@@ -605,9 +605,8 @@ def requeue_refusal(current: dict) -> str:
     if current["status"] not in {"blocked", "cancelled"} or (current["run"] and not current["run"]["released_at"]):
         return "requeue requires a terminal attempt with its lease released"
     # Requeue rewrites the result, which holds the ALONE marker: the
-    # member would rejoin its lead's bundle (sd:9269). A lead a drop
-    # took out would resume its old branch (sd:13170).
-    if (current["result"] or "").startswith(ALONE):
+    # member would rejoin its lead's bundle (sd:9269).
+    if current["parent"] is not None and (current["result"] or "").startswith(ALONE):
         return "this bundle member was cancelled on its own; press Build on its item to build it fresh"
     return ""
 

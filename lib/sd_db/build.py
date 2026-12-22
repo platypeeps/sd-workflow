@@ -226,9 +226,6 @@ SKIPPED = "skipped by run "
 SKIPPED_ALONE = f"{ALONE}build: {SKIPPED}"
 #: The result a member bundle drop took out ends with, after `ALONE` (pack sd:9709).
 DROPPED = "dropped from build run "
-#: The result the dropped item's own row ends with: its next build, queued now or after a question it
-#: parked on is answered, builds alone (`queue_row`, sd:13170).
-DROPPED_ALONE = "left to build alone, " + DROPPED
 #: The scope of the row a bundle drop reserves its new lead's id with (`drop_reserve`): no build reader reads it.
 RESERVED = "build-drop"
 #: The keys `drop_reserve` adds to a drop plan.
@@ -964,16 +961,10 @@ def queue_row(connection, item: int, *, who: str, riding: Collection[int] = ()) 
     """One queued build of `item`, with its note, or the Build's refusal (`_item`): the one writer of
     a queued build, so the ride a design run queues passes every check a press does (class pass of sd:10096)."""
     _item(connection, item, riding=riding)
-    # An item a bundle drop took out builds alone, as the drop promises, also once a question it parked on is
-    # answered (sd:13170): a claim bundles only fresh rows (no parent, `run_count` 0) together, and takes a row
-    # that counts a run as its own bundle, its lead (`_bundle`). No run row backs the count.
-    last = connection.execute("SELECT result FROM build WHERE item = ? AND scope = ? ORDER BY id DESC LIMIT 1",
-                              (item, SCOPE)).fetchone()
-    alone = last is not None and (last["result"] or "").rpartition(": ")[2].startswith(DROPPED_ALONE)
     ident = create_build(connection, item=item, role="author", status="queued", lane="parallel",
                               budget_minutes=BUDGET_MINUTES)
-    connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL, run_count = ? WHERE id = ?",
-                       (SCOPE, clock(), int(alone), ident))
+    connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
+                       (SCOPE, clock(), ident))
     add_note(connection, item, "comment", f"Build {ident} queued by {who}",
              harness_session=sessions.harness())  # `lane watch --mine` follows it (sd:11249)
     return ident
@@ -1116,11 +1107,6 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         current = queue_state(connection, build)
         if current["scope"] != SCOPE:
             raise BuildRefused(f"build {build} is not a build")
-        # A lead a bundle drop took out (`ALONE`, which only a drop writes on a lead) leads no bundle: its kept
-        # members moved under a new lead, and a Retry would resume the branch that holds their commits (sd:13170).
-        if current["parent"] is None and _alone(connection, build):
-            raise BuildRefused(f"Retry refused: build {build} left its bundle in a drop; press Build on "
-                               f"sd:{current['item']}")
         last = current["run"]
         # A drop's kept lead never ran; its worktree is the split's, so a Retry of it held resumes that (review of
         # build/sd-1306). It names the ended run whose work it keeps, and it retries whole.
@@ -1300,8 +1286,7 @@ def drop_plan(connection, item: int) -> dict:
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     if row is None:
         raise BuildRefused(f"Drop refused: sd:{item} has no build")
-    # A lead too: one a drop parked on its question keeps its `ALONE` row as its newest (sd:13170).
-    if (row["result"] or "").startswith(ALONE):
+    if row["parent"] is not None and (row["result"] or "").startswith(ALONE):
         raise BuildRefused(f"Drop refused: sd:{item} left its bundle already; Build it to build it alone")
     lead = row["parent"] or row["id"]
     current = queue_state(connection, lead)
@@ -1322,10 +1307,6 @@ def drop_plan(connection, item: int) -> dict:
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
     if held_elsewhere(connection, item, last["branch"]):
         raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{item}'s work; let it end first")
-    # A run or live teammate holding the dropped item owns it: the question path parks it past the queue that
-    # refused it, so the drop refuses before any write (ruling round of sd:13170).
-    if holder := _held(connection, item):
-        raise BuildRefused(f"Drop refused: {holder}")
     members = _members(connection, lead, current["status"])
     # A lane-failed bundle's rows all stay `done`, whatever its items did since: a member taken to planning and
     # back kept its row and replayed its old commits. Its members are the ones Fix sends back, in_progress and no
@@ -1359,13 +1340,8 @@ def drop_plan(connection, item: int) -> dict:
     # and skip the cherry-picked one (round 2). Dropping the lead itself is the way out.
     if row["id"] != lead and _done(items, current["item"]):
         raise BuildRefused(f"Drop refused: its lead sd:{current['item']} is done")
-    # A kept member whose question since the run's claim still waits on the operator is set aside, parked, as
-    # Retry leaves it out (`_asked`, sd:10819): kept, it queued fresh past its question (sd:13170).
-    asked = _asked(connection, kept, run(connection, last["id"])["asked_since"]) if last else {}
-    kept = [member for member in kept if member["item"] not in asked]
     if not kept:
-        raise BuildRefused(f"Drop refused: sd:{item} is the only open item of build {lead} that waits on no "
-                           f"question; Retry or cancel it")
+        raise BuildRefused(f"Drop refused: sd:{item} is the only open item of build {lead}; Retry or cancel it")
     # A design ships with code (`design_only_delivery`): one dropped builds alone, and a kept bundle of designs
     # alone leads one; either run blocks at delivery (review of sd:10096). A done design builds no more,
     # and dropping a done lead is the way to the kept commits once main delivers it (`done` below).
@@ -1469,7 +1445,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
                        by="Drop", stamp=stamp)
         connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                           (stamp, f"{ALONE}{who}: {DROPPED_ALONE}{plan['run']}", gone))
+                           (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
         # The old rows stay in the ended run's bundle, cancelled out of it (`ALONE`) at the count of its last run,
         # which `run` and the sweep read; fresh rows queue under the reserved lead, and a claim takes a lead that
         # counts a run as its own bundle (`_bundle`). No run row backs the count.
@@ -1504,22 +1480,17 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         queued = _queue_members(connection, members, items, lead=lead, who=who, finding=note, parked="",
                                 how=how, verb="Drop")
         # Each item the drop leaves off the kept branch ends ready, its old branch cleared, so the next build takes
-        # it on its own: dropped members sat in_progress on the old branch for days (pack sd:10167). A branch
-        # the operator named since stays theirs; a done one keeps its record. One a newer build or a
-        # live teammate owns (`_ours`) is left, whatever its branch field says (review of build/sd-1654).
-        marks, held = ", ".join("?" for _ in plan["aside"]), set()
+        # it on its own: dropped members sat in_progress on the old branch for days (pack sd:10167). One whose
+        # branch names another build is that build's; a done one keeps its record. So is one a newer build or a
+        # live teammate owns (`_ours`), whatever its branch field says (review of build/sd-1654).
+        marks = ", ".join("?" for _ in plan["aside"])
         # A member set aside whose question since the run's claim still waits on the operator parks, as Retry
         # parks one (`_asked`, sd:10819): set ready and unparked, auto-pickup built it before the answer, as the
         # enqueue had blocked it for that question (class pass of pack sd:12143).
-        # The dropped item too: it parks, not queued alone past its question (sd:13170).
-        questions = _asked(connection, [{"item": one} for one in plan["aside"]],
-                           run(connection, plan["run"])["asked_since"])
-        # Each is taken by id, whatever its branch field says: one whose branch the operator cleared or
-        # renamed kept its row as the old bundle's, unparked, and the dropped one queued past its question
-        # (sd:13170). `_ours` and `held_elsewhere` below leave one another build or entry owns.
-        for row in connection.execute(
-                f"SELECT id, status, branch FROM item WHERE id IN ({marks}) AND status != 'done'",
-                plan["aside"]).fetchall():
+        questions = _asked(connection, [{"item": one} for one in plan["aside"] if one != plan["item"]],
+                       run(connection, plan["run"])["asked_since"])
+        for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
+                                      "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
             # One a lane entry on another branch holds is that entry's: left as it is (lead review of
             # build/sd-3059), as one a newer build or a live teammate owns.
             if row["id"] != plan["item"] and (not _ours(connection, row["id"], plan["lead"])
@@ -1530,38 +1501,32 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             # Under a park by hand, which stays, the move lands under it, as `_leave` moves one.
             status = writes.status_under_park(connection.execute(
                 "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
-            # A member off the bundle's branch that waits blocked was blocked by hand: the block stays, and
-            # no question parks it; its row still leaves (ruling round of sd:13170).
-            by_hand = row["id"] != plan["item"] and row["branch"] != plan["branch"] and status == "blocked"
-            if status in ("in_progress", "blocked") and not by_hand:
+            if status in ("in_progress", "blocked"):
                 transition(connection, row["id"], "ready", who=who, reason=how)
-            if row["id"] in questions and not by_hand:
-                held.add(row["id"])
+            if row["id"] in questions:
                 park(connection, row["id"], ("ready",), stamp,
                      f"Left its bundle in a {how}: its question note #{questions[row['id']]} waits on the operator; "
                      "item parked; Unpark it, then Build it")
             elif lifted and row["id"] != plan["item"]:
                 park(connection, row["id"], ("ready",), stamp)
-            # Its row leaves the bundle with it, whatever its status: left, a stale blocked build showed in
-            # today.builds for an item set aside ready (sd:12977), and a cancelled or done one, the lead's too,
-            # kept it in the bundle, so Build retried the old branch with the kept items' commits (sd:13170).
+            # Its blocked row leaves the bundle with it: left, a stale blocked build showed in today.builds for
+            # an item set aside ready (sd:12977).
             connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE item = ? "
-                               f"AND (id = ? OR parent = ?) AND scope = ? AND COALESCE(result, '') NOT LIKE '{ALONE}%'",
+                               "AND (id = ? OR parent = ?) AND scope = ? AND status = 'blocked'",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", row["id"], plan["lead"],
                                 plan["lead"], SCOPE))
-            if row["branch"] == plan["branch"]:  # a branch the operator named since is theirs
-                set_item_fields(connection, row["id"], branch=None)
+            set_item_fields(connection, row["id"], branch=None)
         # A done lead leaves its bundle and nothing more: there is nothing left to build (pack sd:9863).
         if _done(items, plan["item"]):
-            return queued
-        if plan["item"] in held:  # parked above with its question's note: no build until it is answered
-            add_note(connection, plan["item"], "comment", left)
             return queued
         unpark(connection, plan["item"])
         if connection.execute("SELECT status FROM item WHERE id = ?", (plan["item"],)).fetchone()[0] == "blocked":
             transition(connection, plan["item"], "ready", who=who, reason=how)
         add_note(connection, plan["item"], "comment", left)
-        alone = queue(connection, [plan["item"]], who=who)  # alone: `queue_row` reads `DROPPED_ALONE`
+        alone = queue(connection, [plan["item"]], who=who)
+        # Built alone, as the drop promises: a claim bundles only fresh rows (no parent, `run_count` 0) together,
+        # and takes a row that counts a run as its own bundle, its lead (`_bundle`). No run row backs the count.
+        connection.execute("UPDATE build SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
         return queued + [{"id": row["id"], "item": row["item"], "status": row["status"]} for row in alone]
 
 
@@ -1578,7 +1543,7 @@ def drop_committed(connection, plan: dict) -> bool:
     interrupt after the commit must keep the branch the queued builds read (round 7)."""
     row = connection.execute("SELECT status, result FROM build WHERE id = ?", (plan["build"],)).fetchone()
     return (row is not None and row["status"] == "cancelled"
-            and (row["result"] or "").endswith(f"{DROPPED}{plan['run']}"))
+            and (row["result"] or "").endswith(f": {DROPPED}{plan['run']}"))
 
 
 def left(connection, branch: str, items) -> set[int]:
@@ -1730,8 +1695,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 continue
             row = _retry_row(connection, item, items, moved=detached)
             # A member cancelled on its own left its bundle: building it is a fresh Build, not the bundle's Retry.
-            # A lead too: a drop that parks it on its question leaves no newer row than its `ALONE` one (sd:13170).
-            alone = row is not None and _alone(connection, row["id"])
+            alone = row is not None and row["parent"] is not None and _alone(connection, row["id"])
             lead = row and (row["parent"] or row["id"])
             state = queue_state(connection, lead) if lead else None
             # A bundle whose lane entry failed is the panel's Fix when its check passes (pack sd:8791); a state Fix
@@ -4800,7 +4764,7 @@ def split_left(connection, item: int, selected: Collection[int] = (), lane: dict
     row): the one rule, so the step Fix names is the one each Build takes (lead review round 5 of sd:12374).
     `lane`, `reads.lane_entries_by_item` read once by the caller; None reads it here, once for every member."""
     row = _retry_row(connection, item, selected)
-    if row is None or _alone(connection, row["id"]):  # a lead a drop parked too (sd:13170)
+    if row is None or (row["parent"] is not None and _alone(connection, row["id"])):
         return None
     lead = row["parent"] or row["id"]
     run = queue_state(connection, lead)["run"] or {}
