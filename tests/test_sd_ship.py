@@ -7708,6 +7708,36 @@ roles:
             with self.subTest(shots=shots):
                 self.assertEqual(self.lane_prepare("Body B.\n", shots)["phase"], "ready_to_send")
 
+    def train_prepare(self, body: str, lead: int, **mark: object) -> dict:
+        """A lane train's prepare of this item, pending at the lane with `body`, while runner `lead` holds another
+        item's entry running: a train marks the member it prepares and claims nothing (`prepared_member`)."""
+        sd_lane, repository = ship.sd_lane, ship.slug(REMOTE_URL)
+        sd_lane.store(self.connection, repository, {
+            "id": "e-lead", "position": 1, "item": self.item + 1000, "status": "running", "step": "prepare",
+            "body": "Lead.\n", "holder": {"host": sd_lane.this_host(), "pid": lead, "token": "t"}})
+        sd_lane.store(self.connection, repository, {
+            "id": "e-member", "position": 2, "item": self.item, "status": "pending", "body": body, **mark})
+        self.connection.commit()
+        file = self.directory / "train-body.md"
+        file.write_text(body)
+        with patch.dict(os.environ, {"SD_LANE_CHILD": "1"}), contextlib.redirect_stderr(io.StringIO()):
+            return self.prepare("--deliver", "--body-file", str(file))
+
+    def test_a_trains_prepare_of_a_renewed_claim_reads_its_pending_entrys_body(self):
+        """sd:15334: a train prepares a member no claim holds, and only a running entry vouched for the body, so
+        a claim renewed by hand refused `lane_unknown` in every train. The runner's own marked member vouches;
+        another body than the renewal's refuses still, and so does a row this runner did not mark."""
+        self.renewed_by_hand("Body A.\n", "Body B.\n")
+        marked = {ship.sd_lane.TRAIN_PREPARING: "c0ffee"}
+        self.assertEqual(self.train_prepare("Body B.\n", os.getppid(), **marked)["phase"], "ready_to_send")
+        for label, body, lead, mark, code in (
+                ("the replaced body", "Body A.\n", os.getppid(), marked, "delivery_claim_renewed"),
+                ("no mark", "Body B.\n", os.getppid(), {}, "lane_unknown"),
+                ("another runner's train", "Body B.\n", os.getppid() + 1, marked, "lane_unknown")):
+            with self.subTest(label=label), self.assertRaises(ship.Refusal) as caught:
+                self.train_prepare(body, lead, **mark)
+            self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
+
     def test_a_renewal_of_a_body_the_lane_published_keeps_the_entrys_basis(self):
         """The class, from the code: the scope refusal advises `sd-ship prepare --deliver` by hand, with no body
         file, so the renewal publishes the pull request's body, the lane's section in it. The entry that

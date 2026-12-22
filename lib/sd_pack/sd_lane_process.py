@@ -43,6 +43,7 @@ from sd_lane_checks import left_stop
 from sd_lane_git import at_head
 from sd_lane_train import (
     TRAIN_BRANCH,
+    TRAIN_PREPARING,
     answered_hub_fault,
     blocker_code,
     clock,
@@ -389,3 +390,15 @@ def origin_tip(tree: pathlib.Path) -> str | None:
         return None
     return next((ref for ref in (lane_git(tree, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}")
                                  for name in names if name) if ref), None)
+
+
+def prepared_by(rows: list[dict[str, Any]], host: str, pid: int, item: int) -> list[dict[str, Any]]:
+    """`item`'s entries among the queue's `rows` that the runner `pid` on `host` prepares now (sd:15334).
+
+    The entry it holds, or a pending train member it marked: no claim holds
+    a member (`prepared_member`), so the runner's own lead stands for one.
+    """
+    leads = [row for row in rows if row.get("status") == "running"
+             and ((row.get("holder") or {}).get("host"), (row.get("holder") or {}).get("pid")) == (host, pid)]
+    members = [row for row in rows if leads and row.get("status") == "pending" and TRAIN_PREPARING in row]
+    return [row for row in (*leads, *members) if row.get("item") == item]
