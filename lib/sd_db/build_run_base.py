@@ -143,6 +143,18 @@ GATE = ("import os, sys\n"
         "    sys.exit(125)\n"
         "os.execvp(sys.argv[2], sys.argv[2:])\n")
 
+#: `BRIEF`'s delete pass (sd:14564). It cuts what the base lacks, so a brief with no known base carries `NO_CUT`:
+#: any guessed commit can put a stacked pull request's parent branch in reach (sd:15024).
+CUT = """- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
+  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
+  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
+  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
+  that prevents data loss, a security check or a test (sd:14564).
+"""
+NO_CUT = """- Run no `ponytail:ponytail-review` pass: the open pull requests were not listed, so the base it
+  cuts against is not known. Add the Summary line `Cut: base not known`.
+"""
+
 BRIEF = """You are a headless builder run by the build dispatcher (pack sd:6094).
 
 Build these items, one commit per item, in the worktree {worktree} on branch {branch}:
@@ -170,12 +182,7 @@ Rules:
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
   `sd-ship lane enqueue` refuses a longer one.
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
-- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
-  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
-  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
-  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
-  that prevents data loss, a security check or a test (sd:14564).
-- Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
+{cut}- Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
   The body is public, so it names no local path (the worktree, a home directory): use repo-relative paths.
   The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
 - A change that moves state in steps, or adds a parser, a journal or event matching, carries a failure

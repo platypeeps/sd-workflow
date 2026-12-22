@@ -4715,6 +4715,26 @@ class PluginPayloadTests(InstallerHarness):
         self.assertIn(str(root / "skills" / "sd-probe" / sd_install.SKILL_FILE), out.getvalue())
         self.assertFalse((self.home / ".claude" / "skills").exists(), "a refusal renders nothing")
 
+    def test_a_command_that_moved_from_the_checkout_into_a_plugin_moves_its_link(self):
+        """Lane review of sd:13594: a clone install (README) linked sd-research-kit into its own bin/; the update
+        deleted that file and the plugin ships the command, so the next --user found its own recorded link foreign
+        and refused the whole install. A recorded link into this same checkout is this install's to move."""
+        checkout = self.checkout_with_commands("sd", "sd-example-kit", name="clone")
+        ctx = self.context_for(checkout)
+        self.assertEqual(sd_install.cmd_user(ctx, io.StringIO()), 0)
+        (checkout / "bin" / "sd-example-kit").unlink()
+        root = self.plugin(bin=["sd-example-kit"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        out = io.StringIO()
+        self.assertEqual(sd_install.cmd_user(ctx, out), 0, out.getvalue())
+        link = self.home / ".local" / "bin" / "sd-example-kit"
+        self.assertEqual(link.resolve(), (root / "bin" / "sd-example-kit").resolve())
+        # Another checkout still takes no link this clone recorded (sd:3141).
+        other = self.checkout_with_commands("sd", name="other")
+        self.assertEqual(sd_install.cmd_user(self.context_for(other), io.StringIO()), 1)
+
     def test_a_listed_command_links_beside_the_packs_and_verifies(self):
         """sd:15130: a plugin's `bin` goes on PATH as the pack's commands do."""
         checkout = self.checkout_with_commands("sd")

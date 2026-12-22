@@ -224,7 +224,7 @@ class InstalledTreeTests(unittest.TestCase):
         # `contrib/` skill on a path.
         paths = adopt.skill_files(REPO_ROOT / "skills")
         paths += adopt.skill_files(REPO_ROOT / "contrib")
-        self.assertGreater(len(paths), 10, "the skills tree enumerated to almost nothing")
+        self.assertGreater(len(paths), 8, "the skills tree enumerated to almost nothing")
         offenders = []
         for path in paths:
             findings = adopt.lint(path.parent.name, path.read_text(encoding="utf-8"))

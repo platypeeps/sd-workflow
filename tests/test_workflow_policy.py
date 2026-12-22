@@ -541,9 +541,8 @@ class BareVendorTokens(unittest.TestCase):
 #: invocation takes on these pages: a backticked reviewer with a flag; a
 #: bare backticked reviewer that a verb runs, "Run `sd-review`"; or a command
 #: line of a code block that begins with the reviewer. The reviewers are
-#: `sd-review` and `sd-research-kit review`, the front of
-#: `lib/sd_pack/sd_research_review.py`, and the same three shapes apply to both: a
-#: bare reviewer with no verb before it names the tool, its lane or its
+#: `sd-review` and the research plugin's `sd-research-kit review`, and the
+#: same three shapes apply to both: a bare reviewer with no verb before it names the tool, its lane or its
 #: report and is not an invocation. The reviewer's name ends at a backtick,
 #: a space or the line: `sd-review-other` stands for another tool, and `\b` reads its
 #: hyphen as the end of a word.
@@ -611,12 +610,11 @@ class SkillsThatRunAReview(unittest.TestCase):
     """
 
     def test_the_enumeration_finds_the_reviewer_and_the_skills_that_call_it(self):
-        """A floor, not the set: the three pages that run a review today must
+        """A floor, not the set: the two pages that run a review today must
         stay in, so an invocation edited into a mention shape is a failure
         here and not a page that quietly stops being checked."""
         skills = skills_that_run_a_review()
-        self.assertLessEqual({"skills/sd-research-repo/SKILL.md",
-                              "skills/sd-review/references/procedure.md",
+        self.assertLessEqual({"skills/sd-review/references/procedure.md",
                               "skills/sd-ship/references/procedure.md"},
                              set(skills), "a page that runs a review left the enumeration")
 

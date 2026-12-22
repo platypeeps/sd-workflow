@@ -14,11 +14,9 @@
   ],
   "paths": {
     "research": {
-      "summary": "sources to brief to fact-check",
+      "summary": "claims to a verdict ledger",
       "skills": [
-        "sd-fact-check",
-        "sd-research",
-        "sd-research-repo"
+        "sd-fact-check"
       ]
     },
     "development": {

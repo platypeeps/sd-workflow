@@ -183,12 +183,13 @@ class InventoryTests(unittest.TestCase):
         and pinning that number would put back the roster this file just stopped
         keeping -- retiring one skill would fail here rather than where the
         retirement is decided. sd:9062 retired the never-used ones and sd:10156
-        those unused for 60 days; the floor is six -- close enough to the real number that losing a meaningful
+        those unused for 60 days; sd:13594 moved the
+        two research ones to their plugin; the floor is four -- close enough to the real number that losing a meaningful
         part of what is left fails, loose enough that ordinary movement in
         either direction does not.
         """
 
-        self.assertGreaterEqual(len(surfaces()) - len(EXPECTED), 6)
+        self.assertGreaterEqual(len(surfaces()) - len(EXPECTED), 4)
 
     def test_no_surface_kept_a_retired_prefix(self) -> None:
         for path in surfaces():
@@ -586,6 +587,8 @@ class NewMachineCommands(unittest.TestCase):
     FIXED = re.compile(r"~/(repos|worktrees)\b|machine-setup\.sh")
     SCRIPT = re.compile(r"`([\w./-]+\.sh)\b")
     RUN = re.compile(r"\b[Rr]un `(sd[\w-]*)[ `]")
+    #: A command a plugin ships: the contract names the research plugin as its home (sd:13594).
+    PLUGIN = frozenset({"sd-research-kit"})
     #: A harness tool, and the words on its line that give the fallback.
     FALLBACK = {
         "AskUserQuestion": "numbered text question",
@@ -609,7 +612,7 @@ class NewMachineCommands(unittest.TestCase):
         found = [(w, c) for w, line in self.lines() for c in self.RUN.findall(line)]
         self.assertNotEqual(found, [], "the pattern matched nothing")
         self.assertEqual([f"{w} {c}" for w, c in found
-                          if not (REPO_ROOT / "bin" / c).is_file()], [])
+                          if not (REPO_ROOT / "bin" / c).is_file() and c not in self.PLUGIN], [])
 
     def test_harness_tools_name_a_fallback(self) -> None:
         bad = []

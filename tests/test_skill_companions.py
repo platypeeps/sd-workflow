@@ -390,24 +390,6 @@ class PublicationContractDrainTests(unittest.TestCase):
         self.assertIn("page=", recording)
         self.assertIn("file=", recording)
 
-    def test_the_skill_states_the_same_order(self) -> None:
-        """The skill is shorter than the contract, never differently ordered."""
-
-        # The drain steps moved from the SKILL.md to this reference (sd:11302).
-        skill = (REPO_ROOT / "skills" / "sd-research-repo" / "references" / "mirror-drain.md").read_text(
-            encoding="utf-8")
-        records = skill.find("`page=`")
-        acknowledges = skill.lower().find(
-            "run `sd-research-kit delivered`\nonly after both")
-        self.assertNotEqual(records, -1, "the skill states no write-back")
-        self.assertNotEqual(
-            acknowledges, -1, "the skill does not order the delivered verb last")
-        self.assertLess(records, acknowledges)
-        # The contract forbids the hand delete, so the skill may not order one
-        # either. Before sd:1330 this line read "Delete the request only after
-        # both writes succeed", which this assertion fails.
-        self.assertNotIn("delete the request only after", skill.lower())
-
 
 class WorkflowReferenceTests(unittest.TestCase):
     """Checkout-qualified procedures stay reachable from every rendered layout."""
