@@ -743,6 +743,13 @@ class EntrypointTests(Fixture):
                                        "package.json": scripts}, "makefile"),
             "a precheck handed off": ({"Makefile": delegating + "precheck:\n\tmake -f ci-buildtools/Makefile lint\n",
                                        "package.json": scripts}, "makefile"),  # sd:15399
+            # sd:15501: work beside the handoff stays with make.
+            "a compound recipe": ({"Makefile": "test: | ci-buildtools\n\tmake -f ci-buildtools/Makefile test && node v.js\n",
+                                   "package.json": scripts}, "makefile"),
+            "a real prerequisite": ({"Makefile": "test: verify\n\tmake -f ci-buildtools/Makefile test\n",
+                                     "package.json": scripts}, "makefile"),
+            "a prerequisite on its own line": ({"Makefile": delegating + "test: verify\n", "package.json": scripts},
+                                               "makefile"),
             "a Taskfile of its own": ({"Makefile": delegating, "package.json": scripts,
                                        "Taskfile.yml": "tasks:\n  lint:\n    cmds:\n      - echo l\n"},
                                       "package.json"),  # sd:15494
