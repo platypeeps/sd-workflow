@@ -1408,7 +1408,7 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
         current = last["state"] == "open" and (last["lane"] in ON_YOU or last["lane"] in ON_REVIEWERS)
         stale = current and _stale(observation or {}, end)
         cap = _reading_end(observation or {}, last["at"]) if stale else end
-        checks = contribution_attention.gate_checks(observation or {}) if current and last["lane"] in ON_REVIEWERS else []
+        checks = contribution_attention.gate_checks(observation or {}) if current and not stale and last["lane"] in ON_REVIEWERS else []
         spans = {"you": 0, "reviewers": 0}
         for note, after in zip(notes, [*notes[1:], None], strict=True):
             who = "you" if note["lane"] in ON_YOU else "reviewers" if note["lane"] in ON_REVIEWERS else None

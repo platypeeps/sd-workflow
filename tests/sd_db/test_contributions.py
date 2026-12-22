@@ -1638,6 +1638,8 @@ class LaneNoteTests(ContributionCase):
         c.link_shipped(self.db)
         [wait] = c.pr_waits(self.db, now=T3)
         self.assertEqual((wait["on"], wait["checks"], wait["on_reviewers"]), ("checks", ["sd/local-gate"], 0))
+        [stale] = c.pr_waits(self.db, now="2026-09-20T00:00:00+00:00")  # read over a day before: no current wait
+        self.assertEqual((stale["on"], stale["checks"], stale["stale"]), (None, [], True))
 
     def test_the_operator_can_name_a_work_items_pull_request(self):
         work = create_item(self.db, kind="task", title="Slice", status="in_progress", priority=3)
