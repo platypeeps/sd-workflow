@@ -15,8 +15,8 @@ one typed result per name. Use it instead of guessing at `make test` or
 
 The `CLAUDE.local.md` marked block first if it names entrypoints, otherwise the first of
 `Makefile`, `Taskfile`, `package.json`, `Cargo.toml`, `pyproject.toml` that yields any; a
-`Makefile` that only hands its checks to a downloaded `ci-buildtools/Makefile` yields to
-`package.json` scripts. Detection is a library function with its own tests — do not
+`Makefile` that hands its checks and precheck to a downloaded `ci-buildtools/Makefile` yields
+to `package.json` scripts that run each. Detection is a library function with its own tests — do not
 re-derive it, and do not "helpfully" run a command sd-check reported as `absent`.
 
 ## The four statuses

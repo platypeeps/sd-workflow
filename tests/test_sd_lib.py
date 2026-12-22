@@ -724,6 +724,15 @@ class EntrypointTests(Fixture):
             "a real recipe": ({"Makefile": "test:\n\tnpx jest\n", "package.json": scripts}, "makefile"),
             "one real of two": ({"Makefile": delegating + "lint:\n\tnpx eslint .\n", "package.json": scripts},
                                 "makefile"),
+            # Review of build/sd-4670: npm must run every check make would, and no precheck of make's own is lost.
+            "a check with no script": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                        "package.json": json.dumps({"scripts": {"test": "jest"}})}, "makefile"),
+            "an aggregate script": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                     "package.json": json.dumps({"scripts": {"check": "npm t"}})}, "package.json"),
+            "a precheck of its own": ({"Makefile": delegating + "precheck:\n\tnpx eslint .\n",
+                                       "package.json": scripts}, "makefile"),
+            "a precheck handed off": ({"Makefile": delegating + "precheck:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                       "package.json": scripts}, "package.json"),
         }
         for label, (files, source) in cases.items():
             with self.subTest(label):
