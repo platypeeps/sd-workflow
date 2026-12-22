@@ -104,6 +104,16 @@ def bundle_asked(connection, item: int, *, passing: int | None = None) -> str:
     return f"waits on question note #{waits['id']}{where}{cap_waits(connection, waits['id'])}"
 
 
+def run_cap_question(connection, lead: int, run: str) -> int | None:
+    """The open round-cap question build run `run` asked on its lead item `lead` (`cap_question`), or None: a
+    member the run skipped carries no blocker it rules, so it does not hold that member (sd:15286)."""
+    mark = f"Build run {run}: "
+    return next((row["id"] for row in connection.execute(
+        "SELECT id FROM note WHERE item = ? AND kind = 'question' AND resolved_at IS NULL "
+        "AND substr(body, 1, ?) = ? ORDER BY id", (lead, len(mark), mark))
+        if cap_question(connection, row["id"], lead, run)), None)
+
+
 def cap_question(connection, note: int, lead: int, run: str) -> bool:
     """Whether `note` is the round-cap question build run `run` asked on its lead `lead`, still open and with no
     standing ruling: the one question a round-cap split passes over and resolves (sd:15113)."""

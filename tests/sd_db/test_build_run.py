@@ -257,7 +257,9 @@ FAKE = textwrap.dedent('''
         if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data") and named and (plans / "rulings.txt").exists():
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
-        items = [] if mode == "none" else items[:-1] if mode in ("skip", "skip-partial", "skip-dirty") else items
+        # The last item the brief lists once: a Retry's brief names the lead again (sd:15286).
+        skip = list(dict.fromkeys(items))[:-1]
+        items = [] if mode == "none" else skip if mode in ("skip", "skip-partial", "skip-dirty") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
@@ -7579,13 +7581,14 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
-    def lead_capped(self, drop_item):
-        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
-        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
-        self.runs_before(1, members=2)
+    def lead_capped(self, drop_item, members=2, builder="pass"):
+        """A run of `members` items past the cap on its lead alone (two lane rounds of the lead's), its builder
+        `build`, then the dispatch tick's round-cap split, handed to `drop_item`, before and after the reap
+        releases the run (sd:15113)."""
+        self.runs_before(1, members=members)
         record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
             "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
-        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        self.plan(claude=[builder, "fix1"], sd_review=["blocking", "clean"])
         drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
         drop.drop_item.side_effect = drop_item(drop)
         hosts = build.lane_hosts(self.db)
@@ -7604,6 +7607,23 @@ class ItemCap(Case):
         [question] = self.questions()
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
                                                who=f"build run {self.bundle['id']}")
+
+    def test_past_the_cap_a_member_the_run_skipped_goes_back_to_ready(self):
+        """sd:15286: the builder skipped the last member. The round-cap question on the lead held it blocked
+        with the capped lead, as a run's question holds its bundle, though it carries no blocker to rule."""
+        drop = self.lead_capped(lambda drop: None, builder="skip")
+        drop.drop_item.assert_not_called()
+        self.assertEqual(self.statuses(), ["blocked", "ready"])
+        self.assertNotEqual(item_state(self.db, self.items[1])["item"]["status"], "parked")
+
+    def test_past_the_cap_the_split_takes_the_uncapped_member_and_frees_the_skipped_one(self):
+        """sd:15286: lead capped, the second member delivered, the third skipped: the split drops the second
+        alone and the third is back at ready, not kept on the capped lead."""
+        drop = self.lead_capped(lambda drop: None, members=3, builder="skip")
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+        self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
 
     def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
         drop = self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
