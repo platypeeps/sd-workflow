@@ -12,13 +12,13 @@ bindings that live in each repo's own `research.conf.py`. A table of them in a
 shared document has to be edited in a seventh place the first time a seventh
 repo appears, and is wrong from the moment one is renamed.
 
-The standard itself lives in the pack, at
-`skills/sd-research-repo/references/conventions.md`, and the tooling that
-enforces it lives beside it as `bin/sd-research-kit`.
+The standard itself lives in the research plugin, in the references of its
+`sd-research-repo` skill, and the tooling that enforces it ships beside it as
+`sd-research-kit`. `sd plugin add` registers the plugin on a machine.
 
 They sit together deliberately. A standard versioned in one repository and
-enforced from another drifts the moment either moves — which is exactly why the
-kit left the system checkout for the pack on 2026-09-03.
+enforced from another drifts the moment either moves — which is why the kit
+and the standard have always moved as one.
 
 Print the standard's path at any time:
 
@@ -101,7 +101,7 @@ stating a reason. A missing reason fails review; an unknown section fails
 review. `review` prints each accepted override with its reason and the count of
 findings it suppressed.
 
-A repo with no `CLAUDE.md` at all fails, and so does a pack install whose
+A repo with no `CLAUDE.md` at all fails, and so does a plugin whose
 `skills/` is missing from beside its `bin/`. A gate that cannot run has not
 passed.
 

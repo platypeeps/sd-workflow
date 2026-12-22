@@ -12,12 +12,12 @@ import tempfile
 import unittest
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock, patch
 
 import sd_db
 import sd_db.publication
 import sd_db.writing as writing
-from sd_db.testing.family import patch_family
 
 from tests.clean_env import GIT_ISOLATION
 
@@ -505,9 +505,10 @@ class WritingMirror(unittest.TestCase):
         self.parser = argparse.ArgumentParser()
         cli.register(self.parser.add_subparsers(required=True))
         self.connection = Mock()
-        with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
-            self.publish = importlib.import_module("sd_research_publish")
         self.enqueue = Mock(return_value=["mirror: queued 2026-a-draft -> Briefs/repo"])
+        # The research plugin's engine (sd:13594), as a registered plugin's first call leaves it loaded.
+        self.publish = ModuleType("sd_research_publish")
+        self.publish.enqueue_pieces = self.enqueue
         for patcher in (
             patch.object(cli.sd_handoff_rows, "library", return_value=sd_db),
             patch.object(cli.sd_handoff_rows, "connect", Mock(return_value=self.connection)),
@@ -518,7 +519,8 @@ class WritingMirror(unittest.TestCase):
             patch.object(writing, "record_gate", autospec=True, return_value=self.GATE),
             patch.object(writing, "piece_state", autospec=True, return_value={"item": {"id": 7}}),
             patch.object(writing, "promote", autospec=True, return_value={"item": {"piece": "2026/a"}}),
-            patch_family(self.publish, "enqueue_pieces", self.enqueue),
+            patch.dict(sys.modules, {"sd_research_publish": self.publish}),
+            patch.object(sys, "path", [str(ROOT / "lib" / "sd_pack"), *sys.path]),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -567,10 +569,19 @@ class WritingMirror(unittest.TestCase):
 
     def test_a_pack_without_the_producer_changes_neither_exit_nor_json(self):
         expected = self.gate()[:2]
-        with patch_family(self.publish, "enqueue_pieces", None):
+        with patch.object(self.publish, "enqueue_pieces", None):
             code, output, errors = self.gate()
         self.assertEqual((code, output), expected)
         self.assertIn("mirror: piece not queued", errors)
+
+    def test_without_the_research_plugin_the_write_stands_and_stderr_names_the_plugin(self):
+        expected = self.gate()[:2]
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.repo / "config")}):
+            del sys.modules["sd_research_publish"]
+            code, output, errors = self.gate()
+        self.assertEqual((code, output), expected)
+        self.assertIn("mirror: piece not queued: sd_research_publish ships with the research plugin, "
+                      "which is not registered here (sd plugin add)", errors)
 
     def test_a_read_verb_queues_nothing(self):
         self.assertEqual(self.call("get", "--piece", "2026/a")[0], 0)

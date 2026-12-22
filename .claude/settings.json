@@ -9,7 +9,6 @@
       "Bash(make audit)",
       "Bash(make check)",
       "Bash(make docs-lint)",
-      "Bash(make fonts)",
       "Bash(make gate-env)",
       "Bash(make hooks)",
       "Bash(make lint)",

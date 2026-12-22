@@ -3180,7 +3180,7 @@ def _tool_rows(root: pathlib.Path, unchecked: dict[str, str]) -> list[dict[str, 
     return rows
 
 
-#: Where `sd_research_publish` leaves a sync request. Read here, never written:
+#: Where the research plugin's `sd_research_publish` leaves a sync request. Read here, never written:
 #: this tool derives and stores nothing, and draining is the agent's job.
 #: The same environment variable the writer honours, so a test can point both
 #: at one directory and a machine that moved the queue moves it once.
@@ -3237,7 +3237,7 @@ def _mirror_rows(
             continue
         document = str(request.get("document") or path.stem)
         # The request words its own destination, so a new destination is a row
-        # in `sd_research_publish.DESTINATIONS` and nothing here. The fallback
+        # in the plugin's `DESTINATIONS` and nothing here. The fallback
         # is for a request written before that field existed.
         target = str(request.get("target") or "an unnamed destination")
         try:

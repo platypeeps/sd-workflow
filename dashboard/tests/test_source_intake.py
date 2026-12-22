@@ -1,4 +1,4 @@
-"""sd:5112: sources pasted or dropped on the Research page's Sources tab land as ledger rows through the lane.
+"""sd:5112: sources pasted or dropped on the research plugin's Sources tab land as ledger rows through the lane.
 
 A research checkout with a bare origin stands in for `research/reading`; `sd` and `sd-ship` are stubs on PATH, and the
 title fetch is the source review's `_fetch`, patched, so nothing leaves the machine. Each case checks the operator's
@@ -12,6 +12,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -20,7 +21,8 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import research_screen, source_intake
+from sd_dashboard import source_intake
+from sd_dashboard.v2.pages import Upload
 from sd_db import workflow, writes
 from sd_db.testing import patience
 from test_workflow_actions import BrowserSession
@@ -86,6 +88,9 @@ class SourceIntake(BrowserSession):
         fetch = patch("sd_dashboard.adversarial._fetch", return_value=TITLED)
         self.fetch = fetch.start()
         self.addCleanup(fetch.stop)
+        # The research plugin's page declares the upload (sd:13594); the intake itself is core's.
+        upload = Upload("/api/research/intake/file", source_intake.SUFFIXES, source_intake.STAGE_BYTES)
+        self.enterContext(patch("sd_dashboard.v2.upload", lambda path: upload if path == upload.path else None))
         self.origin = root / "origin.git"
         git(root, "init", "-q", "--bare", "-b", "main", str(self.origin))
         self.reading = root / "repos" / "research" / "reading"
@@ -229,9 +234,7 @@ class SourceIntake(BrowserSession):
         self.assertIn("| U | [Vendor-note-draft.pdf](files/Vendor-note-draft.pdf) | — |", "\n".join(lines))
         self.assertEqual(git(work, "show", "--name-only", "--format=", "HEAD").splitlines(),
                          ["10-sources/files/Vendor-note-draft.pdf", "10-sources/registry.md"])
-        # The Research page keys the row by the file it links, so the source review can name it.
-        _, rows = research_screen.parse_registry("\n".join(lines), "10-sources/registry.md")
-        self.assertEqual(research_screen.row_key(rows[-1]), "file:10-sources/files/Vendor-note-draft.pdf")
+        # The research plugin's page keys the row by the file it links, so the source review can name it.
         self.assertEqual(answer["added"][0]["key"], "file:10-sources/files/Vendor-note-draft.pdf")
         self.assertFalse(list((self.root / "state" / "system" / "source-intake" / "staged").iterdir()))
         self.assertCheckoutUntouched()
@@ -414,3 +417,90 @@ class SourceIntake(BrowserSession):
         status, _, answer = self.post("/api/research/intake", {"urls": ["https://example.test/spec"]})
         self.assertEqual(status, 200, answer)
         self.assertEqual(answer["repo"], str(self.reading))
+
+
+BUILT = "docs/dashboard/deck.pptx"
+
+
+def checkout(root, key):
+    """A research checkout under `root`, as the two download routes find one."""
+    repo = root / key
+    repo.mkdir(parents=True)
+    (repo / "research.conf.py").write_text("DOCS = []\n", encoding="utf-8")
+    return repo
+
+
+class TheDownload(BrowserSession):
+    """`/research/deck/<key>`: the built deck as an attachment, for a page's session only, from a served checkout only."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"REPO_ROOT": str(self.root)}))
+        super().setUp()
+        repo = checkout(self.root, "research/alpha")
+        (repo / "docs" / "dashboard").mkdir(parents=True)
+        (repo / BUILT).write_bytes(b"pptx")
+
+    def test_the_built_deck_downloads_with_a_session(self):
+        status, headers, body = self.request("/research/deck/research/alpha", headers={"Cookie": self.cookie})
+        self.assertEqual((status, body), (200, "pptx"))
+        self.assertEqual(headers["Content-Type"], "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        self.assertEqual(headers["Content-Disposition"], 'attachment; filename="research-alpha-deck.pptx"')
+
+    def test_no_session_no_deck_and_no_checkout_are_refused(self):
+        self.assertEqual(self.request("/research/deck/research/alpha")[0], 403)
+        linked = checkout(self.root, "research/beta") / BUILT
+        linked.parent.mkdir(parents=True)
+        (self.root / "outside.pptx").write_bytes(b"outside")
+        linked.symlink_to(self.root / "outside.pptx")
+        for path in ("/research/deck/research/beta", "/research/deck/research/gone", "/research/deck/..%2Fetc"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path, headers={"Cookie": self.cookie})[0], 404)
+
+
+class TheStoredSource(BrowserSession):
+    """`/research/source/<key>?file=`: a ledger row's stored file, from the checkout or `<bulk>/<checkout>/`, nowhere
+    else (sd:11630). A stored HTML page is someone else's markup, so it runs sandboxed."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.bulk = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"REPO_ROOT": str(self.root)}))
+        self.enterContext(patch("sd_dashboard.source_intake._bulk_root", return_value=self.bulk))
+        super().setUp()
+        repo = checkout(self.root, "research/alpha")
+        (repo / "10-sources" / "files").mkdir(parents=True)
+        (repo / "10-sources" / "files" / "note x&y.pdf").write_bytes(b"%PDF-1.4 note")
+        (repo / "10-sources" / "files" / "page.html").write_text("<script>alert(1)</script>", encoding="utf-8")
+        (repo / "10-sources" / "files" / "tool.sh").write_text("echo", encoding="utf-8")
+        (repo / "10-sources" / "files" / "out.pdf").symlink_to(self.root / "outside.pdf")
+        (self.root / "outside.pdf").write_bytes(b"%PDF outside")
+        (self.bulk / "alpha" / "sources").mkdir(parents=True)
+        (self.bulk / "alpha" / "sources" / "big.pdf").write_bytes(b"%PDF-1.4 big")
+        (self.bulk / "other.pdf").write_bytes(b"%PDF other")
+
+    def get(self, key, file, cookie=True):
+        return self.request(f"/research/source/{key}?file={urllib.parse.quote(file, safe='')}",
+                            headers={"Cookie": self.cookie} if cookie else None)
+
+    def test_a_checkout_file_and_a_bulk_file_open_inline(self):
+        status, headers, body = self.get("research/alpha", "10-sources/files/note x&y.pdf")
+        self.assertEqual((status, body, headers["Content-Type"]), (200, "%PDF-1.4 note", "application/pdf"))
+        self.assertNotIn("attachment", headers.get("Content-Disposition") or "")
+        status, _, body = self.get("research/alpha", str(self.bulk / "alpha" / "sources" / "big.pdf"))
+        self.assertEqual((status, body), (200, "%PDF-1.4 big"))
+
+    def test_a_stored_page_runs_sandboxed(self):
+        status, headers, _ = self.get("research/alpha", "10-sources/files/page.html")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Security-Policy"].startswith("sandbox; default-src 'none'"))
+
+    def test_no_session_and_every_path_outside_the_two_roots_are_refused(self):
+        self.assertEqual(self.get("research/alpha", "10-sources/files/note x&y.pdf", cookie=False)[0], 403)
+        for key, file in (("research/alpha", "../../outside.pdf"), ("research/alpha", str(self.root / "outside.pdf")),
+                          ("research/alpha", str(self.bulk / "other.pdf")), ("research/alpha", "10-sources/files/out.pdf"),
+                          ("research/alpha", "10-sources/files/tool.sh"), ("research/alpha", "10-sources/files/gone.pdf"),
+                          ("research/alpha", ""), ("research/gone", "10-sources/files/note x&y.pdf"),
+                          ("research/alpha", "research.conf.py")):
+            with self.subTest(file=file, key=key):
+                self.assertEqual(self.get(key, file)[0], 404)

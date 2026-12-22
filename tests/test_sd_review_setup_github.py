@@ -749,7 +749,8 @@ class BothActionsTests(SetupFixture):
             for path in (REPO_ROOT / "actions").iterdir()
             if path.is_dir() and (path / "action.yml").is_file()
         }
-        self.assertEqual(shipped, set(guard.ACTIONS))
+        # docs-gate left with the research kit it ran (sd:13594); a pin of it still reads.
+        self.assertEqual(shipped | {"docs-gate"}, set(guard.ACTIONS))
         for action in guard.ACTIONS:
             with self.subTest(action=action):
                 block = guard.guard_block("", action)

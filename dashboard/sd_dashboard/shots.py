@@ -10,7 +10,7 @@ this repository runs that, as a warning (sd:6728).
 Chrome's command-line `--screenshot` cannot set the theme: theme.js reads it
 from localStorage. So this drives Chrome over `--remote-debugging-pipe`, the
 DevTools protocol as NUL-ended JSON on fds 3 and 4, with the standard library
-alone. Chrome is the one `sd_research_publish.chrome()` finds; `CHROME`
+alone. Chrome is the first `chrome()` finds; `CHROME`
 names another.
 """
 
@@ -22,6 +22,7 @@ import json
 import os
 import re
 import select
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -35,7 +36,7 @@ from pathlib import Path
 
 import sd_db
 
-from . import pack_module, server
+from . import server
 
 #: Each page is drawn in every one of these: theme, width, height, phone.
 VARIANTS = (("dark", 1440, 1000, False), ("dark", 375, 900, True),
@@ -202,11 +203,15 @@ def capture(chrome: str, base: str, pages: list[str], out: Path) -> list[Path]:
 
 
 def chrome() -> str:
-    """`CHROME` when set, else the Chrome `sd_research_publish` draws diagrams with; "" when none."""
+    """`CHROME` when set, else the first Chrome or Chromium on PATH, else the macOS app; "" when none."""
     if "CHROME" in os.environ:
         named = os.environ["CHROME"]
         return named if os.access(named, os.X_OK) else ""
-    return pack_module("sd_research_publish").chrome()
+    for name in ("google-chrome", "chromium", "chromium-browser"):
+        if found := shutil.which(name):
+            return found
+    app = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    return str(app) if app.is_file() else ""
 
 
 def pages_for(paths: list[str]) -> list[str]:
