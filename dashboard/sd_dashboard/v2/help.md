@@ -379,7 +379,7 @@ run the same gate on Linux was cut for that reason.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off --reason TEXT` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
-- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the Queue banner shows both (sd:12628).
+- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the title of the Queue's Auto-pickup button shows both (sd:12628).
 - Auto-pickup turns itself off when the last two of its own build runs, counted since it was turned on, both ended blocked. It notes why on the later one's item; turn it on again on the Queue once you looked at them. A run that reached the lane ends the count; hand-queued builds do not count, nor does a cancelled build or one the claim refused before it started.
 
 ## Local models

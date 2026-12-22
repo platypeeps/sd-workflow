@@ -2582,6 +2582,15 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(out["urls"], [{"show": "", "host": "build-2"}, {"show": "ended", "host": "build-2"},
                                        {"show": "ended"}])
 
+    def test_auto_pickup_sits_after_the_host_segment(self):
+        """sd:15448 (operator 2026-12-22): the filter row reads Show, then Lane host, then the Auto-pickup button."""
+        answers = {**self.host_answers(), "/api/queue/builds?show=all": [200, {**self.BUILDS, "pickup": {
+            "on": True, "value": "on", "error": ""}}]}
+        bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
+        self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
+        self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pickup="off" aria-pressed="true"'))
+        self.assertTrue(bar.endswith(">Auto-pickup on</button>"))
+
     def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
                             answers=self.host_answers())
@@ -2823,8 +2832,61 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual([p[:2] for p in out["posts"]],
                          [["/api/settings/row", {"key": "dashboard.queue_advisories", "value": "on", "before": None}]])
         self.assertIn("/api/now", out["R"]["after"])
-        self.assertEqual(out["R"]["said"], "Advisory items show.")
+        # sd:15448 (operator 2026-12-22): the pressed button says it; no status line.
+        self.assertEqual(out["R"]["said"], "")
         self.assertEqual(out["urls"], [], "the toggle is the setting row, not a ?show= key")
+
+    #: sd:15448: the first settings post meets a 409 (another read moved the row); Today's reads after it answer FRESH.
+    STALE = ("let rowPosts = 0; const A1 = ANSWER;\n"
+             "ANSWER = (p, b) => p === '/api/settings/row' ? (++rowPosts === 1"
+             " ? [409, { error: 'dashboard.queue_advisories changed since it was read; read it again', reload: true }]"
+             " : NEXT) : p === '/api/now' && rowPosts ? [200, FRESH] : A1(p, b);\n")
+    PRESS = ("press('advisory'); for (let i = 0; i < 8; i++) await flush();"
+             " R.said = ELS['queue-said'].textContent; R.hidden = ELS['queue-said'].hidden;"
+             " R.filters = ELS['queue-filters'].html;")
+
+    def stale_view(self, fresh_row, then=(200, {"key": "dashboard.queue_advisories", "value": "on", "was": None})):
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
+        fresh = json.loads(json.dumps(self.doc))
+        fresh["advisories"].update(row=fresh_row, show=fresh_row == "on")
+        before = f"const FRESH = {json.dumps(fresh)}, NEXT = {json.dumps(list(then))};\n" + self.STALE
+        return self.run_view(self.PRESS, before=before)
+
+    def test_an_advisories_toggle_that_meets_one_stale_answer_retries_with_the_row_read_again(self):
+        """sd:15448: a 409 reads Today again and posts once more with the row that read saw; no status line."""
+        out = self.stale_view(None)
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/settings/row", {"key": "dashboard.queue_advisories", "value": "on", "before": None}]] * 2)
+        self.assertEqual(out["R"]["said"], "")
+        self.assertTrue(out["R"]["hidden"])
+
+    def test_a_stale_answer_whose_row_already_holds_the_press_posts_nothing_more(self):
+        """sd:15448: the row read again already shows advisories, so the retry has nothing to write."""
+        out = self.stale_view("on")
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertEqual(out["R"]["said"], "")
+        self.assertIn('data-v="advisory" aria-pressed="true"', out["R"]["filters"])
+
+    def test_an_error_left_after_the_retry_is_said(self):
+        """sd:15448: a line shows only when a non-stale error remains."""
+        out = self.stale_view(None, then=(500, {"error": "database is locked"}))
+        self.assertEqual(len(out["posts"]), 2)
+        self.assertEqual(out["R"]["said"], "Advisory items not shown: database is locked")
+
+    def test_a_press_while_today_is_read_again_posts_nothing(self):
+        """sd:15448, why a lone operator met the 409: busy ended before the reread landed, so a second press while
+        /api/now was out posted the row the first press had already changed as `before`."""
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
+        answers = {"/api/settings/row": [200, {"key": "dashboard.queue_advisories", "value": "on", "was": None}]}
+        hold = ("let posted = false, release = null; const A1 = ANSWER;\n"
+                "ANSWER = (p, b) => { if (p === '/api/settings/row') posted = true;"
+                " return p === '/api/now' && posted ? new Promise(ok => { release = () => ok([200, DOC0]); }) : A1(p, b); };\n")
+        out = self.run_view("press('advisory'); for (let i = 0; i < 6; i++) await flush();"
+                            " R.held = !!release; press('advisory'); for (let i = 0; i < 6; i++) await flush();"
+                            " release(); for (let i = 0; i < 6; i++) await flush();",
+                            answers=answers, before=hold)
+        self.assertTrue(out["R"]["held"], "the reread after the post was not held")
+        self.assertEqual(len(out["posts"]), 1, "a press while the reread was out posted the stale row")
 
     def test_an_advisories_read_that_failed_hides_nothing_and_says_so(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [], "row": None, "show": True,

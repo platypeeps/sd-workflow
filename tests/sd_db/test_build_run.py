@@ -185,6 +185,14 @@ FAKE = textwrap.dedent('''
             named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
             mode = "unchanged"
+        if mode == "tidy":  # sd:15443: the tidy round removes its stray files and commits nothing
+            git("clean", "-fdq")
+            mode = "unchanged"
+        if mode == "tidy-close":  # sd:15443 review: a tidy round that commits the skipped item's work as delivered
+            git("add", "-A")
+            closes = (plans / "close.txt").read_text().strip()
+            git("-c", "commit.gpgsign=false", "commit", "-qm", f"fix: the rest\\n\\nCloses: sd:{closes}")
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -267,7 +275,7 @@ FAKE = textwrap.dedent('''
         trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
-        if mode == "skip-dirty":  # the last item's edits, left unstaged after the lead's commit
+        if mode in ("skip-dirty", "dirty"):  # the last item's edits, left unstaged after the lead's commit
             Path("partial.txt").write_text("half done\\n")
         if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
@@ -280,7 +288,7 @@ FAKE = textwrap.dedent('''
             git("checkout", "-q", "-b", "sd-side", "origin/main")
             Path(merge["file"]).write_bytes(bytes.fromhex(merge["theirs"]))
             git("add", "--", merge["file"])
-            git("-c", "commit.gpgsign=false", "commit", "-qm", "chore: main moves on")
+            git("-c", "commit.gpgsign=false", "commit", "-qm", merge.get("message", "chore: main moves on"))
             git("push", "-q", "origin", "sd-side:main")
             git("checkout", "-q", "-")
             git("branch", "-q", "-D", "sd-side")
@@ -1903,6 +1911,89 @@ class Supervise(Case):
         supervisor.unfinished = dirty
         self.assertEqual(supervisor.run()["outcome"], "blocked")
         self.assertIn("dirty", self.latest()["detail"])
+
+    def test_a_dirty_worktree_gets_one_tidy_round_on_the_builder_session(self):
+        """sd:15443: a passing builder that left a stray file is resumed once to commit or clean it, and the run
+        goes on to its review and enqueue instead of blocking the bundle for a hand Retry."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["dirty", "tidy"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        builders = self.calls("claude")
+        self.assertEqual(len(builders), 2)
+        tidy = builders[1]["argv"]
+        self.assertIn("--resume", tidy)
+        self.assertIn("partial.txt", tidy[tidy.index("-p") + 1])
+
+    def test_a_worktree_still_dirty_after_its_tidy_round_blocks(self):
+        """sd:15443: the tidy round runs once; a worktree it left dirty blocks the run as before."""
+        self.press()
+        self.plan(claude=["dirty", "unchanged", "unchanged"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 2)
+
+    def test_a_tidy_round_closes_no_item_the_builder_left_open(self):
+        """sd:15443 review: the tidy round committed the skipped member's unfinished edits with its trailer, so
+        enqueue would deliver it. A tidy commit closing an item no earlier commit closed blocks the run."""
+        self.press(2)
+        self.write_pr()
+        (self.plans / "close.txt").write_text(str(self.items[1]))
+        self.plan(claude=["skip-dirty", "tidy-close"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn(f"tidy round closed sd:{self.items[1]}", self.latest()["detail"])
+
+    def test_a_later_round_that_merges_main_is_not_read_as_the_tidy_round(self):
+        """sd:15443 review round 2: the tidy check ran after every later builder call, so a fix round that
+        merged main read main's commits, and the items they close, as the tidy round's, and blocked delivery."""
+        self.press()
+        self.write_pr()
+        (self.plans / "extra.json").write_text(json.dumps({
+            "files": {"conflict.txt": b"ours\n".hex()},
+            "merge": {"file": "conflict.txt", "theirs": b"theirs\n".hex(), "resolved": b"ours\n".hex(),
+                      "message": "chore: main moves on\n\nCloses: sd:424242"}}))
+        self.plan(claude=["dirty", "tidy", "extra"], sd_review=["blocking", "clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("claude")), 3)
+
+    def test_a_tidy_round_names_only_what_the_builder_left(self):
+        """sd:15443 review: a file in the worktree before the builder ran is not its leftover: the tidy brief
+        lists only the builder's, and a worktree dirty with older files alone gets no tidy round."""
+        self.press()
+        self.plan(claude=["dirty", "unchanged", "pass"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        real = supervisor.claude
+
+        def older_first(*args, **kwargs):
+            old = Path(self.bundle["work_path"]) / "older.txt"
+            if not old.exists():
+                old.write_text("before the builder\n")
+            return real(*args, **kwargs)
+
+        supervisor.claude = older_first
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        tidy = self.calls("claude")[1]["argv"]
+        brief = tidy[tidy.index("-p") + 1]
+        self.assertIn("partial.txt", brief)
+        self.assertNotIn("older.txt", brief)
+
+    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
+        self.press()
+        self.plan(claude=["pass", "unchanged"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        real = supervisor.claude
+
+        def older_first(*args, **kwargs):
+            (Path(self.bundle["work_path"]) / "older.txt").write_text("before the builder\n")
+            return real(*args, **kwargs)
+
+        supervisor.claude = older_first
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 1)
 
     def test_timeout_kills_group(self):
         """Failure table, Building: a hung builder's group is ended at the timeout; a fresh row retries once."""
