@@ -11,7 +11,14 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from .build_base import DESIGN_KIND, SCOPE, open_question, rides, work_kind
+from .build_base import (
+    DESIGN_KIND,
+    SCOPE,
+    SKIPPED_ALONE,
+    open_question,
+    rides,
+    work_kind,
+)
 from .needs_sweep import CAP_QUESTION, RULING, cap_waits, standing_ruling
 
 #: An SQL test that a run built row `build`: its own, or its lead's up to the row's `run_count`, which `_open_run`
@@ -37,7 +44,7 @@ def _rides(connection, item: int) -> tuple[list[Any], list[Any]]:
     it did not build (lane review of build/sd-4582)."""
     rows = connection.execute(
         f"SELECT runner_run.id, runner_run.build, runner_run.run, runner_run.created_at, runner_run.outcome, "
-        f"build.id AS row, build.status, lead.item, {BUILT} AS built "
+        f"build.id AS row, build.status, build.result, lead.item, {BUILT} AS built "
         f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
         "WHERE build.item = ? AND build.scope = ? "
         "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
@@ -64,14 +71,17 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     first it put a delivered second run ahead of the fresh build that followed it. A delivered row stays in
     its bundle, so a later run of its lead (a Retry of the lead it was delivered beside) rides it too: that
     run's work and question are the lead's, never the delivered row's (blocker 1 of ruling #140985). Every
-    delivered row, not the newest: a Retry of an older bundle that delivered it rides it too (sd:14931)."""
+    delivered row, not the newest: a Retry of an older bundle that delivered it rides it too (sd:14931). A run
+    that skipped the row (`SKIPPED_ALONE`) built none of it: its round-cap question holds no fresh build of the
+    item (review of build/sd-4688, sd:15286)."""
     rows, landed = _rides(connection, item)
     delivered = {row["row"] for row in landed}
     rode: dict[str, Any] = {}
     for row in rows:
         if landed and row is landed[0]:
             break
-        if row["built"] and row["build"] != besides and row["row"] not in delivered:
+        if (row["built"] and row["build"] != besides and row["row"] not in delivered
+                and not (row["result"] or "").startswith(f"{SKIPPED_ALONE}{row['id']}:")):
             rode.setdefault(row["id"], row)
     return list(rode.values())
 
@@ -88,18 +98,50 @@ def _asked_by(connection, runs: list[Any]) -> list[Any]:
         if (row["body"] or "").startswith(starts)), key=lambda row: row["id"])
 
 
-def bundle_asked(connection, item: int) -> str:
+def bundle_asked(connection, item: int, *, passing: int | None = None) -> str:
     """`waits on question note #N`, and ` on its bundle's lead sd:M` when it sits on another item, while a run
     `item` rode in (`_rode`) waits on its own question (`_asked_by`), or "". The question sits on the lead alone
     (sd:13852), so each path that builds an item of the bundle asks here before it writes: the bundle's Retry
     and a Drop of the lead's item, and each one that builds a member apart or releases it, a fresh Build,
-    auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped."""
+    auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped. `passing`: the
+    one question note a round-cap split resolves in its own writes (`cap_question`, sd:15113)."""
     waits = next((row for row in _asked_by(connection, _rode(connection, item))
-                  if row["resolved_at"] is None and standing_ruling(connection, row) is None), None)
+                  if row["id"] != passing and row["resolved_at"] is None
+                  and standing_ruling(connection, row) is None), None)
     if waits is None:
         return ""
     where = "" if waits["item"] == item else f" on its bundle's lead sd:{waits['item']}"
     return f"waits on question note #{waits['id']}{where}{cap_waits(connection, waits['id'])}"
+
+
+def run_cap_question(connection, lead: int, run: str) -> int | None:
+    """The open round-cap question build run `run` asked on its lead item `lead` (`cap_question`), or None: a
+    member the run skipped carries no blocker it rules, so it does not hold that member (sd:15286)."""
+    mark = f"Build run {run}: "
+    return next((row["id"] for row in connection.execute(
+        "SELECT id FROM note WHERE item = ? AND kind = 'question' AND resolved_at IS NULL "
+        "AND substr(body, 1, ?) = ? ORDER BY id", (lead, len(mark), mark))
+        if cap_question(connection, row["id"], lead, run)), None)
+
+
+def cap_question(connection, note: int, lead: int, run: str) -> bool:
+    """Whether `note` is the round-cap question build run `run` asked on its lead `lead`, still open and with no
+    standing ruling: the one question a round-cap split passes over and resolves (sd:15113)."""
+    row = connection.execute("SELECT id, item, body, resolved_at FROM note WHERE id = ? AND kind = 'question'",
+                             (note,)).fetchone()
+    body = (row["body"] or "") if row else ""
+    return (row is not None and row["item"] == lead and row["resolved_at"] is None and bool(run)
+            and body.startswith(f"Build run {run}: ") and CAP_QUESTION.match(body) is not None
+            and standing_ruling(connection, row) is None)
+
+
+def own_asked(connection, items: list[int], since: str, passing: int) -> set[int]:
+    """The items of `items` with a question of their own since `since` that still waits on the operator, the
+    note `passing` aside: the members a round-cap split neither builds alone nor keeps (sd:15113)."""
+    return {row["item"] for row in connection.execute(
+        "SELECT id, item FROM note WHERE kind = 'question' AND resolved_at IS NULL AND id != ? AND timestamp >= ? "
+        f"AND item IN ({', '.join('?' for _ in items)})", (passing, since, *items)).fetchall()
+        if standing_ruling(connection, row) is None}
 
 
 def cap_asked(connection, item: int, builds: Collection[int]) -> list[Any]:

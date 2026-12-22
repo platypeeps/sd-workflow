@@ -155,7 +155,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     a refresh waits on (`refresh_waiting`, sd:11207), seen before it waits
     for the next entry's gate and before each train member (sd:13983). After each
     entry it yields to another hosted lane that waits with an older entry
-    (`older_waiting`, sd:14064), seen at the same point, but never to a
+    (`older_waiting`, sd:14064), or that waited through a whole entry
+    (sd:15281), seen at the same point, but never to a
     `skip` lane, which the hosted run that started it leaves to its own
     job (sd:14109); a `skip` that names its own lane, by any of its
     worktrees (`lane_checkout`), refuses before its lock. A stopped run
@@ -179,7 +180,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
             return {"ran": [], "busy": "the tools this lane runs are moving; the next run retries"}
         ran: list[dict[str, Any]] = []
         answer: dict[str, Any] = {"ran": ran, **settle_checkout(root, queue)}
-        gates: list[SpeculativeGate] = []
+        # each other lane's runnable ids at the last check, as `older_waiting` read them (sd:15281)
+        gates, waiting = list[SpeculativeGate](), dict[str, frozenset[str]]()
         deadline = clock() + run_budget_seconds(environ) if deadline is None else deadline
 
         def term_gate() -> None:
@@ -204,7 +206,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                     if stopped is None:  # before the next gate's wait, which a waiting refresh outwaits too (sd:13983)
                         stopped = refresh_waiting(environ)
                     if stopped is None:  # between entries only: the first claim never yields (sd:14064)
-                        stopped = older_waiting(queue, environ, skipped)
+                        stopped = older_waiting(queue, environ, skipped, waiting)
                     if stopped is not None:
                         answer["stopped"] = stopped
                         break
@@ -257,7 +259,8 @@ def skipped_lanes(root: pathlib.Path, skip: Iterable[pathlib.Path]) -> frozenset
     return skipped
 
 
-def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[pathlib.Path]) -> str | None:
+def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[pathlib.Path],
+                  waiting: dict[str, frozenset[str]]) -> str | None:
     """Why the runner claims no next entry while another lane waits with an older one, or None (sd:14064).
 
     A runner claims entry after entry until its queue is empty or its budget
@@ -273,6 +276,12 @@ def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[path
     A lane with a runner drains itself and makes none yield, else two busy
     lanes would yield to each other. A read that fails is unknown, and the
     runner claims on as it did before: no lane is known to wait.
+
+    A lane with older entries never yielded, so it held every slot to its
+    budget's end while each tick deferred the other lanes (sd:15281). So
+    the runner also yields to such a lane whose runnable entry it saw at
+    its last check, `waiting`, which each read replaces: that lane waited
+    through a whole entry of this one. Ids, not clocks, tell it.
 
     Two lanes wait for no room this runner holds, and make none yield
     (sd:14109). A lane in `skipped` (`lane_checkout`) is started by its
@@ -310,14 +319,15 @@ def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[path
     if not others:
         return None
 
-    def stamps(connection: Any) -> tuple[str | None, dict[str, str]]:
+    def stamps(connection: Any) -> tuple[str | None, dict[str, tuple[str, frozenset[str]]]]:
         mine = next((entry_stamp(row) for row in stored(connection, queue.repository) if runnable(row)), None)
-        host, theirs = this_host(), dict[str, str]()
+        host, theirs = this_host(), dict[str, tuple[str, frozenset[str]]]()
         for repository in others:
             rows = stored(connection, repository)
             if freeze_window(connection, repository) is None and not any(
                     row.get("status") == "running" and not dead_here(row, host) for row in rows):
-                theirs[repository] = oldest_stamp(rows)
+                theirs[repository] = (oldest_stamp(rows), frozenset(
+                    str(row["id"]) for row in rows if runnable(row) and row.get("id")))
         return mine, theirs
     try:
         mine, theirs = on_hub(queue, stamps, write=False)
@@ -325,9 +335,20 @@ def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[path
         return None
     if mine is None:  # nothing left to claim: `next_claim` ends the run itself
         return None
-    for repository, stamp in sorted(theirs.items(), key=lambda pair: pair[1]):
-        if stamp >= mine:
-            break
+    seen = dict(waiting)
+    waiting.clear()
+    waiting.update((repository, ids) for repository, (_, ids) in theirs.items())
+    return yielded_to(others, theirs, mine, seen)
+
+
+def yielded_to(others: dict[str, tuple[str, Queue]], theirs: dict[str, tuple[str, frozenset[str]]],
+               mine: str, seen: dict[str, frozenset[str]]) -> str | None:
+    """Why the runner yields to the first lane of `theirs`, by its oldest stamp, that waits longer than
+    `mine` or kept a runnable entry of `seen`, and whose runner lock is free; None for none (`older_waiting`)."""
+    for repository, (stamp, ids) in sorted(theirs.items(), key=lambda pair: pair[1][0]):
+        through = sorted(ids & seen.get(repository, frozenset()))
+        if stamp >= mine and not through:
+            continue
         path, other = others[repository]
         try:
             with runner_lock(other) as free:
@@ -335,8 +356,9 @@ def older_waiting(queue: Queue, environ: dict[str, str], skipped: frozenset[path
                     continue
         except OSError:
             continue
-        return (f"yielded: {path} waits with an entry enqueued {stamp}, before this lane's next ({mine}); "
-                "the next run takes the pending entries, the waiting lane first")
+        why = (f"waits with an entry enqueued {stamp}, before this lane's next ({mine})" if stamp < mine
+               else f"waited with entry {through[0]} through this lane's last entry")
+        return f"yielded: {path} {why}; the next run takes the pending entries, the waiting lane first"
     return None
 
 

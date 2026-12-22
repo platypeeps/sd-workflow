@@ -24,7 +24,8 @@
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
-- [Research](/research): the research repositories and their documents.
+- Research, at `/research` from the research plugin: the research repositories and their documents.
+  Without the plugin, Publish to and Publish now refuse, an adversarial review of a source is refused, Render is off, and no brief, piece or document is queued for Notion or Drive; each says so.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
@@ -186,18 +187,17 @@ else is. Its executables write these paths, and no others:
   `AGENTS.md` with a one-line `CLAUDE.md` and a Claude Code settings
   baseline for many repositories at once. Tracked.
   See Advanced: many repositories.
-- `build/` — HTML from `sd-research-kit render`, into the research repository you
+- `build/` — HTML from the research plugin's `sd-research-kit render`, into the research repository you
   are standing in. Gitignored.
 - `CLAUDE.md` — the research-repo standard in short form, from `sd-research-kit
   init-claude-md`, into a research repository that has none. Tracked. Written
   once: the verb refuses if a copy is already there, and there is no re-sync
   verb, because a repo may state parts of the template differently on purpose.
   From then on `sd-research-kit review` reports where the copy and
-  `skills/sd-research-repo/templates/CLAUDE.md` disagree, and the repo's own
+  the plugin's template disagree, and the repo's own
   `## Local overrides of the shared template` section records the disagreements
-  that are deliberate. The same verb lays the per-path sections, from
-  `skills/sd-research-repo/templates/claude-rules/`, as scoped rules in that
-  research repository's own `.claude/rules/`.
+  that are deliberate. The same verb lays the per-path sections as scoped
+  rules in that research repository's own `.claude/rules/`.
 
 Every other skill either edits documents that are already yours or reads only.
 
@@ -388,7 +388,7 @@ run the same gate on Linux was cut for that reason.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off --reason TEXT` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
-- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the Queue banner shows both (sd:12628).
+- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the title of the Queue's Auto-pickup button shows both (sd:12628).
 - Auto-pickup turns itself off when the last two of its own build runs, counted since it was turned on, both ended blocked. It notes why on the later one's item; turn it on again on the Queue once you looked at them. A run that reached the lane ends the count; hand-queued builds do not count, nor does a cancelled build or one the claim refused before it started.
 
 ## Local models
@@ -420,6 +420,7 @@ Where a secret lives, and what each place exposes:
 How a tool reads a secret:
 
 - A tool's `.env` in the config repository holds a reference, `VAR=@secret:NAME`, never the value. `st_secret`, the one reader, resolves it; an exported value wins.
+- The dashboard reads each reference once at its start, bounded, so a stalled read cannot hold it up. One that misses stays unset while the dashboard reads it again a few times in the background, with backoff; it is set once it resolves, with no restart. A `keychain:` reference needs no `op` call, which can hang under launchd. Health names each one still unset beside the dashboard's own row.
 - A script reads the environment variable first. Without it, a script on a terminal asks with a hidden prompt; one with no terminal stops, and names the variable and the item. It never falls back to a stand-in value or a stronger key.
 - A key the cache lacks stays unset: never empty, never a placeholder.
 
@@ -981,6 +982,7 @@ months ago, for reasons the file does not record.
 - A gate that failed only in tests is remembered for 6 h. When the next head changes only `test_*.py` files under `tests/` or `dashboard/tests/`, its gate runs the precheck, then `make test` on the failed and touched test files and the tests that import them, as a scoped lane gate selects them, and reuses the shards that passed. It needs a passing nightly full run, and an installer test always takes the full gate. Its receipt names what ran and what it reused. Any other change runs the full gate (sd:14153).
 - A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824). Here that includes the house-rule tests: vocabulary, file ceilings, skill shape, hub-only marks, suite shape and help text (sd:15149).
 - At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
+- An item with a Jira key opens its pull-request body with one line that names the key, its epic and its plan step. The run checks the key at the same point.
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why. A live session on this machine keeps a tree it works in or writes to; one it only named to read, for 2 hours after the last naming.
 
@@ -1218,6 +1220,9 @@ The merge lane:
   A hand-run prepare-and-merge chain jumps the queue and leaves no log. Verbs: `enqueue|list|retry|cancel|move|hold|release|run|watch|prune`.
 - `lane retry <item>` queues a failed, skipped or prepared entry again at its head; a cancelled one needs `--expected-head`.
   It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
+- An entry that stopped at its merge resumes there: the retry merges the pull request's head and runs no prepare,
+  so an approval keeps its head. It prepares again only when that head cannot merge as it is, such as a moved base.
+- `waits on PR`: the merge waits on an approval or on a check that still runs. It did not fail; retry once it is done.
 - Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head, not retry it:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
 - A plain Retry refuses a run parked at the round cap whose last two review rounds left the same blockers at one
@@ -1336,6 +1341,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - `adv` Advisory: a review advisory filed for a later fix.
   - `sug` Suggested: ready, due or planned, with no build yet.
   - `prk` Parked: set aside by hand or by the nightly prune.
+- The `adv`, `sug` and `prk` columns show only while their filters are on.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. M's pull request is its PR wait's, else its build run's or lane entry's. A rider an old lane entry of its own still holds rides too. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 
 ![The Queue's states: suggested, working, building, next and merging in the flow; blocked and review wait; parked and advisory are set aside; a merged item leaves](/ui/help/queue-states.svg)
@@ -1348,6 +1354,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
   - Review: the pull request waits on a person: on you (changes asked for, a failing check, a comment to answer) or on reviewers.
   - Blocked: a build, a review or a lane entry failed, or the build waits on another item. The row says why and who acts.
+    A row that says `waits on PR` did not fail: its merge waits on an approval or on a check that still runs.
   - Advisory: a review filed the item for a later fix. Show advisories lists these rows.
   - Parked: the item is set aside, by hand or by the nightly prune. The Parked filter lists these rows.
 - Each move:
@@ -1413,6 +1420,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 - Request a supported retry or stop: Health → Jobs (Run now, Cancel), `sd jobs retry NAME`, `sd jobs cancel NAME`
 - Start a build: the one verb (sd:9063): `sd builds build ID [ID ...]`; a planning item is set ready first; an item whose bundle ended blocked or cancelled is retried, worktree kept; one whose lane entry failed is Fix, the lane's reason its finding; `--finding TEXT` is Send to builder, on a fresh build too, and sets an in_progress item no build holds ready in the same write (sd:12051), refused where it would start a design run; one refusal refuses the selection
 - Take one item out of an ended bundle, lead included (pack sd:9709): `sd builds build ID --drop`, on the host that built it: the kept items' commits are cherry-picked onto a fresh branch and worktree from the base under a kept lead, the item builds alone, and its old commits and files stay in the old branch and worktree; a commit that cites both sides, or one that cites no item, refuses the drop; a bundle whose lane entry failed drops too, and its entry is handed back as Fix does (sd:12294), one a done lead's close cancelled too; it keeps the members Fix would send back, and a member set aside whose question waits stays parked
+- At the round cap, the members the cap does not name leave the bundle in one drop and each builds alone (sd:15113): the dispatch tick drops them once the reap releases the run; the capped members build on a new lead, whose run asks the round-cap question again past its review. A refused split leaves the question for the whole bundle, its reason noted on the lead
 - Run one build-dispatch tick: reap, lane watch, claim, spawn: `sd builds dispatch`; the hub's job runs it
 - Supervise one build run, or list the live sessions: `sd builds dispatch --supervise RUN`, `sd builds dispatch --sessions`
 - Cancel a queued build or a running build: `sd builds cancel ID`; a queued or running build's items are parked, so auto-pickup skips them until Unpark (sd:9222); a running build's answer names the pending request in `cancel_requested`, and a repeat refuses until the run stops (pack sd:9375); a blocked row's cancel parks nothing; a queued lead takes its queued members with it, and the answer lists each member's row under `members` (pack sd:9266); a blocked lead takes its blocked members with it the same way, none left out of the bundle, so its branch still enqueues (sd:11049); a member cancelled on its own leaves its bundle, and once the bundle ran, its next run holds the branch before a builder starts if the branch carries earlier work, as after a subset Retry (pack sd:9709); a lane entry on the bundle's branch drops a citation of it and lists it under `## Left open`, and refuses it as the entry's item, an `--item` or a retried saved close (`member_cancelled_alone`); the run checks again before prepare and before the merge, and fails the entry with that code; `sd-ship merge` enforces it right before it publishes, on every path

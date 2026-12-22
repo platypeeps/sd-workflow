@@ -146,6 +146,32 @@ PASSING = ("success", "neutral", "skipped")
 CI_NEXT_ACTION = "Wait for or fix exact-head CI, then retry merge."
 
 
+def raise_worst(refusals: list[Refusal]) -> None:
+    """Raise the first refusal that is no wait, else the first `ci_pending`; nothing for an empty list (sd:15119).
+
+    A failed check needs a fix whatever still runs beside it, so a wait is named only once nothing failed.
+    """
+    for refusal in sorted(refusals, key=lambda each: each.workflow["blocker"]["code"] == "ci_pending"):
+        raise refusal
+
+
+def run_code(runs: list[dict], head: str) -> str:
+    """`ci_pending` when each of the check `runs` that has not passed is still running at `head`, else `ci_not_passing`."""
+    waits = all(entry.get("head_sha") == head and entry.get("status") != "completed" for entry in runs)
+    return "ci_pending" if waits else "ci_not_passing"
+
+
+def status_code(status: dict, head: str) -> str:
+    """`ci_pending` for a status still pending at `head`, else `ci_not_passing`."""
+    return "ci_pending" if status.get("sha", head) == head and status.get("state") == "pending" else "ci_not_passing"
+
+
+def not_passed(entry: dict, head: str) -> bool:
+    """Whether a check run has not passed at `head`."""
+    return (entry.get("head_sha") != head or entry.get("status") != "completed"
+            or entry.get("conclusion") not in PASSING)
+
+
 def ci_next_action(runs: list[dict], head: str) -> str:
     """What to do about a failed check whose `runs` at `head` share its name (sd:1779).
 
@@ -292,7 +318,7 @@ class GitHub:
         for page in range(1, 101):
             value = self.api(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}")
             rows = value.get(field) if field and isinstance(value, dict) else value
-            if not isinstance(rows, list):
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise Refusal(f"GitHub did not enumerate {path}")
             result.extend(rows)
             if len(rows) < 100:
@@ -824,19 +850,18 @@ class GitHub:
 
     def records_passing(self, head: str, runs: list, statuses: list) -> None:
         """Refuse a check run or a newest status per context at `head` that did not pass."""
-        for entry in runs:
-            if (entry.get("head_sha") != head or entry.get("status") != "completed"
-                    or entry.get("conclusion") not in PASSING):
-                same = [other for other in runs if other.get("name") == entry.get("name")]
-                raise Refusal(f"CI is not passing on {head}: {entry.get('name')}", code="ci_not_passing",
-                              next_action=ci_next_action(same, head), boundary="ci", state="retryable_failure")
+        refusals = [Refusal(f"CI is not passing on {head}: {entry.get('name')}", code=run_code([entry], head),
+                            next_action=ci_next_action([other for other in runs if other.get("name") == entry.get("name")],
+                                                       head), boundary="ci", state="retryable_failure")
+                    for entry in runs if not_passed(entry, head)]
         newest: dict[str, dict] = {}
         for entry in statuses:  # newest first, so the first record per context is the current one
             newest.setdefault(str(entry.get("context")), entry)
         for context, entry in newest.items():
             if entry.get("sha", head) != head or entry.get("state") != "success":
-                raise Refusal(f"status is not passing on {head}: {context}", code="ci_not_passing",
-                              next_action="Wait for or fix exact-head CI, then retry merge.", boundary="ci", state="retryable_failure")
+                refusals.append(Refusal(f"status is not passing on {head}: {context}", code=status_code(entry, head),
+                                        next_action=CI_NEXT_ACTION, boundary="ci", state="retryable_failure"))
+        raise_worst(refusals)
 
     def pull_request_runs_passed(self, head: str) -> None:
         """Every workflow at `head` that runs on `pull_request` has a successful run there."""
@@ -899,6 +924,8 @@ class GitHub:
                           boundary="ci", state="retryable_failure", next_action="Wait a minute, then retry merge once.")
         refuse_behind(pull, base)
         if pull.get("mergeable") is not True or pull.get("mergeable_state") not in MERGEABLE_STATES:
+            if pull.get("mergeable_state") == "blocked":  # a required check still running blocks it (sd:15119)
+                self.refuse_pending(head, protection)
             # Retryable: GitHub recomputes the rules after a new status, and
             # `sd-ship merge` reads again for a bounded window (sd:2050).
             raise Refusal("GitHub has not confirmed all required merge rules are satisfied "
@@ -916,24 +943,42 @@ class GitHub:
             # Required contexts are the repository's word; the gate is ours,
             # and is required whether or not protection names it.
             self.local_gate_passed(head)
-        runs = self.pages(f"{self.prefix}/commits/{head}/check-runs?filter=latest", "check_runs")
-        statuses = self.pages(f"{self.prefix}/commits/{head}/statuses")
-        required = protection["required_status_checks"]
+        self.required_passed(head, protection)
+
+    def refuse_pending(self, head: str, protection: dict) -> None:
+        """Refuse as `ci_pending` when a required check still runs at `head`; any other answer is the caller's to name."""
+        if unchecked(protection):
+            return
+        try:
+            self.required_passed(head, protection)
+        except Refusal as refusal:
+            if refusal.workflow["blocker"]["code"] == "ci_pending":
+                raise
+
+    def required_passed(self, head: str, protection: dict) -> None:
+        """Refuse unless each check the protection requires passed at `head`; one that failed is named first."""
+        runs, statuses = self.check_records(head)
+        required, refusals = protection["required_status_checks"], []
         bindings = {entry["context"]: entry.get("app_id", -1) for entry in required.get("checks", [])}
         for context in required.get("contexts", []):
             bindings.setdefault(context, -1)
         for context, app in bindings.items():
             matching = [entry for entry in runs if entry.get("name") == context
-                        and (app in (-1, None) or entry.get("app", {}).get("id") == app)]
+                        and (app in (-1, None) or (entry.get("app") or {}).get("id") == app)]
             legacy = [entry for entry in statuses if entry.get("context") == context] if app in (-1, None) else []
             # The statuses endpoint is newest first. A successful old rerun
             # cannot mask a failed or pending current run of the same check.
-            if any(entry.get("head_sha") != head or entry.get("status") != "completed"
-                   or entry.get("conclusion") not in PASSING for entry in matching):
-                raise Refusal(f"required CI is not passing on {head}: {context}", code="ci_not_passing",
-                              boundary="ci", state="retryable_failure", next_action=ci_next_action(matching, head))
+            bad = [entry for entry in matching if not_passed(entry, head)]
+            if bad:
+                refusals.append(Refusal(f"required CI is not passing on {head}: {context}", code=run_code(bad, head),
+                                        boundary="ci", state="retryable_failure",
+                                        next_action=ci_next_action(matching, head)))
             if legacy and (legacy[0].get("sha", head) != head or legacy[0].get("state") != "success"):
-                raise Refusal(f"required status is not passing on {head}: {context}")
+                refusals.append(Refusal(f"required status is not passing on {head}: {context}",
+                                        code=status_code(legacy[0], head), boundary="ci", state="retryable_failure",
+                                        next_action=CI_NEXT_ACTION))
             if not matching and not legacy:
-                raise Refusal(f"required CI has no current result on {head}: {context}", code="ci_missing",
-                              boundary="ci", state="retryable_failure", next_action="Run the required check for this exact head, then retry merge.")
+                refusals.append(Refusal(f"required CI has no current result on {head}: {context}", code="ci_missing",
+                                        boundary="ci", state="retryable_failure",
+                                        next_action="Run the required check for this exact head, then retry merge."))
+        raise_worst(refusals)

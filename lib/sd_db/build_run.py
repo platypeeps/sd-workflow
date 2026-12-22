@@ -74,6 +74,10 @@ from .build_run_base import (
     MAX_TURNS,
     PRECEDES,
     PROVIDER,
+    TIDIED,
+    TIDY,
+    TIDY_CHECKED,
+    TIDY_LINES,
     TIMEOUT_SECONDS,
     Adopted,
     Cancelled,
@@ -85,6 +89,7 @@ from .build_run_base import (
 )
 from .build_run_base import BRIEF as BRIEF
 from .build_run_base import CONFLICT_FIX as CONFLICT_FIX
+from .build_run_base import CUT as CUT
 from .build_run_base import ENQUEUE_TRIES as ENQUEUE_TRIES
 from .build_run_base import ESCALATE_AFTER as ESCALATE_AFTER
 from .build_run_base import EVIDENCE_MAX as EVIDENCE_MAX
@@ -135,7 +140,7 @@ from .build_run_fix import FixSteps
 from .build_run_heart import Heart, diagnose_signals, last_tool_call, process_tree, say
 from .build_run_judge import ASIDE as ASIDE
 from .build_run_judge import RATE_LIMIT_MARKERS as RATE_LIMIT_MARKERS
-from .build_run_judge import READ_SECONDS, Unread, _read, judge
+from .build_run_judge import READ_SECONDS, Unlisted, Unread, _read, judge
 from .build_run_judge import changed_lines as changed_lines
 from .build_run_judge import defined_names as defined_names
 from .build_run_judge import function_words as function_words
@@ -157,6 +162,8 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
 MODELS_MAX = 8
 #: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
 MIXED = " + "
+#: How `unfinished` names a worktree the builder left dirty, its path and ` dirty` next.
+DIRTY = "the builder left worktree "
 
 
 def reported_model(final: dict) -> str | None:
@@ -255,6 +262,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         self.down_since: float | None = None
         self.deadline = 0.0
         self.resumed = False
+        self.dirt: list[str] | None = None  # the status lines before the last builder child (`left_over`)
         state = resume_state(self.ident)
         os.environ.pop(RESUME_ENV, None)
         self.env.pop(RESUME_ENV, None)
@@ -548,12 +556,10 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
         when the commits do not read: the block then holds every member."""
         try:
-            raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e",
-                         f"{self.base()}..{head}"], env=self.env)
+            commits = self.commits(f"{self.base()}..{head}")
         except Unread:
             return True
         ship = _ship_body()
-        commits = [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
         return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
 
     def fresh(self) -> dict:
@@ -593,6 +599,9 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         env = {**builder_environment(self.env), **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
+        # What was dirty before this child: the tidy round names only what it left (review of sd:15443). A
+        # replayed child already ran, so its start is unknown, and no tidy round runs.
+        self.dirt = None if self.will_replay("claude", role) else self.status_lines()
         self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
                    env=env)
         with open(self.log, "rb") as handle:
@@ -620,6 +629,17 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                                                      f"Build run {self.ident} report:\n{final['result'][:8000]}"
                                                      f"{denied}"))
             problem = self.unfinished()
+            left = self.left_over()
+            head = self.read_head()
+            if problem.startswith(DIRTY) and left and head and not any(mark.startswith(TIDIED) for mark in self.marks):
+                # sd:15443: one round on the builder's own session commits or cleans what it left, rather
+                # than blocking the bundle; marked first, so a replay of that round runs no third.
+                self.marks.add(f"{TIDIED}{head}")
+                more = [f"... and {len(left) - TIDY_LINES} more"] if len(left) > TIDY_LINES else []
+                brief = TIDY.format(worktree=self.work, status="\n".join(left[:TIDY_LINES] + more))
+                return self.claude(brief, session=session or self.fresh()["session_id"], then=then,
+                                   role=role, model=model, fallback=fallback)
+            problem = problem or self.tidy_closed()
             # A builder that skipped every item with a question left no
             # commit on purpose: the run waits on the answers (sd:9219).
             items = [self.lead, *self.others]
@@ -698,11 +718,52 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         """Why a passing builder's worktree is not done: dirty, or no commit ahead of the base; empty when done."""
         try:
             if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
-                return f"the builder left worktree {self.work} dirty"
-            ahead = _read([*self.tools.git, "-C", str(self.work), "rev-list", "--count", f"{self.base()}..HEAD"], env=self.env)
+                return f"{DIRTY}{self.work} dirty"
+            try:
+                base = self.base()
+            except Unlisted:  # a wrong yes on a stacked branch ends at the review, which reads the base again
+                base = self.default_base()
+            ahead = _read([*self.tools.git, "-C", str(self.work), "rev-list", "--count", f"{base}..HEAD"], env=self.env)
         except Unread as unread:
             return f"the worktree was not read: {unread}"
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
+
+    def status_lines(self) -> list[str] | None:
+        """The worktree's `git status --porcelain` lines, None when they do not read."""
+        try:
+            return _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).splitlines()
+        except Unread:
+            return None
+
+    def left_over(self) -> list[str]:
+        """The status lines the last builder child left that were not there before it (review of sd:15443): none
+        when either read is unknown, so a file dirty before the builder is never the tidy round's to delete."""
+        now = self.status_lines()
+        return [] if now is None or self.dirt is None else [line for line in now if line not in self.dirt]
+
+    def tidy_closed(self) -> str:
+        """Why the tidy round's commits may not ship: they close an item no commit before them closed (review of
+        sd:15443), a skipped member's unfinished work passed off as delivered; "" otherwise or with no tidy round.
+        Asked once, at the tidy round's own pass: a later round's commits, a fix's or a merge of main's, are not
+        the tidy round's (round 2 review)."""
+        start = next((mark[len(TIDIED):] for mark in self.marks if mark.startswith(TIDIED)), "")
+        if not start or TIDY_CHECKED in self.marks:
+            return ""
+        self.marks.add(TIDY_CHECKED)
+        ship = _ship_body()
+        try:
+            before, after = self.commits(f"{self.base()}..{start}"), self.commits(f"{start}..HEAD")
+        except Unread as unread:
+            return f"the tidy round's commits were not read: {unread}"
+        new = sorted(set(ship.cited_ids("", after)) - set(ship.cited_ids("", before)))
+        return (f"the tidy round closed {', '.join(f'sd:{item}' for item in new)}, which no commit before it "
+                f"closed" if new else "")
+
+    def commits(self, span: str) -> list[tuple[str, ...]]:
+        """`(sha, message)` of each commit in `span`, merges aside, as the lane reads citations; raises `Unread`."""
+        raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e", span],
+                    env=self.env)
+        return [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
 
     def base(self) -> str:
         """`origin/<branch>` the review, checks and brief measure the branch from: a stacked pull request's base
@@ -716,7 +777,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         A nearer one into the default base outranks an older stacked one; a tie stays stacked (sd:15109). None
         before the worktree exists, off GitHub, when no origin branch but the default base is under the head
         (no gh call then), or when no such pull request is open. A head the default base holds too is no
-        stack. A failed read raises `Unread`, never a guessed base; the base is fetched once found.
+        stack. A failed read raises `Unread` (`Unlisted` for the pull requests), never a guessed base; the base is
+        fetched once found.
         """
         if not (self.work / ".git").exists():  # a folder git has not made a worktree yet holds no refs to read
             return None
@@ -730,16 +792,16 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if self.open_pulls is None:
             repository = self.github()
             # shortcut: the first 100 open pull requests only; page when a repository keeps more open.
-            listed = _read([*self.tools.gh, "pr", "list", "--repo", repository, "--state", "open", "--json",
-                            "url,baseRefName,headRefOid", "--limit", "100"], env=self.env) if repository else "[]"
             try:
-                rows = json.loads(listed)
-            except ValueError:
-                raise Unread("gh pr list answered no JSON") from None
+                rows = json.loads(_read([*self.tools.gh, "pr", "list", "--repo", repository, "--state", "open", "--json",
+                                         "url,baseRefName,headRefOid", "--limit", "100"], env=self.env)
+                                  if repository else "[]")
+            except (Unread, ValueError) as error:  # no answer, or one that is no JSON
+                raise Unlisted(f"gh pr list was not read: {error}") from None
             if not isinstance(rows, list) or not all(
                     isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key]
                                                   for key in ("url", "baseRefName", "headRefOid")) for row in rows):
-                raise Unread("gh pr list gave no pull requests with a url, base and head")
+                raise Unlisted("gh pr list gave no pull requests with a url, base and head")
             self.open_pulls = rows
         def holds(row: dict) -> bool:
             return self.ancestor(row["headRefOid"], "HEAD") and not self.ancestor(row["headRefOid"], default)

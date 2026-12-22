@@ -17,9 +17,13 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import io
+import os
 import re
+import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,9 +31,9 @@ from unittest import mock
 import design_docs
 from sd_dashboard import documents
 
-#: foundation/theme.js, verbatim. The pack pins its copy (THEME_JS in
-#: sd_research_tokens.py) by SHA-256; this one ties the digest in documents.py
-#: to the same text without a pack checkout.
+#: foundation/theme.js, verbatim. The research plugin pins its copy (THEME_JS in
+#: its sd_research_tokens.py) by SHA-256; this one ties the digest in documents.py
+#: to the same text without the plugin.
 THEME_JS = """// Theme control for foundation UIs: dark (default), light or system.
 // Load it in <head> without defer, so the stored choice applies before first paint.
 // Any element with data-theme-choice="dark|light|system" becomes a control;
@@ -61,6 +65,38 @@ THEME_JS = """// Theme control for foundation UIs: dark (default), light or syst
   });
 })();
 """
+
+
+@contextlib.contextmanager
+def house(css: str = ":root{--color-paper:oklch(96% 0.006 250)}", fonts: str = "@font-face{}"):
+    """The research plugin's two style modules (sd:13594), as a registered plugin leaves them loaded.
+
+    Each has a file of its own name, as the plugin's do: a check that tells the
+    plugin's inputs from the page's reads that name (sd:15326).
+    """
+    tokens, embedded = types.ModuleType("sd_research_tokens"), types.ModuleType("sd_research_fonts")
+    tokens.TOKENS_CSS, tokens.THEME_JS, embedded.FONTS_CSS = css, THEME_JS, fonts
+    with tempfile.TemporaryDirectory() as lib:
+        for module in (tokens, embedded):
+            module.__file__ = str(Path(lib) / f"{module.__name__}.py")
+            Path(module.__file__).write_text("")
+        with mock.patch.dict(sys.modules, {"sd_research_tokens": tokens, "sd_research_fonts": embedded}):
+            yield
+
+
+@contextlib.contextmanager
+def no_research_plugin():
+    """A machine with no research plugin registered: none loaded, none in its config."""
+    with tempfile.TemporaryDirectory() as config, \
+            mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": config}), \
+            mock.patch.dict(sys.modules):
+        for name in design_docs.HOUSE:
+            sys.modules.pop(name, None)
+        yield
+
+
+def setUpModule():
+    unittest.enterModuleContext(house())
 
 
 class Inline(unittest.TestCase):
@@ -403,13 +439,6 @@ class FoundationPage(unittest.TestCase):
 
     TOKENS = ":root{--color-paper:oklch(96% 0.006 250)}"
 
-    def pack(self, body: str) -> Path:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        (Path(tmp.name) / "lib" / "sd_pack").mkdir(parents=True)
-        (Path(tmp.name) / "lib" / "sd_pack" / "sd_research_tokens.py").write_text(body)
-        return Path(tmp.name)
-
     def page(self, theme_js: str = THEME_JS) -> str:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -428,21 +457,18 @@ class FoundationPage(unittest.TestCase):
     def test_no_stylesheet_of_its_own_stands_in_for_the_pack(self):
         self.assertFalse(hasattr(design_docs, "FALLBACK_CSS"))
 
-    def test_a_machine_without_the_pack_skips_instead_of_rendering_plain(self):
-        with mock.patch.object(design_docs, "PACK_ROOT", Path("/nonexistent/pack")):
-            with self.assertRaises(design_docs.Skip):
-                design_docs.house_css()
+    def test_a_machine_without_the_research_plugin_skips_instead_of_rendering_plain(self):
+        config = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": config}))
+        self.enterContext(mock.patch.dict(sys.modules))
+        del sys.modules["sd_research_tokens"]
+        with self.assertRaisesRegex(design_docs.Skip, "ships with the research plugin, which is not registered here"):
+            design_docs.house_css()
+        self.assertEqual(design_docs.shared_inputs(), [Path(design_docs.__file__).resolve()])
 
-    def test_a_pack_without_tokens_skips_instead_of_rendering_plain(self):
-        with mock.patch.object(design_docs, "PACK_ROOT", self.pack("X = 1\n")):
-            with self.assertRaises(design_docs.Skip):
-                design_docs.house_css()
-
-    def test_house_css_hands_over_the_pack_theme_script(self):
-        pack = self.pack(f'TOKENS_CSS = {self.TOKENS!r}\nTHEME_JS = {THEME_JS!r}\n')
-        with mock.patch.object(design_docs, "PACK_ROOT", pack):
-            css, _fonts, theme = design_docs.house_css()
-        self.assertEqual((css, theme), (self.TOKENS, THEME_JS))
+    def test_house_css_hands_over_the_plugins_style_fonts_and_theme_script(self):
+        with house(self.TOKENS, "@font-face{font-family:x}"):
+            self.assertEqual(design_docs.house_css(), (self.TOKENS, "@font-face{font-family:x}", THEME_JS))
 
     def test_the_page_carries_the_theme_script_the_policy_allows(self):
         page = self.page()
@@ -765,6 +791,21 @@ class Freshness(unittest.TestCase):
         self.assertFalse((self.root / design_docs.PUBLISHED / "two.html").exists())
         self.assertTrue((self.root / design_docs.PUBLISHED / "one.html").exists())
         self.assertEqual(design_docs.render(self.root, check=True), 0)
+
+    def test_a_page_skipped_for_want_of_the_plugin_is_still_withdrawn_later(self):
+        # A skipped page was dropped from the record, so nobody owned it and
+        # withdrawing its source left it published for good (sd:13594).
+        two = self.source("two", "prose\n")
+        self.build([self.source("one", "prose\n"), two])
+        published = self.root / design_docs.PUBLISHED
+        before = design_docs.read_manifest(published)
+        with mock.patch.object(design_docs, "house_css", side_effect=design_docs.Skip("no plugin")):
+            design_docs.render(self.root)
+            self.assertEqual(design_docs.read_manifest(published), before)
+            two.unlink()
+            design_docs.render(self.root)
+        self.assertFalse((published / "two.html").exists())
+        self.assertTrue((published / "one.html").exists())
 
     def test_only_a_page_the_manifest_named_is_ever_removed(self):
         # The folder is somebody's published tree. A build withdraws what it
@@ -1375,6 +1416,73 @@ class CheckWithoutArchifyStillJudges(unittest.TestCase):
     def test_only_the_diagram_findings_answer_not_configured(self):
         self.assertEqual(design_docs.render(self.root), 0)
         self.assertEqual(design_docs.render(self.root, check=True), 3)
+
+
+class WithoutTheResearchPlugin(unittest.TestCase):
+    """A tree built with the research plugin, then read or built without it.
+
+    The check called every page stale ("inputs changed: -sd_research_tokens.py")
+    and exited 1 without naming the plugin (sd:15326); the build is checked to
+    keep its ownership of the pages it cannot redraw (sd:15176).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        (self.root / design_docs.SOURCES / "diagrams").mkdir(parents=True)
+        for stem in ("one", "two"):
+            self.source(stem)
+        self.assertEqual(design_docs.render(self.root), 0)
+
+    def source(self, stem):
+        path = self.root / design_docs.SOURCES / f"{stem}.md"
+        path.write_text(f"---\ntitle: {stem}\n---\n\nprose\n")
+        return path
+
+    def check(self):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = design_docs.render(self.root, check=True)
+        return code, err.getvalue()
+
+    def test_the_check_answers_not_configured_and_names_the_plugin(self):
+        with no_research_plugin():
+            code, err = self.check()
+        self.assertEqual(code, 3)
+        self.assertIn("research plugin", err)
+
+    def test_a_real_finding_still_outranks_the_missing_plugin(self):
+        # An orphan is no plugin's doing: it stays a verdict.
+        (self.root / design_docs.SOURCES / "two.md").unlink()
+        with no_research_plugin():
+            code, _ = self.check()
+        self.assertEqual(code, 1)
+
+    def test_an_edited_source_is_still_stale(self):
+        page = self.root / design_docs.SOURCES / "one.md"
+        later = time.time() + 1000
+        os.utime(page, (later, later))
+        with no_research_plugin():
+            code, _ = self.check()
+        self.assertEqual(code, 1)
+
+    def test_with_the_plugin_the_same_tree_is_current(self):
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_build_without_the_plugin_keeps_the_pages_and_the_record(self):
+        published = self.root / design_docs.PUBLISHED
+        record = (published / design_docs.MANIFEST).read_text()
+        pages = {p.name: p.read_bytes() for p in published.glob("*.html")}
+        with no_research_plugin(), contextlib.redirect_stdout(io.StringIO()):
+            design_docs.render(self.root)
+        self.assertEqual((published / design_docs.MANIFEST).read_text(), record)
+        self.assertEqual({p.name: p.read_bytes() for p in published.glob("*.html")}, pages)
+        (self.root / design_docs.SOURCES / "two.md").unlink()
+        design_docs.render(self.root)
+        self.assertFalse((published / "two.html").exists())
+        self.assertTrue((published / "one.html").exists())
+        self.assertEqual(self.check()[0], 0)
 
 
 class ABrokenSpecKeepsBothModesRed(unittest.TestCase):
