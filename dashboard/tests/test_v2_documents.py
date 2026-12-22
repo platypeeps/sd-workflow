@@ -1413,20 +1413,19 @@ class TheAddActions(Run):
     def test_add_book_files_a_book_row_with_the_typed_title(self):
         status, body = self.run_("learning.add", view="books", url="https://press.example.test/new", title="A New Book")
         self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Add"), body)
-        [line] = self.ran()
-        self.assertTrue(line.startswith("sd store add sdw.learning A New Book --field content-type=book "
-                                        "--field url=https://press.example.test/new --field dateCreated="), line)
+        [(kind, title, fields, _)] = self.added
+        self.assertEqual((kind, title, fields[:2]),
+                         ("sdw.learning", "A New Book", ["content-type=book", "url=https://press.example.test/new"]))
         self.assertEqual(self.titles, [], "a typed title fetched the page")
 
     def test_add_video_reads_the_pages_title_and_names_a_youtube_link_youtube(self):
         status, body = self.run_("learning.add", view="videos", url="https://youtu.be/abc", title="")
         self.assertEqual((status, body["exit"]), (200, 0), body)
-        self.assertTrue(self.ran()[-1].startswith("sd store add sdw.learning Fetched Title --field content-type=youtube "), self.ran())
+        self.assertEqual((self.added[-1][1], self.added[-1][2][0]), ("Fetched Title", "content-type=youtube"))
         self.run_("learning.add", view="videos", url="https://media.example.test/talk", title="A Talk")
-        self.assertIn("--field content-type=video ", self.ran()[-1])
+        self.assertEqual(self.added[-1][2][0], "content-type=video")
 
     def test_add_refuses_a_bad_url_a_known_url_or_another_view(self):
-        before = self.ran()
         for ids, said in (({"view": "books", "url": "javascript:alert(1)", "title": ""}, "http or https URL"),
                           ({"view": "books", "url": "https://example.test/a b", "title": ""}, "no spaces"),
                           ({"view": "books", "url": "https://books.example.test/retro", "title": ""}, "already in Learning"),
@@ -1437,7 +1436,7 @@ class TheAddActions(Run):
                 status, _, body = self.post("/api/actions/run", {"action": "learning.add", **ids})
                 self.assertEqual(status, 400, body)
                 self.assertIn(said, body["error"])
-        self.assertEqual(self.ran(), before)
+        self.assertEqual(self.added, [])
 
 
 class TheRegistration(Registers, unittest.TestCase):

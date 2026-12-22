@@ -1010,12 +1010,12 @@ class BuildIdentity(unittest.TestCase):
                 self.assertEqual(digests(), before)
 
     def test_the_pack_modules_name_every_bin_module_sd_lane_and_sd_registry_import(self):
-        # A pin that gives `sd_lane` or `sd_registry` (Suggest labels' consent, sd:12212) another bin/ import fails
+        # A pin that gives `sd_lane`, `sd_main_store` (`pack_call`, sd:15112) or `sd_registry` (sd:12212) another bin/ import fails
         # here, before a server misses its change.
         from sd_dashboard import PACK_MODULES, pack_folders
 
         folder, helpers = pack_folders()
-        probe = ("import json, sys; sys.path[:0] = [sys.argv[2]]; sys.path += sys.argv[1::2]; import sd_lane, sd_registry; "
+        probe = ("import json, sys; sys.path[:0] = [sys.argv[2]]; sys.path += sys.argv[1::2]; import sd_lane, sd_main_store, sd_registry; "
                  "print(json.dumps(sorted(name for name, module in sys.modules.items() "
                  "if (getattr(module, '__file__', None) or '').startswith((sys.argv[1] + '/', sys.argv[3] + '/')))))")
         done = subprocess.run([sys.executable, "-I", "-c", probe, str(folder), str(folder.parent / "lib"), str(helpers)],

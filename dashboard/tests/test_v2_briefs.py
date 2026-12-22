@@ -270,8 +270,10 @@ class TheTopicActions(Run):
     def test_add_files_a_candidate_topic_with_its_slug(self):
         status, body = self.run_("topic.add", title="Edge AI: chips")
         self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Add topic"), body)
-        [line] = self.ran()
-        self.assertTrue(line.startswith("sd store add sdw.topic Edge AI chips --field slug=edge-ai-chips --field dateCreated="), line)
+        [(kind, title, fields, sections)] = self.added
+        self.assertEqual((kind, title, fields[0]), ("sdw.topic", "Edge AI chips", "slug=edge-ai-chips"))
+        self.assertRegex(fields[1], r"^dateCreated=20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
+        self.assertRegex(sections[0], r"^Provenance=Added on the dashboard's Briefs page, ")
         status, body = self.run_("topic.add", title="  ")
         self.assertEqual(status, 400)
         self.assertIn("Name the topic", body["error"])

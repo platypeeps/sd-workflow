@@ -26,7 +26,7 @@ the page reports a partial read.
 Quick notes (sd:2549) are `sdw.quick-note` items in the vault, a kind the
 writing pack declares. `GET /api/notes/quick` lists them through `sd store
 list`, and `POST /api/notes/quick/add` keeps one through `sd store add`, each
-the `sd` on the dashboard's PATH. The server checks the kind's rules: one line,
+the pack's own function in the server's process. The server checks the kind's rules: one line,
 no control character, no double quote, at most `QUICK_MAX` characters. The
 title is the local time; a taken title gets ` 2`, ` 3` and so on. A machine
 without the kind says so, and Keep is off. Quick notes open in a dialog over
