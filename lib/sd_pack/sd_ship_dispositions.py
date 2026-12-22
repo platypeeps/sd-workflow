@@ -813,10 +813,6 @@ def carried_reason(old: str, reason: str) -> str:
     return marked if len(marked.encode()) <= 4096 else reason
 
 
-def open_item(operation: Any, item: int) -> bool:
-    return operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is not None
-
-
 def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) -> dict[int, dict]:
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
     on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
@@ -828,14 +824,16 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     old, rebutted = last
     if not context_unchanged(operation, old, head, rebutted):
         return {}
-    # A filing answers while its item is open (sd:15508).
-    rebutted = [row for row in rebutted if not (match := FILED.search(row["reason"])) or open_item(operation, int(match[1]))]
+    # `build_filed` answers a build's filing again, from every record of it: the newest may cite fewer files.
+    rebutted = [row for row in rebutted if BUILD_FILED not in row["reason"]]
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
     return {row["index"]: carried for row, carried in found if carried is not None}
 
 
 #: How a filed blocker's reason names its item; a carried one keeps it behind `carried_reason`'s mark.
 FILED = re.compile(r"filed as follow-up sd:([0-9]{1,18})\b")
+#: How the reason `build_filed` writes ends.
+BUILD_FILED = "(pack sd:15146)"
 #: One place a finding cites, `path` or `path:line`.
 PLACE = re.compile(r"(.+?)(?::([0-9]+))?")
 
@@ -932,13 +930,13 @@ BUILD_FILINGS = (
     "json_extract(CASE WHEN json_valid(body) THEN body END, '$.proposal.bindings.branch') = ? ORDER BY id")
 
 
-def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int, str, list[str]]]:
-    """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: its item, that
-    head and every file the filing cites. A filing another branch of the same name recorded, one git
+def build_filings(operation: Any, head: str) -> dict[tuple[str, int], list[tuple[int, str, list[str]]]]:
+    """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: per filing, its
+    item, that head and every file it cites. A filing another branch of the same name recorded, one git
     cannot place, or one a file of which differs at `head` (`same_blob`), cites nothing."""
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
 
-    places: dict[tuple[str, int], tuple[int, str, list[str]]] = {}
+    places: dict[tuple[str, int], list[tuple[int, str, list[str]]]] = {}
     for (body,) in operation.connection.execute(BUILD_FILINGS, (operation.repository.lower(), operation.branch)):
         value = json.loads(body)  # valid JSON: the query read it
         found = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
@@ -956,7 +954,9 @@ def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int,
             # It judged the code at its head: once a file it names changes, the same line may hold another defect.
             files = sorted({path for path, _ in cited})
             if cited and all(same_blob(operation.root, filed_at, head, path) for path in files):
-                places.update({(path, line): (filed, filed_at, files) for path, line in cited if line is not None})
+                for path, line in cited:
+                    if line is not None:
+                        places.setdefault((path, line), []).append((filed, filed_at, files))
     return places
 
 
@@ -968,21 +968,24 @@ def filing_places(row: Any) -> tuple[int, list[tuple[str, int | None]]]:
     return (int(match[1]), cited or []) if match else (0, [])
 
 
-def ruled_places(operation: Any, head: str) -> list[tuple[Any, Any]]:
+def ruled_places(operation: Any, head: str) -> tuple[list[tuple[Any, Any]], dict[int, set[str]]]:
     """Every place a blocker cites that a recorded ruling of this subject answered, the lane's or the lead's
     (`recorded_key`), at any head. The store appends, so a ruling the newest one replaced counts too. A filing
-    the lane recorded (`build_filed`) is no ruling while every file it cites is the same at `head` (sd:15508)."""
+    the lane recorded (`build_filed`) is no ruling while every file it cites is the same at `head` (sd:15508):
+    those files, by its item, are the second answer, as the next record rests on them too."""
     where = (key(operation), recorded_key(operation, {"source": sd_lib.LEAD_REVIEW_SOURCE}))
     places: list[tuple[Any, Any]] = []
+    kept: dict[int, set[str]] = {}
     for (body,) in operation.connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key IN (?, ?)", where):
         proposal = json.loads(body)["proposal"]  # `record_accepted` wrote it, validated
         for row in proposal["findings"]:
             raw = row["raw_finding"]
-            if FILED.search(row["reason"]) and (files := ruled_files([row])) and all(
+            if (match := FILED.search(row["reason"])) and (files := ruled_files([row])) and all(
                     same_blob(operation.root, proposal["bindings"]["head"], head, path) for path in files):
+                kept.setdefault(int(match[1]), set()).update(files)
                 continue
             places += cited_places(raw) or [(raw.get("path"), raw.get("line"))]
-    return places
+    return places, kept
 
 
 def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
@@ -1005,23 +1008,25 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
     goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
     places = build_filings(operation, head) if rows else {}
-    ruled = ruled_places(operation, head) if places else []
-    lapsed = {places[place][0] for place in ruled if place in places}  # the item, at each place it cites (sd:15504)
+    ruled, kept = ruled_places(operation, head) if places else ([], {})
+    lapsed = {filing[0] for place in ruled for filing in places.get(place, [])}  # at every place it cites (sd:15504)
     found = {}
     for row in rows:
         raw = row["raw_finding"]
         if not isinstance(raw.get("path"), str) or type(raw.get("line")) is not int:  # a reader's answer: no place
             continue
-        filed, filed_at, files = places.get((raw["path"], raw["line"]), (None, "", []))
-        if filed is None or filed in lapsed:
+        standing = [filing for filing in places.get((raw["path"], raw["line"]), []) if filing[0] not in lapsed]
+        if not standing:
             continue
+        filed, filed_at, files = standing[-1]
+        files = sorted({*files, *kept.get(filed, ())})
         cited = cited_places(raw)
         if cited and may_file(raw.get("trigger")) and all(
                 same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
                 context_unchanged(operation, filed_at, head, [{"cited": files}]) and \
-                open_item(operation, filed):
+                operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
             found[row["index"]] = dict(row, response_disposition="rebutted", test=[], cited=files, reason=(
-                f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} (pack sd:15146)"))
+                f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} {BUILD_FILED}"))
     return found
 
 

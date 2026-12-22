@@ -10234,6 +10234,11 @@ roles:
         self.reader_reports(calls, {**self.UNMOVED, "evidence": "python3 shared.py: a fresh Traceback"})
         return filed
 
+    def built(self, **finding: object) -> list[int]:
+        """What `build_filed` clears of one blocker, `UNMOVED` with the fields of `finding`, at HEAD."""
+        return list(ship.sd_ship_dispositions.build_filed(
+            self.operation(), _git(self.root, "rev-parse", "HEAD"), [{"index": 1, "raw_finding": {**self.UNMOVED, **finding}}]))
+
     def test_a_blocker_the_build_filed_does_not_block_the_lane(self):
         """sd:15146: the build filed its blocker past the round cap; the lane's review raised it
         again, reworded and with fresh evidence, and failed prepare, so neither item could land."""
@@ -10395,28 +10400,67 @@ roles:
         self.assert_blocks_at_shared(path="other.py", instances=["shared.py:1"], summary="value breaks")
 
     def test_a_recorded_build_filing_holds_nothing_once_its_item_is_done(self):
-        """sd:15508: the recorded clearance carried past the follow-up's close."""
+        """sd:15508: the recorded clearance carried past the follow-up's close. `build_filed` alone answers a
+        build's filing again, from the whole history, so the newest record never carries it."""
         filed = self.build_filed_branch()
         with contextlib.redirect_stderr(io.StringIO()):
             self.prepare()
+        self.assertEqual(self.built(), [1])
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (filed,))
+        self.assertEqual(self.built(), [])
         self.commit_files({"notes.txt": "nothing\n"})
         operation, head = self.operation(), _git(self.root, "rev-parse", "HEAD")
         operation.state["passes"].append({})  # a review of the new head, after the one the record answered
-        carried = lambda: ship.sd_ship_dispositions.carried_rows(  # noqa: E731
-            operation, head, {"head": head}, [{"index": 1, "raw_finding": self.UNMOVED}])
         with patch.object(ship.sd_ship_dispositions, "context_unchanged", return_value=True):
-            self.assertEqual(list(carried()), [1])
-            self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (filed,))
-            self.assertEqual(carried(), {})
+            self.assertEqual(ship.sd_ship_dispositions.carried_rows(
+                operation, head, {"head": head}, [{"index": 1, "raw_finding": self.UNMOVED}]), {})
 
     def test_a_build_filing_holds_a_reworded_repeat_after_its_own_clearance(self):
         """sd:15508: the lane's own record of the filing counted as a ruling that replaced it."""
         self.build_filed_branch()
         with contextlib.redirect_stderr(io.StringIO()):
             self.prepare()
-        self.assertEqual(list(ship.sd_ship_dispositions.build_filed(
-            self.operation(), _git(self.root, "rev-parse", "HEAD"),
-            [{"index": 1, "raw_finding": {**self.UNMOVED, "summary": "top fails in use"}}])), [1])
+        self.assertEqual(self.built(summary="top fails in use"), [1])
+
+    def test_a_build_filing_keeps_the_files_every_earlier_ruling_cited(self):
+        """Lead review of build/sd-4667: a second record dropped caller.py, which the first one rested on, and
+        the filing held on after main changed it."""
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import shared\n"})
+        self.build_filed_branch()
+        calls = self.directory / "provider-calls"
+        self.reader_reports(calls, {**self.UNMOVED, "instances": ["shared.py:1", "caller.py:1"]})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        reworded = {"summary": "top fails in use"}
+        operation, head = self.operation(), _git(self.root, "rev-parse", "HEAD")
+        [again] = ship.sd_ship_dispositions.build_filed(
+            operation, head, [{"index": 1, "raw_finding": {**self.UNMOVED, **reworded}}]).values()
+        self.assertEqual(again["cited"], ["caller.py", "shared.py"])
+        self.merge_main({"caller.py": "import shared\nshared.top()\n"})
+        self.assert_blocks_at_shared(**reworded)
+
+    def test_overlapping_build_filings_lapse_together(self):
+        """Lead review of build/sd-4667: the second filing of shared.py:1 hid the first one's place there, so a
+        lapsed ruling at it left the first standing at other.py:1."""
+        self.remote.commit_on("main", "callers\n\nAuthored-with: human",
+                              files={"caller.py": "import shared\n", "other.py": "value = 1\n"})
+        self.build_filed_branch(also=("other.py:1",))
+        [(body,)] = self.connection.execute(
+            "SELECT body FROM state WHERE key LIKE 'ship-adjudication:build-run:%'").fetchall()
+        second = json.loads(body)
+        second["proposal"]["findings"][0]["raw_finding"]["instances"] = ["shared.py:1"]
+        item = create_item(self.connection, kind="task", status="planning", repo=str(self.operator), title="second")
+        second["proposal"]["findings"][0]["reason"] = f"filed as follow-up sd:{item}: again"
+        from sd_db.writes import record_state
+        record_state(self.connection, "checkpoint", key=f"ship-adjudication:build-run:{'b' * 32}:{item}", body=second)
+        self.reader_reports(self.directory / "provider-calls", {
+            **self.UNMOVED, "instances": ["shared.py:1", "caller.py:1"]})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        elsewhere = {"path": "other.py", "instances": ["other.py:1"], "summary": "value breaks"}
+        self.assertEqual(self.built(**elsewhere), [1])
+        self.merge_main({"caller.py": "import shared\nshared.top()\n"})
+        self.assert_blocks_at_shared(**elsewhere)
 
     def test_a_blocker_whose_place_is_no_path_and_line_matches_no_build_filing(self):
         """Lead review of build/sd-4667: a reader's `line` or `path` of another type crashed the lookup."""
