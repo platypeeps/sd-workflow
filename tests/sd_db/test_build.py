@@ -4778,6 +4778,38 @@ class CancelParks(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), before)
         self.assertEqual(self.parked(items)[1], True)
 
+    def park_question(self, item):
+        return workflow.add_item_note(self.db, item, kind="question", who="build",
+                                      body="Build it?\nOption: Park it (Recommended)\nOption: Build it")["note"]["id"]
+
+    def test_a_park_it_answer_on_an_item_its_build_parked_is_a_park_by_hand(self):
+        """sd:15493: an ended build parked the item with no hand line, and a `Park it` answer then changed nothing,
+        so Retry lifted the park and built the item. The answer parks it by hand; only Unpark ends that, and it
+        returns the status the build's park kept."""
+        for ending, left in (("cancelled", "ready"), ("blocked", "blocked")):
+            with self.subTest(ending):
+                item = self.item()
+                build.queue(self.db, [item], who="operator")
+                run = self.claim()
+                build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START,
+                            builder_pgid=777, builder_start=START)
+                build.end(self.db, run["id"], ending, "fixture")
+                build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+                self.assertEqual((self.parked([item]), build.hand_park(self.db, item)), ([True], ""))
+                asked = self.park_question(item)
+                workflow.rule_question(self.db, item, asked, "Park it", who="operator")
+                with self.assertRaisesRegex(build.BuildRefused, f"is parked: Parked by operator: .*question #{asked}"):
+                    build.queue_again(self.db, [item], who="operator")
+                self.assertEqual(self.parked([item]), [True])
+                workflow.edit_item(self.db, item, {"parked": False}, who="operator")
+                self.assertEqual(item_state(self.db, item)["item"]["status"], left)
+
+    def test_a_park_it_answer_keeps_an_earlier_park_by_hand(self):
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
+        self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
+
     def test_a_runner_requeue_refuses_a_member_cancelled_on_its_own(self):
         """sd:9269: `runner.requeue` (the palette's requeue) rewrote the result and dropped the ALONE marker, so
         the child rejoined its lead's bundle. It refuses instead and names the press that builds it fresh."""

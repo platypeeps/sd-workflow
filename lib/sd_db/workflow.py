@@ -1824,6 +1824,7 @@ def rule_question(
     skips a wait it asked about, so the answer is the only close. On any question, `Park it` (`answers.PARK_IT`)
     parks an open item by hand in the same transaction (sd:15300). The state carries the ruling as `ruling`.
     """
+    from .build_base import hand_park  # noqa: PLC0415 - build_base imports this module
     with transaction(connection):
         asked = connection.execute("SELECT body FROM note WHERE id = ?", (note,)).fetchone()
         ruled = add_item_note(connection, item, kind="decision", who=who, session=session,
@@ -1835,8 +1836,9 @@ def rule_question(
                           reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} "
                                  f"to question #{note}")
             state = item_state(connection, item)
-        elif held["status"] not in ("done", PARKED) and picks(PARK_IT, ruling):
-            # A park by hand: the run's skip moves the status under it, and only Unpark ends it.
+        elif held["status"] != "done" and picks(PARK_IT, ruling) and not hand_park(connection, item):
+            # By hand, so only Unpark ends it. It replaces a park the build left, which Retry lifts (sd:15493).
+            state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"])
             state = edit_item(connection, item, {"parked": True}, who=who, expected_revision=state["revision"],
                               park_reason=f"ruling #{ruled['note']['id']} on question #{note}")
         state["ruling"] = ruled["note"]
