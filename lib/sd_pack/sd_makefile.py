@@ -48,6 +48,6 @@ def hands_off(path: pathlib.Path, name: str) -> bool:
         if line.strip() and not line.lstrip().startswith("#"):
             match = TARGET_RE.match(line)
             inside = match is not None and name in match.group("names").split()
-            if inside and re.split(r"[|#]", line[match.end():])[0].strip(": \t\r"):
+            if match and inside and re.split(r"[|#]", line[match.end():])[0].strip(": \t\r"):
                 return False
     return bool(recipe) and all(CI_BUILDTOOLS_RE.fullmatch(line.rstrip()) for line in recipe)
