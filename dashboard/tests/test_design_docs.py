@@ -1422,7 +1422,8 @@ class WithoutTheResearchPlugin(unittest.TestCase):
     """A tree built with the research plugin, then read or built without it.
 
     The check called every page stale ("inputs changed: -sd_research_tokens.py")
-    and exited 1 without naming the plugin (sd:15326).
+    and exited 1 without naming the plugin (sd:15326); the build is checked to
+    keep its ownership of the pages it cannot redraw (sd:15176).
     """
 
     def setUp(self):
@@ -1467,6 +1468,20 @@ class WithoutTheResearchPlugin(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_with_the_plugin_the_same_tree_is_current(self):
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_build_without_the_plugin_keeps_the_pages_and_the_record(self):
+        published = self.root / design_docs.PUBLISHED
+        record = (published / design_docs.MANIFEST).read_text()
+        pages = {p.name: p.read_bytes() for p in published.glob("*.html")}
+        with no_research_plugin(), contextlib.redirect_stdout(io.StringIO()):
+            design_docs.render(self.root)
+        self.assertEqual((published / design_docs.MANIFEST).read_text(), record)
+        self.assertEqual({p.name: p.read_bytes() for p in published.glob("*.html")}, pages)
+        (self.root / design_docs.SOURCES / "two.md").unlink()
+        design_docs.render(self.root)
+        self.assertFalse((published / "two.html").exists())
+        self.assertTrue((published / "one.html").exists())
         self.assertEqual(self.check()[0], 0)
 
 
