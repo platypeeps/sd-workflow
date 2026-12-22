@@ -206,6 +206,39 @@ class RepoSetup(unittest.TestCase):
     def test_the_mismatch_on_another_host_never_prints_credentials(self) -> None:
         self.assert_mismatch_hides_credentials("git.example.test", "operator/old", "operator/new")
 
+    def test_the_row_never_holds_the_credentials_of_its_origin(self) -> None:
+        """`sd db repo list` prints the row's remote as it is stored; an ssh user is no secret, and ssh needs it."""
+        self.git("remote", "add", "origin", "unset")
+        for origin, kept in (
+                (f"https://operator:TOKEN@github.com/{SLUG}.git", f"https://github.com/{SLUG}.git"),
+                (f"HTTPS://TOKEN@github.com/{SLUG}", f"HTTPS://github.com/{SLUG}"),
+                ("https://a@b:TOKEN@git.example.test:8443/r", "https://git.example.test:8443/r"),
+                ("ssh://git:TOKEN@git.example.test/r", "ssh://git@git.example.test/r"),
+                ("ssh://git@git.example.test/r", "ssh://git@git.example.test/r"),
+                (f"git@github.com:{SLUG}.git", f"git@github.com:{SLUG}.git"),
+                ("https://git.example.test/r@1", "https://git.example.test/r@1")):
+            with self.subTest(kept=kept):
+                (self.home / ".local/share/sd/sd.db").unlink(missing_ok=True)
+                self.git("remote", "set-url", "origin", origin)
+                code, output = self.run_setup()
+                before = self.rows()
+                self.assertEqual((code, before[0][1]), (0, kept), output)
+                code, output = self.run_setup()
+                self.assertEqual((code, self.rows()), (0, before), output)
+                self.assertIn("is already registered", output)
+
+    def test_a_row_that_holds_credentials_loses_them_on_the_next_run(self) -> None:
+        for host in ("github.com", "git.example.test"):
+            with self.subTest(host=host):
+                (self.home / ".local/share/sd/sd.db").unlink(missing_ok=True)
+                self.run_setup()
+                stored = f"https://operator:TOKEN@{host}/{SLUG}.git"
+                with contextlib.closing(sqlite3.connect(self.home / ".local/share/sd/sd.db")) as store, store:
+                    store.execute("UPDATE repo SET remote = ?", (stored,))
+                self.git("config", "remote.origin.url", stored)
+                code, output = self.run_setup()
+                self.assertEqual((code, self.rows()[0][1]), (0, f"https://{host}/{SLUG}.git"), output)
+
     def test_another_spelling_of_the_same_origin_is_the_same_repository(self) -> None:
         self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
         self.run_setup()

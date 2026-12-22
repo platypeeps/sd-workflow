@@ -80,12 +80,13 @@ def register_checkout(repo: pathlib.Path, out: TextIO, dry_run: bool) -> None:
     try:
         row = repos.row_for(connection, repo)
         remote, mode = repos.detect(repo)
-        if (row is not None and row["remote"] and remote and remote != row["remote"]
-                and not repos.same_remote(remote, row["remote"])):
+        remote = remote and without_credentials(remote)  # the row's remote is listed as it is stored
+        held = row["remote"] and without_credentials(row["remote"]) if row is not None else None
+        if held and remote and remote != held and not repos.same_remote(remote, held):
             # the row's declarations, merge permission included, were set for the repository it names
             raise SetupError(
                 f"origin {shown_remote(repos, remote)} names another repository than the row for {row['path']} "
-                f"({shown_remote(repos, row['remote'])}), "
+                f"({shown_remote(repos, held)}), "
                 f"so the row is kept as it is; to register the new one on purpose, run "
                 f"`bin/sd db repo remove {shlex.quote(str(repo))} --who NAME --reason 'origin moved'`, which previews "
                 f"what goes, then run this again")
@@ -94,15 +95,20 @@ def register_checkout(repo: pathlib.Path, out: TextIO, dry_run: bool) -> None:
         elif dry_run:
             print(f"would register {repo}", file=out)
         else:
-            print(f"registered {repos.add(connection, repo)}", file=out)
+            print(f"registered {repos.add(connection, repo, remote=remote)}", file=out)
     finally:
         connection.close()
 
 
+def without_credentials(remote: str) -> str:
+    """A remote URL less its credentials: an http(s) one loses its whole user part, any other its password alone."""
+    bare = re.sub(r"^(https?://)[^/?#]*@", r"\1", remote, flags=re.IGNORECASE)
+    return re.sub(r"^([a-zA-Z][\w+.-]*://[^/?#:@]*):[^/?#]*@", r"\1@", bare)
+
+
 def shown_remote(repos: Any, remote: str) -> str:
-    """The repository a remote names, for a message: a URL's user and token never reach the screen."""
-    bare = re.sub(r"^([a-zA-Z][\w+.-]*://)[^/@]*@", r"\1", remote)
-    return repos.remote_identity(bare) or bare
+    """The repository `remote`, which holds no credentials, names in a message."""
+    return repos.remote_identity(remote) or remote
 
 
 def privacy_file() -> pathlib.Path:
