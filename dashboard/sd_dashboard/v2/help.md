@@ -411,6 +411,7 @@ Where a secret lives, and what each place exposes:
 How a tool reads a secret:
 
 - A tool's `.env` in the config repository holds a reference, `VAR=@secret:NAME`, never the value. `st_secret`, the one reader, resolves it; an exported value wins.
+- The dashboard reads each reference once at its start, bounded, so a stalled read cannot hold it up. One that misses stays unset while the dashboard reads it again a few times in the background, with backoff; it is set once it resolves, with no restart. A `keychain:` reference needs no `op` call, which can hang under launchd. Health names each one still unset beside the dashboard's own row.
 - A script reads the environment variable first. Without it, a script on a terminal asks with a hidden prompt; one with no terminal stops, and names the variable and the item. It never falls back to a stand-in value or a stronger key.
 - A key the cache lacks stays unset: never empty, never a placeholder.
 
