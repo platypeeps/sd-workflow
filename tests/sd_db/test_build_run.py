@@ -978,10 +978,17 @@ class Stacked(Case):
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""
+        self.full_retry("garbage")
+
+    def test_a_stacked_delta_that_covers_nothing_retries_from_the_feature_base(self):
+        """sd:15084: a clean delta that covers no branch takes the same full retry, with the stacked base."""
+        self.full_retry("clean_uncovered")
+
+    def full_retry(self, verify_answer: str) -> None:
         feature = self.stack()
         self.press()
         self.write_pr()
-        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", verify_answer, "clean"])
         ended = self.supervisor().run()
         self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
         _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
@@ -8070,6 +8077,38 @@ class ItemCap(Case):
                     else:
                         self.assertNotIn(parked, prompt)
                         self.assertIn(f"Review round blockers: - {self.RULED}", prompt)
+
+    def test_a_cut_round_note_revives_no_blocker_an_applied_ruling_ruled(self):
+        """Sd:15172, from the review of build/sd-4601: with the round's note cut at `FINDING_MAX`, the answer
+        named no parked blocker whole, so it bounded none; once a run of the asking build applied it, it was
+        no carried ruling either, and the held split's brief sent the ruled blockers back as parked."""
+        def applied():
+            self.db.execute("UPDATE note SET body = substr(body || printf('%{0}s', 'x'), 1, {0}) "
+                            "WHERE body LIKE 'Review round blockers: %'".format(build.FINDING_MAX))
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: FIX, check the pin. Blocker: {self.RULED}")
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            with self.subTest(brief=brief.__name__):
+                self.setUp()
+                with patch_family(build_run, "CAP_LINE", 20):
+                    prompt = brief(parked=self.RULED, ruling="1: fix - check the pin", between=applied)
+                self.assertNotIn("The last review round left these blockers", prompt)
+                self.assertNotIn("1: fix - check the pin", prompt)
+
+    def test_an_applied_ruling_hides_no_parked_blocker_it_never_ruled(self):
+        """Review of build/sd-4668: an applied answer bounded each held item whatever its parked note held, so
+        a split member's blocker no ruling named left its own fresh build's brief. Only the blockers the ruling
+        round's notes name whole are hidden."""
+        def applied():
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: {self.RULED}")
+        parked = f"{self.RULED}; a.py:2 pin check"
+        prompt = self.held_split_apart_brief(parked=parked, between=applied)
+        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {parked}", prompt)
 
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
