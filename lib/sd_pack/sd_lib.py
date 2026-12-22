@@ -29,8 +29,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, NamedTuple
 
-import sd_store  # at import, not per call: a caller may drop lib/sd_pack from sys.path after importing this module
-
 if TYPE_CHECKING:  # `sd_review_slots` imports this module; see `review_slot`.
     import threading  # the group helpers import it where they run
 
@@ -1116,7 +1114,9 @@ def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = 
     from sd_db import database as sd_database  # noqa: PLC0415
     from sd_db import hub as sd_hub  # noqa: PLC0415
     home = env.get("HOME") or None
-    if not (store := sd_store.opened_database()) and not sd_hub.configured(home) and not sd_database.local_path(home).exists():
+    # Only a command that loaded sd_store can have opened a --database; never import it here (isolated copies of this file).
+    sd_store = sys.modules.get("sd_store")
+    if not (store := sd_store.opened_database() if sd_store else None) and not sd_hub.configured(home) and not sd_database.local_path(home).exists():
         return None
     try:
         return imported.module.connect(store, write=write, home=home)
