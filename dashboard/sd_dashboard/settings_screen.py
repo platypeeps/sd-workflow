@@ -266,9 +266,10 @@ def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]
     tops = {}
     for row in repos.registered(connection):
         try:
-            tops[str(paths.expand(row["path"]))] = paths.expand(row["path"])
+            top = paths.expand(row["path"])
         except (ValueError, paths.PathRefused):
             continue
+        tops[str(top)] = top
     read = _bounded({key: (lambda top=top: _in_checkout(top, held, registered)) for key, top in tops.items()},
                     CHECKOUT_SECONDS)
     found: dict[str, dict] = {}
