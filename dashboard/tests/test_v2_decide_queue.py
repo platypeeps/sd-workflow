@@ -22,6 +22,7 @@ from sd_db import create_item, set_item_fields, workflow, writes
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
+from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
 V2 = Path(v2.__file__).resolve().parent
 STATIC = V2 / "static"
@@ -368,6 +369,33 @@ FIELD_VALUES = { days: '2' }; shellRun(c, o); await flush(); await flush();""")
         out = self.run_page(f"R.off = ['idea.promote', 'idea.park', 'idea.decline'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
         self.assertEqual(set(out["R"]["off"]), {"a blog-idea row moves by its stage: open its page"})
 
+    def test_a_blog_idea_takes_accept_to_piece_which_asks_first_and_posts_its_revision(self):
+        """sd:15336: a blog idea's card offered only "open its page"; Accept → piece makes it a Writing piece at
+        Accepted from the card. It writes a file and moves the row, so it asks first, with an optional slug, and has
+        no Undo. Another vault row, a plain idea and a writing piece say why they take none."""
+        row = self.doc_row(self.old)
+        row.update(base="blog-idea", stage="inbox")
+        out = self.run_page(f"""const o = C.get('idea:{self.old}'), as = ch => ({{ ...o, row: {{ ...o.row, ...ch }} }});
+R.off = [C.offWhy(cmd('idea.piece'), o), C.offWhy(cmd('idea.piece'), as({{ base: 'tip' }})),
+  C.offWhy(cmd('idea.piece'), as({{ base: null }})), C.offWhy(cmd('idea.piece'), as({{ base: null, piece: '2026/a-post' }}))];
+R.key = cmd('idea.piece').key; R.undo = typeof cmd('idea.piece').undo; R.said = cmd('idea.piece').consequence(o);
+R.cli = [cmd('idea.piece').cli(o, {{ slug: '' }}), cmd('idea.piece').cli(o, {{ slug: 'short-name' }})];
+FIELD_VALUES = {{ slug: ' short-name ' }}; shellRun(cmd('idea.piece'), o); await flush(); await flush();
+R.card = ELS['idea-card'].html;""")
+        self.assertEqual(out["R"]["off"], ["", "only a blog idea becomes a writing piece",
+                                           "only a blog idea becomes a writing piece",
+                                           "a writing piece moves through sd writing: open its page"])
+        self.assertEqual((out["R"]["key"], out["R"]["undo"]), ("a", "undefined"))
+        self.assertIn("Accepted", out["R"]["said"])
+        self.assertIn("no Undo", out["R"]["said"])
+        self.assertEqual(out["R"]["cli"], [f"sd writing promote {self.old}",
+                                           f"sd writing promote {self.old} --slug 'short-name'"])
+        self.assertEqual(out["confirms"], ["idea.piece"])
+        self.assertEqual(out["posts"][0][:2], ["/api/ideas/piece", {"item": self.old, "slug": "short-name",
+                                                                   "revision": row["revision"]}])
+        self.assertEqual(out["toasts"][-1], [f"Accepted as a writing piece · #{self.old} The oldest idea", False])
+        self.assertNotIn("The oldest idea", out["R"]["card"], "the accepted idea leaves the card")
+
     def test_a_writing_piece_offers_neither_promote_nor_park(self):
         # Lead review of sd:11216: the server refuses both for a piece (workflow.py: its kind stays idea, and it parks
         # through its own control, which moves its file), so the card must not offer them.
@@ -590,6 +618,52 @@ R.seen = seen;""")
     @staticmethod
     def doc_row_of(doc, item):
         return next(r for r in doc["rows"] if r["id"] == item)
+
+
+PIECE_TEMPLATE = "---\ntitle: \"\"\ntype: blog\nstatus: idea\ncreated: YYYY-MM-DD\nupdated: YYYY-MM-DD\n---\n\n## Draft\n"
+
+
+class TheAcceptRoute(BrowserSession):
+    """sd:15336: `/api/ideas/piece` makes a blog idea a Writing piece at Accepted, through `writing.promote`."""
+
+    def setUp(self):
+        super().setUp()
+        from sd_db import upsert_repo
+
+        self.repo = Path(self.tmp.name) / "writing"
+        (self.repo / "templates").mkdir(parents=True)
+        (self.repo / "templates/piece-template.md").write_text(PIECE_TEMPLATE)
+        upsert_repo(self.connection, str(self.repo))
+        self.idea = create_item(self.connection, kind="idea", title="An example blog idé", source="vault", repo=str(self.repo),
+                                external_id="blog-idea:blog-idea/An example blog idé.md", stage="inbox",
+                                fields={"kind": "blog-idea"}, body={"markdown": "## Thesis\n\nA thesis.\n"})
+        self.connection.commit()
+
+    def test_accept_makes_the_piece_once_and_a_second_press_is_stale(self):
+        payload = {"item": self.idea, "revision": workflow.item_state(self.connection, self.idea)["revision"],
+                   "slug": "  "}
+        for bad in ({**payload, "revision": "x"}, {"item": self.idea}, {**payload, "item": "1"},
+                    {**payload, "slug": 7}, {**payload, "who": "x"}):
+            with self.subTest(payload=bad):
+                self.assertEqual(self.post("/api/ideas/piece", bad)[0], 400)
+        status, _, state = self.post("/api/ideas/piece", payload)
+        self.assertEqual(status, 200, state)
+        row = workflow.item_state(self.connection, self.idea)["item"]
+        self.assertEqual((row["stage"], row["status"], row["piece"]), ("accepted", "ready", f"{NOW[:4]}/an-example-blog-ide"))
+        written = self.repo / "content" / row["piece"] / "index.md"
+        self.assertIn("A thesis.", written.read_text())
+        before = written.read_bytes()
+        self.assertEqual(self.post("/api/ideas/piece", payload)[0], 409)
+        self.assertEqual(written.read_bytes(), before)
+
+    def test_a_refusal_writes_no_file_and_says_why(self):
+        (self.repo / "templates/piece-template.md").unlink()
+        payload = {"item": self.idea, "revision": workflow.item_state(self.connection, self.idea)["revision"]}
+        status, _, body = self.post("/api/ideas/piece", payload)
+        self.assertEqual(status, 400)
+        self.assertIn("piece-template.md", body["error"])
+        self.assertFalse((self.repo / "content").exists())
+        self.assertIsNone(workflow.item_state(self.connection, self.idea)["item"]["piece"])
 
 
 class TheTodayLine(ScreenCase):

@@ -7,7 +7,8 @@ label posts `/api/review/rule` and its undo `/api/review/withdraw`; a batch's la
 posts `/api/review/suggest` (sd:12212, `review_suggest`): the `fallback` provider role suggests an option for one
 selected question, never a label; the read's `suggest` says which provider a press asks, or why none.
 Ideas also shows the news leads: `/api/triage/leads` reads them (`triage.leads`, sd:14362), and their bulk Decline posts
-Today's `/api/triage/decline`."""
+Today's `/api/triage/decline`. A blog idea's Accept → piece posts `/api/ideas/piece` (sd:15336): `writing.promote`, as
+`sd writing promote` runs it, makes the row a Writing piece at Accepted and scaffolds its file."""
 
 from __future__ import annotations
 
@@ -83,6 +84,31 @@ def _suggest(payload, principal):
     return review_suggest.request(payload)
 
 
+def _piece(payload, principal):
+    import re
+
+    from sd_db import writing
+
+    from ... import review_screen
+
+    slug = payload.get("slug")
+    if (set(payload) - {"slug"} != {"item", "revision"} or type(payload["item"]) is not int
+            or not 1 <= payload["item"] <= review_screen.MAX_ID
+            or not isinstance(payload["revision"], str) or not re.fullmatch(r"[a-f0-9]{64}", payload["revision"])
+            or slug is not None and not isinstance(slug, str)):
+        raise ValueError("Send the idea's item, the revision the page read and, if you like, a slug.")
+    def write(connection):
+        # The piece lands in the idea's own repository, the plugin's that filed it; a row with none takes the one
+        # repository that registers pieces. The revision check in `promote` refuses a row that moved since this read.
+        found = connection.execute("SELECT repo FROM item WHERE id = ?", (payload["item"],)).fetchone()
+        # A blank slug is the title's (`writing._slug`); the library refuses one that is not YEAR/SLUG-safe.
+        return writing.promote(connection, payload["item"], slug=(slug or "").strip() or None,
+                               repo=found["repo"] if found else None, who=principal,
+                               expected_revision=payload["revision"])
+
+    return write
+
+
 def _withdraw(payload, principal):
     from ... import review_screen
 
@@ -98,7 +124,8 @@ PAGE = Page(
          Api("/api/decisions/reverse", write=_reverse),
          Api("/api/review", _read), Api(pattern=EXPORT, example="/api/review/7/export", read=_export),
          Api("/api/review/rule", write=_rule), Api("/api/review/withdraw", write=_withdraw),
-         Api("/api/review/suggest", write=_suggest), Api("/api/triage/leads", _leads)),
+         Api("/api/review/suggest", write=_suggest), Api("/api/triage/leads", _leads),
+         Api("/api/ideas/piece", write=_piece)),
     count="/api/decisions",
     live=True,
 )

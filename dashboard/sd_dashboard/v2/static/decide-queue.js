@@ -7,6 +7,7 @@
 // route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does. s Skip
 // moves past any card, writing nothing, so no idea hides the ones behind it.
 // An idea with a repository takes Promote → task instead (p too): it asks first and has no Undo, as no one edit undoes it.
+// A blog idea takes a Accept → piece (sd:15336): it becomes a Writing piece at Accepted; it asks first and has no Undo.
 // News leads, under Ideas (sd:14362): the newsroom's inbox leads and their bulk Decline, from /api/triage/leads.
 // Followups: "I owe" by due date, overdue first; "Others owe me" (fields.owed_by `others`) by days waited, the longest
 // first, with Draft nudge (the draft-email route: a Gmail draft, never sent). Done (status done) and Snooze (due a week
@@ -101,6 +102,14 @@ addEventListener('DOMContentLoaded', () => {
       cli: o => `sd task status ${o.row.id} done`,
       run: o => { const was = o.row.status; return status(o.row, 'done').then(leave(o.row, `Declined · ${o.label}`)).then(text => ({ text, was })); },
       undo: (o, v) => status(o.row, (v && v.was) || 'planning').then(back(o.row)) },
+    // sd:15336: a blog idea, which moves by its stage, takes Accept → piece: `writing.promote`, as `sd writing promote`,
+    // makes the row a Writing piece at Accepted and scaffolds its file in one press. No one write undoes it: it asks first.
+    { id: 'idea.piece', on: 'idea', label: 'Accept → piece', does: 'Accepts the blog idea as a Writing piece at Accepted.', key: 'a', risk: 'confirm', executes: true,
+      when: o => o.row.piece != null ? pieceWhy(o.row) : o.row.base === 'blog-idea' || 'only a blog idea becomes a writing piece',
+      fields: () => [{ name: 'slug', label: 'Slug', placeholder: 'from the title', help: 'The piece folder, content/<year>/<slug>; blank takes the title.' }],
+      cli: (o, v) => `sd writing promote ${o.row.id}${v && v.slug ? ` --slug ${S.shq(v.slug)}` : ''}`,
+      consequence: o => `Accepts ${o.label} as a Writing piece at Accepted and writes its index.md from the piece template. The row becomes the piece, so there is no Undo: the piece's page moves it on or declines it.`,
+      run: (o, v) => write(o.row, '/api/ideas/piece', { item: o.row.id, slug: (v && v.slug) || '' }).then(leave(o.row, `Accepted as a writing piece · ${o.label}`)) },
     // The card shows the oldest idea, and a vault row takes none of the three: Skip moves past any card, writing nothing.
     { id: 'idea.skip', on: 'idea', label: 'Skip', does: 'Shows the next idea; this one waits at the back of the queue.', key: 's', risk: 'safe', executes: true,
       cli: () => 'no sd verb: the page changes which idea it shows', run: o => { SKIPPED.set(o.row.id, ++turn); drawIdeas(); return `Skipped · ${o.label}`; } });
