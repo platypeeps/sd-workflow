@@ -30,7 +30,8 @@ class SecretRetryTest(unittest.TestCase):
             env = _fake(root, f'if [ -e "{root}/tried" ]; then printf s3cret-value; '
                               f'else : > "{root}/tried"; sleep 30; fi',
                         "A=@secret:slow\nB=plain\n")
-            thread = secret_retry.start(env, delays=(0,), timeout=1)
+            thread = secret_retry.start(env, delays=(0, 0), timeout=1)
+            assert thread is not None
             self.assertEqual(secret_retry.UNSET, {"A": "did not resolve at start; the dashboard reads it again"})
             thread.join(20)
             self.assertFalse(thread.is_alive())
@@ -49,6 +50,7 @@ class SecretRetryTest(unittest.TestCase):
             env = _fake(Path(directory), 'printf "%s: secret %s did not resolve.\\n" "$2" "$1" >&2; return 1',
                         "A=@secret:nope\n")
             thread = secret_retry.start(env, delays=(0, 0), timeout=5)
+            assert thread is not None
             thread.join(20)
         # A hung `op` can outlive its kill (note #151636), so the tries end; Health says so.
         self.assertFalse(thread.is_alive())
@@ -63,6 +65,7 @@ class SecretRetryTest(unittest.TestCase):
             env = _fake(Path(directory), "printf x", "A=@secret:a\n")
             env["SYSTEM_TOOLS_ROOT"] = str(Path(directory) / "absent")
             thread = secret_retry.start(env, delays=(0,), timeout=5)
+            assert thread is not None
             thread.join(10)
         self.assertFalse(thread.is_alive())
         self.assertIn("did not resolve", secret_retry.UNSET["A"])
