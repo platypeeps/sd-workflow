@@ -1400,6 +1400,15 @@ class UnlinkedWaits(ContributionCase):
         unknown = self.pull(52, observed_at=T3, merge_gate=None)
         self.assertEqual((self.waits()[needs]["on"], self.waits()[unknown]["on"]), ("reviewers", "reviewers"))
 
+    def test_a_stale_reading_names_no_check_and_its_span_stays_on_reviewers(self):
+        """sd:15449: as a linked pull (`test_a_linked_pull_held_by_a_required_check_...`): a gate read over a day ago
+        is no current wait, so it names no check and its last span counts as before."""
+        url = self.pull(54, observed_at=T3, events=[self.event("pushed", id="p", at=T2, actor_id="1", maintainer=None)],
+                        merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        wait = self.waits(now="2026-09-20T00:00:00+00:00")[url]
+        self.assertEqual((wait["on"], wait["checks"], wait["stale"]), (None, [], True))
+        self.assertEqual(wait["on_reviewers"], c._seconds(T2, T3))
+
     def test_a_merge_gate_of_the_wrong_shape_is_refused(self):
         gates: tuple[object, ...] = ({"review_required": "no", "checks": []}, {"review_required": False, "checks": "sd/local-gate"},
                                      {"review_required": False, "checks": [""]}, {"checks": []}, ["sd/local-gate"])

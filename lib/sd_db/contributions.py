@@ -1449,14 +1449,13 @@ def _reading_end(observation: dict, floor: str) -> str:
 def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
     """Each open pull request no item links that names the operator (sd:8142), as `pr_waits` rows with `item` None.
 
-    The contribution observations hold every pull `contribution_sync.refresh` admits (`OBSERVED_WHY`): the
-    operator's, and another's the review-requested or mentioned sweep found, an item's or not. The operator's own
-    waits on them when its lane is `ON_YOU`, else on reviewers. Another's waits on them when it asks their review
-    by name now (`_asked_by_name`) or @mentions them (`why` holds `mentioned`) and they have not reviewed it; a
-    team-only request, or one they already answered with a review, is no row. No lane note holds its history, so
-    the wait is one span, `approximate`: `since` is the newest event its reading shows (sd:8116), else when GitHub
-    opened it, as the shadow read it, else when it was observed. `mine` says whether Metrics counts it. A `stale`
-    reading is no current wait, and its span ends at the reading.
+    The contribution observations hold every pull `contribution_sync.refresh` admits (`OBSERVED_WHY`): the operator's,
+    and another's the review-requested or mentioned sweep found, an item's or not. The operator's own waits on them
+    when its lane is `ON_YOU`, else on `checks` or reviewers. Another's waits on them when it asks their review by name
+    now (`_asked_by_name`) or @mentions them (`why` holds `mentioned`) and they have not reviewed it; a team-only
+    request, or one they already reviewed, is no row. No lane note holds its history, so the wait is one span,
+    `approximate`: `since` is the newest event its reading shows (sd:8116), else when GitHub opened it (the shadow),
+    else when observed. `mine`: Metrics counts it. A `stale` reading is no current wait; its span ends there.
     """
     end = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
     linked = {metadata.get("pull_url") for _row, metadata in _registered(connection, [])}
@@ -1475,10 +1474,12 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
         observation = source.get("observation") or {}
         if url in linked or source.get("moved_to") or source.get("dismissed") or observation.get("state") != "open":
             continue
+        stale = _stale(observation, end)
+        checks = [] if stale else contribution_attention.gate_checks(observation)
         operator = str((observation.get("operator") or {}).get("id") or "")
         if operator and str((observation.get("author") or {}).get("id") or "") == operator:
             lane, _needs = _lane([source], observation, url, False, None, _drafted(observation))
-            on = "you" if lane in ON_YOU else "checks" if contribution_attention.gate_checks(observation) else "reviewers"
+            on = "you" if lane in ON_YOU else "checks" if checks else "reviewers"
         elif _asked_by_name(observation) or ("mentioned" in (observation.get("why") or [])
                                               and not _reviewed_by(observation, operator)):
             on = "you"
@@ -1487,12 +1488,11 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
         times = [entry["at"] for name in ("reviews", "events") for entry in observation.get(name) or [] if entry.get("at")]
         since = max(times, key=_moment) if times else _shadow_times(connection, url).get("created_at") \
             or observation.get("observed_at") or end
-        stale = _stale(observation, end)
         span = _seconds(since, _reading_end(observation, since) if stale else end)
         found.append({"item": None, "title": observation.get("title") or url, "repo": observation.get("repo") or "",
                       "status": None, "state": "open", "url": url, "lane": "awaiting_you" if on == "you" else "awaiting_them",
                       "open": not stale, "on": None if stale else on, "since": stamp(since), "waited": None if stale else span,
-                      "checks": contribution_attention.gate_checks(observation) if on == "checks" else [], "to_merge": None,
+                      "checks": checks if on == "checks" else [], "to_merge": None,
                       "on_you": span if on == "you" else 0, "on_reviewers": span if on == "reviewers" else 0,
                       "mine": operator_pull(observation), "approximate": True, "draft": _drafted(observation), "stale": stale})
     return sorted(found, key=lambda value: (value["since"], value["url"]), reverse=True)

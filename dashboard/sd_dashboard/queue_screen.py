@@ -25,8 +25,8 @@ The six states, from each entry's `status`:
   landed    `merged` today, in this machine's zone, with the merge commit and the pull request its subject names.
 
 Beside the lanes, `prs` (pack sd:7859): each item whose linked pull request (its contribution `pull_url`) is open and
-waits on review, from its lane notes (`contributions.pr_waits`): who it waits on, `you` or `reviewers`, since when and
-for how long. Today's Queue view draws it as blocked by its PR, not working. An item in the lane keeps its lane row;
+waits on review, from its lane notes (`contributions.pr_waits`): who it waits on, `you`, `reviewers` or `checks` (sd:15449),
+since when and for how long. Today's Queue view draws it as blocked by its PR, not working. An item in the lane keeps its lane row;
 a `prepared` one, stopped for a person's review in a manual-merge lane, shows the wait on that row.
 
 An item's newest entry is the one with the highest `enqueue_seq`, not the last one listed: `lane move` can list a newer

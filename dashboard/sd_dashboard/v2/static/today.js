@@ -639,7 +639,7 @@ window.TODAY_PINNED = [];
       <td class="num">${top.elapsed || 'not known'}</td><td class="act">${shell.commands.rowActions(id)}</td></tr>`];
   }
   // pack sd:7859: an item whose pull request waits on review (/api/queue's `prs`) is blocked by its PR, not working: on
-  // you (changes requested, failing checks, a comment to answer) needs you; on reviewers waits. It counts in the blocked box.
+  // you (changes requested, failing checks, a comment to answer) needs you; on reviewers or on a required check (sd:15449) waits. It counts in the blocked box.
   // sd:8116: a draft says so, as does a wait that rests on GitHub's newest event; a stale one, read over a day ago,
   // waits on no one until the next read.
   const prTags = p => `${p.draft ? ' · draft' : ''}${p.approximate ? ' · approx.' : ''}`;
