@@ -4811,6 +4811,22 @@ class CancelParks(Case):
         workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
         self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
 
+    def test_a_reversed_park_it_answer_lifts_its_own_park_alone(self):
+        """Decisions hides a hand-parked item's questions, so the reopened question would never ask again."""
+        for by_hand in (False, True):
+            with self.subTest(by_hand=by_hand):
+                item = self.item()
+                asked = self.park_question(item)
+                state = workflow.rule_question(self.db, item, asked, "Park it", who="operator")
+                self.assertEqual(self.parked([item]), [True])
+                ruling, revision = state["ruling"]["id"], state["revision"]
+                if by_hand:  # the operator parks it again for a reason of their own
+                    for park_it in (False, True):
+                        revision = workflow.edit_item(self.db, item, {"parked": park_it}, who="operator",
+                                                      expected_revision=revision)["revision"]
+                workflow.reverse_ruling(self.db, item, ruling, expected_revision=revision, who="operator")
+                self.assertEqual(self.parked([item]), [by_hand])
+
     def test_a_park_it_answer_on_an_active_writing_piece_is_recorded(self):
         """`edit_item` refuses to park a piece, whose own control moves its file: the answer must not go with it."""
         item = self.item()

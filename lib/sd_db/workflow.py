@@ -1850,9 +1850,11 @@ def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expe
     """Reverse ruling `note` of `item`: note the reversal and reopen the question it answered (pack sd:6015).
 
     The item's status stays as it is: a followup the sweep's `Close it` closed stays done, and the operator
-    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). The state carries the
-    reversal note as `reversal`.
+    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). Only the park this ruling
+    set (`Park it`) lifts, as Decisions hides a hand-parked item's question. The state carries the reversal note as
+    `reversal`.
     """
+    from .build_base import hand_park  # noqa: PLC0415 - build_base imports this module
     from .writes import reopen_note
 
     with transaction(connection):
@@ -1873,6 +1875,8 @@ def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expe
                              body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
         reopen_note(connection, asked["id"])
         state = item_state(connection, item)
+        if hand_park(connection, item).endswith(f": ruling #{note} on question #{asked['id']}"):
+            state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"])
         state["reversal"] = done["note"]
         return state
 
