@@ -624,7 +624,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                     and self.read_head() not in (None, before) and not self.unfinished())
         if verdict["state"] == "pass" or got_past:
             if isinstance(final, dict) and isinstance(final.get("result"), str) and final["result"].strip():
-                denied = f"\nDenied on the way: {verdict['calls']}"[:2000] if got_past else ""
+                denied = f"\nDenied on the way: {verdict['calls']}"[:2000] if verdict.get("calls") else ""
                 self.once("report", lambda: add_note(self.db, self.lead, "comment",
                                                      f"Build run {self.ident} report:\n{final['result'][:8000]}"
                                                      f"{denied}"))
