@@ -813,6 +813,10 @@ def carried_reason(old: str, reason: str) -> str:
     return marked if len(marked.encode()) <= 4096 else reason
 
 
+def open_item(operation: Any, item: int) -> bool:
+    return operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is not None
+
+
 def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) -> dict[int, dict]:
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
     on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
@@ -824,6 +828,8 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     old, rebutted = last
     if not context_unchanged(operation, old, head, rebutted):
         return {}
+    # A filing answers while its item is open (sd:15508).
+    rebutted = [row for row in rebutted if not (match := FILED.search(row["reason"])) or open_item(operation, int(match[1]))]
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
     return {row["index"]: carried for row, carried in found if carried is not None}
 
@@ -962,14 +968,19 @@ def filing_places(row: Any) -> tuple[int, list[tuple[str, int | None]]]:
     return (int(match[1]), cited or []) if match else (0, [])
 
 
-def ruled_places(operation: Any) -> list[tuple[Any, Any]]:
+def ruled_places(operation: Any, head: str) -> list[tuple[Any, Any]]:
     """Every place a blocker cites that a recorded ruling of this subject answered, the lane's or the lead's
-    (`recorded_key`), at any head. The store appends, so a ruling the newest one replaced counts too."""
+    (`recorded_key`), at any head. The store appends, so a ruling the newest one replaced counts too. A filing
+    the lane recorded (`build_filed`) is no ruling while every file it cites is the same at `head` (sd:15508)."""
     where = (key(operation), recorded_key(operation, {"source": sd_lib.LEAD_REVIEW_SOURCE}))
     places: list[tuple[Any, Any]] = []
     for (body,) in operation.connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key IN (?, ?)", where):
-        for row in json.loads(body)["proposal"]["findings"]:  # `record_accepted` wrote it, validated
+        proposal = json.loads(body)["proposal"]  # `record_accepted` wrote it, validated
+        for row in proposal["findings"]:
             raw = row["raw_finding"]
+            if FILED.search(row["reason"]) and (files := ruled_files([row])) and all(
+                    same_blob(operation.root, proposal["bindings"]["head"], head, path) for path in files):
+                continue
             places += cited_places(raw) or [(raw.get("path"), raw.get("line"))]
     return places
 
@@ -994,20 +1005,21 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
     goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
     places = build_filings(operation, head) if rows else {}
-    ruled = ruled_places(operation) if places else []
+    ruled = ruled_places(operation, head) if places else []
+    lapsed = {places[place][0] for place in ruled if place in places}  # the item, at each place it cites (sd:15504)
     found = {}
     for row in rows:
         raw = row["raw_finding"]
         if not isinstance(raw.get("path"), str) or type(raw.get("line")) is not int:  # a reader's answer: no place
             continue
-        if (raw["path"], raw["line"]) in ruled:
+        filed, filed_at, files = places.get((raw["path"], raw["line"]), (None, "", []))
+        if filed is None or filed in lapsed:
             continue
-        filed, filed_at, files = places.get((raw.get("path"), raw.get("line")), (None, "", []))
-        cited = cited_places(raw) if filed is not None else None
+        cited = cited_places(raw)
         if cited and may_file(raw.get("trigger")) and all(
                 same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
                 context_unchanged(operation, filed_at, head, [{"cited": files}]) and \
-                operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
+                open_item(operation, filed):
             found[row["index"]] = dict(row, response_disposition="rebutted", test=[], cited=files, reason=(
                 f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} (pack sd:15146)"))
     return found
