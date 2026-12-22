@@ -1062,10 +1062,10 @@ def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[d
             row["type"], row["kind"] = "dashboard service", "Service · this dashboard"
             row["kickstart"] = f"launchctl kickstart -k gui/{os.getuid()}/{label}"
             facts["Served commit"] = served_commit or "unknown"
+            from . import secret_retry
             from .v2 import plugins
-
             facts["Plugin heads"], skipped = _plugin_rows(plugins.LOADED, plugins.SKIPPED)
-            rows.extend(skipped)
+            rows.extend(skipped + secret_retry.rows(secret_retry.UNSET))  # sd:15442
             try:
                 behind = runtime.served_behind(served_commit)
             except runtime.RuntimeRefused as failure:
