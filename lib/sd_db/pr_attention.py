@@ -137,9 +137,9 @@ def states(pull: dict, why: str, optional_red: bool = False, now: datetime | Non
         found.append("conflict")
     if decision == "APPROVED" and mergeable == "MERGEABLE" and rollup in ("SUCCESS", None):
         found.append("ready")
-    # sd:15449: BLOCKED with no review decision is a branch that needs no approval held by something else, as a
-    # required status that never posted: a missing review blocks nothing, so it waits on no reviewer.
-    unasked = decision is None and pull.get("mergeStateStatus") == "BLOCKED"
+    # sd:15449: held with no review decision is a branch that needs no approval held by something else, as a required
+    # status that never posted: it waits on no reviewer. GitHub says BEHIND over BLOCKED once the base moved on.
+    unasked = decision is None and pull.get("mergeStateStatus") in ("BLOCKED", "BEHIND")
     if now is not None and pull.get("isDraft") is False and (pull.get("reviews") or {}).get("totalCount") == 0 \
             and not unasked and now - datetime.fromisoformat(pull["createdAt"].replace("Z", "+00:00")) >= REVIEW_WAIT:
         found.append("waiting_on_reviewers")

@@ -344,6 +344,8 @@ class Alerts(unittest.TestCase):
         day = "2026-10-28T15:00:00Z"
         done, _ = self.run_(Gh(author=[pull(5, created=day, rollup=None, merge_state="BLOCKED")]))
         self.assertEqual(done["filed"], [])
+        done, _ = self.run_(Gh(author=[pull(5, created=day, rollup=None, merge_state="BEHIND")]))
+        self.assertEqual(done["filed"], [], "GitHub says BEHIND, not BLOCKED, once the base moved on")
         done, _ = self.run_(Gh(author=[pull(5, created=day, rollup=None, merge_state="BLOCKED",
                                             decision="REVIEW_REQUIRED")]))
         self.assertEqual(done["filed"], ["waiting_on_reviewers https://github.com/example/widget/pull/5"])
