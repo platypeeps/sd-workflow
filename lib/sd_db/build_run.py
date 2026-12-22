@@ -76,6 +76,7 @@ from .build_run_base import (
     PROVIDER,
     TIDIED,
     TIDY,
+    TIDY_CHECKED,
     TIDY_LINES,
     TIMEOUT_SECONDS,
     Adopted,
@@ -742,10 +743,13 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
 
     def tidy_closed(self) -> str:
         """Why the tidy round's commits may not ship: they close an item no commit before them closed (review of
-        sd:15443), a skipped member's unfinished work passed off as delivered; "" otherwise or with no tidy round."""
+        sd:15443), a skipped member's unfinished work passed off as delivered; "" otherwise or with no tidy round.
+        Asked once, at the tidy round's own pass: a later round's commits, a fix's or a merge of main's, are not
+        the tidy round's (round 2 review)."""
         start = next((mark[len(TIDIED):] for mark in self.marks if mark.startswith(TIDIED)), "")
-        if not start:
+        if not start or TIDY_CHECKED in self.marks:
             return ""
+        self.marks.add(TIDY_CHECKED)
         ship = _ship_body()
         try:
             before, after = self.commits(f"{self.base()}..{start}"), self.commits(f"{start}..HEAD")

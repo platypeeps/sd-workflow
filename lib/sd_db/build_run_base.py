@@ -367,6 +367,8 @@ report: each line and what you did with it.
 """
 #: The mark of a tidy round, the head it started at next: it lasts the run, so a replay runs no second one.
 TIDIED = "tidied:"
+#: The mark that the tidy round's commits were checked (`tidy_closed`), once: a later round's are not its.
+TIDY_CHECKED = "tidy-checked"
 #: The most status lines the tidy brief lists.
 TIDY_LINES = 40
 

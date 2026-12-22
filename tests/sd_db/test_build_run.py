@@ -288,7 +288,7 @@ FAKE = textwrap.dedent('''
             git("checkout", "-q", "-b", "sd-side", "origin/main")
             Path(merge["file"]).write_bytes(bytes.fromhex(merge["theirs"]))
             git("add", "--", merge["file"])
-            git("-c", "commit.gpgsign=false", "commit", "-qm", "chore: main moves on")
+            git("-c", "commit.gpgsign=false", "commit", "-qm", merge.get("message", "chore: main moves on"))
             git("push", "-q", "origin", "sd-side:main")
             git("checkout", "-q", "-")
             git("branch", "-q", "-D", "sd-side")
@@ -1944,6 +1944,20 @@ class Supervise(Case):
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn(f"tidy round closed sd:{self.items[1]}", self.latest()["detail"])
+
+    def test_a_later_round_that_merges_main_is_not_read_as_the_tidy_round(self):
+        """sd:15443 review round 2: the tidy check ran after every later builder call, so a fix round that
+        merged main read main's commits, and the items they close, as the tidy round's, and blocked delivery."""
+        self.press()
+        self.write_pr()
+        (self.plans / "extra.json").write_text(json.dumps({
+            "files": {"conflict.txt": b"ours\n".hex()},
+            "merge": {"file": "conflict.txt", "theirs": b"theirs\n".hex(), "resolved": b"ours\n".hex(),
+                      "message": "chore: main moves on\n\nCloses: sd:424242"}}))
+        self.plan(claude=["dirty", "tidy", "extra"], sd_review=["blocking", "clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("claude")), 3)
 
     def test_a_tidy_round_names_only_what_the_builder_left(self):
         """sd:15443 review: a file in the worktree before the builder ran is not its leftover: the tidy brief
