@@ -1969,6 +1969,20 @@ class DropMemberReads(LaneFailedRepo):
         self.assertGreater(queued[0]["id"], run["build"])
         self.assertIsNone(self.db.execute("SELECT parent FROM build WHERE id = ?", (queued[0]["id"],)).fetchone()[0])
 
+    def test_a_lead_set_aside_on_its_question_in_a_cancelled_bundle_builds_fresh(self):
+        """sd:13170 class pass: the lead of a cancelled bundle, set aside on its question, builds fresh once
+        answered, not as a Retry of the old branch that holds the kept items' commits."""
+        items, run = self.cancelled_bundle()
+        asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertEqual(self.park_from(items[0]), ("parked", "ready"))
+        add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
+        writes.transition(self.db, items[0], "ready", who="operator", unpark=True, reason="answered")
+        queued = build.queue_again(self.db, [items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [items[0]])
+        self.assertGreater(queued[0]["id"], run["build"])
+
     def test_a_member_set_aside_on_its_question_parks_whatever_its_branch_field(self):
         """Ruling #128377 on sd:13170: the set-aside loop took only an item still on the bundle's branch, so a
         member whose branch field the operator cleared stayed blocked in the old bundle, never parked. Each is

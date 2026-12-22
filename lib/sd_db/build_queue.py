@@ -928,7 +928,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
         if plan["lane_entry"]:
             _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
                        by="Drop", stamp=stamp)
-        for gone in plan["builds"]:
+        for gone in {*plan["builds"], plan["lead"]}:  # a lead set aside ends the old bundle too (sd:13170)
             connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
         # The old rows stay in the ended run's bundle, cancelled (`ALONE`) at its last run's count, which `run` reads.
