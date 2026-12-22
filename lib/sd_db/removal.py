@@ -790,7 +790,8 @@ def _plan_item(connection, item, *, home):
 
 def _held_elsewhere(connection, path) -> list[str]:
     """Why each other host may hold a checkout of `path` (sd:13614): its newest machine reading lists it, at any
-    age, or that reading cannot answer (stale, listing no checkouts, or older than the repo), or the database names
+    age, or that reading cannot answer (stale, listing no checkouts, or blind to the repo's current registration,
+    `checkouts.uncovered`), or the database names
     the host and it has no reading (`checkouts.known_hosts`). A satellite-only checkout is no missing one, so
     `repo remove` keeps the row until every other host's fresh reading leaves it out. This machine's own
     reading is left out, as Health leaves it out (`checkouts.checkout_hosts`): its disk is here to look at, and an
@@ -798,10 +799,10 @@ def _held_elsewhere(connection, path) -> list[str]:
     """
     from . import checkouts, ship
 
-    listed, unread, read_at = checkouts.checkout_readings(connection, now())
-    for host, stamp in read_at.items():
-        if host not in unread and path in checkouts.unlisted_since(connection, stamp):
-            unread[host] = f"{host}'s machine reading of {stamp} predates the repo's registration"
+    listed, unread, blind = checkouts.checkout_readings(connection, now())
+    for host, keys in blind.items():
+        if host not in unread and path in keys:
+            unread[host] = f"{host}'s machine reading did not read the repo's current registration"
     hosts = sorted({*listed, *unread} - {ship.this_host()})
     return [f"{host}'s machine reading lists a checkout of it; remove that checkout first, or keep the repo"
             if path in listed.get(host, ()) else

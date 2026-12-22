@@ -706,17 +706,20 @@ def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_IN
     `machine-health:<host>` heartbeat.
 
     Disk is `disk_scan` with no registered worktree: the build-output rule reads the hub's registry, whose paths are
-    not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine. The stamp is
-    taken before the list: a repo registered while it is read is then one the reading does not answer for.
+    not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine. The checkouts
+    come with the registry they were read against (`checkouts.listing`): a repo registered or re-registered after
+    that read is then one the reading does not answer for, whatever either machine's clock says. The stamp is
+    taken first, so the age it gives is never less than the reading's.
     """
     from sd_db import services as service_store
     from sd_db.writes import now, record_state
 
     started = now()
+    present, registry = checkouts.listing(connection)
     disk = disk if disk is not None else disk_scan(connection, repo_paths=[])
     found = services if services is not None else service_store.inventory(connection)
     body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"],
-            "checkouts": checkouts.present_here(connection)}
+            "checkouts": present, "registry": registry}
     record_state(connection, "heartbeat", key=MACHINE_PREFIX + this_host(), body=body, timestamp=started)
     return body
 

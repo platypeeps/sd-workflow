@@ -706,88 +706,52 @@ class RepoRefusals(Store):
         self.assertEqual(refusal["key"], item)
         self.assertIn("is ready", refusal["message"])
 
+    def mark(self):
+        """The registry as a machine reading records it (`checkouts.listing`)."""
+        return {key: [ident, created, updated] for key, ident, created, updated in self.db.execute(
+            "SELECT path, rowid, created_at, updated_at FROM repo")}
+
+    def reading(self, host, checkouts, **fields):
+        """`host`'s machine reading listing `checkouts`, of the registry as it stands, unless `fields` says."""
+        stamp = fields.pop("timestamp", None)
+        body = {"interval_seconds": 3600, "checkouts": checkouts, "registry": self.mark(), **fields}
+        record_state(self.db, "heartbeat", key=f"machine-health:{host}", body=body,
+                     **({"timestamp": stamp} if stamp else {}))
+
     def test_p8_a_checkout_a_machine_reading_lists_is_kept(self):
         """sd:13614: a satellite-only checkout is no missing one."""
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"checkouts": [self.source]})
+        self.reading("sat-a", [self.source])
         refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("sat-a's machine reading lists a checkout", refusal["message"])
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"checkouts": []})
+        self.reading("sat-a", [])
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
     def test_p8_a_reading_that_cannot_answer_keeps_the_repo(self):
         """Review round 1: a satellite whose reading is past its interval, or lists no checkouts, may have cloned
         since; its silence proves no absence, so the remove refuses until a fresh reading leaves the path out."""
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2020-01-01T00:00:00Z",
-                     body={"interval_seconds": 3600, "checkouts": []})
+        self.reading("sat-a", [], timestamp="2020-01-01T00:00:00Z")
         refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("older than its interval", refusal["message"])
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600})
+        self.reading("sat-a", None)
         refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
         self.assertIn("lists no checkouts", refusal["message"])
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600, "checkouts": []})
+        self.reading("sat-a", [])
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
-    def test_p8_a_reading_older_than_the_registration_keeps_the_repo(self):
-        """Review round 4: a host's fresh reading taken before the repo was registered has not had the chance to
-        list its checkout; its silence proves no absence, so the remove refuses until a later reading."""
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", body={"interval_seconds": 3600, "checkouts": []})
-        later = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
-        self.db.execute("UPDATE repo SET created_at = ? WHERE path = ?", (later, self.source))
+    def test_p8_a_reading_blind_to_the_registration_keeps_the_repo(self):
+        """Review round 4 and lane review: a reading taken before the repo was registered, or re-registered (which
+        keeps `created_at` and moves `updated_at`), or one that records no registry, has not had the chance to
+        list the new checkout; the remove refuses until a reading of the registry as it stands leaves it out."""
+        self.reading("sat-a", [])
+        self.db.execute("UPDATE repo SET updated_at = '2026-01-01T00:00:01+00:00' WHERE path = ?", (self.source,))
         self.db.commit()
         refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
-        self.assertIn("predates the repo's registration", refusal["message"])
-
-    def test_p8_a_reading_older_than_a_re_registration_keeps_the_repo(self):
-        """Lane review: registering an existing repo moves only `updated_at`; a reading older than that latest
-        registration has not had the chance to list the satellite's new checkout, so the remove refuses."""
-        from sd_db import checkouts
-
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T11:55:00Z",
-                     body={"interval_seconds": 3600, "checkouts": []})
-        self.db.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00',"
-                        " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
-        self.db.commit()
-        self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T11:55:00Z"))
-        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T13:05:00Z"))
-        with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
-            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
-        self.assertIn("predates the repo's registration", refusal["message"])
-
-    def test_p8_a_reading_in_the_second_of_a_registration_keeps_the_repo(self):
-        """Lane review: times are kept to the second, so a reading stamped in the second of a registration may
-        have listed before it; only one past the clock margin answers, and the remove refuses until one does."""
-        from sd_db import checkouts
-
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T12:00:00Z",
-                     body={"interval_seconds": 3600, "checkouts": []})
-        self.db.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00',"
-                        " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
-        self.db.commit()
-        self.assertIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T12:00:00Z"))
-        self.assertNotIn(self.source, checkouts.unlisted_since(self.db, "2026-09-06T13:00:01Z"))
-        with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
-            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
-        self.assertIn("predates the repo's registration", refusal["message"])
-
-    def test_p8_a_reading_dated_after_now_keeps_the_repo(self):
-        """Lane review: a satellite clock ahead of this one dates its reading after the registration; a reading
-        dated after now proves no absence, nor does the same one once this clock passes its date (lane review of
-        build/sd-3787): the remove refuses until a reading past the clock margin leaves the repo out."""
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T12:08:00Z",
-                     body={"interval_seconds": 3600, "checkouts": []})
-        self.db.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00',"
-                        " updated_at = '2026-09-06T12:00:00+00:00' WHERE path = ?", (self.source,))
-        self.db.commit()
-        with mock.patch.object(removal, "now", lambda: "2026-09-06T12:01:00Z"):
-            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
-        self.assertIn("dated after now", refusal["message"])
-        with mock.patch.object(removal, "now", lambda: "2026-09-06T12:09:00Z"):
-            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
-        self.assertIn("predates the repo's registration", refusal["message"])
-        record_state(self.db, "heartbeat", key="machine-health:sat-a", timestamp="2026-09-06T13:08:00Z",
-                     body={"interval_seconds": 3600, "checkouts": []})
-        with mock.patch.object(removal, "now", lambda: "2026-09-06T13:09:00Z"):
-            self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
+        self.assertIn("did not read the repo's current registration", refusal["message"])
+        self.reading("sat-a", [], registry=None)
+        refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("did not read the repo's current registration", refusal["message"])
+        self.reading("sat-a", [])
+        self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
     def test_p8_a_known_host_with_no_reading_keeps_the_repo(self):
         """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
@@ -801,8 +765,7 @@ class RepoRefusals(Store):
         self.assertEqual([refusal["message"].partition(" has recorded no machine reading")[0] for refusal in refusals],
                          ["sat-b", "sat-c", "sat-d"])
         for host in ("sat-b", "sat-c", "sat-d"):
-            record_state(self.db, "heartbeat", key=f"machine-health:{host}",
-                         body={"interval_seconds": 3600, "checkouts": []})
+            self.reading(host, [])
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
     def test_a_repo_with_no_items_lists_itself_and_its_protection(self):

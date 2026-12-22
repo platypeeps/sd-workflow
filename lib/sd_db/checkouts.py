@@ -2,7 +2,8 @@
 
 Each machine's `sd services list --record` job lists the registered checkouts on its disk in its machine reading,
 the `machine-health:<host>` heartbeat. Health's Missing checkouts area and `repo remove` (P8) read those lists here:
-a repository is missing only when this machine's disk and every other host's fresh reading leave it out.
+a repository is missing only when this machine's disk and every other host's fresh reading leave it out, each
+reading of the registry row as it stands (`uncovered`): rows are compared, never two machines' clocks.
 """
 
 from __future__ import annotations
@@ -18,13 +19,35 @@ from .repos import registered
 MACHINE_PREFIX = "machine-health:"
 
 
-def present_here(connection: sqlite3.Connection) -> list[str]:
-    """The registered repositories with a checkout on this machine, by row key.
+def present_here(connection: sqlite3.Connection, rows: list[sqlite3.Row] | None = None) -> list[str]:
+    """The registered repositories with a checkout on this machine, by row key: of `rows`, else of the registry.
 
     A key that is no path (`owner/name`) names no checkout and is left out.
     """
-    return [row["path"] for row in registered(connection)
+    return [row["path"] for row in (registered(connection) if rows is None else rows)
             if str(row["path"]).startswith(("~", "/")) and Path(os.path.expanduser(row["path"])).is_dir()]
+
+
+def watermark(rows: list[sqlite3.Row]) -> dict[str, list]:
+    """The registry a reading checked, `{repo key: [rowid, created_at, updated_at]}`: a registration or
+    re-registration after it changes a repo's entry, so the reading answers for none it did not read."""
+    return {row["path"]: [row["rowid"], row["created_at"], row["updated_at"]] for row in rows}
+
+
+def listing(connection: sqlite3.Connection) -> tuple[list[str], dict[str, list]]:
+    """`(checkouts, registry)`: the checkouts on this disk and the registry watermark, from one read of it."""
+    rows = list(connection.execute("SELECT rowid, * FROM repo ORDER BY path"))
+    return present_here(connection, rows), watermark(rows)
+
+
+def uncovered(connection: sqlite3.Connection, reading: Any) -> set[str]:
+    """The registered repo keys `reading` cannot answer for: each whose row it did not read as it stands now,
+    being registered, re-registered or changed since, or all when it records no registry. The registry rows are
+    compared, never two machines' clocks (lane review at f269a2b8c)."""
+    mark = reading.get("registry") if isinstance(reading, dict) else None
+    mark = mark if isinstance(mark, dict) else {}
+    return {row["path"] for row in connection.execute("SELECT rowid, path, created_at, updated_at FROM repo")
+            if mark.get(row["path"]) != [row["rowid"], row["created_at"], row["updated_at"]]}
 
 
 def items_of(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
@@ -34,35 +57,12 @@ def items_of(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
 
 #: How long a machine reading answers when it names no interval: the job's default (`sd services list --record`).
 READING_SECONDS = 3600
-#: How far a host's clock may run ahead of this one: a reading dated less than this after a registration may have
-#: been taken before it, whatever the clock here says by now (lane review of build/sd-3787).
-CLOCK_SKEW_SECONDS = 3600
 
 
 def _when(stamp: Any) -> Any:
     from datetime import datetime
 
     return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-
-
-def unlisted_since(connection: sqlite3.Connection, read_at: Any) -> set[str]:
-    """The registered repo keys a reading taken at `read_at` could not list: those registered or re-registered
-    after it, or whose times do not read. A host that registered and cloned one since its reading has not listed it
-    yet, so its silence about one of these proves no absence (sd:13614 review round 4). A re-registration keeps
-    `created_at` and moves `updated_at` (`writes.upsert_repo`), so the later of the two counts (lane review). Two
-    hosts' clocks differ, so only a reading more than `CLOCK_SKEW_SECONDS` later answers."""
-    from datetime import timedelta
-
-    keys = set()
-    for row in connection.execute("SELECT path, created_at, updated_at FROM repo"):
-        try:
-            registered_at = max(_when(row["created_at"]), _when(row["updated_at"]))
-            if registered_at + timedelta(seconds=CLOCK_SKEW_SECONDS) < _when(read_at):
-                continue
-        except (TypeError, ValueError, OverflowError):
-            pass
-        keys.add(row["path"])
-    return keys
 
 
 def known_hosts(connection: sqlite3.Connection) -> set[str]:
@@ -82,17 +82,18 @@ def known_hosts(connection: sqlite3.Connection) -> set[str]:
 
 
 def checkout_readings(connection: sqlite3.Connection, now: str
-                      ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]]:
-    """`({host: [repo key, ...]}, {host: why}, {host: stamp})`: the checkouts each host's newest machine reading
-    lists, at any age, then the hosts that cannot answer for a checkout they leave out, and why, then when each
-    listing host read. A reading that lists none (one from before sd:13614, or one not parsed) cannot answer, nor
-    can one older than its interval or dated after `now`: the host may have cloned since, so its silence proves no absence. Nor can a
-    reading answer for a repo registered after it (`unlisted_since`). A host the database names with no reading
-    (`known_hosts`) cannot answer either: the hosts are never taken from the readings alone.
+                      ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, set[str]]]:
+    """`({host: [repo key, ...]}, {host: why}, {host: {repo key, ...}})`: the checkouts each host's newest machine
+    reading lists, at any age, then the hosts that cannot answer for a checkout they leave out, and why, then the
+    repos each listing host's reading cannot answer for (`uncovered`). A reading that lists none (one from before
+    sd:13614, or one not parsed) cannot answer, nor can one older than its interval: the host may have cloned
+    since, so its silence proves no absence. The age only withholds an answer; whether a reading saw a repo's
+    registration is read from the registry it recorded. A host the database names with no reading (`known_hosts`)
+    cannot answer either: the hosts are never taken from the readings alone.
     """
     from .usage import newest_heartbeats
 
-    read_at: dict[str, str] = {}
+    blind: dict[str, set[str]] = {}
     listed: dict[str, list[str]] = {}
     unread: dict[str, str] = {}
     for host, (stamp, body) in sorted(newest_heartbeats(connection, MACHINE_PREFIX).items()):
@@ -102,7 +103,7 @@ def checkout_readings(connection: sqlite3.Connection, now: str
             unread[host] = f"{host}'s machine reading lists no checkouts"
             continue
         listed[host] = keys
-        read_at[host] = stamp
+        blind[host] = uncovered(connection, reading)
         try:
             interval = int(reading.get("interval_seconds") or READING_SECONDS)
             age = (_when(now) - _when(stamp)).total_seconds()
@@ -111,12 +112,9 @@ def checkout_readings(connection: sqlite3.Connection, now: str
             continue
         if age > interval:
             unread[host] = f"{host}'s machine reading of {stamp} is older than its interval of {interval} s"
-        elif age < 0:
-            # A clock ahead of this one may date a list taken before a registration after it (lane review).
-            unread[host] = f"{host}'s machine reading of {stamp} is dated after now ({now})"
     for host in known_hosts(connection) - {*listed, *unread}:
         unread[host] = f"{host} has recorded no machine reading"
-    return listed, unread, read_at
+    return listed, unread, blind
 
 
 def checkout_hosts(connection: sqlite3.Connection, here: str, now: str
@@ -124,18 +122,18 @@ def checkout_hosts(connection: sqlite3.Connection, here: str, now: str
     """`({repo key: [host, ...]}, {host: why}, [host, ...])`: the hosts holding each registered checkout, this one
     (`here`) read live and every other from its newest fresh machine reading; then the other hosts that cannot
     answer (`checkout_readings`), whose stale list counts for nothing here; then the other hosts whose reading
-    answered, from the same read. A host whose reading predates a repo's registration counts as holding it: it
-    may have cloned it since (`unlisted_since`).
+    answered, from the same read. A host whose reading did not read a repo's current registration counts as
+    holding it: it may have cloned it since (`uncovered`).
     """
     held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
     for key in present_here(connection):
         held[key].append(here)
-    listed, unread, read_at = checkout_readings(connection, now)
+    listed, unread, blind = checkout_readings(connection, now)
     unread.pop(here, None)
     for host, keys in listed.items():
         if host == here or host in unread:
             continue
-        for key in {*keys, *unlisted_since(connection, read_at[host])}:
+        for key in {*keys, *blind[host]}:
             if key in held:
                 held[key].append(host)
     return held, unread, sorted({*listed} - {here, *unread})

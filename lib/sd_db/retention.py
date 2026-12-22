@@ -751,7 +751,9 @@ def _denied(denied: list[str], root: Path) -> list[str]:
 
 
 def compact_heartbeats(connection, *, now: datetime | None = None) -> int:
-    """One `heartbeat` row per key, the newest written; with `now`, no stale session row.
+    """One `heartbeat` row per key, the newest written, by `id` as `usage.newest_heartbeats` reads it, never the
+    greatest stamp, which a clock ahead gives an older row (lane review at f269a2b8c); with `now`, no stale session
+    row.
 
     And a second where they differ: the newest real tick (`reporting.REAL_TICK`), the row a job's health reads
     when the newest written carries a stamp rejected as future (sd:10410). Kept alone, that row became health.
@@ -759,7 +761,7 @@ def compact_heartbeats(connection, *, now: datetime | None = None) -> int:
     with transaction(connection):
         cursor = connection.execute(
             "DELETE FROM state WHERE kind='heartbeat' AND id NOT IN ("
-            "  SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY key ORDER BY timestamp DESC, id DESC) AS rank"
+            "  SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY key ORDER BY id DESC) AS rank"
             "                  FROM state WHERE kind='heartbeat') WHERE rank = 1)"
             " AND id NOT IN ("
             "  SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY key ORDER BY"

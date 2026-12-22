@@ -1761,7 +1761,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
     runs; a checkout a satellite's reading lists is not missing, and an open item withholds the prune."""
 
     def reading(self, host, checkouts, at="2026-09-06T11:30:00Z"):
-        body = {"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"]}
+        """`host`'s reading listing `checkouts`, of the registry as it stands (`checkouts.listing`)."""
+        body = {"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"], "registry": self.mark()}
         if checkouts is not None:
             body["checkouts"] = checkouts
         record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + host, timestamp=at, body=body)
@@ -1854,28 +1855,22 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
         self.assertIn("older than its interval", rows[0]["detail"])
 
-    def registered_past_the_clock_margin(self):
-        """Date the repo's registration over `CLOCK_SKEW_SECONDS` before the reading that follows."""
-        self.connection.execute("UPDATE repo SET created_at = '2026-09-06T10:45:00+00:00', "
-                                "updated_at = '2026-09-06T10:45:00+00:00' WHERE path = ?", (self.gone,))
-        self.connection.commit()
-
     def test_a_repo_registered_after_a_hosts_reading_is_not_missing(self):
         """Review round 4: a satellite that registers and clones a repo after its newest reading has not listed it
-        yet; a reading older than the registration cannot say the checkout is missing, so no prune is offered."""
+        yet; a reading of the registry before it cannot say the checkout is missing, so no prune is offered."""
         self.reading("sat-a", [self.sat])
         self.connection.execute("UPDATE repo SET created_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
-        self.registered_past_the_clock_margin()
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_a_repo_re_registered_after_a_hosts_reading_is_not_missing(self):
         """Lane review: registering an existing repo keeps its `created_at` and moves only `updated_at`, so a
         satellite that cloned and registered it after its newest reading was still read as not holding it, and the
-        prune was offered. A reading older than the row's latest registration cannot say the checkout is missing."""
+        prune was offered. A reading of the row before its latest registration cannot say the checkout is
+        missing."""
         from sd_db import checkouts
 
         self.reading("sat-a", [self.sat])
@@ -1886,13 +1881,12 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
-        self.registered_past_the_clock_margin()
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_a_repo_registered_while_a_reading_collects_is_not_missing(self):
-        """Lane review: the recorder stamped its reading after it listed the checkouts, so a repo registered
-        between the two read as listed-absent and its prune was offered. The stamp is taken before the list."""
+        """Lane review: a repo registered while a reading collects read as listed-absent and its prune was
+        offered. The reading records the registry it listed against, so that repo is one it cannot answer for."""
         from itertools import count
 
         from sd_db import checkouts
@@ -1901,8 +1895,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         clock = lambda: f"2026-09-06T11:59:{next(ticks):02d}+00:00"  # noqa: E731 -- one second per call
         listing = checkouts.present_here
 
-        def register_during(connection):
-            keys = listing(connection)
+        def register_during(connection, rows=None):
+            keys = listing(connection, rows)
             upsert_repo(connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
             return keys
 
@@ -1916,7 +1910,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
 
     def test_a_reading_in_the_second_of_a_registration_cannot_call_it_missing(self):
         """Lane review: times are kept to the second, so a reading stamped in the second a repo was registered
-        may have listed before it; only a strictly later reading answers for it."""
+        may have listed before it; the registry it read says which, not its stamp."""
         from sd_db import checkouts
 
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:00Z")
@@ -1926,23 +1920,60 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
-        self.registered_past_the_clock_margin()
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
-    def test_a_reading_dated_after_now_cannot_call_it_missing(self):
-        """Lane review: a satellite clock ahead of this one dates its reading after a registration it may have
-        listed before; a reading dated after now proves nothing, so the area is unknown and no prune is offered."""
-        from sd_db import checkouts
+    def mark(self):
+        """The registry as a reading records it: each repo row's id, `created_at` and `updated_at`, by key."""
+        return {key: [ident, created, updated] for key, ident, created, updated in self.connection.execute(
+            "SELECT path, rowid, created_at, updated_at FROM repo")}
 
-        self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:58:00+00:00' WHERE path = ?",
-                                (self.gone,))
+    def registered_at(self, stamp):
+        """Register `self.gone` again, as a satellite that cloned it does, at `stamp` by that writer's clock."""
+        with patch.object(writes, "now", lambda: stamp):
+            upsert_repo(self.connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
         self.connection.commit()
-        self.reading("sat-a", [self.sat], at="2026-09-06T12:08:00Z")
-        held, unread, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
-        self.assertIn("dated after now", unread.get("sat-a", ""))
-        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
-        self.assertEqual([row["state"] for row in self.rows() if row["id"] == "missing:unread"], ["unknown"])
+
+    def offered(self, now):
+        return [row.get("repo_path") for row in health_collectors.missing_rows(self.connection, "hub-a", now)]
+
+    def test_a_reading_that_did_not_read_a_registration_never_prunes_it_by_its_stamp(self):
+        """Lane review at f269a2b8c: the prune compared machines' clocks, and a clock-skew margin only moved the
+        line. A reading taken before a registration, by a clock ahead, is stamped after it: 12:08 against 12:00
+        read at 12:09, or 13:08 against 12:00 read at 13:09. Only the registry a reading recorded answers."""
+        before = self.mark()
+        self.registered_at("2026-09-06T12:00:00+00:00")
+        for stamp, now in (("2026-09-06T12:08:00Z", "2026-09-06T12:09:00Z"),
+                           ("2026-09-06T13:08:00Z", "2026-09-06T13:09:00Z")):
+            body = {"interval_seconds": 3600, "checkouts": [self.sat], "registry": before}
+            record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a", timestamp=stamp,
+                         body=body)
+            self.assertNotIn(self.gone, self.offered(now), stamp)
+        body = {"interval_seconds": 3600, "checkouts": [self.sat], "registry": self.mark()}
+        record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a",
+                     timestamp="2026-09-06T13:08:30Z", body=body)
+        self.assertIn(self.gone, self.offered("2026-09-06T13:09:00Z"))
+
+    def test_compaction_keeps_the_confirmation_written_last_not_the_one_stamped_last(self):
+        """Lane review at f269a2b8c: compaction kept the greatest stamp, so a reading written first by a clock
+        ahead outlived the newer one that lists the checkout, and the prune came back after the nightly sweep."""
+        from datetime import UTC, datetime
+
+        from sd_db import retention
+
+        before = self.mark()
+        self.registered_at("2026-09-06T11:00:00+00:00")
+        key = health_screen.MACHINE_PREFIX + "sat-a"
+        record_state(self.connection, "heartbeat", key=key, timestamp="2026-09-06T12:30:00Z",
+                     body={"interval_seconds": 3600, "checkouts": [self.sat], "registry": before})
+        record_state(self.connection, "heartbeat", key=key, timestamp="2026-09-06T12:05:00Z",
+                     body={"interval_seconds": 3600, "checkouts": [self.sat, self.gone], "registry": self.mark()})
+        now = "2026-09-06T12:31:00Z"
+        self.assertNotIn(self.gone, self.offered(now))
+        retention.compact_heartbeats(self.connection, now=datetime(2026, 9, 6, 12, 31, tzinfo=UTC))
+        kept, = self.connection.execute("SELECT timestamp FROM state WHERE kind = 'heartbeat' AND key = ?", (key,))
+        self.assertEqual(kept[0], "2026-09-06T12:05:00Z")
+        self.assertNotIn(self.gone, self.offered(now))
 
     def test_a_known_host_with_no_reading_leaves_the_area_unknown(self):
         """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
