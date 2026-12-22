@@ -59,10 +59,12 @@ function sections(S) {
       <span class="src">${SOURCE[k.source] || k.source}</span>
       <span class="saved" id="f-${k.key}-out" role="status"></span>
     </div></li>`;
-  async function read(said = {}) {
+  // `only` names the sections to draw again: a plugin action draws the plugin parts alone, so a list typed and not
+  // saved in another section stays as typed (review of build/sd-4700).
+  async function read(said = {}, only = Object.keys(SECTIONS)) {
     let doc;
     try { doc = await S.getJSON('/api/settings'); } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
-    for (const [id, section] of Object.entries(SECTIONS)) {
+    for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       KEYS[id] = doc[id] || [];
       put(document.getElementById(id), html`${KEYS[id].map(k => row(k, section.name(k)))}`);
       // A read section can still name a part it skipped (one plugin's keys): the note says both.
@@ -106,7 +108,7 @@ function sections(S) {
     } catch (err) {
       out.textContent = err.status === 504 ? `Outcome unknown: ${err.message}` : `Not ${DONE[v].toLowerCase()}: ${err.message}`;
     }
-    await read();
+    await read({}, ['plugins']);
   }
   // The restart drops open pages for a few seconds: it asks first, then waits for /health to answer from a new process.
   async function restart() {
