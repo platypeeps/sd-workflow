@@ -11,7 +11,14 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from .build_base import DESIGN_KIND, SCOPE, open_question, rides, work_kind
+from .build_base import (
+    DESIGN_KIND,
+    SCOPE,
+    SKIPPED_ALONE,
+    open_question,
+    rides,
+    work_kind,
+)
 from .needs_sweep import CAP_QUESTION, RULING, cap_waits, standing_ruling
 
 #: An SQL test that a run built row `build`: its own, or its lead's up to the row's `run_count`, which `_open_run`
@@ -37,7 +44,7 @@ def _rides(connection, item: int) -> tuple[list[Any], list[Any]]:
     it did not build (lane review of build/sd-4582)."""
     rows = connection.execute(
         f"SELECT runner_run.id, runner_run.build, runner_run.run, runner_run.created_at, runner_run.outcome, "
-        f"build.id AS row, build.status, lead.item, {BUILT} AS built "
+        f"build.id AS row, build.status, build.result, lead.item, {BUILT} AS built "
         f"FROM runner_run JOIN build ON {rides()} JOIN build AS lead ON lead.id = runner_run.build "
         "WHERE build.item = ? AND build.scope = ? "
         "ORDER BY runner_run.created_at DESC, runner_run.build DESC, runner_run.run DESC", (item, SCOPE)).fetchall()
@@ -64,14 +71,17 @@ def _rode(connection, item: int, *, besides: int | None = None) -> list[Any]:
     first it put a delivered second run ahead of the fresh build that followed it. A delivered row stays in
     its bundle, so a later run of its lead (a Retry of the lead it was delivered beside) rides it too: that
     run's work and question are the lead's, never the delivered row's (blocker 1 of ruling #140985). Every
-    delivered row, not the newest: a Retry of an older bundle that delivered it rides it too (sd:14931)."""
+    delivered row, not the newest: a Retry of an older bundle that delivered it rides it too (sd:14931). A run
+    that skipped the row (`SKIPPED_ALONE`) built none of it: its round-cap question holds no fresh build of the
+    item (review of build/sd-4688, sd:15286)."""
     rows, landed = _rides(connection, item)
     delivered = {row["row"] for row in landed}
     rode: dict[str, Any] = {}
     for row in rows:
         if landed and row is landed[0]:
             break
-        if row["built"] and row["build"] != besides and row["row"] not in delivered:
+        if (row["built"] and row["build"] != besides and row["row"] not in delivered
+                and not (row["result"] or "").startswith(f"{SKIPPED_ALONE}{row['id']}:")):
             rode.setdefault(row["id"], row)
     return list(rode.values())
 
@@ -102,6 +112,16 @@ def bundle_asked(connection, item: int, *, passing: int | None = None) -> str:
         return ""
     where = "" if waits["item"] == item else f" on its bundle's lead sd:{waits['item']}"
     return f"waits on question note #{waits['id']}{where}{cap_waits(connection, waits['id'])}"
+
+
+def run_cap_question(connection, lead: int, run: str) -> int | None:
+    """The open round-cap question build run `run` asked on its lead item `lead` (`cap_question`), or None: a
+    member the run skipped carries no blocker it rules, so it does not hold that member (sd:15286)."""
+    mark = f"Build run {run}: "
+    return next((row["id"] for row in connection.execute(
+        "SELECT id FROM note WHERE item = ? AND kind = 'question' AND resolved_at IS NULL "
+        "AND substr(body, 1, ?) = ? ORDER BY id", (lead, len(mark), mark))
+        if cap_question(connection, row["id"], lead, run)), None)
 
 
 def cap_question(connection, note: int, lead: int, run: str) -> bool:
