@@ -1587,9 +1587,9 @@ R.left = OUT.urls[OUT.urls.length - 1];""", search="?view=list&realm=all")
         """sd:5096, sd:5097: the subhead names the realm's last sweep on Personal and Work only; Run sweep posts the
         realm, and is off while that realm's run goes. A running sweep reads again after SWEEP_POLL, not at once."""
         self.doc, self.details = self.realm_doc(), {}
-        never = {"running": False, "error": "", "command": "python3 -m sd_dashboard.realm_sweep run personal",
+        never = {"running": False, "error": "", "command": "python3 sd_mail_realm_sweep.py run personal",
                  "last": {"state": "never"}}
-        going = {"running": True, "error": "", "command": "python3 -m sd_dashboard.realm_sweep run work",
+        going = {"running": True, "error": "", "command": "python3 sd_mail_realm_sweep.py run work",
                  "last": {"state": "running", "started": "2026-09-06T11:30:00+00:00"}}
         self.doc["sweeps"] = {"personal": never, "work": going}
         prelude = self.REALMS + "var TIMERS = []; setTimeout = (f, ms) => { TIMERS.push(ms); return TIMERS.length; };\n"

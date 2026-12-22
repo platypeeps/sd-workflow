@@ -9,7 +9,7 @@
 -- wording too (`build.worded`).
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. A checkout from before this file reads
+-- stopped, after `sd db backup`. A checkout from before this file reads
 -- what this one wrote by the old word only, so the reverse gives it back.
 --
 -- First, on this checkout, from its root, one line (DB is the path of sd.db):
