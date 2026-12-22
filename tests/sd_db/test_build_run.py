@@ -978,10 +978,17 @@ class Stacked(Case):
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""
+        self.full_retry("garbage")
+
+    def test_a_stacked_delta_that_covers_nothing_retries_from_the_feature_base(self):
+        """sd:15084: a clean delta that covers no branch takes the same full retry, with the stacked base."""
+        self.full_retry("clean_uncovered")
+
+    def full_retry(self, verify_answer: str) -> None:
         feature = self.stack()
         self.press()
         self.write_pr()
-        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", verify_answer, "clean"])
         ended = self.supervisor().run()
         self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
         _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
