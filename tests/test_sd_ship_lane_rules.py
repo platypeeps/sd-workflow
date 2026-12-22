@@ -105,5 +105,18 @@ class MovedLaneRules(unittest.TestCase):
         self.assertIn("Never use `sd-ship lane watch` for a teammate build", rule)
 
 
+    def test_the_copilot_rule_lets_a_stale_review_be_requested_again(self) -> None:
+        """sd:14992: "never again after a push" forbade the one explicit request a merge asks for once a fix
+        commit leaves the requested review stale (`copilot_review_stale`, interface.md's `--copilot-review
+        request`); the rule names that request and the adapter's cap instead."""
+        bullet = next(line for line in RULES.read_text(encoding="utf-8").splitlines()
+                      if "Request Copilot only" in line)
+        self.assertNotIn("never again after a push", bullet)
+        for phrase in ("`copilot_review_stale`", "`--copilot-review request`"):
+            self.assertIn(phrase, bullet)
+        sources = (REPO_ROOT / "lib" / "sd_pack" / "sd_ship_cli_copilot.py").read_text(encoding="utf-8")
+        self.assertIn('code="copilot_review_stale"', sources)
+
+
 if __name__ == "__main__":
     unittest.main()
