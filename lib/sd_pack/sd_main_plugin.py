@@ -32,6 +32,7 @@ from sd_main_manifest import (
     read_manifest,
     validate_actions,
     validate_config,
+    validate_description,
     validate_issues,
     validate_kinds,
     validate_manifest_keys,
@@ -275,6 +276,7 @@ def add(args: argparse.Namespace) -> int:
         raise Refusal(f"{plugin_root} is already registered")
     validate_manifest_keys(manifest)
     prefix = validate_prefix(manifest, known=registered(roots))
+    validate_description(manifest)
     validate_pages(manifest, manifest_path.parent)
     validate_actions(manifest)
     kinds = validate_kinds(manifest, manifest_path.parent)
@@ -359,6 +361,7 @@ def describe(root: str) -> dict[str, object]:
         # A misspelled `skills` reads as one left out, and `sd_install.py --user` would prune its files: it
         # refuses on `manifestError`. Last, so the kinds and settings above are still listed.
         validate_manifest_keys(manifest)
+        entry["description"] = validate_description(manifest)  # None lists as No description (sd:15418)
         # What `sd_install.py --user` copies into ~/.claude (sd:15129).
         entry.update(validate_payload(manifest, pathlib.Path(root)))
     except Refusal as refusal:
@@ -478,6 +481,7 @@ def plugin_list(args: argparse.Namespace) -> int:
         if isinstance(workflow, dict):
             suffix += f"  workflow: {', '.join(sorted(workflow))}"
         print(f"{entry.get('prefix', '?')}  {entry['root']}{suffix}")
+        print(f"    {entry.get('description') or 'No description'}")
     return 0
 
 
@@ -672,6 +676,7 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
         raise Refusal(f"its prefix changed from {was!r} to {prefix!r}; its settings stay under {was!r}")
     if not isinstance(was, str):
         validate_prefix(manifest, known=registered(others))
+    validate_description(manifest)
     validate_pages(manifest, root)
     validate_actions(manifest)
     kinds = validate_kinds(manifest, root)

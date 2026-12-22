@@ -52,6 +52,7 @@ from sd_db.schema import SCHEMA_VERSION
 
 from . import auth, caching, documents, runtime
 from .markup import escape
+from .v2 import plugins
 
 __all__ = ["CSP", "Dashboard", "SECURITY_HEADERS", "build", "capture_followup", "main", "route"]
 
@@ -1212,6 +1213,8 @@ class DashboardServer(Listener):
         self._sweep_pieces()
         if self.restart_probe is None:
             return
+        if plugins.restart_due():  # Settings' restart after a plugin change exits as a changed build does (sd:15418)
+            raise CodeChanged("a plugin changed")
         if self.probing is not None:
             if self.probing.is_alive():
                 return
@@ -1379,10 +1382,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
     options["fleet_backend"] = Fleet()
     options["metrics_backend"] = _metrics_kept(arguments.database)
     options["usage_backend"] = _usage_kept(arguments.database)
-    # sd:12087: each registered plugin's pages, read once; a plugin that cannot serve is skipped and named on Health.
-    from .v2 import plugins
-
-    plugins.install()
+    plugins.install(relaunch=bool(arguments.config))  # sd:12087: each plugin's pages, read once; Health names a skip
     server = build(arguments.database, port=arguments.port, bind=serve, **options)
     if not serve:
         server.server_close()

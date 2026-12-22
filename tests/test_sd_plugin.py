@@ -1101,6 +1101,45 @@ class ListTests(PluginFixture):
                 self.assertEqual(self.run_sd(*args).returncode, 2)
 
 
+class DescriptionTests(PluginFixture):
+    """sd:15418 ruling #151293: a manifest's top-level `description` tells the operator what the plugin adds.
+
+    `sd plugin list` and its JSON carry it; a manifest without one still registers and lists, as `No description`."""
+
+    TEXT = "Adds a page of example rows. For an operator who tries plugins."
+
+    def test_a_description_reaches_the_json_and_the_text_listing(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin(description=self.TEXT))).returncode, 0)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertEqual(entry["description"], self.TEXT)
+        self.assertNotIn("manifestError", entry)
+        self.assertIn(f"    {self.TEXT}", self.run_sd("plugin", "list").stdout.splitlines())
+
+    def test_a_manifest_without_one_still_loads_and_lists_no_description(self) -> None:
+        added = self.run_sd("plugin", "add", str(self.plugin()))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertIsNone(entry["description"])
+        self.assertNotIn("manifestError", entry)
+        self.assertIn("    No description", self.run_sd("plugin", "list").stdout.splitlines())
+
+    def test_a_description_that_is_not_one_plain_line_refuses(self) -> None:
+        for value, why in (("", "is empty"), ("  ", "is empty"), ("x" * 301, "longer than 300"),
+                           ("One line.\nAnother.", "one line"), (["a"], "not a string")):
+            with self.subTest(value=value):
+                added = self.run_sd("plugin", "add", str(self.plugin(description=value)))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn(why, added.stderr)
+
+    def test_a_description_edited_bad_since_add_is_a_manifest_error_not_a_lost_plugin(self) -> None:
+        root = self.plugin(description=self.TEXT)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        self.plugin(description=7)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertEqual(entry["prefix"], "pp")
+        self.assertIn("not a string", entry["manifestError"])
+
+
 class StalledRootTests(PluginFixture):
     """sd:2540. One plugin root that never answers must not block a lookup it does not own.
 
