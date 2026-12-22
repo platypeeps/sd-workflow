@@ -40,6 +40,7 @@ from sd_db import (
     build_asked,
     build_run,
     build_run_base,
+    build_run_dispatch,
     build_run_heart,
     database,
     draft,
@@ -977,10 +978,17 @@ class Stacked(Case):
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""
+        self.full_retry("garbage")
+
+    def test_a_stacked_delta_that_covers_nothing_retries_from_the_feature_base(self):
+        """sd:15084: a clean delta that covers no branch takes the same full retry, with the stacked base."""
+        self.full_retry("clean_uncovered")
+
+    def full_retry(self, verify_answer: str) -> None:
         feature = self.stack()
         self.press()
         self.write_pr()
-        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", verify_answer, "clean"])
         ended = self.supervisor().run()
         self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
         _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
@@ -7578,6 +7586,58 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
+    def lead_capped(self, drop_item):
+        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
+        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
+        self.runs_before(1, members=2)
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
+            "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
+        drop.drop_item.side_effect = drop_item(drop)
+        hosts = build.lane_hosts(self.db)
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+            ended = self.supervisor().run()
+            self.assertEqual(ended["outcome"], "blocked", ended)
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
+            drop.drop_item.assert_not_called()
+            self.release()
+            build_run_dispatch.split_capped(self.db, hosts)
+            build_run_dispatch.split_capped(self.db, hosts)
+        return drop
+
+    def test_past_the_cap_the_uncapped_member_leaves_in_one_drop_once_released(self):
+        drop = self.lead_capped(lambda drop: None)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
+        drop = self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
+        self.assertEqual(drop.drop_item.call_count, 1, "a refused split is tried once")
+        [question] = self.questions()
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
+        self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
+
+    def test_all_capped_drops_nothing(self):
+        """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
+        the tick, so its released run drops nothing and the question holds the whole bundle."""
+        drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+            ended = self.capped_run(members=2)
+            self.assertEqual(ended["outcome"], "blocked", ended)
+            self.release()
+            self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [])
+        drop.drop_item.assert_not_called()
+        self.assertIn(f"sd:{self.items[1]} 4", self.latest()["detail"], "both members are past the cap")
+        [question] = self.questions()
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM state WHERE kind = 'checkpoint' AND key = ?",
+                                          (f"{build_run_dispatch.CAP_SPLIT}{self.bundle['id']}",)).fetchone())
+
     def test_one_run_fixes_twice_rules_at_round_3_then_asks(self):
         """Within one run, round 2 takes a plain fix and round 3 the ruling round (sd:14520: no class pass);
         a data-loss or secret-leak blocker at the 4th blocking round is past the cap, and asks the lead."""
@@ -9265,6 +9325,16 @@ class Tick(Case):
         self.assertTrue(build.enqueued(self.db, run["id"], self.items[1:] if skip_lead else None))
         self.spawned.clear()
         return run
+
+    def test_the_stop_rule_reads_the_blocked_rows_before_the_cap_split_cancels_them(self):
+        """Review of build/sd-4600: a round-cap split cancels the blocked rows of its bundle, so a tick that
+        split first hid a second blocked auto-pickup bundle from `stop_on_blocks`, which counts blocked leads."""
+        steps = mock.Mock()
+        steps.split.return_value, steps.stop.return_value = [], None
+        with mock.patch.object(build_run_dispatch, "split_capped", steps.split), \
+                mock.patch.object(build, "stop_on_blocks", steps.stop):
+            self.tick()
+        self.assertEqual([call[0] for call in steps.mock_calls], ["stop", "split"])
 
     def test_a_tick_claims_spawns_and_beats(self):
         items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
