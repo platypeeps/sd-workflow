@@ -980,10 +980,17 @@ class Stacked(Case):
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""
+        self.full_retry("garbage")
+
+    def test_a_stacked_delta_that_covers_nothing_retries_from_the_feature_base(self):
+        """sd:15084: a clean delta that covers no branch takes the same full retry, with the stacked base."""
+        self.full_retry("clean_uncovered")
+
+    def full_retry(self, verify_answer: str) -> None:
         feature = self.stack()
         self.press()
         self.write_pr()
-        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", verify_answer, "clean"])
         ended = self.supervisor().run()
         self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
         _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
@@ -7581,10 +7588,10 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
-    def lead_capped(self, drop_item, members=2, builder="pass"):
+    def lead_capped(self, drop_item, members=2, builder="pass", end=build.end):
         """A run of `members` items past the cap on its lead alone (two lane rounds of the lead's), its builder
-        `build`, then the dispatch tick's round-cap split, handed to `drop_item`, before and after the reap
-        releases the run (sd:15113)."""
+        `builder`, then the dispatch tick's round-cap split, handed to `drop_item`, before and after the reap
+        releases the run (sd:15113). `end` stands in for `build.end`, the run's last write."""
         self.runs_before(1, members=members)
         record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
             "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
@@ -7592,7 +7599,8 @@ class ItemCap(Case):
         drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
         drop.drop_item.side_effect = drop_item(drop)
         hosts = build.lane_hosts(self.db)
-        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop), \
+                mock.patch.object(build, "end", end):
             ended = self.supervisor().run()
             self.assertEqual(ended["outcome"], "blocked", ended)
             self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
@@ -7640,6 +7648,37 @@ class ItemCap(Case):
                                (self.items[0],)).fetchone()["body"]
         self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
         self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
+
+    def test_a_tick_before_the_run_ends_leaves_its_split_for_later(self):
+        """sd:15193, advisory 1: `capped_end` records the split before `finish` ends the run, so a tick in that
+        window read a run with no outcome, resolved the record and dropped nothing, ever."""
+        hosts = build.lane_hosts(self.db)
+        real = build.end
+
+        def end(*args, **kwargs):
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "a live run splits nothing")
+            return real(*args, **kwargs)
+
+        drop = self.lead_capped(lambda drop: None, end=end)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_split_refused_by_an_answer_says_the_answer_rules_the_bundle(self):
+        """sd:15193, advisory 2: an answer given before the tick refuses the split, and the note said the
+        answered question still held the bundle."""
+        def answered(drop):
+            def refuse(*args, asked, **kwargs):
+                add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: 1: fix - an input")
+                raise drop.DropRefused(f"Drop refused: note #{asked} is no open round-cap question")
+            return refuse
+
+        self.lead_capped(answered)
+        [question] = self.questions()
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertNotIn("holds the whole bundle", said)
+        self.assertIn(f"Question note #{question['id']} is answered: its ruling covers the whole bundle", said)
 
     def test_all_capped_drops_nothing(self):
         """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
@@ -8063,6 +8102,38 @@ class ItemCap(Case):
                     else:
                         self.assertNotIn(parked, prompt)
                         self.assertIn(f"Review round blockers: - {self.RULED}", prompt)
+
+    def test_a_cut_round_note_revives_no_blocker_an_applied_ruling_ruled(self):
+        """Sd:15172, from the review of build/sd-4601: with the round's note cut at `FINDING_MAX`, the answer
+        named no parked blocker whole, so it bounded none; once a run of the asking build applied it, it was
+        no carried ruling either, and the held split's brief sent the ruled blockers back as parked."""
+        def applied():
+            self.db.execute("UPDATE note SET body = substr(body || printf('%{0}s', 'x'), 1, {0}) "
+                            "WHERE body LIKE 'Review round blockers: %'".format(build.FINDING_MAX))
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: FIX, check the pin. Blocker: {self.RULED}")
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            with self.subTest(brief=brief.__name__):
+                self.setUp()
+                with patch_family(build_run, "CAP_LINE", 20):
+                    prompt = brief(parked=self.RULED, ruling="1: fix - check the pin", between=applied)
+                self.assertNotIn("The last review round left these blockers", prompt)
+                self.assertNotIn("1: fix - check the pin", prompt)
+
+    def test_an_applied_ruling_hides_no_parked_blocker_it_never_ruled(self):
+        """Review of build/sd-4668: an applied answer bounded each held item whatever its parked note held, so
+        a split member's blocker no ruling named left its own fresh build's brief. Only the blockers the ruling
+        round's notes name whole are hidden."""
+        def applied():
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: {self.RULED}")
+        parked = f"{self.RULED}; a.py:2 pin check"
+        prompt = self.held_split_apart_brief(parked=parked, between=applied)
+        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {parked}", prompt)
 
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
