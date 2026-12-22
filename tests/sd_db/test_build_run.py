@@ -10298,6 +10298,30 @@ class Tick(Case):
                 self.assertTrue(any(f"waits on sd:{self.items[1]}" in note for note in self.notes(self.items[2])),
                                 self.notes(self.items[2]))
 
+    def test_a_carried_member_builds_with_the_design_it_waits_on_when_that_rides_the_press(self):
+        """Review of build/sd-4686: the bundle carried written design 1 and code 3, which waits on it. A press
+        takes code with the design that rides it (`_pressed_rides`), but the carry check read 3 alone, so it left
+        3 out as waiting. Each carried member is read as the press reads it, the rest pressed with it. A member
+        marked design since, with no design yet, stays out, as Retry leaves it (`lane_failed_beside`): its design
+        run reads no finding, which refused the whole press; so does the code that waits on it."""
+        for finding, written in itertools.product(("merge origin/main", ""), (True, False)):
+            with self.subTest(finding=finding, written=written):
+                self.cancelled_entry_bundle(False)
+                with self.db:
+                    self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                    (json.dumps({"work_kind": "design"}), self.items[0]))
+                    if written:
+                        self.db.execute("INSERT INTO build (item, role, scope, status, run_count) "
+                                        "VALUES (?, 'author', ?, 'done', 1)", (self.items[0], draft.SCOPE))
+                if written:
+                    add_note(self.db, self.items[0], "comment", "Design:\n\nProblem: x", session="draft:fixture")
+                self.wait_on(2, 0)
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds(), [1, 1, 1] if written else [0, 1, 0], self.notes(self.items[2]))
+                self.assertEqual(self.statuses(), ["ready"] * 3 if written else ["in_progress", "ready", "in_progress"])
+
     def test_the_question_refusal_names_retry_only_where_retry_takes_the_bundle(self):
         """Class pass of build/sd-3798: each other state a press of the member reaches. A lead delivered and blocked
         by hand has no Retry; an entry the lane holds again, or merged, is the lane's, and its own step is named."""

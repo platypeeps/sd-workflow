@@ -390,10 +390,12 @@ def _carried(connection, fresh: list[int], selected: Collection[int], *, who: st
     """The items a lane-failed bundle delivered beside each `fresh` item, not selected: each still in_progress
     and its bundle's (`_send_back_candidates`), held by no lane entry or pull request, the bundle's entry
     cancelled, not handed back. Fix and Retry take no such bundle, and a press of one item rebuilt it alone, the
-    rest left with no build (sd:15144). None after a hand split, whose own rule builds each item fresh. A member
-    its own press refuses, such as one that waits on the pressed item, stays out with a note: carried, it
-    refused the whole press, its prerequisite with it (review of build/sd-4686)."""
-    carried: list[int] = []
+    rest left with no build (sd:15144). None after a hand split, whose own rule builds each item fresh, and no
+    member marked design since, as Retry leaves it (`lane_failed_beside`): its design run reads no finding.
+    A member its own press refuses, such as one that waits on the pressed item, stays out with a note: carried, it
+    refused the whole press, its prerequisite with it. Each is read as the press reads it, the rest pressed with
+    it (`_tasks_refusals`): code builds with the carried design it waits on (reviews of build/sd-4686)."""
+    found: dict[int, int] = {}  # each member to carry, with the fresh item that brings it
     for item in fresh:
         row = _retry_row(connection, item, selected)
         if row is None or row["status"] != "done":
@@ -408,16 +410,15 @@ def _carried(connection, fresh: list[int], selected: Collection[int], *, who: st
             continue
         for member in _send_back_candidates(connection, last):
             other = member["item"]
-            if (other in (*selected, *fresh, *carried)
-                    or reads.items_by_ids(connection, [other])[other]["status"] != "in_progress"
-                    or lane_waits(connection, other) or _pull_waits(connection, other)):
-                continue
-            if why := _press_refusal(connection, connection.execute(_REPO, (other,)).fetchone()):
-                add_note(connection, other, "comment", f"Build by {who} of sd:{item} left it out: {why}; "
-                                                       "Build it once that ends")
-                continue
-            carried.append(other)
-    return carried
+            if (other not in (*selected, *fresh, *found) and not _undesigned(connection, other)
+                    and reads.items_by_ids(connection, [other])[other]["status"] == "in_progress"
+                    and not lane_waits(connection, other) and not _pull_waits(connection, other)):
+                found[other] = item
+    refused = _tasks_refusals(connection, [*fresh, *found], once_ready=True) if found else {}
+    for other in found.keys() & refused.keys():
+        add_note(connection, other, "comment", f"Build by {who} of sd:{found[other]} left it out: {refused[other]}; "
+                                               "Build it once that ends")
+    return [other for other in found if other not in refused]
 
 
 def changed_paths(repo: str, branch: str, base: str = "main") -> set[str] | None:
