@@ -56,6 +56,12 @@ def items_of(connection: sqlite3.Connection, key: str) -> list[sqlite3.Row]:
 READING_SECONDS = 3600
 
 
+def clock(connection: sqlite3.Connection) -> str:
+    """Now on the database's clock, in `writes.now`'s shape: the hub's, over a remote connection too. A reading is
+    stamped and aged on it, so no machine's own clock ages one (lane review: a satellite 2 h ahead read fresh)."""
+    return connection.execute("SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')").fetchone()[0]
+
+
 def _when(stamp: Any) -> Any:
     from datetime import datetime
 
@@ -78,18 +84,20 @@ def known_hosts(connection: sqlite3.Connection) -> set[str]:
     return hosts - {""}
 
 
-def checkout_readings(connection: sqlite3.Connection, now: str
+def checkout_readings(connection: sqlite3.Connection
                       ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, set[str]]]:
     """`({host: [repo key, ...]}, {host: why}, {host: {repo key, ...}})`: the checkouts each host's newest machine
     reading lists, at any age, then the hosts that cannot answer for a checkout they leave out, and why, then the
     repos each listing host's reading cannot answer for (`uncovered`). A reading that lists none (one from before
     sd:13614, or one not parsed) cannot answer, nor can one older than its interval: the host may have cloned
-    since, so its silence proves no absence. The age only withholds an answer; whether a reading saw a repo's
+    since, so its silence proves no absence. The age is read on the database's clock (`clock`), the one
+    `record_reading` stamps with; a stamp ahead of it has no age and cannot answer. The age only withholds an answer; whether a reading saw a repo's
     registration is read from the registry it recorded. A host the database names with no reading (`known_hosts`)
     cannot answer either: the hosts are never taken from the readings alone.
     """
     from .usage import newest_heartbeats
 
+    now = clock(connection)
     blind: dict[str, set[str]] = {}
     listed: dict[str, list[str]] = {}
     unread: dict[str, str] = {}
@@ -107,14 +115,16 @@ def checkout_readings(connection: sqlite3.Connection, now: str
         except (TypeError, ValueError, OverflowError):
             unread[host] = f"{host}'s machine reading of {stamp} has no readable time"
             continue
-        if age > interval:
+        if age < 0:
+            unread[host] = f"{host}'s machine reading of {stamp} is stamped ahead of the database clock, {now}"
+        elif age > interval:
             unread[host] = f"{host}'s machine reading of {stamp} is older than its interval of {interval} s"
     for host in known_hosts(connection) - {*listed, *unread}:
         unread[host] = f"{host} has recorded no machine reading"
     return listed, unread, blind
 
 
-def checkout_hosts(connection: sqlite3.Connection, here: str, now: str
+def checkout_hosts(connection: sqlite3.Connection, here: str
                    ) -> tuple[dict[str, list[str]], dict[str, str], list[str]]:
     """`({repo key: [host, ...]}, {host: why}, [host, ...])`: the hosts holding each registered checkout, this one
     (`here`) read live and every other from its newest fresh machine reading; then the other hosts that cannot
@@ -125,7 +135,7 @@ def checkout_hosts(connection: sqlite3.Connection, here: str, now: str
     held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
     for key in present_here(connection):
         held[key].append(here)
-    listed, unread, blind = checkout_readings(connection, now)
+    listed, unread, blind = checkout_readings(connection)
     unread.pop(here, None)
     for host, keys in listed.items():
         if host == here or host in unread:

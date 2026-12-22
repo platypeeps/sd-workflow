@@ -1266,7 +1266,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "disk": lambda: _disk_rows(scan_disk(connection)),
         "wt": lambda: _fleet_rows(read_fleet("sessions")),
         "br": lambda: _branch_rows(scan_branches(connection)),
-        "gone": lambda: health_collectors.missing_rows(connection, this_host(), now),
+        "gone": lambda: health_collectors.missing_rows(connection, this_host()),
         "ports": lambda: _port_rows(collect_ports()),
         "ctr": lambda: _container_rows(collect_ports()),
         "prot": lambda: _protection_rows(read_protection(connection)),

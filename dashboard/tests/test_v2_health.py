@@ -44,7 +44,8 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2.pages import health as health_page
-from sd_db import create_item, credentials, records, upsert_repo, writes
+from sd_db import checkouts, create_item, credentials, records, upsert_repo, writes
+from sd_db.checkouts import clock as DATABASE_CLOCK
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
@@ -1783,6 +1784,10 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         patcher = patch.object(health_screen, "this_host", lambda: "hub-a")
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.now = NOW
+        patcher = patch.object(checkouts, "clock", lambda connection: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def rows(self):
         found = health_screen.part(self.connection, "checkouts", now=NOW, fleet=fleet_of(TREES))
@@ -1871,14 +1876,12 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         satellite that cloned and registered it after its newest reading was still read as not holding it, and the
         prune was offered. A reading of the row before its latest registration cannot say the checkout is
         missing."""
-        from sd_db import checkouts
-
         self.reading("sat-a", [self.sat])
         upsert_repo(self.connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
         self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
@@ -1888,8 +1891,6 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         """Lane review: a repo registered while a reading collects read as listed-absent and its prune was
         offered. The reading records the registry it listed against, so that repo is one it cannot answer for."""
         from itertools import count
-
-        from sd_db import checkouts
 
         ticks = count()
         clock = lambda: f"2026-09-06T11:59:{next(ticks):02d}+00:00"  # noqa: E731 -- one second per call
@@ -1904,20 +1905,18 @@ class TheMissingCheckouts(Collectors, ScreenCase):
                 patch.object(health_collectors, "this_host", lambda: "sat-a"):
             health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_a_reading_in_the_second_of_a_registration_cannot_call_it_missing(self):
         """Lane review: times are kept to the second, so a reading stamped in the second a repo was registered
         may have listed before it; the registry it read says which, not its stamp."""
-        from sd_db import checkouts
-
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:00Z")
         self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a", NOW)
+        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
         self.assertEqual(held[self.gone], ["sat-a"])
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
@@ -1935,7 +1934,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.connection.commit()
 
     def offered(self, now):
-        return [row.get("repo_path") for row in health_collectors.missing_rows(self.connection, "hub-a", now)]
+        self.now = now
+        return [row.get("repo_path") for row in health_collectors.missing_rows(self.connection, "hub-a")]
 
     def test_a_reading_that_did_not_read_a_registration_never_prunes_it_by_its_stamp(self):
         """Lane review at f269a2b8c: the prune compared machines' clocks, and a clock-skew margin only moved the
@@ -1953,6 +1953,29 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a",
                      timestamp="2026-09-06T13:08:30Z", body=body)
         self.assertIn(self.gone, self.offered("2026-09-06T13:09:00Z"))
+
+    def test_a_reading_stamped_ahead_of_the_database_clock_cannot_answer(self):
+        """Lane review: a satellite clock 2 h ahead stamped its reading 12:00 at 10:00, and at 10:10
+        the hub read a negative age as fresh, so a repo cloned at 10:05 was offered for removal. A reading stamped
+        ahead of the clock that reads it has no age: it cannot answer, in Health or in the remove (P8)."""
+        self.reading("sat-a", [self.sat], at="2026-09-06T12:00:00Z")
+        self.assertNotIn(self.gone, self.offered("2026-09-06T10:10:00Z"))
+        unread, = health_collectors.missing_rows(self.connection, "hub-a")
+        self.assertIn("ahead of", unread["detail"])
+        self.assertIn(self.gone, self.offered("2026-09-06T12:10:00Z"))
+
+    def test_a_reading_is_stamped_on_the_databases_clock_not_the_machines(self):
+        """Lane review: the reading took its stamp from the satellite's own clock, so one 2 h ahead
+        read fresh on the hub for 2 h past its interval. The database stamps it, the clock its readers use."""
+        from datetime import UTC, datetime
+
+        with patch.object(writes, "now", lambda: "2030-01-01T00:00:00+00:00"), \
+                patch.object(checkouts, "clock", DATABASE_CLOCK), \
+                patch.object(health_collectors, "this_host", lambda: "sat-a"):
+            health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
+        stamp, _ = health_screen.read_machine(self.connection, "sat-a")
+        late = (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
+        self.assertTrue(0 <= late < 60, stamp)
 
     def test_compaction_keeps_the_confirmation_written_last_not_the_one_stamped_last(self):
         """Lane review at f269a2b8c: compaction kept the greatest stamp, so a reading written first by a clock

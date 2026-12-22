@@ -799,7 +799,7 @@ def _held_elsewhere(connection, path) -> list[str]:
     """
     from . import checkouts, ship
 
-    listed, unread, blind = checkouts.checkout_readings(connection, now())
+    listed, unread, blind = checkouts.checkout_readings(connection)
     for host, keys in blind.items():
         if host not in unread and path in keys:
             unread[host] = f"{host}'s machine reading did not read the repo's current registration"

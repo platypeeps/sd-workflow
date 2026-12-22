@@ -753,6 +753,19 @@ class RepoRefusals(Store):
         self.reading("sat-a", [])
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
 
+    def test_p8_reads_the_readings_age_on_the_databases_clock(self):
+        """Lane review: the remove read a reading's age on its own machine's clock, so one stamped
+        ahead of it, or a reader clock behind, made a hours-old reading fresh. Both ends use the database clock:
+        a reading stamped ahead of it cannot answer, and an old one is old whatever this machine's clock says."""
+        ahead = (datetime.now(UTC) + timedelta(hours=2)).isoformat(timespec="seconds")
+        self.reading("sat-a", [], timestamp=ahead)
+        refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("ahead of", refusal["message"])
+        self.reading("sat-a", [], timestamp="2026-09-06T10:00:00+00:00")
+        with mock.patch.object(removal, "now", lambda: "2026-09-06T10:10:00+00:00"):
+            refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+        self.assertIn("older than its interval", refusal["message"])
+
     def test_p8_a_known_host_with_no_reading_keeps_the_repo(self):
         """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
         a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and the remove took a

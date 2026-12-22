@@ -709,12 +709,13 @@ def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_IN
     not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine. The checkouts
     come with the registry they were read against (`checkouts.listing`): a repo registered or re-registered after
     that read is then one the reading does not answer for, whatever either machine's clock says. The stamp is
-    taken first, so the age it gives is never less than the reading's.
+    taken first, on the database's clock (`checkouts.clock`) that ages it, so the age it gives is never less than
+    the reading's, whatever this machine's clock says.
     """
     from sd_db import services as service_store
-    from sd_db.writes import now, record_state
+    from sd_db.writes import record_state
 
-    started = now()
+    started = checkouts.clock(connection)
     present, registry = checkouts.listing(connection)
     disk = disk if disk is not None else disk_scan(connection, repo_paths=[])
     found = services if services is not None else service_store.inventory(connection)
@@ -732,7 +733,7 @@ def plural(count: int, one: str, many: str) -> str:
 PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
 
 
-def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[dict]:
+def missing_rows(connection: sqlite3.Connection, here: str) -> list[dict]:
     """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
     previews, or why none is offered. Only a repository missing on every host is listed; a host the database names
     (`checkouts.known_hosts`) with no reading, or one that lists no checkouts or is older than its interval, makes
@@ -742,7 +743,7 @@ def missing_rows(connection: sqlite3.Connection, here: str, now: str) -> list[di
     the other. A `cli` is the command alone: the page copies it whole, and an interactive zsh passes a `# ...` note
     on as words, so what a line does is said in `detail` and in the page's help (lane review).
     """
-    held, unread, others = checkouts.checkout_hosts(connection, here, now)
+    held, unread, others = checkouts.checkout_hosts(connection, here)
     gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
     hosts = [here, *others]
     if unread:
