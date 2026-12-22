@@ -193,7 +193,8 @@ Rules:
 - End only a process you started, by its pid: never `pkill` or `killall`, which end other sessions'
   gates too (sd:6815).
 - An item that needs the operator: record it with `sd task note N $'<question>\\nOption: <a> (Recommended)\\nOption: <b>'
-  --kind question` and skip it.
+  --kind question` and skip it. Offer `Option: Park it` where an answer may keep it out of the build queue:
+  that answer parks it, so auto-pickup does not build it again (sd:15300).
 
 Your final message is your report: the commits, the tests run with their result lines, and anything not done.
 """

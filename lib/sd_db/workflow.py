@@ -18,6 +18,7 @@ from datetime import date
 from typing import Any
 
 from . import hygiene, paths, repos, status_notes
+from .answers import PARK_IT, SWEEP_WAIT_QUESTION, closes_sweep_wait, picks  # noqa: F401 - re-exported
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
@@ -49,22 +50,7 @@ from .writes import (
     unpark,
 )
 
-#: The question the mail plugin's realm sweep asks about an answered wait (sd:13023), and its two options. Here, with
-#: the one function that records an answer, so every way of answering it (the dashboard's Answer, `sd task note
-#: --answers`) closes the wait the same way; `sd_mail_realm_sweep` writes the question from this template.
-SWEEP_CLOSE, SWEEP_KEEP = "Close it", "Keep waiting"
-SWEEP_WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
-                       "asked answered what you asked.\nOption: " + SWEEP_CLOSE + " (Recommended)\nOption: " + SWEEP_KEEP)
-_SWEEP_FIRST_LINE = re.compile(re.escape(SWEEP_WAIT_QUESTION.split("\n", 1)[0]).replace(r"\{realm\}", "[a-z]+") + r"\Z")
-_SWEEP_CLOSES = re.compile(re.escape(SWEEP_CLOSE) + r"(?: \(recommended\))?(?:: .*)?\Z", re.IGNORECASE | re.DOTALL)
 _RULING = re.compile(r"\ARuling on note #([0-9]+): (.*)\Z", re.DOTALL)
-
-
-def closes_sweep_wait(question: str | None, ruling: str) -> bool:
-    """Whether `ruling` answers the sweep's wait `question` with `Close it`: the label, its `(Recommended)` mark
-    and the CLI's `label: words` form, case aside. Any other question or answer closes nothing."""
-    first = (question or "").split("\n", 1)[0]
-    return bool(_SWEEP_FIRST_LINE.match(first) and _SWEEP_CLOSES.match(ruling.strip()))
 
 
 USER_FIELDS = frozenset({"title", "body", "priority", "due", "repo", "kind"})
@@ -1835,7 +1821,8 @@ def rule_question(
 
     The sweep's wait question (`SWEEP_WAIT_QUESTION`, sd:13023) also acts on its followup: `Close it` moves the
     followup to done in the same transaction, so a refusal (an open action on it) writes nothing; the next sweep
-    skips a wait it asked about, so the answer is the only close. The state carries the ruling as `ruling`.
+    skips a wait it asked about, so the answer is the only close. On any question, `Park it` (`answers.PARK_IT`)
+    parks an open item by hand in the same transaction (sd:15300). The state carries the ruling as `ruling`.
     """
     with transaction(connection):
         asked = connection.execute("SELECT body FROM note WHERE id = ?", (note,)).fetchone()
@@ -1848,6 +1835,10 @@ def rule_question(
                           reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} "
                                  f"to question #{note}")
             state = item_state(connection, item)
+        elif held["status"] not in ("done", PARKED) and picks(PARK_IT, ruling):
+            # A park by hand: the run's skip moves the status under it, and only Unpark ends it.
+            state = edit_item(connection, item, {"parked": True}, who=who, expected_revision=state["revision"],
+                              park_reason=f"ruling #{ruled['note']['id']} on question #{note}")
         state["ruling"] = ruled["note"]
         return state
 
