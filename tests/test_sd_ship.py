@@ -10248,6 +10248,19 @@ roles:
             self.prepare()
         self.assertIn("findings", caught.exception.details, str(caught.exception))
 
+    def test_a_refusal_names_a_build_filed_blocker_adjudicate_still_asks_for(self):
+        """Lane review of build/sd-4667: beside a new blocker nothing is recorded, and `adjudicate` fills in
+        carried rebuttals alone. The refusal counted the filed one as carried, so rejecting the one it named
+        failed with "every blocking finding needs one disposition"."""
+        self.build_filed_branch()
+        self.reader_reports(self.directory / "provider-calls", self.UNMOVED, {
+            **self.UNMOVED, "line": 2, "instances": ["shared.py:2"], "summary": "line0 is wrong"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("shared.py:2 line0 is wrong", str(caught.exception))
+        self.assertIn("shared.py:1 top breaks its caller", str(caught.exception))
+        self.assertNotIn("carried their earlier rebuttal", str(caught.exception))
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}

@@ -1046,10 +1046,11 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     cost a lane round. When every blocking finding carries (`carried_rows`),
     repeats one the build filed (`build_filed`, sd:15146), or is one to file
     since the lead's pass (`filed_since_lead`, sd:15149),
-    the proposal is recorded at once: (True, its digests). Otherwise nothing
+    the proposal is recorded at once: (True, the digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
-    fills in. Each row keeps its reason, marked as carried, and its test,
+    fills in; it fills in no build filing, so the refusal names that one too.
+    Each row keeps its reason, marked as carried, and its test,
     which runs at `head` before the record: a record made first read as a
     ruling of `head` to the lane once the test failed there (sd:12738).
     """
@@ -1059,8 +1060,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
         return False, frozenset()
     carried = carried_rows(operation, head, bindings, rows)
     built = build_filed(operation, head, [row for row in rows if row["index"] not in carried])
-    carried = {**carried, **built}
     digests = frozenset(row["finding_digest"] for row in carried.values())
+    carried = {**carried, **built}
     filed = [dict(row, response_disposition="rebutted", reason="filed as follow-up", test=[])
              for row in rows if row["index"] not in carried]
     where = filed_since_lead(operation, head, filed) if filed else {}
