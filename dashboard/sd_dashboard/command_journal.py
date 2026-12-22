@@ -102,13 +102,6 @@ COMMANDS = (
     Command(r"/api/briefs/publish-now", "Publish now", lambda match, payload: f"brief sd:{payload.get('item')}",
             run="drain"),
     Command(r"/api/documents/publish-now", "Publish now", _key("root", "file"), run="drain"),
-    Command(r"/api/research/deck", "Build deck", _key("repo"), run="deck"),
-    Command(r"/api/research/render", "Render", _key("repo"), run="deck"),
-    Command(r"/api/research/review", "Review", _key("repo"), run="deck"),
-    Command(r"/api/research/slides", "Import to Slides", _key("repo")),
-    # Attach links a checkout to a page in the database; list, draft and apply start a run.
-    Command(r"/api/research/experiments/act", "Experiments", _key("verb", "action", "project", "run"), run="experiment",
-            runs=lambda payload: payload.get("verb") != "attach"),
     Command(r"/api/research/intake", "Add sources", _key("target")),
     Command(r"/api/adversarial", "Adversarial review", _key("kind", "target", "item"), run="review"),
     Command(r"/api/tasks/sweep", "Run sweep", _key("realm"), run="sweep"),
@@ -360,17 +353,6 @@ def _sweep_handle(answer, record):
     return {"started": answer["started"], "realm": record.get("target")} if isinstance(answer.get("started"), str) else None
 
 
-def _experiment(handle):
-    from . import research_experiments, sweep
-
-    state = research_experiments.state_dir()
-    run = research_experiments._run(state / "runs" / handle["run"], sweep._held(state) or "")
-    if run["state"] in ("queued", "running"):
-        return None
-    reason = f": {run['reason']}" if run.get("reason") else ""
-    return (0 if run["state"] == "done" else 1), f"run {handle['run']} {run['state']}{reason}\n" + _tail(run["log"])
-
-
 def _shadow(handle):
     from .shadow_run import RUN
 
@@ -388,12 +370,9 @@ def _shadow(handle):
 #: `Command.run` -> how its run is read, for a run the core reads. A page's own reader is its `Command.run` itself.
 SETTLE = {
     "drain": _by_id("publish_drain", ("queued", "running"), ("done",)),
-    "deck": _by_id("research_deck", ("queued", "running"), ("done",)),
     "review": _by_id("adversarial", ("queued", "running"), ("done",)),
     "issue": _by_id("issue_filing", ("queued", "drafting"), ("ready",)),
     "sweep": Settle(_sweep_handle, _sweep),
-    "experiment": Settle(lambda answer, record: {"run": answer["run"]} if isinstance(answer.get("run"), str) else None,
-                         _experiment),
     "shadow": Settle(lambda answer, record: {"started": answer["started"]} if isinstance(answer.get("started"), str)
                      else None, _shadow),
 }

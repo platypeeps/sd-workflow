@@ -81,11 +81,25 @@ TRASH = "trash"
 NAMES = {"drive": "Google Drive", "notion": "Notion"}
 
 
+class NoEngine(ImportError, ValueError):
+    """The research plugin's engine is not here: a read says its copies are unknown, a POST refuses with the reason."""
+
+
 def kit():
-    """The pack's `sd_research_publish`, from the `bin/` beside the loaded `sd_db` (`pack_module`)."""
+    """`sd_research_publish`, the research plugin's engine (sd:13594), or `NoEngine` naming what is missing."""
     from . import pack_module
 
-    return pack_module("sd_research_publish")
+    try:
+        return pack_module("sd_research_publish")
+    except ImportError as error:
+        raise NoEngine(str(error)) from error
+
+
+def kit_command() -> tuple[Path, dict[str, str]]:
+    """The plugin's `sd-research-kit`, beside the engine's `lib/`, and the variable by which it finds this pack."""
+    from . import pack_bin
+
+    return Path(kit().__file__).resolve().parents[1] / "bin" / "sd-research-kit", {"SD_PACK": str(pack_bin().parent)}
 
 
 def repo_key(checkout: Path) -> str:
@@ -416,13 +430,12 @@ def _write(path: Path, text: str) -> None:
 
 def _publish(checkout: Path, runner=subprocess.run) -> tuple[int, list[str]]:
     """`sd-research-kit publish` in the checkout, as an automatic run; its exit and its lines."""
-    from . import pack_bin
-
-    environment = {**os.environ, "SD_RESEARCH_TRIGGER": TRIGGER}
+    command, pack = kit_command()
+    environment = {**os.environ, **pack, "SD_RESEARCH_TRIGGER": TRIGGER}
     for name in ("SD_MIRROR_DRY_RUN", "SD_PUBLISH_FROM_WORKTREE", "SD_MIRROR_REQUEUE"):
         environment.pop(name, None)
     try:
-        done = runner([sys.executable, str(pack_bin() / "sd-research-kit"), "publish"], cwd=str(checkout),
+        done = runner([sys.executable, str(command), "publish"], cwd=str(checkout),
                       env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                       timeout=PUBLISH_SECONDS, check=False)
     except subprocess.TimeoutExpired:
@@ -622,7 +635,8 @@ def _brief(connection, item: int):
 def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dict:
     """Publish to on a brief, in three steps, idempotent like `designate`:
 
-    1. The repo's channels setting must be read and must not leave the channel out; else it refuses, nothing written.
+    1. The repo's channels setting must be read and must not leave the channel out, and the research plugin's engine
+       must be here (`NoEngine`); else it refuses, nothing written.
     2. `fields.publish.<channel>` becomes `{}` in one transaction, unless it is there already.
     3. The pack's `enqueue_briefs` queues the brief's designated channels from its row; a pack without it says so.
     """
@@ -637,6 +651,7 @@ def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dic
         raise Refused(f"{unread}; nothing was designated")
     if setting is not None and channel not in setting:
         raise Refused(f"{channel} is not a channel of {checkout.name}: turn it on under Management > Publishing")
+    queue = enqueue or getattr(kit(), "enqueue_briefs", None)
     publish = fields.get("publish") if isinstance(fields.get("publish"), dict) else {}
     already = isinstance(publish.get(channel), dict)
     if not already:
@@ -651,11 +666,10 @@ def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dic
             held = current.get("publish") if isinstance(current.get("publish"), dict) else {}
             fields = {**current, "publish": {**held, channel: {}}}
             writes.set_item_fields(connection, item, fields=fields)
+    if queue is None:
+        return {"designated": channel, "already": already, "queued": False, "exit": 1,
+                "lines": ["the installed command pack has no enqueue_briefs (sd:5102), so nothing was queued; update it"]}
     try:
-        queue = enqueue or getattr(kit(), "enqueue_briefs", None)
-        if queue is None:
-            return {"designated": channel, "already": already, "queued": False, "exit": 1,
-                    "lines": ["the installed command pack has no enqueue_briefs (sd:5102), so nothing was queued; update it"]}
         lines = queue(connection, {item})
     except Exception as error:  # noqa: BLE001 - the designation stands; the next tick or brief add queues again
         return {"designated": channel, "already": already, "queued": False, "exit": 1,
