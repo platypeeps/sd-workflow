@@ -7615,6 +7615,10 @@ class ItemCap(Case):
         drop.drop_item.assert_not_called()
         self.assertEqual(self.statuses(), ["blocked", "ready"])
         self.assertNotEqual(item_state(self.db, self.items[1])["item"]["status"], "parked")
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?",
+                                          (self.questions()[0]["id"],)).fetchone()[0], "the fixture: it waits")
+        # Review of build/sd-4688: nor does that question hold a fresh build of it.
+        build.queue(self.db, [self.items[1]], who="operator")
 
     def test_past_the_cap_the_split_takes_the_uncapped_member_and_frees_the_skipped_one(self):
         """sd:15286: lead capped, the second member delivered, the third skipped: the split drops the second
@@ -7624,6 +7628,8 @@ class ItemCap(Case):
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
                                                who=f"build run {self.bundle['id']}")
         self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
+        # Review of build/sd-4688: nor does that question hold a fresh build of it.
+        build.queue(self.db, [self.items[2]], who="operator")
 
     def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
         drop = self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
