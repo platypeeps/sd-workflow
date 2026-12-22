@@ -43,8 +43,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      One whose only hold is an unfinished waits-on item is set ready too, its `waits on:` line kept: no press or auto-pickup builds it before that item is done, and auto-pickup takes it once it is; the one exception is a queued written design, which rides the item's bundle, so the two build together.
      Leave planning only an item with an open question, new spend, an operator-only step, a date or measurement hold, or no runnable kind, with a note naming which; auto-pickup takes ready items only.
    - It failed review or a build: fix it or split it, then retry it with `sd builds build N`, the dashboard's Retry.
-    Setting it ready first starts no fresh build: while its last build kept a worktree, the press resumes that build on its old branch, and `--closed` refuses it.
-    To drop the old work, press it with a finding: `sd builds build N --finding "drop the old work, start from main"`.
+     Setting it ready first starts no fresh build: while its last build kept a worktree, the press resumes that build on its old branch, and `--closed` refuses it.
+     To drop the old work, press it with a finding: `sd builds build N --finding "drop the old work, start from main"`.
      Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`; a fix covers the instance reported.
      A note alone does not reach the next review: for each reject, ask in that note that the builder record it with `sd-ship adjudicate` at the reviewed head.
      A build past round 3, counted over all its runs and lane passes, files a round-cap question and Retry refuses until it is answered: record the ruling as that question's answer, as `references/decide-ask-record.md` says, one line per blocker, `N: fix|file|reject - reason`; any other form is refused.
