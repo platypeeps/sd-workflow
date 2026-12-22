@@ -41,7 +41,7 @@
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys; under Plugins each plugin with its description, Update and Remove, its declared keys, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
 - Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
 - [Help](/help): this page.
 
@@ -88,6 +88,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. It can also add its own Run actions, and links under `/<prefix>/` that open or download something, such as Home's link to Home Assistant. With the plugin gone, its rows leave Settings but keep their values.
 - The Writing, Watches and Studio pages come from the sdw plugin, under `/sdw`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
 - Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
+- Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove. A change shows Restart pending and a Restart dashboard control, which asks first and reloads the page once the new dashboard answers.
+- A manifest's `description` says in one line what the plugin adds and for whom; Settings and `sd plugin list` show it, or No description.
 
 ## Pack design
 

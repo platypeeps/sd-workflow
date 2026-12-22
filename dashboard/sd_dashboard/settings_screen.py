@@ -14,6 +14,14 @@ The Plugins section (sd:12087) is the same path for each registered plugin's dec
 names the prefixes that declare `config`, `sd config list <prefix> --json` reads each, and a set runs
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
+Above the keys (sd:15418), each registered plugin is a row with its manifest's `description` and the commit the
+dashboard loaded it at (`v2.plugins.LOADED`); Install lists each `sd-plugin.json` in a repository row's checkout or one
+folder below it that no registration names, a prefix another plugin holds marked not installable. `POST
+/api/settings/plugins {verb, name}` runs `sd plugin add|update|remove`. The dashboard reads plugins at its start, so
+what is registered now and what was loaded differ until a restart (`pending`, read again each time, so a verb run in a
+terminal counts and a cut-off one shows what it left). `POST /api/settings/restart` answers 409 while nothing differs
+or when launchd would not start the server again, else sets the deadline the server's tick exits at (`server.py`).
+
 The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, which the mail plugin reads, and the Dashboard
 section the adversarial review's model and effort (`adversarial.SETTINGS`), the rows each page declares (`Page.settings`, sd:13737), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
@@ -36,10 +44,27 @@ import re
 import sqlite3
 import subprocess
 
-__all__ = ["FLEET", "document", "request", "request_list", "request_plugin", "request_row", "rows"]
+__all__ = ["FLEET", "available", "document", "pending", "request", "request_list", "request_plugin", "request_plugins",
+           "request_restart", "request_row", "rows"]
 
 #: An `sd config` run's ceiling: one pack start and one small read or write.
 SD_SECONDS = 5.0
+
+#: `sd plugin add|update|remove`'s ceiling: an update's git steps take up to 120 s each (`sd_main_plugin.GIT_SECONDS`).
+#: Past it sd is stopped; a cut-off update leaves its journal, which the next `sd plugin update` reads.
+VERB_SECONDS = 300.0
+
+#: The plugin verbs Settings runs (sd:15418).
+VERBS = ("add", "update", "remove")
+
+#: The manifest's name, as `sd_main_base.MANIFEST_NAME` has it.
+MANIFEST = "sd-plugin.json"
+
+#: The most of one manifest the Install list reads; a manifest is a few KiB.
+MANIFEST_BYTES = 1 << 20
+
+#: A plugin prefix (`sd_main_base.PREFIX_PATTERN`).
+PREFIX = re.compile(r"[a-z]{2,8}")
 
 #: The pack's `sd_lib.FLEET_KEYS`, in the order the page lists them; `test_v2_settings` pins the two equal.
 FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
@@ -59,10 +84,13 @@ IN_DATABASE = " (workflow database)"
 PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,8})\.([A-Za-z0-9_-]+)")
 
 
-def _sd(*args: str) -> subprocess.CompletedProcess:
-    """One `sd` run within `SD_SECONDS`; `ValueError` when sd is not on PATH, `TimeoutExpired` past the bound."""
+def _sd(*args: str, seconds: float | None = None) -> subprocess.CompletedProcess:
+    """One `sd` run within `seconds`, by default `SD_SECONDS`; `ValueError` when sd is not on PATH, `TimeoutExpired` past the bound.
+
+    Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
     try:
-        return subprocess.run(["sd", *args], capture_output=True, text=True, timeout=SD_SECONDS, check=False)
+        return subprocess.run(["sd", *args], capture_output=True, text=True, timeout=seconds or SD_SECONDS, check=False,
+                              stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         raise ValueError("sd is not on the dashboard's PATH") from None
 
@@ -96,12 +124,102 @@ def _row(key: str, spec: dict) -> dict:
             "choices": pattern.split("|") if CHOICES.fullmatch(pattern) else None}
 
 
-def _plugins() -> tuple[list[dict], str]:
+def _entries() -> list[dict]:
+    return [e for e in _listed("plugin", "list", shape=list) if isinstance(e, dict)]
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def installed(entries: list[dict]) -> list[dict]:
+    """Each registered plugin (sd:15418): its prefix, or its folder where the manifest no longer names one, its
+    description, the commit its checkout is at, whether the dashboard loaded it and at which commit, or why it skipped
+    it, and the problem `sd plugin list` names."""
+    from .v2 import plugins
+
+    loaded = {entry["root"]: entry for entry in plugins.LOADED}
+    skipped = {entry["root"]: entry["why"] for entry in plugins.SKIPPED if entry.get("root")}
+    rows = []
+    for entry in entries:
+        root, prefix = str(entry.get("root") or ""), _text(entry.get("prefix"))
+        problem = entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError")
+        rows.append({"name": prefix or root, "prefix": prefix, "root": root, "description": _text(entry.get("description")),
+                     "head": _text(entry.get("head")), "loaded": root in loaded,
+                     "loaded_head": _text(loaded.get(root, {}).get("head")), "skipped": str(skipped.get(root) or ""),
+                     "problem": str(problem or "")})
+    return rows
+
+
+def pending(entries: list[dict]) -> list[dict]:
+    """What a restart would change (sd:15418): each plugin registered since the start (`added`), dropped since
+    (`removed`), or whose checkout left the commit it was loaded at (`updated`), by folder."""
+    from .v2 import plugins
+
+    was = {entry["root"]: entry.get("head") for entry in (*plugins.LOADED, *plugins.SKIPPED) if entry.get("root")}
+    now = {str(entry["root"]): entry.get("head") for entry in entries if entry.get("root")}
+    names = {str(entry["root"]): entry["prefix"] for entry in (*plugins.LOADED, *plugins.SKIPPED, *entries)
+             if entry.get("root") and _text(entry.get("prefix"))}
+    changes = [(root, "added") for root in now if root not in was] + [(root, "removed") for root in was if root not in now]
+    changes += [(root, "updated") for root in now if root in was and now[root] != was[root]]
+    return [{"name": names.get(root, root), "root": root, "change": change} for root, change in sorted(changes)]
+
+
+def _offer(manifest, root, held: dict) -> dict:
+    """One manifest the Install list offers: what it declares, and why it cannot be installed ("" when it can)."""
+    offer = {"root": str(root), "prefix": None, "description": None, "pages": False, "kinds": [], "config": [], "why": ""}
+    try:
+        with manifest.open("rb") as handle:
+            raw = handle.read(MANIFEST_BYTES + 1)
+        if len(raw) > MANIFEST_BYTES:
+            raise ValueError(f"it is larger than {MANIFEST_BYTES} bytes")
+        body = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as error:  # a bad encoding or JSON is a ValueError
+        return {**offer, "why": f"Not installable: its {MANIFEST} does not read: {error}"}
+    if not isinstance(body, dict):
+        return {**offer, "why": f"Not installable: its {MANIFEST} is not a JSON object"}
+    prefix, kinds, config, dashboard = body.get("prefix"), body.get("kinds"), body.get("config"), body.get("dashboard")
+    offer.update(prefix=_text(prefix), description=_text(body.get("description")),
+                 pages=isinstance(dashboard, dict) and "pages" in dashboard,
+                 kinds=sorted(k for k in kinds if isinstance(k, str)) if isinstance(kinds, dict) else [],
+                 config=sorted(k for k in config if isinstance(k, str)) if isinstance(config, dict) else [])
+    if not isinstance(prefix, str) or not PREFIX.fullmatch(prefix):
+        offer["why"] = "Not installable: it names no prefix of two to eight lowercase letters"
+    elif prefix in held:
+        offer["why"] = f"Not installable: prefix {prefix} is held by {held[prefix]}"
+    return offer
+
+
+def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]:
+    """The Install list (sd:15418): each `sd-plugin.json` at a repository row's checkout or one folder below it that no
+    registration names, by folder. No store of its own: the manifests the checkouts hold. A folder that resolves
+    outside its checkout, a link out, is left out."""
+    from sd_db import paths, repos
+
+    held = {entry["prefix"]: str(entry.get("root")) for entry in entries if _text(entry.get("prefix"))}
+    registered = {str(entry.get("root")) for entry in entries}
+    found: dict[str, dict] = {}
+    for row in repos.registered(connection):
+        try:
+            top = paths.expand(row["path"]).resolve()
+        except (OSError, ValueError, paths.PathRefused):
+            continue
+        if not top.is_dir():
+            continue  # a repository with no checkout on this machine
+        for manifest in (top / MANIFEST, *sorted(top.glob(f"*/{MANIFEST}"))):
+            root = manifest.parent.resolve()
+            if (root != top and top not in root.parents) or str(root) in registered or str(root) in found:
+                continue
+            if manifest.is_file():
+                found[str(root)] = _offer(manifest, root, held)
+    return [found[root] for root in sorted(found)]
+
+
+def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
     """Each registered plugin's declared keys, by prefix then key, each named `<prefix>.<key>` (sd:12087), and why
     any plugin's keys were not read: one plugin's unreadable list (a stored value its new manifest refuses) leaves
     the others' controls, as a bad one blanked every plugin's (sd:12211 lead review)."""
     rows, failed = [], []
-    entries = [e for e in _listed("plugin", "list", shape=list) if isinstance(e, dict)]
     for prefix in sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")}):
         try:
             listed = _listed("config", "list", prefix)
@@ -128,17 +246,20 @@ def _fleet() -> list[dict]:
     return rows
 
 
-def document(*, now: str) -> dict:
-    """The Fleet and Plugins sections: each key's row, or None with the reason its list was not read."""
+def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
+    """The Fleet and Plugins sections: each key's row, or None with the reason its list was not read. With a
+    connection, the Plugins section's registered plugins, the Install list and what waits for a restart too."""
     try:
         doc: dict = {"read": now, "fleet": _fleet(), "reason": ""}
     except ValueError as failed:
         doc = {"read": now, "fleet": None, "reason": str(failed)}
     try:
-        plugins, reason = _plugins()
-        return {**doc, "plugins": plugins, "plugins_reason": reason}
+        entries = _entries()
+        plugins, reason = _plugins(entries)
     except ValueError as failed:
-        return {**doc, "plugins": None, "plugins_reason": str(failed)}
+        return {**doc, "plugins": None, "plugins_reason": str(failed), "installed": None, "available": None, "restart": []}
+    doc = {**doc, "plugins": plugins, "plugins_reason": reason, "installed": installed(entries), "restart": pending(entries)}
+    return {**doc, "available": available(connection, entries) if connection is not None else None}
 
 
 def _unset_hint(name: str) -> str:
@@ -169,6 +290,57 @@ def request_plugin(payload) -> object:
     if not value or value.startswith("-"):
         raise ValueError(_unset_hint(key))
     return lambda connection: _set(found[1], found[2], value)
+
+
+def request_plugins(payload) -> object:
+    """`POST /api/settings/plugins {verb, name}` (sd:15418): `sd plugin add` takes a plugin's absolute folder, `update`
+    and `remove` its prefix or folder. `ValueError` (400) before sd runs; sd's refusal answers 400 with its reason."""
+    verb, name = payload.get("verb"), payload.get("name")
+    if set(payload) != {"verb", "name"} or verb not in VERBS or not isinstance(name, str):
+        raise ValueError("Expected {verb, name}, the verb add, update or remove.")
+    name = name.strip()
+    folder = name.startswith("/") and len(name) <= 4096 and not any(ord(c) < 32 or ord(c) == 127 for c in name)
+    if not folder and (verb == "add" or not PREFIX.fullmatch(name)):
+        raise ValueError(f"{verb.capitalize()} takes " + ("a plugin's absolute folder." if verb == "add"
+                                                         else "a plugin's prefix or its absolute folder."))
+    return lambda connection: _verb(verb, name)
+
+
+def _verb(verb: str, name: str):
+    try:
+        done = _sd("plugin", verb, name, seconds=VERB_SECONDS)
+    except subprocess.TimeoutExpired:
+        return 504, {"error": f"sd plugin {verb} ran past its {VERB_SECONDS:g} seconds, so whether {name} changed is "
+                              "unknown; read it again", "unknown": True}
+    if done.returncode:
+        said = [line for line in done.stderr.splitlines() if line.startswith("sd: ")]
+        raise ValueError(f"sd plugin {verb} {name} refused: " + (said[0].removeprefix("sd: ") if said else _said(done)
+                                                                 or f"exit {done.returncode}"))
+    return {"verb": verb, "name": name, "said": done.stdout.strip().splitlines()[-20:]}
+
+
+def request_restart(payload) -> object:
+    """`POST /api/settings/restart {}` (sd:15418): stop the server for launchd to start again, once a plugin verb
+    changed what is registered. 409 while nothing waits for it or when launchd would not start it again."""
+    if payload:
+        raise ValueError("Expected {}.")
+    return lambda connection: _restart()
+
+
+def _restart():
+    import os
+    import time
+
+    from .v2 import plugins
+
+    changes = pending(_entries())
+    if not changes:
+        return 409, {"error": "Nothing to restart for: the dashboard serves the plugins registered now."}
+    if not plugins.RELAUNCH:
+        return 409, {"error": "This dashboard did not start from its LaunchAgent, so nothing would start it again; "
+                              "restart it where it runs."}
+    plugins.RESTART_AFTER = time.monotonic() + plugins.RESTART_SECONDS
+    return 202, {"restarting": True, "pid": os.getpid(), "changes": changes}
 
 
 def _set(prefix: str, key: str, value: str):

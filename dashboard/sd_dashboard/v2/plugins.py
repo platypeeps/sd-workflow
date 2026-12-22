@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -40,8 +41,21 @@ LIST_SECONDS = 30.0
 
 #: Each plugin read at the start: `{prefix, root, head, routes}`.
 LOADED: list[dict] = []
-#: Each plugin whose pages were skipped: `{prefix, root, why}`.
+#: Each plugin whose pages were skipped: `{prefix, root, head, why}`.
 SKIPPED: list[dict] = []
+
+#: Whether launchd starts this server again once it exits: `install` takes it, true for the LaunchAgent's `--config`
+#: start. The Settings restart (sd:15418) refuses without it, as nothing would bring the dashboard back.
+RELAUNCH = False
+#: When the Settings restart stops the server (`time.monotonic()`), or None. The server's tick reads it and exits as
+#: for a changed build; the delay lets the restart's own answer reach the page first.
+RESTART_AFTER: float | None = None
+RESTART_SECONDS = 1.0
+
+
+def restart_due() -> bool:
+    """Whether the Settings restart's deadline has come: the server's tick then exits for launchd to start it again."""
+    return RESTART_AFTER is not None and time.monotonic() >= RESTART_AFTER
 
 
 def listed() -> list[dict]:
@@ -230,7 +244,8 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         prefix = prefix if isinstance(prefix, str) else repr(prefix)
         why = (entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError"))
         if why or not re.fullmatch(r"[a-z]{2,8}", prefix):
-            skipped.append({"prefix": prefix, "root": root, "why": str(why or f"prefix {prefix!r} is not a plugin prefix")})
+            skipped.append({"prefix": prefix, "root": root, "head": entry.get("head"),
+                            "why": str(why or f"prefix {prefix!r} is not a plugin prefix")})
             continue
         folder = Path(str(entry["pages"])).resolve() if entry.get("pages") else None
         found: tuple[Page, ...] = ()
@@ -273,7 +288,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             except Exception as error:  # noqa: BLE001 - named on Health with the plugin
                 problem = f"a file did not read: {type(error).__name__}: {error}"
         if problem:
-            skipped.append({"prefix": prefix, "root": root, "why": problem})
+            skipped.append({"prefix": prefix, "root": root, "head": entry.get("head"), "why": problem})
             continue
         if folder is not None:
             # Absolute, so `v2.page` finds each page's HTML, its detail routes' too, in the text read above.
@@ -301,10 +316,13 @@ def plugin_kinds(entries: list[dict]) -> dict[str, str]:
     return found
 
 
-def install(entries: list[dict] | None = None) -> None:
-    """Read the plugins and add their pages to the running registry; a list that was not read is one skipped row."""
+def install(entries: list[dict] | None = None, *, relaunch: bool = False) -> None:
+    """Read the plugins and add their pages to the running registry; a list that was not read is one skipped row.
+    `relaunch` says launchd starts the server again when it exits (`RELAUNCH`)."""
+    global RELAUNCH
     from .. import places, v2
 
+    RELAUNCH = relaunch
     LOADED.clear()
     SKIPPED.clear()
     places.PLUGIN_KINDS.clear()

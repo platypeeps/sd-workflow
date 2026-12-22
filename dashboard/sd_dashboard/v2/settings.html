@@ -3,7 +3,10 @@
   Settings (sd:3438), at /settings. No design source page: built on the v2 shell and ui-design foundation/.
   Data: /api/settings (settings_screen.document, sd:3989) for the Fleet section, the sd.* keys one value serves on every
   machine, from sd config list sd --json; a change posts /api/settings/fleet, which runs sd config set. Plugins (sd:12087) is
-  the same for each registered plugin's declared keys, posted to /api/settings/plugin. Sweeps (sd:5109) holds
+  the same for each registered plugin's declared keys, posted to /api/settings/plugin. Above them (sd:15418) each registered
+  plugin with its description and loaded commit, its Update and Remove, and below the Install list and a folder field; each
+  posts /api/settings/plugins, and a change waiting for a restart shows a Restart control that posts /api/settings/restart.
+  Sweeps (sd:5109) holds
   the sweep.<realm>.* settings the Tasks Run sweep reads, and Dashboard (sd:5109) the dashboard lists and the adversarial
   review's model and effort, database rows; a value posts /api/settings/row, a list /api/settings/list. The rest live in this
   browser's storage: the theme as "theme" (theme.js, which wires every data-theme-choice button) and the sections width as
@@ -40,7 +43,21 @@
   <section class="group" aria-labelledby="plugins-h">
     <h2 class="label" id="plugins-h">Plugins</h2>
     <p class="note" id="plugins-note">Reading sd config…</p>
+    <div id="plugin-restart"></div>
+    <p class="saved" id="plugins-out" role="status"></p>
+    <ul class="settings" id="plugin-list"></ul>
     <ul class="settings" id="plugins"></ul>
+    <h3 class="label" id="install-h">Install</h3>
+    <ul class="settings" id="plugin-install" aria-labelledby="install-h"></ul>
+    <ul class="settings">
+      <li>
+        <div class="what"><h3 id="plugin-path-h">A plugin folder</h3><p>Any folder holding an sd-plugin.json, outside the repositories too.</p></div>
+        <div class="control act">
+          <input class="fld" id="plugin-path" type="text" placeholder="/path/to/plugin" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="plugin-path-h">
+          <button class="btn" type="button" id="plugin-path-add">Install</button>
+        </div>
+      </li>
+    </ul>
   </section>
   <section class="group" aria-labelledby="sweeps-h">
     <h2 class="label" id="sweeps-h">Sweeps</h2>

@@ -17,6 +17,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,7 +32,8 @@ from sd_dashboard import (
     settings_screen,
     v2,
 )
-from sd_db import writes
+from sd_db import upsert_repo, writes
+from support import ScreenCase
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import FETCH_JS, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
@@ -114,7 +116,7 @@ class StubSd:
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/row", "/api/settings/list")
+    page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/plugins", "/api/settings/restart", "/api/settings/row", "/api/settings/list")
 
 
 class TheUnsetHint(unittest.TestCase):
@@ -225,29 +227,40 @@ class TheFleetSet(BrowserSession):
         self.assertEqual(self.sd.calls(), [])
 
 
+#: The fixture alpha plugin's description (sd:15418); beta declares none.
+ALPHA_SAYS = "Adds alpha's rows. For an operator who tries plugins."
+
+
+def fixture_plugins(case) -> Path:
+    """The real `sd` first on PATH with a temporary home and config, and two registered plugins, alpha (`aa`) and beta
+    (`bb`), each declaring two keys; alpha also a description. Answers the temporary folder."""
+    tmp = Path(case.enterContext(tempfile.TemporaryDirectory())).resolve()
+    (tmp / "bin").mkdir()
+    sd = pack_library().parent / "bin" / "sd"
+    (tmp / "bin" / "sd").write_text(f'#!/bin/sh\nexec python3 "{sd}" "$@"\n', encoding="utf-8")
+    (tmp / "bin" / "sd").chmod(0o755)
+    case.enterContext(mock.patch.dict(os.environ, {"PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                                   "HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
+    from sd_db import initialise
+    initialise(home=tmp / "home")
+    for name, prefix in (("alpha", "aa"), ("beta", "bb")):
+        root = tmp / name
+        root.mkdir()
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, **({"description": ALPHA_SAYS} if prefix == "aa" else {}), "config": {
+            "folder": {"description": f"Where {name} writes.", "pattern": "[a-z]+"},
+            "mode": {"description": "How it runs.", "pattern": "fast|slow"}}}), encoding="utf-8")
+        added = subprocess.run(["sd", "plugin", "add", str(root)], capture_output=True, text=True)
+        case.assertEqual(added.returncode, 0, added.stderr)
+    return tmp
+
+
 class ThePluginSettings(BrowserSession):
     """sd:12087: the Plugins section lists each registered plugin's declared keys through the real `sd`, against two
     fixture plugins in a temporary config; a set runs `sd config set <prefix>.<key>`, which checks the manifest's pattern."""
 
     def setUp(self):
         super().setUp()
-        tmp = self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        (tmp / "bin").mkdir()
-        sd = pack_library().parent / "bin" / "sd"
-        (tmp / "bin" / "sd").write_text(f'#!/bin/sh\nexec python3 "{sd}" "$@"\n', encoding="utf-8")
-        (tmp / "bin" / "sd").chmod(0o755)
-        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                                       "HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
-        from sd_db import initialise
-        initialise(home=tmp / "home")
-        for name, prefix in (("alpha", "aa"), ("beta", "bb")):
-            root = tmp / name
-            root.mkdir()
-            (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "config": {
-                "folder": {"description": f"Where {name} writes.", "pattern": "[a-z]+"},
-                "mode": {"description": "How it runs.", "pattern": "fast|slow"}}}), encoding="utf-8")
-            added = subprocess.run(["sd", "plugin", "add", str(root)], capture_output=True, text=True)
-            self.assertEqual(added.returncode, 0, added.stderr)
+        self.tmp = fixture_plugins(self)
 
     def read(self):
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
@@ -298,6 +311,126 @@ class ThePluginSettings(BrowserSession):
             status, _, answer = self.post("/api/settings/plugin", payload)
             self.assertEqual(status, 400, (payload, answer))
             self.assertIn("Expected" if payload.get("value") != "-h" else "takes a value", answer["error"])
+
+
+class ThePluginLifecycle(BrowserSession):
+    """sd:15418: Settings lists each registered plugin with its description and the commit the dashboard loaded, offers
+    the unregistered manifests in the repository checkouts to install, and runs `sd plugin add|update|remove`. A change
+    waits for a restart: the restart route answers only when what is registered differs from what was loaded, and then
+    stops the server for launchd to start again, as a changed build does."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = fixture_plugins(self)
+        from sd_dashboard.v2 import plugins
+
+        self.plugins = plugins
+        # What the server read at its start: both fixture plugins, neither in git.
+        self.enterContext(mock.patch.object(plugins, "LOADED", [
+            {"prefix": "aa", "root": str(self.tmp / "alpha"), "head": None, "routes": []},
+            {"prefix": "bb", "root": str(self.tmp / "beta"), "head": None, "routes": []}]))
+        self.enterContext(mock.patch.object(plugins, "SKIPPED", []))
+        self.enterContext(mock.patch.object(plugins, "RELAUNCH", False))
+        self.enterContext(mock.patch.object(plugins, "RESTART_AFTER", None))
+        self.enterContext(mock.patch.object(plugins, "RESTART_SECONDS", 3600.0))
+
+    def read(self):
+        status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def checkout(self, *plugins):
+        """A repository row whose checkout holds each `(folder, manifest)` one folder down; answers the checkout."""
+        top = self.tmp / "home" / "repos" / "example-plugins"
+        for folder, manifest in plugins:
+            (top / folder).mkdir(parents=True)
+            (top / folder / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.repo("~/repos/example-plugins")
+        self.connection.commit()
+        return top
+
+    def test_each_registered_plugin_is_a_row_with_its_description_and_loaded_commit(self):
+        doc = self.read()
+        self.assertEqual([(p["name"], p["description"], p["loaded"]) for p in doc["installed"]],
+                         [("aa", ALPHA_SAYS, True), ("bb", None, True)])
+        self.assertEqual(doc["restart"], [])
+
+    def test_the_install_list_holds_an_unregistered_manifest_leaves_out_registered_ones_and_marks_a_clash(self):
+        top = self.checkout(("demo", {"prefix": "dm", "description": "A demo page.", "dashboard": {"pages": "pages"},
+                                      "config": {"greeting": {"description": "What it says."}}}),
+                            ("clash", {"prefix": "aa"}), ("plain", {"prefix": "pl"}))
+        (top / "deeper" / "two").mkdir(parents=True)
+        (top / "deeper" / "two" / "sd-plugin.json").write_text('{"prefix": "dp"}', encoding="utf-8")
+        upsert_repo(self.connection, str(self.tmp / "alpha"), remote="git@example.invalid:alpha.git")
+        self.connection.commit()
+        offered = {Path(a["root"]).name: a for a in self.read()["available"]}
+        self.assertEqual(sorted(offered), ["clash", "demo", "plain"])
+        self.assertEqual((offered["demo"]["prefix"], offered["demo"]["description"], offered["demo"]["pages"],
+                          offered["demo"]["config"], offered["demo"]["why"]), ("dm", "A demo page.", True, ["greeting"], ""))
+        self.assertIsNone(offered["plain"]["description"])
+        self.assertEqual(offered["clash"]["why"], f"Not installable: prefix aa is held by {self.tmp / 'alpha'}")
+
+    def test_install_runs_sd_plugin_add_and_the_restart_exits_for_relaunch_only_after_it(self):
+        top = self.checkout(("demo", {"prefix": "dm", "description": "A demo page."}))
+        status, _, answer = self.post("/api/settings/restart", {})
+        self.assertEqual(status, 409, answer)
+        self.assertIn("Nothing to restart for", answer["error"])
+        self.assertIsNone(self.plugins.RESTART_AFTER)
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "add", "name": str(top / "demo")})
+        self.assertEqual(status, 200, answer)
+        self.assertIn(f"registered dm from {top / 'demo'}", answer["said"])
+        doc = self.read()
+        self.assertEqual(doc["restart"], [{"name": "dm", "root": str(top / "demo"), "change": "added"}])
+        self.assertEqual(doc["available"], [])
+        self.assertEqual(next(p for p in doc["installed"] if p["name"] == "dm")["loaded"], False)
+        status, _, answer = self.post("/api/settings/restart", {})
+        self.assertEqual(status, 409, answer)
+        self.assertIn("LaunchAgent", answer["error"])
+        self.plugins.RELAUNCH = True
+        status, _, answer = self.post("/api/settings/restart", {})
+        self.assertEqual(status, 202, answer)
+        self.assertEqual((answer["restarting"], answer["pid"]), (True, os.getpid()))
+        self.assertIsNotNone(self.plugins.RESTART_AFTER)
+
+    def test_remove_names_the_change_and_a_refused_update_answers_sds_reason(self):
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": "bb"})
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(self.read()["restart"], [{"name": "bb", "root": str(self.tmp / "beta"), "change": "removed"}])
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "update", "name": "aa"})
+        self.assertEqual(status, 400, answer)
+        self.assertIn("is not in a git checkout", answer["error"])
+
+    def test_a_loaded_commit_the_checkout_left_is_an_update_pending(self):
+        self.plugins.LOADED[0]["head"] = "0" * 40
+        self.assertEqual(self.read()["restart"], [{"name": "aa", "root": str(self.tmp / "alpha"), "change": "updated"}])
+
+    def test_another_verb_or_a_name_that_is_not_a_prefix_or_folder_is_refused_before_sd_runs(self):
+        for payload in ({"verb": "lock", "name": "aa"}, {"verb": "add", "name": "aa"}, {"verb": "add", "name": "-h"},
+                        {"verb": "add", "name": "relative/demo"}, {"verb": "remove", "name": "aa\nbb"},
+                        {"verb": "remove"}, {"verb": "remove", "name": "aa", "more": 1}, {"verb": "update", "name": 3}):
+            status, _, answer = self.post("/api/settings/plugins", payload)
+            self.assertEqual(status, 400, (payload, answer))
+        status, _, answer = self.post("/api/settings/restart", {"now": True})
+        self.assertEqual(status, 400, answer)
+        self.assertEqual(self.read()["restart"], [])
+
+
+class TheRestartTick(ScreenCase):
+    """sd:15418: once the restart route set its deadline, the server's next tick stops it as a changed build does, so
+    launchd's KeepAlive starts it again with the plugins read anew; before that, a tick serves on."""
+
+    def test_a_due_restart_raises_code_changed_and_none_serves_on(self):
+        from sd_dashboard import server
+        from sd_dashboard.v2 import plugins
+
+        built = server.build(self.path, port=0)
+        self.addCleanup(built.server_close)
+        # A LaunchAgent start, its build checked just now: the tick has nothing else to do.
+        built.restart_probe, built.build_checked = ["true"], time.monotonic()
+        with mock.patch.object(plugins, "RESTART_AFTER", None):
+            built.service_actions()
+        with mock.patch.object(plugins, "RESTART_AFTER", 0.0), self.assertRaises(server.CodeChanged):
+            built.service_actions()
 
 
 class TheSweepSettings(BrowserSession):
@@ -811,6 +944,104 @@ class TheFleetSection(unittest.TestCase):
         out = self.run_page("", self.answer("[500, {}]", {"read": "x", "fleet": None, "reason": "sd config list sd exited 1: hub refused"}))
         self.assertEqual(out["note"], "Not read: sd config list sd exited 1: hub refused.")
         self.assertEqual(out["list"], "")
+
+
+#: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
+#: one without, and an Install list of one installable manifest and one whose prefix another plugin holds.
+PLUGINS_DOC = {**FLEET_DOC, "plugins": [], "plugins_reason": "", "restart": [], "installed": [
+    {"name": "aa", "prefix": "aa", "root": "/example/alpha", "description": "Adds alpha's rows.", "head": "a" * 40,
+     "loaded": True, "loaded_head": "a" * 40, "skipped": "", "problem": ""},
+    {"name": "bb", "prefix": "bb", "root": "/example/beta", "description": None, "head": None, "loaded": True,
+     "loaded_head": None, "skipped": "", "problem": ""}], "available": [
+    {"root": "/example/plugins/demo", "prefix": "dm", "description": "A demo page.", "pages": True, "kinds": [],
+     "config": ["greeting"], "why": ""},
+    {"root": "/example/plugins/clash", "prefix": "aa", "description": None, "pages": False, "kinds": [], "config": [],
+     "why": "Not installable: prefix aa is held by /example/alpha"}]}
+
+
+class ThePluginControls(unittest.TestCase):
+    """sd:15418: settings.js draws each registered plugin with its description, or No description, and the commit the
+    dashboard loaded; Install, Update and Remove post their verb; a pending change shows the note and a Restart control,
+    which asks first, posts the restart, waits for a new process on /health and reloads the page."""
+
+    def run_page(self, body, answer, *, confirm="true"):
+        script = (STAND_IN + MARKUP_JS + FETCH_JS + f"\nANSWER = {answer};\n"
+                  f"window.shell = {{ post, getJSON, railWidth: () => null, confirm: a => {{ OUT.confirms.push(a.title); return Promise.resolve({confirm}); }} }};\n"
+                  "location.reload = () => { OUT.reloaded = true; };\n" + PAGE_JS
+                  + "\nconst flush = async () => { for (let i = 0; i < 400; i++) await null; };\nvar R = {};\n"
+                  "(async () => { try { (DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();\n"
+                  "R.list = ELS['plugin-list'].html; R.install = ELS['plugin-install'].html; R.restart = ELS['plugin-restart'].html;\n" + body
+                  + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
+                  "function run() { OUT.R = R; OUT.out = (ELS['plugins-out'] || {}).textContent; return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        return out
+
+    def answer(self, post, doc=PLUGINS_DOC):
+        return f"(path, body) => path === '/api/settings' ? [200, {json.dumps(doc)}] : path === '/health' ? [200, {{ pid: 2 }}] : {post}"
+
+    @staticmethod
+    def click(list_id, data):
+        return (f"await ELS['{list_id}'].listeners.click[0]({{ target: {{ closest: s => s === '[data-{next(iter(data))}]' ? "
+                f"{{ dataset: {json.dumps(data)} }} : null }} }}); await flush();")
+
+    def test_each_plugin_shows_its_description_or_no_description_and_its_loaded_commit(self):
+        out = self.run_page("", self.answer("[500, {}]"))
+        self.assertIn("<p>Adds alpha&#39;s rows.</p>", out["R"]["list"])
+        self.assertIn("<p>No description</p>", out["R"]["list"])
+        self.assertIn("Loaded at aaaaaaaaaaaa", out["R"]["list"])
+        self.assertIn('data-update="aa"', out["R"]["list"])
+        self.assertIn('data-remove="bb"', out["R"]["list"])
+        self.assertEqual(out["R"]["restart"], "")
+
+    def test_the_install_list_shows_each_description_and_marks_a_clash_with_no_install(self):
+        out = self.run_page("", self.answer("[500, {}]"))
+        self.assertIn("<p>A demo page.</p>", out["R"]["install"])
+        self.assertIn('data-install="/example/plugins/demo"', out["R"]["install"])
+        self.assertIn("Not installable: prefix aa is held by /example/alpha", out["R"]["install"])
+        self.assertNotIn('data-install="/example/plugins/clash"', out["R"]["install"])
+        self.assertIn("pages, settings: greeting", out["R"]["install"])
+
+    def test_install_posts_add_reads_again_and_shows_the_pending_note_and_restart(self):
+        doc = {**PLUGINS_DOC, "restart": [{"name": "dm", "root": "/example/plugins/demo", "change": "added"}]}
+        out = self.run_page(self.click("plugin-install", {"install": "/example/plugins/demo"}) + " R.after = ELS['plugin-restart'].html;",
+                            self.answer("[200, { verb: 'add', name: '/example/plugins/demo', said: ['registered dm'] }]", doc))
+        self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "add", "name": "/example/plugins/demo"}, 64]])
+        self.assertEqual(out["gets"], ["/api/settings"] * 2)
+        self.assertIn("Restart pending: dm added.", out["R"]["after"])
+        self.assertIn("data-restart", out["R"]["after"])
+        self.assertEqual(out["out"], "Installed /example/plugins/demo. Restart the dashboard to serve the change.")
+
+    def test_update_posts_its_verb_and_a_refusal_says_why(self):
+        out = self.run_page(self.click("plugin-list", {"update": "aa"}),
+                            self.answer("[400, { error: 'sd plugin update aa refused: not in a git checkout' }]"))
+        self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "update", "name": "aa"}, 64]])
+        self.assertEqual(out["out"], "Not updated: sd plugin update aa refused: not in a git checkout")
+
+    def test_remove_asks_first_and_a_no_posts_nothing(self):
+        out = self.run_page(self.click("plugin-list", {"remove": "bb"}), self.answer("[200, {}]"), confirm="false")
+        self.assertEqual(out["confirms"], ["Remove bb?"])
+        self.assertEqual(out["posts"], [])
+
+    def test_restart_asks_posts_waits_for_a_new_process_and_reloads(self):
+        doc = {**PLUGINS_DOC, "restart": [{"name": "bb", "root": "/example/beta", "change": "removed"}]}
+        out = self.run_page(self.click("plugin-restart", {"restart": ""}),
+                            self.answer("[202, { restarting: true, pid: 1, changes: [] }]", doc))
+        self.assertEqual(out["confirms"], ["Restart the dashboard?"])
+        self.assertEqual(out["posts"], [["/api/settings/restart", {}, 64]])
+        self.assertIn("/health", out["gets"])
+        self.assertTrue(out.get("reloaded"))
+
+    def test_a_refused_restart_says_why_and_does_not_reload(self):
+        doc = {**PLUGINS_DOC, "restart": [{"name": "bb", "root": "/example/beta", "change": "removed"}]}
+        out = self.run_page(self.click("plugin-restart", {"restart": ""}),
+                            self.answer("[409, { error: 'This dashboard did not start from its LaunchAgent' }]", doc))
+        self.assertEqual(out["out"], "Not restarted: This dashboard did not start from its LaunchAgent")
+        self.assertNotIn("/health", out["gets"])
+        self.assertFalse(out.get("reloaded"))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 // Settings (sd:3438): the theme buttons are theme.js's; this script wires the sections width to shell.railWidth (sd:3445)
-// and says Saved after a change. Plugins (sd:12087) lists each registered plugin's declared keys. Fleet (sd:3989) lists the sd.* keys one value serves on every machine, Sweeps (sd:5109)
+// and says Saved after a change. Plugins (sd:12087) lists each registered plugin's declared keys, and (sd:15418) each
+// plugin with Update and Remove, the Install list, and the Restart a change needs. Fleet (sd:3989) lists the sd.* keys one value serves on every machine, Sweeps (sd:5109)
 // the Run sweep settings, and Dashboard (sd:5109) the dashboard lists and the adversarial review's model, from /api/settings.
 // It loads before shell.js, so it reads the shell once the page has loaded.
 window.PAGE_ATTENTION = { state: 'ok', n: 0, what: 'settings' };
@@ -69,7 +70,68 @@ function sections(S) {
         : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
     }
     for (const [key, text] of Object.entries(said)) { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; }
+    drawPlugins(doc);
   }
+  // sd:15418: each registered plugin, its description and the commit the dashboard loaded; the Install list; and, while
+  // what is registered differs from what the dashboard loaded at its start, the note and the Restart control.
+  const declares = a => [a.pages ? 'pages' : '', a.kinds.length ? `kinds: ${a.kinds.join(', ')}` : '',
+    a.config.length ? `settings: ${a.config.join(', ')}` : ''].filter(Boolean).join(', ') || 'no pages, kinds or settings';
+  const served = p => p.skipped ? `Not served: ${p.skipped}` : !p.loaded ? 'Not loaded yet'
+    : p.loaded_head ? `Loaded at ${p.loaded_head.slice(0, 12)}` : 'Loaded, from a folder outside git';
+  function drawPlugins(doc) {
+    put(document.getElementById('plugin-list'), html`${(doc.installed || []).map(p => html`<li>
+      <div class="what"><h3>${p.prefix || p.root}</h3><p>${p.description || 'No description'}</p>
+      <p class="src">${p.root}</p><p class="src">${served(p)}</p>${p.problem ? html`<p class="src">${p.problem}</p>` : ''}</div>
+      <div class="control act"><button class="btn quiet" type="button" data-update="${p.name}">Update</button>
+      <button class="btn quiet" type="button" data-remove="${p.name}">Remove</button></div></li>`)}`);
+    put(document.getElementById('plugin-install'), html`${(doc.available || []).map(a => html`<li>
+      <div class="what"><h3>${a.prefix || a.root}</h3><p>${a.description || 'No description'}</p>
+      <p class="src">${a.root}</p><p class="src">Declares ${declares(a)}</p></div>
+      <div class="control">${a.why ? html`<span class="src">${a.why}</span>`
+        : html`<button class="btn" type="button" data-install="${a.root}">Install</button>`}</div></li>`)}`);
+    const changes = doc.restart || [];
+    put(document.getElementById('plugin-restart'), changes.length ? html`<p class="note">Restart pending: ${changes.map(c => `${c.name} ${c.change}`).join(', ')}.
+      The dashboard reads its plugins when it starts.</p><button class="btn" type="button" data-restart>Restart dashboard</button>` : html``);
+  }
+  const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed' };
+  async function verb(v, name) {
+    const out = document.getElementById('plugins-out');
+    if (v === 'remove' && !await S.confirm({ title: `Remove ${name}?`, ok: 'Remove',
+      body: 'Its checkout and its settings stay. The dashboard drops its pages at the next restart.' })) return;
+    out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing' }[v]} ${name}…`;
+    try {
+      await S.post('/api/settings/plugins', { verb: v, name });
+      out.textContent = `${DONE[v]} ${name}. Restart the dashboard to serve the change.`;
+    } catch (err) {
+      out.textContent = err.status === 504 ? `Outcome unknown: ${err.message}` : `Not ${DONE[v].toLowerCase()}: ${err.message}`;
+    }
+    await read();
+  }
+  // The restart drops open pages for a few seconds: it asks first, then waits for /health to answer from a new process.
+  async function restart() {
+    const out = document.getElementById('plugins-out');
+    if (!await S.confirm({ title: 'Restart the dashboard?', ok: 'Restart',
+      body: 'Open pages lose the dashboard for a few seconds while it starts again with the plugins registered now.' })) return;
+    let was;
+    try { was = await S.post('/api/settings/restart', {}); } catch (err) { out.textContent = `Not restarted: ${err.message}`; return; }
+    out.textContent = 'Restarting the dashboard…';
+    for (let i = 0; i < 90; i++) {
+      await new Promise(done => setTimeout(done, 1000));
+      try {
+        const health = await (await fetch('/health', { cache: 'no-store' })).json();
+        if (health.pid && health.pid !== was.pid) { location.reload(); return; }
+      } catch (err) { /* down while it restarts */ }
+    }
+    out.textContent = 'The dashboard did not answer within 90 seconds. Health names its kickstart line.';
+  }
+  const on = (id, f) => document.getElementById(id).addEventListener('click', f);
+  on('plugin-list', e => {
+    const up = e.target.closest?.('[data-update]'), rm = e.target.closest?.('[data-remove]');
+    if (up) verb('update', up.dataset.update); else if (rm) verb('remove', rm.dataset.remove);
+  });
+  on('plugin-install', e => { const b = e.target.closest?.('[data-install]'); if (b) verb('add', b.dataset.install); });
+  on('plugin-restart', e => { if (e.target.closest?.('[data-restart]')) restart(); });
+  on('plugin-path-add', () => { const path = document.getElementById('plugin-path').value.trim(); if (path) verb('add', path); });
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
   async function save(key, shown, out, post) {
     out.textContent = 'Saving…';
