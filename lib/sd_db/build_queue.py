@@ -12,7 +12,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from . import paths, reads, sessions, writes
-from .build_asked import asked, bundle_asked, cap_question, own_asked
+from .build_asked import _asked, asked, bundle_asked, cap_question, own_asked
 from .build_base import (
     _REPO,
     AGAIN,
@@ -751,9 +751,12 @@ def drop_plan(connection, item: int, *, also: tuple[int, ...] = (), asked: int |
         raise BuildRefused(f"Drop refused: its lead sd:{current['item']} {waiting}; answer it, then Drop")
     # A lane entry on another branch holds the item's work (`held_elsewhere`, a hand split's own entry): that
     # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
+    # Nor one a run or teammate holds: parked on its question, it skips the queue that refused it (sd:13170).
     for one in dropped:
         if held_elsewhere(connection, one, last["branch"]):
             raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{one}'s work; let it end first")
+        if holder := _held(connection, one):
+            raise BuildRefused(f"Drop refused: {holder}")
     members = _members(connection, lead, current["status"])
     # A lane-failed bundle's rows all stay `done`, whatever its items did since: a member taken to planning and
     # back kept its row and replayed its old commits. Its members are the ones Fix sends back, in_progress and no
@@ -781,10 +784,10 @@ def drop_plan(connection, item: int, *, also: tuple[int, ...] = (), asked: int |
     # queue refused the drop on its park (class pass of pack sd:12143).
     items = _under_parks(connection, reads.items_by_ids(connection, [member["item"] for member in members]))
     # Nor is one a lane entry elsewhere holds kept, in any bundle: its commits ship with that entry.
-    # Nor, in a round-cap split, a member whose own question since the run's claim waits: the new lead's claim
-    # reads questions from its own start, and delivered it unanswered. Set aside, parked, as Retry (`drop_writes`).
-    waits = own_asked(connection, [member["item"] for member in members],
-                      asked_since(connection, lead, last["run"]), asked) if asked is not None else set()
+    # Nor a member whose question since the run's claim waits: the new lead's claim, reading questions from its own
+    # start, delivered it unanswered. Set aside and parked, as Retry (`drop_writes`, sd:13170); taken by id below.
+    since, ids = asked_since(connection, lead, last["run"]), [member["item"] for member in members]
+    waits = own_asked(connection, ids, since, asked) if asked is not None else set(_asked(connection, members, since))
     kept = [member for member in members if member["id"] not in gone and member["item"] not in waits
             and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)
             and not held_elsewhere(connection, member["item"], last["branch"])]
@@ -971,8 +974,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
         # enqueue had blocked it for that question (class pass of pack sd:12143).
         questions = _asked(connection, [{"item": one} for one in plan["aside"] if one not in dropped],
                        run(connection, plan["run"])["asked_since"])
-        for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
-                                      "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
+        for row in connection.execute(f"SELECT id, status, branch FROM item WHERE id IN ({marks}) "
+                                      "AND status != 'done'", plan["aside"]).fetchall():
             # One a lane entry on another branch holds is that entry's: left as it is (lead review of
             # build/sd-3059), as one a newer build or a live teammate owns.
             if row["id"] not in dropped and (not _ours(connection, row["id"], plan["lead"])
@@ -983,9 +986,12 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             # Under a park by hand, which stays, the move lands under it, as `_leave` moves one.
             status = writes.status_under_park(connection.execute(
                 "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
-            if status in ("in_progress", "blocked"):
+            # Off the branch only its run's block lifts (`_build_blocked`, before its row is cancelled below).
+            by_hand = (status == "blocked" and row["branch"] != plan["branch"] and row["id"] not in dropped
+                       and _build_blocked(connection, row["id"]) is None)
+            if status in ("in_progress", "blocked") and not by_hand:
                 transition(connection, row["id"], "ready", who=who, reason=how)
-            if row["id"] in questions:
+            if row["id"] in questions and not by_hand:
                 park(connection, row["id"], ("ready",), stamp,
                      f"Left its bundle in a {how}: its question note #{questions[row['id']]} waits on the operator; "
                      "item parked; Unpark it, then Build it")
@@ -997,7 +1003,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
                                "AND (id = ? OR parent = ?) AND scope = ? AND status = 'blocked'",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", row["id"], plan["lead"],
                                 plan["lead"], SCOPE))
-            set_item_fields(connection, row["id"], branch=None)
+            if row["branch"] == plan["branch"]:  # by id, whatever its branch says; one named since is theirs
+                set_item_fields(connection, row["id"], branch=None)
         for one in dropped:
             # A done lead leaves its bundle and nothing more: there is nothing left to build (pack sd:9863).
             if _done(items, one):
@@ -1006,6 +1013,10 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             if connection.execute("SELECT status FROM item WHERE id = ?", (one,)).fetchone()[0] == "blocked":
                 transition(connection, one, "ready", who=who, reason=how)
             add_note(connection, one, "comment", left[one])
+            if waiting := asked(connection, one):  # parked on its own question, not queued past it (sd:13170)
+                park(connection, one, ("ready",), stamp, f"Left its bundle in a {how}: it {waiting}; item parked; "
+                     "answer it, then Build it")
+                continue
             alone = queue(connection, [one], who=PICKUP if auto else who)
             # Built alone: a claim takes a row that counts a run as its own bundle (`_bundle`); no run row backs it.
             connection.execute("UPDATE build SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
@@ -1400,17 +1411,6 @@ def _retry_takes(connection, lead: int, status: str, selected: Collection[int] =
         _press_refusal(connection, connection.execute(_REPO, (member["item"],)).fetchone(), lead=lead,
                        riding=riding) is None
         for member in members if member not in behind and member["item"] not in asked)
-
-
-def _asked(connection, members: list[dict], since: str | None) -> dict[int, int]:
-    """The note id of each member item's question asked since the retried run's claim (`asked_since`) that still
-    waits on the operator (sd:10819): Retry leaves such a member out, parked. A question from before the build
-    did not stop that run from building the item, so it holds no Retry either; no run read (None), none holds.
-    The run's own question on the lead is not read here: Retry and Drop refuse on it first (sd:13852)."""
-    if since is None:
-        return {}
-    return {member["item"]: found["id"] for member in members
-            if (found := open_question(connection, [member["item"]], since, pending=True))}
 
 
 def left_with_commits(items: list[int], at: str) -> str:
