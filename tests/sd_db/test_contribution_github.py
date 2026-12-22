@@ -72,7 +72,7 @@ class PullCollection(unittest.TestCase):
         api = Api()
         timeline = api.rows["graphql"]
 
-        def graphql(gate=None):
+        def graphql():
             query = api.calls[-1][1]["query"]
             if "timelineItems" in query:
                 return timeline
