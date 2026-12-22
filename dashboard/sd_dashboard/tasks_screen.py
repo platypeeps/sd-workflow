@@ -207,10 +207,10 @@ def stale_idea(row, state: dict, *, now: str) -> bool:
 
 def ideas_waiting(connection, *, now: str) -> int:
     """How many ideas Decide's Ideas queue holds, as its tab counts them (`_decide_counts`): open, unparked, not
-    scheduled and not stale. Today's "to decide" line reads it (sd:11222) without the whole Tasks document: one read of
+    scheduled, not stale and no writing piece. Today's "to decide" line reads it (sd:11222) without the whole Tasks document: one read of
     the ideas and one of their notes' times."""
-    rows = [row for row in reads.backlog_items(connection, now=now)
-            if row["kind"] in reads.IDEA_KINDS and row["status"] != "done" and not is_scheduled(row)]
+    rows = [row for row in reads.backlog_items(connection, now=now) if row["kind"] in reads.IDEA_KINDS
+            and row["piece"] is None and row["status"] != "done" and not is_scheduled(row)]
     if not rows:
         return 0
     times = reads.note_times(connection, [row["id"] for row in rows])
@@ -226,10 +226,11 @@ def machine_filed(source, external_id) -> bool:
 def decide_queue(row: dict) -> str | None:
     """The Decide tab that lists a Tasks row, `ideas` or `followups`, or None for a row Tasks keeps (sd:11216).
 
-    Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea; a `followup` is a
-    followup, unless a run filed it (`machine`, sd:11218): Tasks keeps that one."""
+    Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea, unless it is a writing
+    piece: one is decided, and its kind stays idea (sd:15336); a `followup` is a followup, unless a run filed it
+    (`machine`, sd:11218): Tasks keeps both."""
     if row["kind"] in reads.IDEA_KINDS:
-        return "ideas"
+        return "ideas" if row.get("piece") is None else None
     return "followups" if row["kind"] == "followup" and not row.get("machine") else None
 
 
