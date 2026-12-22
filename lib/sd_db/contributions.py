@@ -783,7 +783,7 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
         attention, baseline = _pull_attention(value, state, contexts)
         state["context_events"] = contexts
         _undismiss(state, value)
-        state["observation"] = value
+        state["observation"] = contribution_attention.gate_kept(state["observation"], value)  # sd:15449
         state["ci_baseline"] = baseline
         if value["mergeable"] != "unknown":
             state["mergeability_baseline"] = value["mergeable"]

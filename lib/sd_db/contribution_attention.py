@@ -35,7 +35,7 @@ def merged(active: list[dict]) -> list[str]:
 
 
 def valid_gate(gate) -> bool:
-    """Whether a stored `merge_gate` is None or the shape `contribution_github._gate` gives, checked before use."""
+    """Whether a read `merge_gate` is None or the shape `contribution_github._gate` gives, checked before use."""
     return gate is None or (isinstance(gate, dict) and set(gate) == {"review_required", "checks"}
                             and type(gate["review_required"]) is bool and isinstance(gate["checks"], list)
                             and all(isinstance(name, str) and name for name in gate["checks"]))
@@ -48,8 +48,24 @@ def gate_checks(observation: dict) -> list[str]:
     return [] if gate.get("review_required") is not False else list(gate.get("checks") or [])
 
 
+def gate_kept(before: dict | None, value: dict) -> dict:
+    """`value`, a checked pull reading about to replace `before`, its gate saying `since` when it waits on
+    `gate_checks`: an approval changes no lane, so no lane note holds when the reviewers' wait ended.
+
+    A reading that still finds only checks left keeps the `since` it had, so a later approval moves nothing. The
+    first one after a reading that needed a review takes its newest approval, else its own time. Any other has
+    None: no reading saw the pull wait on reviewers, so an approval nobody asked for ends no wait."""
+    if gate_checks(value):
+        held = (before or {}).get("merge_gate") or {}
+        since = held.get("since") if gate_checks(before or {}) else None
+        if held.get("review_required") is True:
+            approved = [stamp(review["at"]) for review in value["reviews"] if review["state"] == "APPROVED"]
+            since = max(approved, default=stamp(value["observed_at"]))
+        value["merge_gate"] = {**value["merge_gate"], "since": since}
+    return value
+
+
 def gate_since(observation: dict, began: str) -> str:
-    """When a pull that waits on `gate_checks` stopped waiting on reviewers: its newest approval, since an approval
-    leaves the lane as it is, or `began`, its lane's start, when that is later or no one approved."""
-    approved = [review["at"] for review in observation.get("reviews") or [] if review["state"] == "APPROVED"]
-    return max(stamp(at) for at in (began, *approved))
+    """When a pull that waits on `gate_checks` stopped waiting on reviewers: `gate_kept`'s `since`, or `began`,
+    its lane's start, when that is later or no reading saw it wait on them."""
+    return max(began, (observation.get("merge_gate") or {}).get("since") or began)

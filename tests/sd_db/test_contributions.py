@@ -1411,7 +1411,8 @@ class UnlinkedWaits(ContributionCase):
 
     def test_a_merge_gate_of_the_wrong_shape_is_refused(self):
         gates: tuple[object, ...] = ({"review_required": "no", "checks": []}, {"review_required": False, "checks": "sd/local-gate"},
-                                     {"review_required": False, "checks": [""]}, {"checks": []}, ["sd/local-gate"])
+                                     {"review_required": False, "checks": [""]}, {"checks": []}, ["sd/local-gate"],
+                                     {"review_required": False, "checks": [], "since": T0})
         for gate in gates:
             with self.subTest(gate=gate), self.assertRaises(WorkflowError):
                 self.pull(53, observed_at=T3, merge_gate=gate)
@@ -1650,24 +1651,34 @@ class LaneNoteTests(ContributionCase):
         [stale] = c.pr_waits(self.db, now="2026-09-20T00:00:00+00:00")  # read over a day before: no current wait
         self.assertEqual((stale["on"], stale["checks"], stale["stale"]), (None, [], True))
 
-    def test_an_approval_ends_the_reviewers_span_and_starts_the_wait_on_the_check(self):
-        """sd:15449: the lane does not change on an approval, so the time to it stays the reviewers'; the newest
-        approval counts, and one before the lane began takes nothing from it."""
+    def check_wait(self, needed_review: bool):
+        """An item's pull whose lane began at T1, first read needing a review or not. The reader it gives reads it
+        again at T3 with `reviews`, held by the gate status alone, and says its wait."""
         task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
         c.configure(self.db, task, {"pull_url": URL}, who="operator")
-        self.observe(merge_gate={"review_required": True, "checks": ["sd/local-gate"]})
+        self.observe(merge_gate={"review_required": needed_review, "checks": ["sd/local-gate"]})
         [note] = c.lane_notes(self.db, task, URL)
         self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (T1, note["id"]))
-        gate = {"review_required": False, "checks": ["sd/local-gate"]}
 
         def wait(*reviews):
-            self.observe(observed_at=T3, merge_gate=gate, reviews=[
+            self.observe(observed_at=T3, merge_gate={"review_required": False, "checks": ["sd/local-gate"]}, reviews=[
                 {"id": f"review:{at}", "actor_id": "2", "state": state, "at": at} for state, at in reviews])
             [found] = c.pr_waits(self.db, now=T3)
             return found["on"], found["on_reviewers"], found["since"], found["waited"]
+        return wait
 
+    def test_the_approval_a_branch_needed_ends_the_reviewers_span_and_a_later_one_moves_nothing(self):
+        """sd:15449: an approval changes no lane, so the reading that first finds only checks left keeps when."""
+        wait = self.check_wait(needed_review=True)
         self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("COMMENTED", T3)), ("checks", 60, T2, 60))
-        self.assertEqual(wait(("APPROVED", T0)), ("checks", 0, T1, 120))
+        self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("APPROVED", T3)), ("checks", 60, T2, 60))
+
+    def test_an_approval_no_branch_asked_for_gives_the_reviewers_no_time(self):
+        wait = self.check_wait(needed_review=False)
+        self.assertEqual(wait(("APPROVED", T2)), ("checks", 0, T1, 120))
+
+    def test_an_approval_from_before_the_lane_began_takes_nothing_from_it(self):
+        self.assertEqual(self.check_wait(needed_review=True)(("APPROVED", T0)), ("checks", 0, T1, 120))
 
     def test_the_operator_can_name_a_work_items_pull_request(self):
         work = create_item(self.db, kind="task", title="Slice", status="in_progress", priority=3)
