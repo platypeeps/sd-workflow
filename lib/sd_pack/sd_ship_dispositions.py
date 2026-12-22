@@ -926,13 +926,13 @@ BUILD_FILINGS = (
     "json_extract(CASE WHEN json_valid(body) THEN body END, '$.proposal.bindings.branch') = ? ORDER BY id")
 
 
-def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int, str]]:
-    """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: its item and that
-    head. A filing another branch of the same name recorded, one git cannot place, or one a file of which
-    differs at `head` (`same_blob`), cites nothing."""
+def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int, str, list[str]]]:
+    """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: its item, that
+    head and every file the filing cites. A filing another branch of the same name recorded, one git
+    cannot place, or one a file of which differs at `head` (`same_blob`), cites nothing."""
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
 
-    places: dict[tuple[str, int], tuple[int, str]] = {}
+    places: dict[tuple[str, int], tuple[int, str, list[str]]] = {}
     for (body,) in operation.connection.execute(BUILD_FILINGS, (operation.repository.lower(), operation.branch)):
         value = json.loads(body)  # valid JSON: the query read it
         found = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
@@ -948,8 +948,9 @@ def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int,
         for row in proposal["findings"] if isinstance(proposal.get("findings"), list) else []:
             filed, cited = filing_places(row)
             # It judged the code at its head: once a file it names changes, the same line may hold another defect.
-            if cited and all(same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}):
-                places.update({(path, line): (filed, filed_at) for path, line in cited if line is not None})
+            files = sorted({path for path, _ in cited})
+            if cited and all(same_blob(operation.root, filed_at, head, path) for path in files):
+                places.update({(path, line): (filed, filed_at, files) for path, line in cited if line is not None})
     return places
 
 
@@ -970,7 +971,8 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     repeat matches by its own `path:line` among the places the filing cited (`build_filings`). A trigger that
     may not be filed (`may_file`: data loss, a secret leak, a trust boundary, none) still blocks. So does a
     repeat that cites a file changed since the filing's head, or a place that does not read: the filing
-    judged no such code (second review of this change).
+    judged no such code (second review of this change). Each row keeps in `cited` the files the filing cited,
+    as `carried_row` does: the repeat may drop one, and the next carry reads only what this row records.
 
     ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
     goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
@@ -978,12 +980,12 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     found = {}
     for row in rows:
         raw = row["raw_finding"]
-        filed, filed_at = places.get((raw.get("path"), raw.get("line")), (None, ""))
+        filed, filed_at, files = places.get((raw.get("path"), raw.get("line")), (None, "", []))
         cited = cited_places(raw) if filed is not None else None
         if cited and type(raw.get("line")) is int and may_file(raw.get("trigger")) and all(
                 same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
                 operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
-            found[row["index"]] = dict(row, response_disposition="rebutted", test=[], reason=(
+            found[row["index"]] = dict(row, response_disposition="rebutted", test=[], cited=files, reason=(
                 f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} (pack sd:15146)"))
     return found
 

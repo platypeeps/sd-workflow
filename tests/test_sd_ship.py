@@ -10159,15 +10159,17 @@ roles:
                     [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason}])
                 self.assertEqual(row is not None, holds)
 
-    def build_filed_branch(self, *, status: str = "planning", branch: str = "tiered") -> int:
+    def build_filed_branch(self, *, status: str = "planning", branch: str = "tiered", also: tuple[str, ...] = ()) -> int:
         """sd:15146. A branch whose build filed `UNMOVED` past the item's round cap, as
         `ReviewSteps.file_follow_up` records it, in its own words and evidence; the lane's
-        reader then reports it again, reworded, with fresh evidence. No lead pass."""
+        reader then reports it again, reworded, with fresh evidence. No lead pass. `also`: files the filing
+        cites beside its own, which the lane's reader does not repeat."""
         from sd_db.writes import record_state
         calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
         filed = create_item(self.connection, kind="task", status=status, repo=str(self.operator),
                             title="Review follow-up from build tiered: shared.py:1 top breaks a caller")
-        raw = {**self.UNMOVED, "summary": "top breaks a caller", "evidence": "the build's own repro"}
+        raw = {**self.UNMOVED, "summary": "top breaks a caller", "evidence": "the build's own repro",
+               "instances": [*self.UNMOVED["instances"], *also]}
         record_state(self.connection, "checkpoint", key=f"ship-adjudication:build-run:{'a' * 32}:{filed}", body={
             "decision": "accepted", "proposal": {
                 "bindings": {"repository": "fixture/repo", "branch": branch,
@@ -10230,6 +10232,18 @@ roles:
         self.commit_files({"caller.py": "import shared\n"})
         self.reader_reports(self.directory / "provider-calls", {
             **self.UNMOVED, "instances": ["shared.py:1", "caller.py:1"], "evidence": "python3 caller.py: Traceback"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+
+    def test_a_recorded_build_filing_keeps_the_files_it_first_cited(self):
+        """Lane review of build/sd-4667: the filing cited a caller the lane's repeat dropped. The recorded
+        ruling kept the repeat's files alone, so it carried on after main changed that caller."""
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import shared\n"})
+        self.build_filed_branch(also=("caller.py",))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.merge_main({"caller.py": "import shared\nshared.top()\n"})
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
             self.prepare()
         self.assertIn("findings", caught.exception.details, str(caught.exception))
