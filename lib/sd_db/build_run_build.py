@@ -570,7 +570,8 @@ class BuildSteps:
         builds it maps to, asked on a lead this build does not hold: those bundles ended for good, so no ruling
         round of theirs runs it (pack sd:14933). Never another bundle's: it ruled other work (review of it).
         That answer bounds an item only when it names the item's parked blockers (`parked_named`), and so does
-        any answer whose blockers no note holds whole (`cap_round`).
+        any answer whose blockers no note holds whole (`cap_round`); an applied answer bounds each item its
+        bundle held, as its ruling round ruled them whatever the notes cut (sd:15172).
         Any other member built apart leaves the answer to its lead's ruling round (sd:13852)."""
         from .needs_sweep import standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
         carried: set[int] = set()
@@ -591,20 +592,21 @@ class BuildSteps:
                 held = {item, *(member for (member,) in self.db.execute(
                     "SELECT build.item FROM runner_run JOIN build ON build.id = runner_run.build "
                     "OR build.parent = runner_run.build WHERE runner_run.id = ?", (asker[1],)))}
-                for member in held.intersection(items):
-                    if row is not lead and self.cap_round(row)[1] or self.parked_named(member, row, answer):
-                        bounds[member] = max(bounds.get(member, 0), answer)
-                if self.db.execute("SELECT 1 FROM runner_run WHERE id = ? AND build = ?",
-                                   (asker[1], self.row["build"])).fetchone():
-                    continue  # this build's own: `cap_answer` makes it the ruling round
+                mine = self.db.execute("SELECT 1 FROM runner_run WHERE id = ? AND build = ?",
+                                       (asker[1], self.row["build"])).fetchone()
                 # A ruling round notes its rulings on its lead, the question's item. Only a run of the asking build
                 # runs this answer's round (`cap_answer`): another build's ruling there rules its own blockers.
-                if not self.db.execute(
-                        "SELECT 1 FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
-                        "AND substr(body, 11, 32) IN (SELECT id FROM runner_run WHERE build = "
-                        "(SELECT build FROM runner_run WHERE id = ?)) LIMIT 1",
-                        (row["item"], answer, asker[1])).fetchone():
-                    carried.add(answer)
+                applied = not mine and self.db.execute(
+                    "SELECT 1 FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
+                    "AND substr(body, 11, 32) IN (SELECT id FROM runner_run WHERE build = "
+                    "(SELECT build FROM runner_run WHERE id = ?)) LIMIT 1",
+                    (row["item"], answer, asker[1])).fetchone()
+                for member in held.intersection(items):
+                    # Applied, the answer ruled the round's blockers, whatever the notes cut (sd:15172).
+                    if applied or row is not lead and self.cap_round(row)[1] or self.parked_named(member, row, answer):
+                        bounds[member] = max(bounds.get(member, 0), answer)
+                if not mine and not applied:
+                    carried.add(answer)  # this build's own: `cap_answer` makes it the ruling round
         return carried, bounds
 
     def cap_round(self, question: Any) -> tuple[str, bool]:
