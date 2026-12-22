@@ -7980,6 +7980,19 @@ class ItemCap(Case):
                 self.assertNotIn("The last review round left these blockers", prompt)
                 self.assertNotIn("1: fix - check the pin", prompt)
 
+    def test_an_applied_ruling_hides_no_parked_blocker_it_never_ruled(self):
+        """Review of build/sd-4668: an applied answer bounded each held item whatever its parked note held, so
+        a split member's blocker no ruling named left its own fresh build's brief. Only the blockers the ruling
+        round's notes name whole are hidden."""
+        def applied():
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: {self.RULED}")
+        parked = f"{self.RULED}; a.py:2 pin check"
+        prompt = self.held_split_apart_brief(parked=parked, between=applied)
+        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {parked}", prompt)
+
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
         answer of another bundle that held it, not the held split's, was carried and bounded its blockers."""

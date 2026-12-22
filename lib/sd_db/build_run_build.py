@@ -570,8 +570,8 @@ class BuildSteps:
         builds it maps to, asked on a lead this build does not hold: those bundles ended for good, so no ruling
         round of theirs runs it (pack sd:14933). Never another bundle's: it ruled other work (review of it).
         That answer bounds an item only when it names the item's parked blockers (`parked_named`), and so does
-        any answer whose blockers no note holds whole (`cap_round`); an applied answer bounds each item its
-        bundle held, as its ruling round ruled them whatever the notes cut (sd:15172).
+        any answer whose blockers no note holds whole (`cap_round`); an applied answer's ruling notes name
+        their blockers whole too, whatever the round's note cut (sd:15172).
         Any other member built apart leaves the answer to its lead's ruling round (sd:13852)."""
         from .needs_sweep import standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
         carried: set[int] = set()
@@ -596,14 +596,16 @@ class BuildSteps:
                                        (asker[1], self.row["build"])).fetchone()
                 # A ruling round notes its rulings on its lead, the question's item. Only a run of the asking build
                 # runs this answer's round (`cap_answer`): another build's ruling there rules its own blockers.
-                applied = not mine and self.db.execute(
-                    "SELECT 1 FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
+                applied = [] if mine else [body for (body,) in self.db.execute(
+                    "SELECT body FROM note WHERE item = ? AND id > ? AND body GLOB 'Build run * ruling [0-9]* at *' "
                     "AND substr(body, 11, 32) IN (SELECT id FROM runner_run WHERE build = "
-                    "(SELECT build FROM runner_run WHERE id = ?)) LIMIT 1",
-                    (row["item"], answer, asker[1])).fetchone()
+                    "(SELECT build FROM runner_run WHERE id = ?))",
+                    (row["item"], answer, asker[1]))]
+                # Applied, each ruling names its blocker whole, whatever the round's note cut (sd:15172); one cut
+                # at `FINDING_MAX` names none.
+                ruled = [body.partition(". Blocker: ")[2] for body in applied if len(body) < build.FINDING_MAX]
                 for member in held.intersection(items):
-                    # Applied, the answer ruled the round's blockers, whatever the notes cut (sd:15172).
-                    if applied or row is not lead and self.cap_round(row)[1] or self.parked_named(member, row, answer):
+                    if row is not lead and self.cap_round(row)[1] or self.parked_named(member, row, answer, ruled):
                         bounds[member] = max(bounds.get(member, 0), answer)
                 if not mine and not applied:
                     carried.add(answer)  # this build's own: `cap_answer` makes it the ruling round
@@ -624,18 +626,19 @@ class BuildSteps:
             return "", False
         return said["body"], len(said["body"]) < build.FINDING_MAX
 
-    def parked_named(self, item: int, question: Any, answer: int) -> bool:
+    def parked_named(self, item: int, question: Any, answer: int, ruled: list[str] | None = None) -> bool:
         """Whether the brief of round-cap `question`'s answer holds, whole, every blocker of the newest note parked
         on `item` before `answer`, so the answer rules them (lane review of build/sd-4579). A line the question
         cut names none unless the round's note holds it whole (`cap_round`). Nor does a blocker worded another
-        way: the builder checks it against the code."""
+        way: the builder checks it against the code. Each blocker in `ruled`, from an applied round's notes,
+        names one too (sd:15172)."""
         parked = self.db.execute(
             "SELECT body FROM note WHERE item = ? AND id < ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
             (item, answer, build.REVIEWED + "%")).fetchone()
         said, whole = self.cap_round(question)
         lines = (f"\n{said[len(build.ROUND_BLOCKERS):]}".split("\n- ")[1:] if said and whole else
                  re.findall(r"^[0-9]{1,6}\. (.+)$", question["body"] or "", re.M))
-        named = "|".join(re.escape(" ".join(line.split())) for line in lines)
+        named = "|".join(re.escape(" ".join(line.split())) for line in [*lines, *(ruled or [])] if line.strip())
         return bool(parked and named) and re.fullmatch(
             rf"(?:The last review round left these blockers: )?(?:{named})(?:; (?:{named}))*",
             " ".join(parked["body"][len(build.REVIEWED):].split())) is not None
