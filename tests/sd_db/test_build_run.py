@@ -3522,6 +3522,58 @@ class Supervise(Case):
         self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
         self.assertIn("no gate slot", ended["why"])
 
+    def gate_check_refuses(self, stderr: str, *, main_moves=False, sd_review=("blocking", "offdelta", "clean")):
+        """A managed gate whose `sd-check` ran no check: exit 2, no report, its reason on stderr (sd:15203)."""
+        said = json.dumps({"exit_code": 2, "status": "failure", "summary": "sd-check error (exit 2)",
+                           "report": None, "stderr": stderr})
+        tools = self.root / "tools"
+        # `main_moves`: the first check moves origin's main on, as a migration landing under the run does.
+        origin, moved = str(self.root / "origin.git"), str(tools / "moved")
+        move = (f"import os, subprocess\nif not os.path.exists({moved!r}):\n    open({moved!r}, 'w').close()\n"
+                f"    git = ['git', '--git-dir', {origin!r}]\n"
+                "    tree = subprocess.run([*git, 'rev-parse', 'main^{tree}'], capture_output=True, text=True).stdout\n"
+                "    new = subprocess.run([*git, '-c', 'user.name=operator', '-c', 'user.email=operator@example.test',"
+                " 'commit-tree', tree.strip(), '-p', 'main', '-m', 'chore: main moves on'], capture_output=True,"
+                " text=True).stdout\n"
+                "    subprocess.run([*git, 'update-ref', 'refs/heads/main', new.strip()], check=True)\n")
+        (tools / "check.py").write_text(f"import sys\n{move if main_moves else ''}print({said!r})\nsys.exit(1)\n",
+                                        encoding="utf-8")
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
+                                         check=[sys.executable, str(tools / "check.py")])
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1", "fix"], sd_review=list(sd_review))
+        return self.supervisor(checks=lambda work: []).run()
+
+    def asked(self):
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE kind = 'question'").fetchone()[0]
+
+    def test_a_check_that_could_not_run_ends_the_run_with_its_refusal(self):
+        """sd:15203: `sd-check` answered exit 2 with no report, and the run took it for a review blocker: a
+        round, then the round-cap question. A check that did not run is no code blocker."""
+        ended = self.gate_check_refuses("sd-check: the configuration did not read")
+        self.assertEqual((ended.get("outcome"), len(self.calls("claude"))), ("blocked", 2), ended)
+        self.assertIn("the configuration did not read", self.latest()["detail"])
+        self.assertEqual((self.latest()["review_round"], self.asked()), (1, 0))
+
+    def test_schema_too_new_with_the_base_merged_already_ends_on_the_refusal(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63")
+        self.assertEqual((ended.get("outcome"), len(self.calls("claude"))), ("blocked", 2), ended)
+        self.assertIn("SchemaTooNew", self.latest()["detail"])
+        self.assertIn("merged already", self.latest()["detail"])
+        self.assertEqual((self.latest()["review_round"], self.asked(), len(self.calls("gate"))), (1, 0, 1))
+
+    def test_schema_too_new_merges_the_base_once_and_reviews_the_merged_head(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
+                                        main_moves=True)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        work = self.supervisor().work
+        support.git(work, "merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual((len(self.calls("claude")), len(self.calls("sd-review")), self.asked()), (2, 3, 0))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE body LIKE '%checking again, once'"
+                                         ).fetchone()[0], 1)
+
     def test_a_filed_follow_up_is_a_rebuttal_the_lane_review_honours(self):
         """Review of sd:9769: the lane reviews the branch again; the same finding must not block it there."""
         import importlib.machinery

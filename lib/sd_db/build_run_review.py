@@ -117,7 +117,7 @@ class ReviewSteps:
         # A check the last round failed runs again first: one that still fails spends no review (sd:10914).
         # ponytail: the whole check, not only its failing tests; a narrower rerun if the gate's cost bites.
         rerun = self.own_checks(head) if self.known_failure() else None
-        if isinstance(rerun, dict):
+        if isinstance(rerun, (dict, str)):
             return rerun
         if rerun:
             return self.blocked_round(rerun, head)
@@ -125,7 +125,7 @@ class ReviewSteps:
             # The review that found the blockers judged this very tree; a second one only rewords them (sd:14779).
             # Its blocking report ran no gate: the repository's checks run here, once.
             failed = rerun if rerun is not None else self.own_checks(head)
-            if isinstance(failed, dict):
+            if isinstance(failed, (dict, str)):
                 return failed
             if failed:
                 return self.blocked_round(failed, head)
@@ -184,7 +184,10 @@ class ReviewSteps:
         if prior and answer["status"] == "blocking" and answer.get("complete") and answer.get("covers"):
             new, blockers = self.deferred(answer, prior, head)
             if ungated and not blockers and checked is None:  # before any rebuttal: a failed check, a fix round
-                checked = self.own_checks(head)
+                ran = self.own_checks(head)
+                if isinstance(ran, str):  # the base merged in: review the merged head (sd:15203)
+                    return ran
+                checked = ran
             answer = self.file_new_findings(answer, prior, head, rebut=not checked, split=(new, blockers))
             if isinstance(checked, dict):
                 return checked
@@ -197,7 +200,7 @@ class ReviewSteps:
             return self.blocked_round(answer["held"], head)
         if answer["status"] in ("clean", "advisory", "skipped"):
             failed = checked if checked is not None else self.own_checks(head) if ungated else []
-            if isinstance(failed, dict):
+            if isinstance(failed, (dict, str)):
                 return failed
             if failed:
                 return self.blocked_round(failed, head)
@@ -1121,13 +1124,14 @@ class ReviewSteps:
                                  "findings": [{"raw_finding": raw, "response_disposition": "rebutted", "ruled": True,
                                                "reason": f"filed as follow-up sd:{filed}: {reason}" if filed else reason}]}})
 
-    def own_checks(self, head: str) -> list[dict] | dict:
+    def own_checks(self, head: str) -> list[dict] | dict | str:
         """Run the checks `sd-review` did not at `head`, each in a gate slot; a blocker per failure: a managed
         repository's gate (`sd gate check`), an unmanaged one's own entrypoints.
 
         No check found is noted on the lead item and passes: a repository with none did not fail one.
         Entrypoints that do not read are a configuration fault, no code blocker: the run's blocked end (a
-        dict), not a paid fix round; a `git` that gave no answer raises `Unread` in `checks`.
+        dict), not a paid fix round; a `git` that gave no answer raises `Unread` in `checks`. A gate whose
+        `sd-check` could not run is `not_run`'s: that end, or "reviewing" once it merged the base.
         """
         if self.checks is None:
             return []
@@ -1167,6 +1171,9 @@ class ReviewSteps:
                     summary, timed_out = _gate_said(out)
                     if timed_out:
                         raise Unread(f"sd gate check ran no check at {head[:12]}: no gate slot came free in its bound")
+                    refusal = _not_run(out)
+                    if refusal is not None:  # sd-check ran no check (exit 2): no code blocker, no round (sd:15203)
+                        return self.not_run(refusal, head)
                     tail = summary or tail
                 return [{"path": said, "line": "-", "summary": f"exit {code}: {tail.strip()[-1500:]}"}]
             # A check that rewrote a tracked file tested a tree `head` does not hold; an unread status raises Unread.
@@ -1179,6 +1186,30 @@ class ReviewSteps:
             passed.append(f"`{said}`")
         self.note(self.lead, f"Build run {self.ident}: {', '.join(passed)} passed at {head[:12]}")
         return []
+
+    def not_run(self, refusal: str, head: str) -> dict | str:
+        """`sd-check` refused to run at `head` (exit 2, no report): for `SchemaTooNew`, the base merged in once a
+        run and the review step again, at the merged head; else the run's blocked end with the refusal as its
+        reason. Neither charges a review round or asks a round-cap question (sd:15203)."""
+        reason = f"sd-check ran no check at {head[:12]} (exit 2): {refusal.strip()[-500:]}"
+        mark = "schema-merge"
+        if "SchemaTooNew" not in refusal or mark in self.marks:
+            return self.finish("blocked", reason)
+        base = self.base()
+        # Marked before the merge: a replay that finds it merges no second time, and ends on the refusal.
+        self.once(mark, lambda: self.note(self.lead, f"Build run {self.ident}: {reason}; merging {base} and "
+                                                     f"checking again, once"))
+        git = [*self.tools.git, "-C", str(self.work)]
+        fetched = self.child([*git, "fetch", "-q", "--no-tags", "origin",
+                              f"+refs/heads/{base.removeprefix('origin/')}:refs/remotes/{base}"],
+                             cwd=self.work, name="worktree") == 0
+        if not fetched or self.child([*git, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit",
+                                      "--no-overwrite-ignore", base], cwd=self.work, name="worktree") != 0:
+            self.child([*git, "merge", "--abort"], cwd=self.work, name="worktree")
+            return self.finish("blocked", f"{reason}; merging {base} did not complete, see {self.out('worktree')}")
+        if self.head() == head:
+            return self.finish("blocked", f"{reason}; {base} is merged already, so a newer pack must land first")
+        return "reviewing"
 
     def refused(self) -> bool:
         """The gate's own refusal ends `checks.err`; a check that exits 125 itself prints no such line."""
@@ -1289,6 +1320,18 @@ class ReviewSteps:
                  + (f" (class {row.get('family')}; instances: {', '.join(map(str, row['instances']))})"
                     if isinstance(row.get("instances"), list) and row["instances"] else "") for row in blockers]
         return "; ".join(lines[:limit]) if limit else "\n".join(f"- {line}" for line in lines)
+
+
+def _not_run(out: str) -> str | None:
+    """What `sd-check` said when `sd gate check`'s result is its exit 2 with no report, a check that did not run
+    (a configuration fault, `SchemaTooNew`); None for any other result, or one that is not JSON (sd:15203)."""
+    try:
+        said = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(said, dict) or said.get("exit_code") != 2 or said.get("report") is not None:
+        return None
+    return " ".join(str(said.get(key) or "") for key in ("summary", "stderr")).strip() or "no reason given"
 
 
 def _gate_said(out: str) -> tuple[str, bool]:
