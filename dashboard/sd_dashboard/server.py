@@ -1469,21 +1469,19 @@ class Dashboard(BaseHTTPRequestHandler):
 
     def _research_source(self, context, key: str, query: str) -> None:
         """A ledger row's stored file, from its checkout or the bulk root, opened in its own tab (sd:11630)."""
-        from . import research_screen
-        from .research_deck import _root
-        from .source_intake import _bulk_root
+        from .source_intake import SOURCE_TYPES, _bulk_root, repo_root, source_file
 
         if not self._session(context):
             return self._page(403, f"Reload the page to open a source: {SESSION_ENDED}")
         file = (parse_qs(query).get("file") or [""])[0]
         try:
-            found = research_screen.source_file(_root(), key, file, _bulk_root() if file.startswith("/") else None)
+            found = source_file(repo_root(), key, file, _bulk_root() if file.startswith("/") else None)
             if found is None:
                 return self._page(404, "No stored source at this address.")
             body = found.read_bytes()
         except (OSError, subprocess.SubprocessError) as problem:
             return self._page(503, str(problem))
-        kind = research_screen.SOURCE_TYPES[found.suffix.lower()]
+        kind = SOURCE_TYPES[found.suffix.lower()]
         # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.
         policy = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
                   if kind.startswith("text/html") else "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
@@ -1492,13 +1490,14 @@ class Dashboard(BaseHTTPRequestHandler):
 
     def _research_deck(self, context, key: str) -> None:
         """One experiment's built status deck, `docs/dashboard/deck.pptx` in its checkout, as a download (pack sd:5525)."""
-        from .research_deck import built
+        from .source_intake import repo_root, research_checkout
 
         if not self._session(context):
             return self._page(403, f"Reload the page to download a deck: {SESSION_ENDED}")
-        found = built(key)
+        checkout = research_checkout(repo_root(), key)
+        found = None if checkout is None else checkout / "docs" / "dashboard" / "deck.pptx"
         try:
-            body = found.read_bytes() if found is not None else None
+            body = found.read_bytes() if found is not None and found.is_file() and not found.is_symlink() else None
         except OSError as problem:
             return self._page(503, str(problem))
         if body is None:

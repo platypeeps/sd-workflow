@@ -638,6 +638,26 @@ class TheGateRefresh(FixCase):
 
     piece = TheGrill.piece
 
+    def setUp(self):
+        super().setUp()
+        import research_engine
+        self.enterContext(research_engine.loaded())  # the research plugin's engine, so Research may start (sd:13594)
+
+    def test_research_without_the_research_plugin_starts_no_session(self):
+        """Lane review of sd:13594: the sd-research skill ships with the research plugin, so without it a Research
+        refresh started a session told to run a skill it does not have; it is refused before any launch."""
+        self.running()
+        item = self.piece()
+        config = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": config}))
+        self.enterContext(patch.dict(sys.modules))
+        sys.modules.pop("sd_research_publish", None)
+        launched = len(self.calls())
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("research plugin", said["error"])
+        self.assertEqual(len(self.calls()), launched)
+
     def test_each_gate_starts_its_skill_line_in_the_pieces_repository(self):
         self.running()
         item = self.piece()

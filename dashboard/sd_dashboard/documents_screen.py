@@ -161,12 +161,16 @@ def _checkout(root: documents.Root) -> Path | None:
 
 def _render_key(base: Path, checkout: Path) -> str:
     """The checkout key Research's render takes (sd:5884): the checkout's path under the repo root, when
-    `research_screen.checkout` resolves it back; "" otherwise, so the page says why Render is off."""
-    from . import research_screen
+    `research_checkout` resolves it back and the research plugin's page, which answers the render (sd:13594), is loaded;
+    "" otherwise, so the page says why Render is off."""
+    from . import v2
+    from .source_intake import research_checkout
 
+    if v2.action("/api/research/render") is None:
+        return ""
     try:
         key = checkout.resolve().relative_to(base.resolve()).as_posix()
-        return key if research_screen.checkout(base, key) is not None else ""
+        return key if research_checkout(base, key) is not None else ""
     except (OSError, RuntimeError, ValueError):
         return ""
 

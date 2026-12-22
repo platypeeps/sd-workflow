@@ -29,9 +29,6 @@ PROMPTS = {
         "health.md": ("machine health",),
         "open-threads.md": ("open threads", "collect followups"),
     },
-    "sd-research-repo": {
-        "fleet-review.md": ("review my research repos",),
-    },
     "sd-status": {
         "deep.md": ("/sd-status deep",),
     },
@@ -815,14 +812,11 @@ class ReviewRoundFixes(unittest.TestCase):
 
     def test_review_batch_questions_go_to_the_review_page(self):
         """A review batch's questions are labelled on the dashboard, not answered with --answers."""
-        for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md")):
-            with self.subTest(reference=name):
-                self.assertIn("dashboard's Review page", reference(skill, name))
+        self.assertIn("dashboard's Review page", reference("sd-next", "triage.md"))
 
     def test_each_state_move_names_its_command(self):
         """`unpark`, `set it ready` and `retry` are verbs of real commands; say which."""
-        for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md"),
-                            ("sd-status", "deep.md")):
+        for skill, name in (("sd-next", "triage.md"), ("sd-status", "deep.md")):
             with self.subTest(reference=name):
                 self.assertIn("sd task status N ready", reference(skill, name))
         triage = reference("sd-next", "triage.md")
@@ -1091,8 +1085,7 @@ class ReviewRoundFixes(unittest.TestCase):
 
     def test_item_writes_bind_to_the_revision_read(self):
         """A status move or a cancel decided from a read carries that read's revision."""
-        for skill, name in (("sd-next", "triage.md"), ("sd-research-repo", "fleet-review.md"),
-                            ("sd-status", "deep.md")):
+        for skill, name in (("sd-next", "triage.md"), ("sd-status", "deep.md")):
             with self.subTest(reference=name):
                 self.assertIn("--if-revision <revision>", reference(skill, name))
         self.assertIn("sd builds cancel <build> --if-revision <revision>",
@@ -1137,21 +1130,12 @@ class ScopeOfEachWrite(unittest.TestCase):
                 self.assertNotIn("--answers", text)
                 self.assertNotIn("AskUserQuestion", text)
 
-    def test_the_fleet_review_reads_and_acts_on_the_reviewed_repos_only(self):
-        """fleet-review.md:21: `sd today --here` is one checkout; its Decisions rows reach other repos."""
-        text = reference("sd-research-repo", "fleet-review.md")
-        self.assertNotIn("sd today --here", text)
-        self.assertIn("sd today --only <name>", text)
-        ask = text.split("## 6. Ask\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("items of the reviewed repos only", ask)
-
     # Class pass, round 3 (sd:10821): a run predicts what a press will queue. The press picks the bundle a
     # Retry takes (`_retry_row`: the one that ran last, past a newer build cancelled before its claim), so a
     # check of the bundle the run guessed missed a questioned member. No run names a bundle now: a question
     # on any item of a repository holds every press there, and the deep run presses only items it filed.
 
-    PRESSING = ("skills/sd-next/references/triage.md", "skills/sd-research-repo/references/fleet-review.md",
-                "skills/sd-status/references/deep.md")
+    PRESSING = ("skills/sd-next/references/triage.md", "skills/sd-status/references/deep.md")
 
     def test_the_pressing_runs_are_the_ones_listed(self):
         """Read from the files: every reference that prescribes a press is held to the rules below."""
@@ -1176,12 +1160,6 @@ class ScopeOfEachWrite(unittest.TestCase):
                 self.assertIn("planning, ready, blocked or parked", text)
                 # No per-item skip stands in for the hold: a skipped item's sibling pressed it anyway.
                 self.assertNotRegex(text, r"Skip an item with an open question note")
-
-    def test_the_fleet_review_sets_ready_only_where_no_question_holds(self):
-        """fleet-review.md:46: a ready item is auto-picked, so a held repository sets none ready."""
-        rule = reference("sd-research-repo", "fleet-review.md").split("## 3.", 1)[1].split("\n## ", 1)[0]
-        ready = next(line for line in rule.splitlines() if "unblock it and set it ready" in line)
-        self.assertIn("and its repository has no open question (step 0 holds it)", ready)
 
     def test_the_deep_run_presses_only_items_it_filed(self):
         """A new item has no bundle: its press queues it alone. An older item's build is triage's."""
@@ -1215,10 +1193,9 @@ class ScopeOfEachWrite(unittest.TestCase):
 
     def test_a_press_after_an_answer_reads_the_questions_again(self):
         """The read before the asking is older than the answers: an answered question would still hold."""
-        triage, fleet = reference("sd-next", "triage.md"), reference("sd-research-repo", "fleet-review.md")
+        triage = reference("sd-next", "triage.md")
         parts = {"triage step 4": triage.split("\n4. Ask\n", 1)[1].split("\n5. Report", 1)[0],
-                 "park review": triage.split("## Park review\n", 1)[1],
-                 "fleet step 6": fleet.split("## 6. Ask\n", 1)[1]}
+                 "park review": triage.split("## Park review\n", 1)[1]}
         for name, part in parts.items():
             with self.subTest(part=name):
                 self.assertIn("read its open question notes again", part)

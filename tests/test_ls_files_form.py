@@ -115,7 +115,7 @@ PROSE_SUFFIX = ".md"
 #: a collapsed scan. Excluded by directory and not by extension, so a second
 #: binary asset lands in the same place or not at all. The dashboard's fonts
 #: came with it from the system checkout (sd:5987) and are its static files.
-ASSET_PREFIX = ("bin/fonts/", "dashboard/sd_dashboard/v2/static/fonts/")
+ASSET_PREFIX = ("dashboard/sd_dashboard/v2/static/fonts/",)
 
 #: Floors, not counts. They fail when the scan stops reaching the repository
 #: -- a moved directory, a recogniser that matches nothing -- and they do not
