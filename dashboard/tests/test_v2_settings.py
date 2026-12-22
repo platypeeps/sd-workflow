@@ -949,9 +949,9 @@ class TheFleetSection(unittest.TestCase):
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
 #: one without, and an Install list of one installable manifest and one whose prefix another plugin holds.
 PLUGINS_DOC = {**FLEET_DOC, "plugins": [], "plugins_reason": "", "restart": [], "installed": [
-    {"name": "aa", "prefix": "aa", "root": "/example/alpha", "description": "Adds alpha's rows.", "head": "a" * 40,
+    {"name": "aa", "prefix": "aa", "root": "/example/alpha", "description": "Adds alpha's rows.",
      "loaded": True, "loaded_head": "a" * 40, "skipped": "", "problem": ""},
-    {"name": "bb", "prefix": "bb", "root": "/example/beta", "description": None, "head": None, "loaded": True,
+    {"name": "bb", "prefix": "bb", "root": "/example/beta", "description": None, "loaded": True,
      "loaded_head": None, "skipped": "", "problem": ""}], "available": [
     {"root": "/example/plugins/demo", "prefix": "dm", "description": "A demo page.", "pages": True, "kinds": [],
      "config": ["greeting"], "why": ""},
