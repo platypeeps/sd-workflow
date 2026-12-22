@@ -1387,7 +1387,8 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
     (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`; a span after the pull request closed or merged is no
     wait, whatever attention its lane still shows. `to_merge` is the first `open` note to the first `merged` one
     after it, or None: a pull request first seen merged has no time to merge (sd:7908). `open` is a pull request still
-    open in a waiting lane, `on` who it waits on (`you`, `reviewers`, `checks`, sd:15449), `since` when that lane began.
+    open in a waiting lane, `on` who it waits on (`you`, `reviewers`, `checks`, sd:15449), `since` when that lane began,
+    or the wait on checks (`gate_since`).
     With `errors`, an item whose metadata is malformed is said there and skipped (sd:7863); without, it fails the read.
     `mine` is `operator_pull` of the pull request's observation: True, False, or None when not known (sd:8084).
 
@@ -1398,29 +1399,28 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
     found = []
     for row, metadata in _registered(connection, errors):
         url = metadata.get("pull_url")
-        if not url:
-            continue
-        notes = lane_notes(connection, row["id"], url)
+        notes = lane_notes(connection, row["id"], url) if url else []
         if not notes:
             continue
         last = notes[-1]
-        observation = snapshot(connection, "github:" + url)["observation"]
+        observation = snapshot(connection, f"github:{url}")["observation"]
         current = last["state"] == "open" and (last["lane"] in ON_YOU or last["lane"] in ON_REVIEWERS)
         stale = current and _stale(observation or {}, end)
         cap = _reading_end(observation or {}, last["at"]) if stale else end
         checks = contribution_attention.gate_checks(observation or {}) if current and not stale and last["lane"] in ON_REVIEWERS else []
+        since = contribution_attention.gate_since(observation or {}, last["at"]) if checks else last["at"]
         spans = {"you": 0, "reviewers": 0}
         for note, after in zip(notes, [*notes[1:], None], strict=True):
             who = "you" if note["lane"] in ON_YOU else "reviewers" if note["lane"] in ON_REVIEWERS else None
-            if who and note["state"] == "open" and not (checks and after is None):  # closed or merged waits on no one
-                spans[who] += _seconds(note["at"], after["at"] if after else cap)
+            if who and note["state"] == "open":  # a closed or merged pull request waits on no one
+                spans[who] += _seconds(note["at"], after["at"] if after else since if checks else cap)
         opened = next((index for index, note in enumerate(notes) if note["state"] == "open"), len(notes))
         merged = next((note for note in notes[opened:] if note["lane"] == "merged" or note["state"] == "merged"), None)
         waiting = current and not stale
         found.append({"item": row["id"], "title": row["title"], "repo": row["repo"], "status": row["status"],
                       "url": url, "lane": last["lane"], "state": last["state"], "open": waiting,
                       "on": ("you" if last["lane"] in ON_YOU else "checks" if checks else "reviewers") if waiting else None,
-                      "checks": checks, "since": last["at"], "waited": _seconds(last["at"], end) if waiting else None,
+                      "checks": checks, "since": since, "waited": _seconds(since, end) if waiting else None,
                       "on_you": spans["you"], "on_reviewers": spans["reviewers"], "mine": operator_pull(observation),
                       "to_merge": _seconds(notes[opened]["at"], merged["at"]) if merged else None, "approximate": False,
                       "draft": last["state"] == "open" and _drafted(observation or {}), "stale": stale})

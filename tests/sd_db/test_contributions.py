@@ -1650,6 +1650,25 @@ class LaneNoteTests(ContributionCase):
         [stale] = c.pr_waits(self.db, now="2026-09-20T00:00:00+00:00")  # read over a day before: no current wait
         self.assertEqual((stale["on"], stale["checks"], stale["stale"]), (None, [], True))
 
+    def test_an_approval_ends_the_reviewers_span_and_starts_the_wait_on_the_check(self):
+        """sd:15449: the lane does not change on an approval, so the time to it stays the reviewers'; the newest
+        approval counts, and one before the lane began takes nothing from it."""
+        task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
+        c.configure(self.db, task, {"pull_url": URL}, who="operator")
+        self.observe(merge_gate={"review_required": True, "checks": ["sd/local-gate"]})
+        [note] = c.lane_notes(self.db, task, URL)
+        self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (T1, note["id"]))
+        gate = {"review_required": False, "checks": ["sd/local-gate"]}
+
+        def wait(*reviews):
+            self.observe(observed_at=T3, merge_gate=gate, reviews=[
+                {"id": f"review:{at}", "actor_id": "2", "state": state, "at": at} for state, at in reviews])
+            [found] = c.pr_waits(self.db, now=T3)
+            return found["on"], found["on_reviewers"], found["since"], found["waited"]
+
+        self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("COMMENTED", T3)), ("checks", 60, T2, 60))
+        self.assertEqual(wait(("APPROVED", T0)), ("checks", 0, T1, 120))
+
     def test_the_operator_can_name_a_work_items_pull_request(self):
         work = create_item(self.db, kind="task", title="Slice", status="in_progress", priority=3)
         c.configure(self.db, work, {"pull_url": URL}, who="operator")

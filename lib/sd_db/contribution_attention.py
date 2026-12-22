@@ -8,6 +8,7 @@ whether it waits on a required check, not reviewers (sd:15449).
 from __future__ import annotations
 
 from .shadow_sync import parse_iso
+from .writes import stamp
 
 REPLIED = " · you replied after this"
 
@@ -45,3 +46,10 @@ def gate_checks(observation: dict) -> list[str]:
     and its head has not finished each one, as a gate status that never posted. [] when unknown or none."""
     gate = observation.get("merge_gate") or {}
     return [] if gate.get("review_required") is not False else list(gate.get("checks") or [])
+
+
+def gate_since(observation: dict, began: str) -> str:
+    """When a pull that waits on `gate_checks` stopped waiting on reviewers: its newest approval, since an approval
+    leaves the lane as it is, or `began`, its lane's start, when that is later or no one approved."""
+    approved = [review["at"] for review in observation.get("reviews") or [] if review["state"] == "APPROVED"]
+    return max(stamp(at) for at in (began, *approved))
