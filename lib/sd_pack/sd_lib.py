@@ -1087,7 +1087,6 @@ def review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathli
     because `sd_review_slots` imports this module.
     """
     import sd_review_slots
-
     return sd_review_slots.hold_review_slot(result, environ, root, bound_seconds)
 
 
@@ -1111,14 +1110,15 @@ def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = 
     imported = import_sd_db()
     if imported.module is None:
         raise DatabaseUnreadable(f"the workflow database cannot be read: {imported.problem}")
-    # The checkout's lib, imported above.
     from sd_db import database as sd_database  # noqa: PLC0415
     from sd_db import hub as sd_hub  # noqa: PLC0415
     home = env.get("HOME") or None
-    if not sd_hub.configured(home) and not sd_database.local_path(home).exists():
+    # Only a command that loaded sd_store can have opened a --database; never import it here (isolated copies of this file).
+    sd_store = sys.modules.get("sd_store")
+    if not (store := sd_store.opened_database() if sd_store else None) and not sd_hub.configured(home) and not sd_database.local_path(home).exists():
         return None
     try:
-        return imported.module.connect(write=write, home=home)
+        return imported.module.connect(store, write=write, home=home)
     except Exception as error:  # noqa: BLE001 - any open failure is an unknown answer, named
         raise DatabaseUnreadable(f"the workflow database did not open: {type(error).__name__}: {error}") from None
 
@@ -1746,8 +1746,8 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     """`kind`'s object on the repository row `root` is a checkout of, or None when the row declares none (sd:5109).
 
     Resolved through `registered_base`, as `repo_ci` is, so a linked worktree, a runner clone and a gate's
-    detached worktree read their repository's row. The machine's own store answers, for every reader: a
-    command's `--database` is not asked, so two readers of one declaration never ask two stores. A machine
+    detached worktree read their repository's row. A command's `--database` answers for every reader in it, else
+    the machine's own store (`sd_store`), so two readers of one declaration never ask two stores. A machine
     with no workflow database (`fleet_connection`) declares nothing. A store before 37 holds none, and reads
     so. Every other fault raises `DatabaseUnreadable`, never None: no library, an open or read that fails,
     and a clone whose origin two rows share, since a guessed row would apply another repository's policy.

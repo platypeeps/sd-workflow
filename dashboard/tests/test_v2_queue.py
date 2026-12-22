@@ -87,6 +87,35 @@ SIX_LIVE = {"QUEUE_DIGEST": " ".join(SIX_DIGESTS),
             "QUEUE_RAW": '{"severity": "high", "path": "b@D.py", "line": @D, "summary": "finding @D whole"}'}
 
 
+def specificity(selector: str) -> tuple[int, int, int]:
+    """A selector's (ids, classes, elements), as the cascade ranks it: `:not`, `:is` and `:has` count their argument."""
+    rest = re.sub(r"\[[^\]]*\]", "[]", selector)
+    rest = re.sub(r":where\((?:[^()]|\([^()]*\))*\)", "", rest)
+    rest = re.sub(r":(?:not|is|has)\(", " ", rest).replace(")", " ")
+    return (len(re.findall(r"#[\w-]+", rest)),
+            len(re.findall(r"\.[\w-]+|\[\]|(?<!:):[\w-]+", rest)),
+            len(re.findall(r"(?:^|[\s>+~])[a-zA-Z][\w-]*|::[\w-]+", rest)))
+
+
+DISPLAY = re.compile(r"(?<![\w-])display:\s*([^;}]+)")
+
+
+def page_rules() -> list[tuple[int, str, str]]:
+    """Each plain rule of the stylesheets today.html links, in load order: its place, one selector, its body.
+
+    Comments are removed first: a rule commented out is no rule. `@media` and `@supports` blocks count as applying."""
+    html = (v2.HERE / "today.html").read_text(encoding="utf-8")
+    out = []
+    for name in re.findall(r'href="/ui/([\w-]+\.css)"', html):
+        sheet = v2.HERE / "static" / name
+        if not sheet.is_file():
+            continue
+        css = re.sub(r"/\*.*?\*/", "", sheet.read_text(encoding="utf-8"), flags=re.S)
+        for selectors, body in re.findall(r"([^{}@;]+)\{([^{}]*)\}", css):
+            out += [(len(out), sel.strip(), body) for sel in selectors.split(",")]
+    return out
+
+
 def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -714,6 +743,25 @@ class TheRows(Lane, ScreenCase):
                                     {**held, "item": 6, "title": "None", "reviewers": []}])
         who = {row["item"]: row["who"] for row in self.doc()["lanes"][0]["rows"] if row.get("item") in (5, 6)}
         self.assertEqual(who, {5: "reviewers @reviewer-a, @reviewer-b", 6: "reviewers: none requested"})
+
+    def waiting(self, item, code, **fields):
+        """A lane entry that stopped at the merge with `code`."""
+        return {"item": item, "title": f"Held {item}", "status": "failed", "step": "merge", "code": code,
+                "expected_head": "f" * 40, "reason": f"refused: {code}", "finished_at": "2026-09-06T11:00:00Z", **fields}
+
+    def test_a_merge_its_pull_request_holds_waits_on_the_pr(self):
+        """sd:15119: a running check and a missing approval read as a failed merge in Queue and Needs you."""
+        self.list(self.entries() + [self.waiting(5, "approval_required", reviewers=["@reviewer-a"]),
+                                    self.waiting(6, "ci_pending"), self.waiting(7, "ci_not_passing")])
+        doc = self.doc()
+        rows = {row["item"]: (row["waits"], row["who"]) for row in doc["lanes"][0]["rows"]
+                if row.get("item") in (5, 6, 7) and row["state"] == "blocked"}
+        self.assertEqual({item: waits for item, (waits, _) in rows.items()}, {5: True, 6: True, 7: False})
+        self.assertEqual((rows[5][1], rows[6][1]), ("reviewers @reviewer-a", "checks"))
+        needs = {row["item"]: (row["rank"], row["what"].split(" ", 2)[2]) for row in now_screen.lane_rows(doc["lanes"])}
+        self.assertEqual({item: needs[item] for item in (5, 6, 7)},
+                         {5: (now_screen.ATTENTION, "waits on PR"), 6: (now_screen.ATTENTION, "waits on PR"),
+                          7: (now_screen.FAILED, "blocked at merge")})
 
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the
@@ -2534,6 +2582,15 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(out["urls"], [{"show": "", "host": "build-2"}, {"show": "ended", "host": "build-2"},
                                        {"show": "ended"}])
 
+    def test_auto_pickup_sits_after_the_host_segment(self):
+        """sd:15448 (operator 2026-12-22): the filter row reads Show, then Lane host, then the Auto-pickup button."""
+        answers = {**self.host_answers(), "/api/queue/builds?show=all": [200, {**self.BUILDS, "pickup": {
+            "on": True, "value": "on", "error": ""}}]}
+        bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
+        self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
+        self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pickup="off" aria-pressed="true"'))
+        self.assertTrue(bar.endswith(">Auto-pickup on</button>"))
+
     def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
                             answers=self.host_answers())
@@ -2775,8 +2832,61 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual([p[:2] for p in out["posts"]],
                          [["/api/settings/row", {"key": "dashboard.queue_advisories", "value": "on", "before": None}]])
         self.assertIn("/api/now", out["R"]["after"])
-        self.assertEqual(out["R"]["said"], "Advisory items show.")
+        # sd:15448 (operator 2026-12-22): the pressed button says it; no status line.
+        self.assertEqual(out["R"]["said"], "")
         self.assertEqual(out["urls"], [], "the toggle is the setting row, not a ?show= key")
+
+    #: sd:15448: the first settings post meets a 409 (another read moved the row); Today's reads after it answer FRESH.
+    STALE = ("let rowPosts = 0; const A1 = ANSWER;\n"
+             "ANSWER = (p, b) => p === '/api/settings/row' ? (++rowPosts === 1"
+             " ? [409, { error: 'dashboard.queue_advisories changed since it was read; read it again', reload: true }]"
+             " : NEXT) : p === '/api/now' && rowPosts ? [200, FRESH] : A1(p, b);\n")
+    PRESS = ("press('advisory'); for (let i = 0; i < 8; i++) await flush();"
+             " R.said = ELS['queue-said'].textContent; R.hidden = ELS['queue-said'].hidden;"
+             " R.filters = ELS['queue-filters'].html;")
+
+    def stale_view(self, fresh_row, then=(200, {"key": "dashboard.queue_advisories", "value": "on", "was": None})):
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
+        fresh = json.loads(json.dumps(self.doc))
+        fresh["advisories"].update(row=fresh_row, show=fresh_row == "on")
+        before = f"const FRESH = {json.dumps(fresh)}, NEXT = {json.dumps(list(then))};\n" + self.STALE
+        return self.run_view(self.PRESS, before=before)
+
+    def test_an_advisories_toggle_that_meets_one_stale_answer_retries_with_the_row_read_again(self):
+        """sd:15448: a 409 reads Today again and posts once more with the row that read saw; no status line."""
+        out = self.stale_view(None)
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/settings/row", {"key": "dashboard.queue_advisories", "value": "on", "before": None}]] * 2)
+        self.assertEqual(out["R"]["said"], "")
+        self.assertTrue(out["R"]["hidden"])
+
+    def test_a_stale_answer_whose_row_already_holds_the_press_posts_nothing_more(self):
+        """sd:15448: the row read again already shows advisories, so the retry has nothing to write."""
+        out = self.stale_view("on")
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertEqual(out["R"]["said"], "")
+        self.assertIn('data-v="advisory" aria-pressed="true"', out["R"]["filters"])
+
+    def test_an_error_left_after_the_retry_is_said(self):
+        """sd:15448: a line shows only when a non-stale error remains."""
+        out = self.stale_view(None, then=(500, {"error": "database is locked"}))
+        self.assertEqual(len(out["posts"]), 2)
+        self.assertEqual(out["R"]["said"], "Advisory items not shown: database is locked")
+
+    def test_a_press_while_today_is_read_again_posts_nothing(self):
+        """sd:15448, why a lone operator met the 409: busy ended before the reread landed, so a second press while
+        /api/now was out posted the row the first press had already changed as `before`."""
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [61], "row": None, "show": False, "error": ""}
+        answers = {"/api/settings/row": [200, {"key": "dashboard.queue_advisories", "value": "on", "was": None}]}
+        hold = ("let posted = false, release = null; const A1 = ANSWER;\n"
+                "ANSWER = (p, b) => { if (p === '/api/settings/row') posted = true;"
+                " return p === '/api/now' && posted ? new Promise(ok => { release = () => ok([200, DOC0]); }) : A1(p, b); };\n")
+        out = self.run_view("press('advisory'); for (let i = 0; i < 6; i++) await flush();"
+                            " R.held = !!release; press('advisory'); for (let i = 0; i < 6; i++) await flush();"
+                            " release(); for (let i = 0; i < 6; i++) await flush();",
+                            answers=answers, before=hold)
+        self.assertTrue(out["R"]["held"], "the reread after the post was not held")
+        self.assertEqual(len(out["posts"]), 1, "a press while the reread was out posted the stale row")
 
     def test_an_advisories_read_that_failed_hides_nothing_and_says_so(self):
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [], "row": None, "show": True,
@@ -3908,8 +4018,6 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         for box in ("suggested", "advisory", "parked"):
             self.assertNotIn(f'data-tile="{box}"', out["R"]["html"])
         self.assertEqual(re.findall(r'data-tile="(\w+)"', out["R"]["html2"])[-1], "parked")
-        css = (v2.HERE / "static" / "today.css").read_text(encoding="utf-8")
-        self.assertIn('.queue:not(:has([data-tile="advisory"])) .keys > abbr[title^="Advisory:"],\n.queue:not(:has([data-tile="suggested"])) .keys > abbr[title^="Suggested:"],\n.queue:not(:has([data-tile="parked"])) .keys > abbr[title^="Parked:"] { display: none; }', css)
         self.assertEqual(out["R"]["after"].count("parked"), 1)
         self.assertEqual(out["urls"][-1], {"show": "parked"})
         _, attrs, body = self.repo_detail(out["R"]["html2"], "system")
@@ -3917,6 +4025,23 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('title="1 · Parked: set aside by hand or by the nightly prune.">1</span>', body)
         kept = self.run_view("open('system'); R.kids = kids();", search="?show=parked", answers=answers)
         self.assertEqual(kept["R"]["kids"].count("parked"), 1)
+
+    def test_an_off_filters_head_label_is_hidden_by_a_rule_nothing_outranks(self):
+        """sd:15328: the test read the hiding rule's text, so the rule commented out, or outranked by a later
+        `display` on the label, still passed. Its selectors are read from the page's stylesheets with comments
+        removed, and no other `display` on an `abbr` in them may win the cascade over it."""
+        page = page_rules()
+        for box, title in (("advisory", "Advisory:"), ("suggested", "Suggested:"), ("parked", "Parked:")):
+            with self.subTest(box):
+                hide = f'.queue:not(:has([data-tile="{box}"])) .keys > abbr[title^="{title}"]'
+                hiding = [(at, sel) for at, sel, body in page if sel == hide and DISPLAY.findall(body) == ["none"]]
+                self.assertTrue(hiding, f"no stylesheet of the page hides {hide}")
+                at, rank = hiding[-1][0], specificity(hide)
+                for later, sel, body in page:
+                    if re.search(r"\babbr\b[^\s>+~]*$", sel) and DISPLAY.search(body) and sel != hide:
+                        self.assertNotIn("!important", body, sel)
+                        wins = (specificity(sel), later) > (rank, at)
+                        self.assertFalse(wins and "none" not in DISPLAY.findall(body), f"{sel} outranks {hide}")
 
     def test_a_press_on_a_filters_count_shows_that_type_alone(self):
         """sd:12211 (operator note #108870): a press on Parked's count shows only parked rows and turns the other
@@ -4753,6 +4878,25 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         tally = self.run_view("R.tally = ELS['queue-tally'].html;")["R"]["tally"]
         self.assertIn("<span>1 blocked</span>", tally, "in review, it is not blocked in the headline either")
         self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", tally)
+
+    def test_a_merge_its_pull_request_holds_draws_a_wait_not_a_failure(self):
+        """sd:15119: the row said `failed at merge` in the failure tone; a real failure beside it still does."""
+        def held(item, code):
+            return {"item": item, "title": f"Held {item}", "status": "failed", "step": "merge", "code": code,
+                    "expected_head": "f" * 40, "reason": f"refused: {code}", "finished_at": NOW}
+        self.list(self.entries() + [held(5, "approval_required"), held(6, "ci_pending"), held(7, "ci_not_passing")])
+        html = self.run_view("open('system'); R.html = ELS.queue.html;")["R"]["html"]
+        rows = {}
+        for item in (5, 6, 7):
+            [rows[item]] = re.findall(rf'<tr class="child" data-type="blocked" data-id="entry:[^"]*:{item}".*?</tr>', html, re.S)
+        for item in (5, 6):
+            self.assertIn(" · waits on PR · ", rows[item])
+            self.assertNotIn("failed at merge", rows[item])
+            self.assertNotIn("g-warning", rows[item])
+        self.assertIn("<b>awaiting review</b> · ", rows[5])
+        self.assertNotIn("awaiting review", rows[6], "a running check waits on no person")
+        self.assertIn(" · failed at merge · ", rows[7])
+        self.assertIn("g-warning", rows[7])
 
     def observe(self, number, *, author, why, requested=(), repo="example/anvil", state="open", reviews=(),
                 draft=False):

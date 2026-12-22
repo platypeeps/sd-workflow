@@ -55,6 +55,7 @@ case "$2" in
 esac
 """
 real_scratch_git = sd_lane.scratch_git
+import sd_lane_train  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
 
@@ -2049,6 +2050,99 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "merged"])
 
+    def held_at_merge(self, code: str = "approval_required") -> tuple[pathlib.Path, str]:
+        """An entry whose prepare amended the branch and whose merge then stopped with `code`: its tree and head."""
+        tree = self.worktree("topic")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare":
+                git(tree, "commit", "-q", "--allow-empty", "-m", "prepared")
+                self.answers[(1, "prepare")] = {"ok": True, "phase": "ready_to_send", "head": git(tree, "rev-parse", "HEAD")}
+            return self.ship(argv, log)
+        self.answers[(1, "merge")] = {"ok": False, "phase": "merging", "error": "it waits",
+                                      "workflow": {"blocker": {"code": code}}}
+        sd_lane.run_lane(self.repo, self.environ, ship)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["step"], entry["code"]), ("failed", "merge", code))
+        self.calls.clear()
+        return tree, git(tree, "rev-parse", "HEAD")
+
+    def test_a_retry_of_an_entry_held_at_the_merge_merges_the_same_head(self) -> None:
+        """sd:15119: the retry ran prepare again, whose amend moved the head and voided the approval it waited for
+        (sd:14929). It merges alone, at the head the pull request holds, as often as it takes."""
+        tree, head = self.held_at_merge()
+        for held in (True, False):
+            if not held:
+                del self.answers[(1, "merge")]
+            self.assertEqual(sd_lane.retry(self.repo, 1, self.environ)["expected_head"], head)
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+            [merge] = self.calls
+            self.assertEqual((merge[2], merge[merge.index("--expected-head") + 1]), ("merge", head))
+            self.assertEqual(self.entries()[-1]["status"], "failed" if held else "merged")
+            self.calls.clear()
+        self.assertEqual(git(tree, "rev-parse", "HEAD"), head)
+
+    def test_a_cancelled_entry_that_was_held_at_the_merge_resumes_there(self) -> None:
+        _, head = self.held_at_merge("ci_pending")
+        sd_lane.retry(self.repo, 1, self.environ)
+        sd_lane.cancel(self.repo, 1, self.environ)
+        del self.answers[(1, "merge")]
+        sd_lane.retry(self.repo, 1, self.environ, expected_head=head)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(([call[2] for call in self.calls], self.entries()[-1]["status"]), (["merge"], "merged"))
+
+    def test_a_resumed_merge_whose_runner_died_resumes_again(self) -> None:
+        """sd:15119, interrupted halfway: the reclaim fails the entry in `runner`, and its retry keeps the head."""
+        _, head = self.held_at_merge()
+        sd_lane.retry(self.repo, 1, self.environ)
+        holder = {"host": sd_lane.this_host(), "pid": self.dead_pid(), "token": "t"}
+        sd_lane.update(self.store(), lambda rows: rows[-1].update(status="running", step="merge", holder=holder))
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[-1]["status"], self.entries()[-1]["step"]), ("failed", "runner"))
+        again = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((again["expected_head"], again.get("resume")), (head, "merge"))
+
+    def test_a_retry_refuses_a_worktree_with_a_commit_past_the_merges_head(self) -> None:
+        """sd:15119: a commit made after the merge stopped is neither merged unreviewed nor left behind."""
+        tree, _ = self.held_at_merge()
+        git(tree, "commit", "-q", "--allow-empty", "-m", "one more")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((caught.exception.code, len(self.entries())), (sd_lane.HEAD_MOVED, 1))
+
+    def test_a_retry_at_a_catch_up_of_the_merges_head_prepares(self) -> None:
+        """sd:15119: a caught-up head has no approval to keep and no review of its own yet."""
+        tree, head = self.held_at_merge()
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "base moved")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(tree, "merge", "-q", "--no-ff", "-m", "Merge origin/main", "main")
+        retried = sd_lane.retry(self.repo, 1, self.environ)
+        self.assertEqual((retried["expected_head"], retried.get("resume")), (git(tree, "rev-parse", "HEAD"), None))
+        self.assertNotEqual(retried["expected_head"], head)
+
+    def test_a_resumed_merge_that_needs_a_prepare_runs_one(self) -> None:
+        """sd:15119: a head behind its base can never merge as it is, so the retry prepares it, as before. A refusal
+        with no code of its own (`prerequisite_failed`) too: a review receipt that no longer stands is one."""
+        for code in ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved",
+                     "closing_set_stale", "rebase_tip_stale", "prerequisite_failed"):
+            with self.subTest(code=code):
+                self.held_at_merge()
+                answers = [{"ok": False, "phase": "merging", "error": "no", "workflow": {"blocker": {"code": code}}},
+                           {"ok": True, "phase": "merged", "merge_commit": "m1"}]
+                steps = []
+
+                def ship(argv: list[str], log: pathlib.Path, _answers: list = answers, _steps: list = steps) -> dict:
+                    _steps.append((argv[2], self.entries()[-1]["step"], self.entries()[-1].get("resume")))
+                    answer = self.ship(argv, log)
+                    return _answers.pop(0) if argv[2] == "merge" else answer
+                sd_lane.retry(self.repo, 1, self.environ)
+                sd_lane.run_lane(self.repo, self.environ, ship)
+                self.assertEqual(steps, [("merge", "merge", "merge"), ("prepare", "prepare", None), ("merge", "merge", None)])
+                self.assertEqual(self.entries()[-1]["status"], "merged")
+            self.doCleanups()
+            self.setUp()
+
     def test_a_retry_that_inherits_manual_authority_asks_who_owns_the_repository(self) -> None:
         """sd:14073. A retry without --manual kept the last entry's manual grant and skipped the
         ownership question enqueue --manual asks, so its merge refused only after a full prepare."""
@@ -3650,6 +3744,14 @@ class Train(Trees):
         self.assertEqual({key: entries[2]["train"][key] for key in ("status", "after", "receipt")},
                          {"status": "success", "after": [entries[0]["id"], entries[1]["id"]], "receipt": "recorded"})
         self.assertNotIn("train", entries[0])
+
+    def test_a_train_takes_no_entry_that_resumes_at_its_merge(self) -> None:
+        """sd:15119: a train prepares each member, which moves the head the resumed merge keeps."""
+        self.queue_three()
+        self.assertEqual(len(sd_lane_train.train_members(self.entries()[0], self.store(), 3)), 3)
+        for resumed, taken in ((2, 2), (1, 0)):
+            sd_lane.update(self.store(), lambda rows, _at=resumed: rows[_at].update(resume="merge"))
+            self.assertEqual(len(sd_lane_train.train_members(self.entries()[0], self.store(), 3)), taken, resumed)
 
     def test_the_claimed_entry_prepares_beside_the_train_gate(self) -> None:
         """Review of sd:9899: the train gate held the first prepare back for a whole gate, or the budget."""

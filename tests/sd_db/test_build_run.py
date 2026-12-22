@@ -185,6 +185,14 @@ FAKE = textwrap.dedent('''
             named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
             mode = "unchanged"
+        if mode == "tidy":  # sd:15443: the tidy round removes its stray files and commits nothing
+            git("clean", "-fdq")
+            mode = "unchanged"
+        if mode == "tidy-close":  # sd:15443 review: a tidy round that commits the skipped item's work as delivered
+            git("add", "-A")
+            closes = (plans / "close.txt").read_text().strip()
+            git("-c", "commit.gpgsign=false", "commit", "-qm", f"fix: the rest\\n\\nCloses: sd:{closes}")
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -257,7 +265,9 @@ FAKE = textwrap.dedent('''
         if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data") and named and (plans / "rulings.txt").exists():
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
-        items = [] if mode == "none" else items[:-1] if mode in ("skip", "skip-partial", "skip-dirty") else items
+        # The last item the brief lists once: a Retry's brief names the lead again (sd:15286).
+        skip = list(dict.fromkeys(items))[:-1]
+        items = [] if mode == "none" else skip if mode in ("skip", "skip-partial", "skip-dirty") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
@@ -265,7 +275,7 @@ FAKE = textwrap.dedent('''
         trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
-        if mode == "skip-dirty":  # the last item's edits, left unstaged after the lead's commit
+        if mode in ("skip-dirty", "dirty"):  # the last item's edits, left unstaged after the lead's commit
             Path("partial.txt").write_text("half done\\n")
         if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
@@ -278,7 +288,7 @@ FAKE = textwrap.dedent('''
             git("checkout", "-q", "-b", "sd-side", "origin/main")
             Path(merge["file"]).write_bytes(bytes.fromhex(merge["theirs"]))
             git("add", "--", merge["file"])
-            git("-c", "commit.gpgsign=false", "commit", "-qm", "chore: main moves on")
+            git("-c", "commit.gpgsign=false", "commit", "-qm", merge.get("message", "chore: main moves on"))
             git("push", "-q", "origin", "sd-side:main")
             git("checkout", "-q", "-")
             git("branch", "-q", "-D", "sd-side")
@@ -1902,6 +1912,89 @@ class Supervise(Case):
         self.assertEqual(supervisor.run()["outcome"], "blocked")
         self.assertIn("dirty", self.latest()["detail"])
 
+    def test_a_dirty_worktree_gets_one_tidy_round_on_the_builder_session(self):
+        """sd:15443: a passing builder that left a stray file is resumed once to commit or clean it, and the run
+        goes on to its review and enqueue instead of blocking the bundle for a hand Retry."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["dirty", "tidy"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        builders = self.calls("claude")
+        self.assertEqual(len(builders), 2)
+        tidy = builders[1]["argv"]
+        self.assertIn("--resume", tidy)
+        self.assertIn("partial.txt", tidy[tidy.index("-p") + 1])
+
+    def test_a_worktree_still_dirty_after_its_tidy_round_blocks(self):
+        """sd:15443: the tidy round runs once; a worktree it left dirty blocks the run as before."""
+        self.press()
+        self.plan(claude=["dirty", "unchanged", "unchanged"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 2)
+
+    def test_a_tidy_round_closes_no_item_the_builder_left_open(self):
+        """sd:15443 review: the tidy round committed the skipped member's unfinished edits with its trailer, so
+        enqueue would deliver it. A tidy commit closing an item no earlier commit closed blocks the run."""
+        self.press(2)
+        self.write_pr()
+        (self.plans / "close.txt").write_text(str(self.items[1]))
+        self.plan(claude=["skip-dirty", "tidy-close"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn(f"tidy round closed sd:{self.items[1]}", self.latest()["detail"])
+
+    def test_a_later_round_that_merges_main_is_not_read_as_the_tidy_round(self):
+        """sd:15443 review round 2: the tidy check ran after every later builder call, so a fix round that
+        merged main read main's commits, and the items they close, as the tidy round's, and blocked delivery."""
+        self.press()
+        self.write_pr()
+        (self.plans / "extra.json").write_text(json.dumps({
+            "files": {"conflict.txt": b"ours\n".hex()},
+            "merge": {"file": "conflict.txt", "theirs": b"theirs\n".hex(), "resolved": b"ours\n".hex(),
+                      "message": "chore: main moves on\n\nCloses: sd:424242"}}))
+        self.plan(claude=["dirty", "tidy", "extra"], sd_review=["blocking", "clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("claude")), 3)
+
+    def test_a_tidy_round_names_only_what_the_builder_left(self):
+        """sd:15443 review: a file in the worktree before the builder ran is not its leftover: the tidy brief
+        lists only the builder's, and a worktree dirty with older files alone gets no tidy round."""
+        self.press()
+        self.plan(claude=["dirty", "unchanged", "pass"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        real = supervisor.claude
+
+        def older_first(*args, **kwargs):
+            old = Path(self.bundle["work_path"]) / "older.txt"
+            if not old.exists():
+                old.write_text("before the builder\n")
+            return real(*args, **kwargs)
+
+        supervisor.claude = older_first
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        tidy = self.calls("claude")[1]["argv"]
+        brief = tidy[tidy.index("-p") + 1]
+        self.assertIn("partial.txt", brief)
+        self.assertNotIn("older.txt", brief)
+
+    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
+        self.press()
+        self.plan(claude=["pass", "unchanged"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        real = supervisor.claude
+
+        def older_first(*args, **kwargs):
+            (Path(self.bundle["work_path"]) / "older.txt").write_text("before the builder\n")
+            return real(*args, **kwargs)
+
+        supervisor.claude = older_first
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 1)
+
     def test_timeout_kills_group(self):
         """Failure table, Building: a hung builder's group is ended at the timeout; a fresh row retries once."""
         self.press()
@@ -3024,6 +3117,34 @@ class Supervise(Case):
         self.assertIn("python3 -m unittest tests.sd_db.test_marks tests.test_caps tests.test_names\n", prompt)
         self.assertIn("after each merge of main", " ".join(prompt.split()), "main can tighten a rule (sd:15149)")
         self.assertNotIn("test_other", prompt)
+
+    def test_an_item_with_a_jira_key_opens_its_pull_request_body_with_it(self):
+        """sd:14911: a new pull request's body opens with one line naming the item's Jira key; the branch stays
+        `build/sd-N`. The brief says so, and a body that leaves the key out is a fix round before any review."""
+        self.press()
+        self.db.execute("UPDATE item SET external_id = 'jira:EX-12' WHERE id = ?", (self.items[0],))
+        self.write_pr(body="Second half of EX-123 (step 2)\n\n## Summary\n\nEX-12 follows.\n")
+        self.plan(claude=["pass", "fix"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        self.assertIn(f"names the Jira key of each item you deliver, EX-12 (sd:{self.items[0]}),",
+                      build_run.BRIEF.format(**supervisor.brief()))
+        self.assertRegex(supervisor.row["branch"], r"^build/sd-[0-9]+$")
+        supervisor.run()
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("the body's first line names no EX-12:", fix[fix.index("-p") + 1])
+        self.assertEqual(self.calls("sd-review"), [])
+
+    def test_a_body_that_opens_with_the_jira_key_goes_to_review(self):
+        self.press()
+        self.db.execute("UPDATE item SET external_id = 'jira:EX-12' WHERE id = ?", (self.items[0],))
+        self.write_pr(body="\nSecond half of EX-12 (step 2)\n\n## Summary\n")
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual((ended.get("step"), len(self.calls("claude"))), ("enqueued", 1), ended)
+
+    def test_a_brief_with_no_jira_key_asks_for_no_opening_line(self):
+        self.press()
+        self.assertEqual(self.supervisor().brief()["jira"], "")
 
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""
@@ -7586,17 +7707,19 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
-    def lead_capped(self, drop_item):
-        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
-        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
-        self.runs_before(1, members=2)
+    def lead_capped(self, drop_item, members=2, builder="pass", end=build.end):
+        """A run of `members` items past the cap on its lead alone (two lane rounds of the lead's), its builder
+        `builder`, then the dispatch tick's round-cap split, handed to `drop_item`, before and after the reap
+        releases the run (sd:15113). `end` stands in for `build.end`, the run's last write."""
+        self.runs_before(1, members=members)
         record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
             "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
-        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        self.plan(claude=[builder, "fix1"], sd_review=["blocking", "clean"])
         drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
         drop.drop_item.side_effect = drop_item(drop)
         hosts = build.lane_hosts(self.db)
-        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop), \
+                mock.patch.object(build, "end", end):
             ended = self.supervisor().run()
             self.assertEqual(ended["outcome"], "blocked", ended)
             self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
@@ -7612,6 +7735,29 @@ class ItemCap(Case):
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
                                                who=f"build run {self.bundle['id']}")
 
+    def test_past_the_cap_a_member_the_run_skipped_goes_back_to_ready(self):
+        """sd:15286: the builder skipped the last member. The round-cap question on the lead held it blocked
+        with the capped lead, as a run's question holds its bundle, though it carries no blocker to rule."""
+        drop = self.lead_capped(lambda drop: None, builder="skip")
+        drop.drop_item.assert_not_called()
+        self.assertEqual(self.statuses(), ["blocked", "ready"])
+        self.assertNotEqual(item_state(self.db, self.items[1])["item"]["status"], "parked")
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?",
+                                          (self.questions()[0]["id"],)).fetchone()[0], "the fixture: it waits")
+        # Review of build/sd-4688: nor does that question hold a fresh build of it.
+        build.queue(self.db, [self.items[1]], who="operator")
+
+    def test_past_the_cap_the_split_takes_the_uncapped_member_and_frees_the_skipped_one(self):
+        """sd:15286: lead capped, the second member delivered, the third skipped: the split drops the second
+        alone and the third is back at ready, not kept on the capped lead."""
+        drop = self.lead_capped(lambda drop: None, members=3, builder="skip")
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+        self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
+        # Review of build/sd-4688: nor does that question hold a fresh build of it.
+        build.queue(self.db, [self.items[2]], who="operator")
+
     def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
         drop = self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
         self.assertEqual(drop.drop_item.call_count, 1, "a refused split is tried once")
@@ -7621,6 +7767,37 @@ class ItemCap(Case):
                                (self.items[0],)).fetchone()["body"]
         self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
         self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
+
+    def test_a_tick_before_the_run_ends_leaves_its_split_for_later(self):
+        """sd:15193, advisory 1: `capped_end` records the split before `finish` ends the run, so a tick in that
+        window read a run with no outcome, resolved the record and dropped nothing, ever."""
+        hosts = build.lane_hosts(self.db)
+        real = build.end
+
+        def end(*args, **kwargs):
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "a live run splits nothing")
+            return real(*args, **kwargs)
+
+        drop = self.lead_capped(lambda drop: None, end=end)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_split_refused_by_an_answer_says_the_answer_rules_the_bundle(self):
+        """sd:15193, advisory 2: an answer given before the tick refuses the split, and the note said the
+        answered question still held the bundle."""
+        def answered(drop):
+            def refuse(*args, asked, **kwargs):
+                add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: 1: fix - an input")
+                raise drop.DropRefused(f"Drop refused: note #{asked} is no open round-cap question")
+            return refuse
+
+        self.lead_capped(answered)
+        [question] = self.questions()
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertNotIn("holds the whole bundle", said)
+        self.assertIn(f"Question note #{question['id']} is answered: its ruling covers the whole bundle", said)
 
     def test_all_capped_drops_nothing(self):
         """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
@@ -8044,6 +8221,38 @@ class ItemCap(Case):
                     else:
                         self.assertNotIn(parked, prompt)
                         self.assertIn(f"Review round blockers: - {self.RULED}", prompt)
+
+    def test_a_cut_round_note_revives_no_blocker_an_applied_ruling_ruled(self):
+        """Sd:15172, from the review of build/sd-4601: with the round's note cut at `FINDING_MAX`, the answer
+        named no parked blocker whole, so it bounded none; once a run of the asking build applied it, it was
+        no carried ruling either, and the held split's brief sent the ruled blockers back as parked."""
+        def applied():
+            self.db.execute("UPDATE note SET body = substr(body || printf('%{0}s', 'x'), 1, {0}) "
+                            "WHERE body LIKE 'Review round blockers: %'".format(build.FINDING_MAX))
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: FIX, check the pin. Blocker: {self.RULED}")
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            with self.subTest(brief=brief.__name__):
+                self.setUp()
+                with patch_family(build_run, "CAP_LINE", 20):
+                    prompt = brief(parked=self.RULED, ruling="1: fix - check the pin", between=applied)
+                self.assertNotIn("The last review round left these blockers", prompt)
+                self.assertNotIn("1: fix - check the pin", prompt)
+
+    def test_an_applied_ruling_hides_no_parked_blocker_it_never_ruled(self):
+        """Review of build/sd-4668: an applied answer bounded each held item whatever its parked note held, so
+        a split member's blocker no ruling named left its own fresh build's brief. Only the blockers the ruling
+        round's notes name whole are hidden."""
+        def applied():
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            add_note(self.db, self.items[0], "comment",
+                     f"Build run {asker} ruling 1 at {'b' * 12}: REJECT, covered. Blocker: {self.RULED}")
+        parked = f"{self.RULED}; a.py:2 pin check"
+        prompt = self.held_split_apart_brief(parked=parked, between=applied)
+        self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {parked}", prompt)
 
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
@@ -10242,6 +10451,92 @@ class Tick(Case):
                                      self.items)
                     self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
                     self.assertIn(told, self.supervisor(again["id"]).brief()["findings"])
+
+    def cancelled_entry_bundle(self, skipped):
+        """A three-item bundle whose run skipped lead 1 (`skipped`, built anew while the entry waited) or delivered
+        it, and delivered 2 and 3 on one entry led by 2; the entry failed, then was cancelled."""
+        self.setUp()
+        self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo),
+                                  status="ready") for _ in range(3)]
+        build.queue(self.db, self.items, who="operator")
+        self.tick()
+        run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")
+        if skipped:
+            self.answer(self.ask(self.items[0]))
+        build.write(self.db, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, run["id"], self.items[1:] if skipped else None))
+        if skipped:
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        entry = {"id": "e1", "item": self.items[1], "closes": self.items[2:], "reason": "merge conflict"}
+        self.entries[self.items[1]] = {**entry, "status": "failed"}
+        self.tick()
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        self.store({**entry, "status": "cancelled"}, run["branch"])
+
+    def test_a_press_after_a_cancelled_entry_builds_every_member_it_carried(self):
+        """sd:15144: the run skipped lead 1 and delivered 2 and 3 on one entry; lead 1 built anew while the entry
+        waited, the entry failed and was cancelled. A press of 2 rebuilt 2 alone, and 3 stayed in_progress with
+        neither a build nor an entry. The press builds every member the entry carried, a delivered lead's too;
+        a member parked by hand keeps its park."""
+        for skipped, finding, parked in itertools.product((True, False), ("merge origin/main", ""), (False, True)):
+            with self.subTest(skipped_lead=skipped, finding=finding, parked=parked):
+                self.cancelled_entry_bundle(skipped)
+                if parked:
+                    workflow.edit_item(self.db, self.items[2], {"parked": True}, who="operator",
+                                       park_reason="hold")
+                if not finding:  # a plain press takes a ready item: set ready by hand first
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                if parked and not skipped:  # Fix's own check names the park first, as before
+                    with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[2]} is parked"):
+                        build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                    self.assertEqual(self.builds(), [0, 0, 0])
+                    continue
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0 if parked else 1])
+                self.assertEqual(self.builds()[0], 0 if skipped else 1)
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress" if parked else "ready"])
+                if finding and not parked:
+                    self.assertTrue(any(finding in note for note in self.notes(self.items[2])))
+
+    def test_a_carried_member_that_waits_on_the_pressed_item_stays_out(self):
+        """Review of build/sd-4686: member 3 waits on 2, so its own press refuses until 2 is done. Carried with the
+        press of 2, it refused the whole press, and 2, its prerequisite, never built. It stays out, as it was,
+        with a note that says why, and 2 builds."""
+        for finding in ("merge origin/main", ""):
+            with self.subTest(finding=finding):
+                self.cancelled_entry_bundle(True)
+                self.wait_on(2, 1)
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0])
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
+                self.assertTrue(any(f"waits on sd:{self.items[1]}" in note for note in self.notes(self.items[2])),
+                                self.notes(self.items[2]))
+
+    def test_a_carried_member_builds_with_the_design_it_waits_on_when_that_rides_the_press(self):
+        """Review of build/sd-4686: the bundle carried written design 1 and code 3, which waits on it. A press
+        takes code with the design that rides it (`_pressed_rides`), but the carry check read 3 alone, so it left
+        3 out as waiting. Each carried member is read as the press reads it, the rest pressed with it. A member
+        marked design since, with no design yet, stays out, as Retry leaves it (`lane_failed_beside`): its design
+        run reads no finding, which refused the whole press; so does the code that waits on it."""
+        for finding, written in itertools.product(("merge origin/main", ""), (True, False)):
+            with self.subTest(finding=finding, written=written):
+                self.cancelled_entry_bundle(False)
+                with self.db:
+                    self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                    (json.dumps({"work_kind": "design"}), self.items[0]))
+                    if written:
+                        self.db.execute("INSERT INTO build (item, role, scope, status, run_count) "
+                                        "VALUES (?, 'author', ?, 'done', 1)", (self.items[0], draft.SCOPE))
+                if written:
+                    add_note(self.db, self.items[0], "comment", "Design:\n\nProblem: x", session="draft:fixture")
+                self.wait_on(2, 0)
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds(), [1, 1, 1] if written else [0, 1, 0], self.notes(self.items[2]))
+                self.assertEqual(self.statuses(), ["ready"] * 3 if written else ["in_progress", "ready", "in_progress"])
 
     def test_the_question_refusal_names_retry_only_where_retry_takes_the_bundle(self):
         """Class pass of build/sd-3798: each other state a press of the member reaches. A lead delivered and blocked

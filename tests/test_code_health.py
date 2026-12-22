@@ -644,7 +644,6 @@ COMPLEX = frozenset({
     "lib/sd_pack/sd_registry.py::_provider",  # 34
     "lib/sd_pack/sd_registry.py::parse",  # 26
     "lib/sd_pack/sd_registry.py::url_response",  # 26
-    "lib/sd_pack/sd_ship_remote.py::GitHub.ready",  # 29
     "lib/sd_pack/sd_writing.py::register",  # 22
     "lib/sd_pack/sd_writing.py::run",  # 37
 })
@@ -1395,7 +1394,6 @@ OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_578,
     "bin/sd_install.py": 2_853,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
-    "dashboard/sd_dashboard/server.py": 1_886,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,
     "lib/sd_db/build_claim.py": 1_563,
@@ -1601,7 +1599,7 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1166,  # measured; lower it with the count
+    ("dashboard",): 1141,  # measured; lower it with the count
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"

@@ -672,7 +672,7 @@ acquire_gate_slot() {
   fi
   # sd:13887: the helper waits HAND_RUN_WAIT_SECONDS at most, so a foreground run refuses, not hangs.
   if [ "$waited" -eq 4 ]; then
-    printf '%s\n' "error: no gate slot came free in time, so no test ran; run again when \`sd gate status --json\` shows a free slot" >&2
+    printf '%s\n' "error: no gate slot came free in time, so no test ran; a run again from this checkout within 30 minutes takes back its place in the queue" >&2
     exit 1
   fi
   if [ -z "$gate_slot" ]; then

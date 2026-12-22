@@ -38,6 +38,7 @@ import sd_review_lenses  # noqa: E402
 import sd_review_material  # noqa: E402
 import sd_review_readiness  # noqa: E402
 import sd_route  # noqa: E402
+import sd_store  # noqa: E402
 
 # All that `lib/sd_pack/sd_setup_github.py` reaches through: the resolved policy, read
 # unchanged, to write a workflow file. Nothing in this file writes one.
@@ -2385,7 +2386,7 @@ def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], t
 
 def run_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, slot: int = sd_lib.GATE_SLOT_SECONDS) -> dict[str, Any]:
     """The gate step, after a review that does not block (sd:2605): sd-check, held to the planned phase budget (sd:1475)."""
-    argv = [sys.executable, str(pathlib.Path(_BIN) / "sd-check"), "--timeout", str(timeout), "--slot-timeout", str(slot), "--json"]
+    argv = [sys.executable, str(pathlib.Path(_BIN) / "sd-check"), "--timeout", str(timeout), "--slot-timeout", str(slot), "--json", *sd_store.store_argv()]
     result = runner(argv, env, root, timeout + slot)  # sd:2611: the slot wait is its own plan phase
     try:
         payload = json.loads(result.stdout)
@@ -3365,9 +3366,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    # One subcommand, dispatched before the main parser: `add_subparsers` would
-    # have made every invocation positional-first and broken `--scope pr`. `-C`
-    # is parsed once, here, for both paths, so the seam runs where the line says (sd:1910).
+    # `setup-github` first: `add_subparsers` would break `--scope pr`. `-C` is parsed once, for both paths (sd:1910).
     try:
         raw = sd_lib.enter_directory_from_argv(raw, error=UsageError)
     except UsageError as error:
@@ -3390,9 +3389,10 @@ def main(argv: list[str] | None = None) -> int:
         root = sd_lib.repo_root(None)
         if root is None:
             raise UsageError(f"{pathlib.Path.cwd()} is not inside a git repository")
-        lead_fix_verification(root, args, os.environ)
-        result = review(root, args, subprocess_runner, os.environ)
-        record_lead_review(root, args, result, os.environ)
+        with sd_store.opened(args.database):
+            lead_fix_verification(root, args, os.environ)
+            result = review(root, args, subprocess_runner, os.environ)
+            record_lead_review(root, args, result, os.environ)
     except (UsageError, PolicyError, sd_lib.ConfigError, sd_registry.RegistryError) as error:
         print(f"sd-review: error: {error}", file=sys.stderr)
         return EXIT_USAGE

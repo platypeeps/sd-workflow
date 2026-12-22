@@ -379,7 +379,7 @@ run the same gate on Linux was cut for that reason.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off --reason TEXT` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
-- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the Queue banner shows both (sd:12628).
+- Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the title of the Queue's Auto-pickup button shows both (sd:12628).
 - Auto-pickup turns itself off when the last two of its own build runs, counted since it was turned on, both ended blocked. It notes why on the later one's item; turn it on again on the Queue once you looked at them. A run that reached the lane ends the count; hand-queued builds do not count, nor does a cancelled build or one the claim refused before it started.
 
 ## Local models
@@ -411,6 +411,7 @@ Where a secret lives, and what each place exposes:
 How a tool reads a secret:
 
 - A tool's `.env` in the config repository holds a reference, `VAR=@secret:NAME`, never the value. `st_secret`, the one reader, resolves it; an exported value wins.
+- The dashboard reads each reference once at its start, bounded, so a stalled read cannot hold it up. One that misses stays unset while the dashboard reads it again a few times in the background, with backoff; it is set once it resolves, with no restart. A `keychain:` reference needs no `op` call, which can hang under launchd. Health names each one still unset beside the dashboard's own row.
 - A script reads the environment variable first. Without it, a script on a terminal asks with a hidden prompt; one with no terminal stops, and names the variable and the item. It never falls back to a stand-in value or a stronger key.
 - A key the cache lacks stays unset: never empty, never a placeholder.
 
@@ -972,6 +973,7 @@ months ago, for reasons the file does not record.
 - A gate that failed only in tests is remembered for 6 h. When the next head changes only `test_*.py` files under `tests/` or `dashboard/tests/`, its gate runs the precheck, then `make test` on the failed and touched test files and the tests that import them, as a scoped lane gate selects them, and reuses the shards that passed. It needs a passing nightly full run, and an installer test always takes the full gate. Its receipt names what ran and what it reused. Any other change runs the full gate (sd:14153).
 - A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824). Here that includes the house-rule tests: vocabulary, file ceilings, skill shape, hub-only marks, suite shape and help text (sd:15149).
 - At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
+- An item with a Jira key opens its pull-request body with one line that names the key, its epic and its plan step. The run checks the key at the same point.
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why. A live session on this machine keeps a tree it works in or writes to; one it only named to read, for 2 hours after the last naming.
 
@@ -1209,6 +1211,9 @@ The merge lane:
   A hand-run prepare-and-merge chain jumps the queue and leaves no log. Verbs: `enqueue|list|retry|cancel|move|hold|release|run|watch|prune`.
 - `lane retry <item>` queues a failed, skipped or prepared entry again at its head; a cancelled one needs `--expected-head`.
   It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
+- An entry that stopped at its merge resumes there: the retry merges the pull request's head and runs no prepare,
+  so an approval keeps its head. It prepares again only when that head cannot merge as it is, such as a moved base.
+- `waits on PR`: the merge waits on an approval or on a check that still runs. It did not fail; retry once it is done.
 - Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head, not retry it:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
 - A plain Retry refuses a run parked at the round cap whose last two review rounds left the same blockers at one
@@ -1340,6 +1345,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
   - Review: the pull request waits on a person: on you (changes asked for, a failing check, a comment to answer) or on reviewers.
   - Blocked: a build, a review or a lane entry failed, or the build waits on another item. The row says why and who acts.
+    A row that says `waits on PR` did not fail: its merge waits on an approval or on a check that still runs.
   - Advisory: a review filed the item for a later fix. Show advisories lists these rows.
   - Parked: the item is set aside, by hand or by the nightly prune. The Parked filter lists these rows.
 - Each move:
