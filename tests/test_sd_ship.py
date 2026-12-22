@@ -10261,6 +10261,38 @@ roles:
         self.assertIn("shared.py:1 top breaks its caller", str(caught.exception))
         self.assertNotIn("carried their earlier rebuttal", str(caught.exception))
 
+    def test_a_build_filing_holds_nothing_once_the_branch_adds_a_caller(self):
+        """Lane review of build/sd-4667 (sd:15375): a later commit adds a caller of the filed file, and the
+        lane's blocker at the filed line names it in the evidence alone. The filing judged no such caller."""
+        self.build_filed_branch()
+        self.commit_files({"caller.py": "import shared\n"})
+        self.reader_reports(self.directory / "provider-calls", {
+            **self.UNMOVED, "evidence": "python3 caller.py: Traceback"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+
+    def test_a_build_filing_holds_past_commits_that_leave_its_file_alone(self):
+        """sd:15146: a branch commit that names no filed file and a merge of main elsewhere keep the filing."""
+        self.build_filed_branch()
+        self.commit_files({"notes.txt": "nothing\n"})
+        self.merge_main({"far/away.py": "value = 1\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+
+    def test_a_review_that_does_not_read_leaves_no_context_unchanged(self):
+        """A filing is matched where the lead's review stands for a pass that does not read: it blocks there,
+        and the refusal of the read does not replace the one that names the blockers."""
+        self.build_filed_branch()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        operation, head = self.operation(), _git(self.root, "rev-parse", "HEAD")
+        unchanged = lambda: ship.sd_ship_dispositions.context_unchanged(  # noqa: E731
+            operation, head, head, [{"cited": ["shared.py"]}])
+        self.assertTrue(unchanged())
+        with patch.object(operation, "review_inputs", side_effect=ship.Refusal("no complete review")):
+            self.assertFalse(unchanged())
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}

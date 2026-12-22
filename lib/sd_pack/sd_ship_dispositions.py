@@ -669,15 +669,15 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     ref = f"refs/remotes/origin/{base}"
     before = sd_ship_review.own_patch_id(root, old, ref)
     same = before is not None and before == sd_ship_review.own_patch_id(root, head, ref)
-    try:  # a git that cannot answer is a change, not a refusal of the whole prepare
+    try:  # a git or a review that does not read is a change, not a refusal of the whole prepare
         moved = None if same or not sd_ship_review.is_ancestor(root, old, head) \
             else sd_ship_review.own_moves(root, old, head, ref)
+        cited = sd_ship_review.cited_files(operation.review_inputs(head))
     except Refusal:
         return False
     if not same and moved is None:
         return False
     ruled = ruled_files(rebutted)
-    cited = sd_ship_review.cited_files(operation.review_inputs(head))
     changed = sd_ship_review.paths_between(root, old, head)
     if not cited or ruled is None or changed is None:
         return False
@@ -970,9 +970,10 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     raised it again, reworded and with fresh evidence, and failed prepare, so neither item could land. A
     repeat matches by its own `path:line` among the places the filing cited (`build_filings`). A trigger that
     may not be filed (`may_file`: data loss, a secret leak, a trust boundary, none) still blocks. So does a
-    repeat that cites a file changed since the filing's head, or a place that does not read: the filing
-    judged no such code (second review of this change). Each row keeps in `cited` the files the filing cited,
-    as `carried_row` does: the repeat may drop one, and the next carry reads only what this row records.
+    repeat that cites a file changed since the filing's head, or a place that does not read, and any repeat
+    once the branch's own commits since name a cited file (`context_unchanged`): the filing judged no
+    such code. Each row keeps in `cited` the files the filing cited, as `carried_row` does: the repeat may
+    drop one, and the next carry reads only what this row records.
 
     ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
     goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
@@ -984,6 +985,7 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
         cited = cited_places(raw) if filed is not None else None
         if cited and type(raw.get("line")) is int and may_file(raw.get("trigger")) and all(
                 same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
+                context_unchanged(operation, filed_at, head, [{"cited": files}]) and \
                 operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
             found[row["index"]] = dict(row, response_disposition="rebutted", test=[], cited=files, reason=(
                 f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} (pack sd:15146)"))
