@@ -981,9 +981,11 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     found = {}
     for row in rows:
         raw = row["raw_finding"]
+        if not isinstance(raw.get("path"), str) or type(raw.get("line")) is not int:  # a reader's answer: no place
+            continue
         filed, filed_at, files = places.get((raw.get("path"), raw.get("line")), (None, "", []))
         cited = cited_places(raw) if filed is not None else None
-        if cited and type(raw.get("line")) is int and may_file(raw.get("trigger")) and all(
+        if cited and may_file(raw.get("trigger")) and all(
                 same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
                 context_unchanged(operation, filed_at, head, [{"cited": files}]) and \
                 operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():

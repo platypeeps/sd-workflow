@@ -10332,6 +10332,16 @@ roles:
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
 
+    def test_a_blocker_whose_place_is_no_path_and_line_matches_no_build_filing(self):
+        """Lead review of build/sd-4667: a reader's `line` or `path` of another type crashed the lookup."""
+        self.build_filed_branch()
+        operation, head = self.operation(), _git(self.root, "rev-parse", "HEAD")
+        for odd in ({"line": []}, {"line": {}}, {"line": True}, {"line": "1"}, {"line": None},
+                    {"path": ["shared.py"]}, {"path": {}}, {"path": None}):
+            with self.subTest(odd=odd):
+                self.assertEqual(ship.sd_ship_dispositions.build_filed(
+                    operation, head, [{"index": 1, "raw_finding": {**self.UNMOVED, **odd}}]), {})
+
     def test_a_review_that_does_not_read_leaves_no_context_unchanged(self):
         """A filing is matched where the lead's review stands for a pass that does not read: it blocks there,
         and the refusal of the read does not replace the one that names the blockers."""
