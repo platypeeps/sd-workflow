@@ -648,6 +648,7 @@ class TheAcceptRoute(BrowserSession):
                                 fields={"kind": "blog-idea"}, body={"markdown": "## Thesis\n\nA thesis.\n"})
         self.connection.commit()
 
+    @patch("sd_db.writing.now", lambda: NOW)  # the piece key holds the year
     def test_accept_makes_the_piece_once_and_a_second_press_is_stale(self):
         payload = {"item": self.idea, "revision": workflow.item_state(self.connection, self.idea)["revision"],
                    "slug": "  "}
