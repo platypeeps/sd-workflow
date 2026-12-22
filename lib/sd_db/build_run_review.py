@@ -1226,7 +1226,7 @@ class ReviewSteps:
         # assert of the builder's report: a refusal is a fix round before any review is spent.
         linted = self.body_lint() if body else None
         return (refused + ([linted] if linted else []) + self.untabled(head, body) + self.undesigned(head, body)
-                + self.unplanned(head, body))
+                + self.unplanned(head, body) + self.unkeyed(head, body))
 
     def lead_pass(self, head: str, status: str) -> None:
         """Record the review at `head` this run settled to a pass (every blocker ruled or deferred) as the lead

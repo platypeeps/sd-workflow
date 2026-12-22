@@ -148,6 +148,17 @@ GONE = (
     "tests/test_dashboard_sessions.py", "tests/test_dashboard_skills.py",
     "tests/test_dashboard_now.py", "tests/test_dashboard_work.py",
     "tests/test_dashboard_deliver.py", "tests/test_dashboard_actions.py",
+    # The research plugin's (sd:13594): its engine, kit, page, screens, deck fonts, skills and agents, and the docs gate
+    # that ran the kit. `research_slides.py` stays for the workspace-mcp call the hoa and home plugins make through it.
+    "bin/sd-research-kit", "bin/fonts", "actions/docs-gate",
+    *(f"lib/sd_pack/sd_research_{name}.py" for name in (
+        "checklinks", "deck", "fonts", "fonts_build", "highlight", "pins", "publish", "publish_base",
+        "publish_delivery", "publish_hook", "publish_images", "publish_queue", "publish_requests",
+        "publish_targets", "publish_text", "render", "review", "tokens")),
+    *(f"dashboard/sd_dashboard/{name}" for name in (
+        "research_deck.py", "research_experiments.py", "research_screen.py", "v2/research.html",
+        "v2/pages/research.py", "v2/static/research.css", "v2/static/research.js")),
+    "skills/sd-research", "skills/sd-research-repo", "agents/sd-claim-verifier.md", "agents/sd-source-reader.md",
 )
 
 #: Lines that may name a denied thing: decision note 1942 on sd:10.

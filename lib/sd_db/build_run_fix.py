@@ -29,7 +29,7 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
-from .build_run_dispatch import log_dir
+from .build_run_dispatch import CAP_SPLIT, log_dir
 from .database import transaction
 from .writes import add_note, record_state
 
@@ -126,13 +126,21 @@ class FixSteps:
         question = "\n".join([head, *lines]) + options
         mark = f"Build run {self.ident}: {CAP_ASKED}"
 
+        # The members the cap does not name, which the dispatch tick drops once the reap releases the run: its
+        # lease holds while this supervisor lives, and a drop refuses a held run (sd:15113, ruling #147855).
+        skipped = set(self.skipped()) - {self.lead}
+        uncapped = [item for item in [self.lead, *self.others] if item not in skipped and item not in capped]
+
         def ask() -> None:
             # Found by its opening, as `rule` finds its note: a supervisor that walks here again without its marks
-            # (a new image, a lost answer) asks nothing twice.
+            # (a new image, a lost answer) asks nothing twice. The split's record lands with the question.
             with transaction(self.db):
                 if not self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
                                        "= ?", (self.lead, len(mark), mark)).fetchone():
-                    add_note(self.db, self.lead, "question", question)
+                    asked = add_note(self.db, self.lead, "question", question)
+                    if uncapped:
+                        record_state(self.db, "checkpoint", key=f"{CAP_SPLIT}{self.ident}",
+                                     body={"question": asked, "items": uncapped})
 
         self.once("cap-question", ask)
         return self.finish(

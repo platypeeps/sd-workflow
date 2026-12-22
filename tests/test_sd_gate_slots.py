@@ -755,6 +755,41 @@ class HandRunsWaitBounded(unittest.TestCase):
         self.assertIn("no test ran", stream.getvalue())
         self.assertNotIn("SD_GATE_SLOTS", environ, "a refused run became a holder")
 
+    def test_a_hand_run_that_gives_up_keeps_its_place_for_the_rerun(self) -> None:
+        """sd:15445: a builder's test run gave up at 300 s and its rerun queued at the back, so under steady
+        lane gates it never reached a slot. It now waits under its checkout's place key, which a give-up keeps
+        for the rerun from the same checkout; a key the caller set wins."""
+        keys: list[Any] = []
+
+        def no_slot(_slots: Any, environ: Any, **_kwargs: Any) -> None:
+            keys.append(environ.get(sd_gate_slots.PLACE_VARIABLE))
+
+        cwd = os.path.realpath(os.getcwd())
+        with mock.patch.object(sd_gate_slots, "acquire", no_slot), \
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):
+            for environ in ({"XDG_CONFIG_HOME": "/nonexistent"},
+                            {"XDG_CONFIG_HOME": "/nonexistent", sd_gate_slots.PLACE_VARIABLE: "/lane/entry-a"}):
+                stream = io.StringIO()
+                with self.assertRaises(SystemExit):
+                    sd_gate_slots.hold_for_tests(environ, stream, "tests")
+                self.assertNotIn(sd_gate_slots.PLACE_VARIABLE + "=", stream.getvalue())
+        self.assertEqual(keys, [cwd, "/lane/entry-a"])
+        self.assertIn("takes back its place", stream.getvalue())
+
+    def test_run_tests_keeps_its_place_under_its_checkout(self) -> None:
+        """sd:15445: `run-tests.sh`'s wait keys its place by its checkout too, so its rerun resumes it."""
+        keys: list[Any] = []
+
+        def gave_up(*args: Any, **kwargs: Any) -> None:
+            keys.append(kwargs.get("key"))
+
+        with mock.patch.object(sd_gate_slots, "wait_for_slot", gave_up), \
+                mock.patch.object(sd_gate_slots, "launcher_watch", lambda *args: lambda: False), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(sd_gate_slots.PLACE_VARIABLE, None)
+            sd_gate_slots.slot_command(["wait", "--pid", "1", "--ppid", "1", "--dir", "/nonexistent", "9"])
+        self.assertEqual(keys, [os.path.realpath(os.getcwd())])
+
     def test_run_tests_waits_bounded_and_says_nothing_ran(self) -> None:
         deadlines: list[Any] = []
 

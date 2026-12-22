@@ -282,6 +282,25 @@ class TheSections(TodayCase):
         self.assertEqual(rows, {two: "merge · reviewers @reviewer-a, @reviewer-b",
                                 none: "merge · reviewers: none requested"})
 
+    def test_a_merge_its_pull_request_holds_waits_on_the_pr_and_pushes_nothing(self):
+        """sd:15119: a missing approval and a running check read `failed (merge)`, and each pushed `Lane failed`. Any
+        other refusal at the merge, and either code at another step, is still a failure."""
+        cases = {"approval_required": "waits on PR", "ci_pending": "waits on PR", "ci_not_passing": "failed"}
+        items = {}
+        for place, (code, state) in enumerate(cases.items(), start=1):
+            items[self.item(code, repo=APP)] = state
+            self.lane("example-owner/app", f"e{place}", item=max(items), status="failed", step="merge", code=code,
+                      position=place)
+        early = self.item("Early", repo=APP)
+        self.lane("example-owner/app", "e9", item=early, status="failed", step="prepare", code="ci_pending", position=9)
+        landing = today.landing(self.connection)["entries"]
+        self.assertEqual({row["id"]: row["status"] for row in landing}, {**items, early: "failed"})
+        self.assertEqual({row["id"]: row["status"] for row in today.queues(self.connection, now=NOW) if row["queue"] == "lane"},
+                         {**items, early: "failed"})
+        failed = [item for item, state in items.items() if state == "failed"] + [early]
+        self.assertEqual(sorted(row["title"] for row in today.push_due(self.connection, now=NOW)),
+                         sorted(f"Lane failed: sd:{item}" for item in failed))
+
     def test_ready_queues_only_what_a_build_takes(self):
         """Sd:12010: a ready followup is the operator's step: no build takes it, so it is no Ready row, and
         Suggested still offers it, not as ready."""

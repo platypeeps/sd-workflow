@@ -323,6 +323,11 @@ class SdStatus(Zone):
         self.maxDiff = None
         self.assertEqual(stream.getvalue(), STATUS)
 
+    def test_a_lane_entry_that_waits_on_its_pr_names_no_failed_step(self):
+        """sd:15119: `sd today` read `failed (merge)` for a merge that waits on an approval or a running check."""
+        for status, shown in (("waits on PR", "waits on PR"), ("failed", "failed (merge)")):
+            self.assertEqual(sd_views._lane_state({"status": status, "step": "merge", "place": None}), shown)
+
     def test_two_renders_print_the_same_bytes(self):
         fill(self.connection)
         status = load_status()

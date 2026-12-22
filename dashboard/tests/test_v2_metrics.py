@@ -37,7 +37,6 @@ from unittest import mock
 
 from sd_dashboard import metrics_screen, server, v2, waste_screen
 from sd_db import (
-    needs_sweep,
     provider_controls,
     reads,
     transition,
@@ -663,7 +662,8 @@ class TheOperatorAttention(Fixture):
         kept = self.written(one, "2026-09-02T09:00:00+00:00", "decision", "Keep the guard: it is cheap.")
         undone = self.written(two, "2026-09-02T09:00:00+00:00", "decision", "Split the bundle: two areas.",
                               session=self.LEAD + ":builder")
-        self.written(two, "2026-09-03T09:00:00+00:00", "decision", f"Operator 2026-09-03: reverses ruling #{undone}.")
+        self.written(two, "2026-09-03T09:00:00+00:00", "decision", f"Operator 2026-09-03: reverses ruling #{undone}.",
+                     session="operator")
         # A reversal on another item, or one that names a ruling written after it, reverses nothing.
         self.written(two, "2026-09-03T09:05:00+00:00", "decision", f"Reversed ruling #{kept}", session="dashboard")
         self.connection.commit()
@@ -675,7 +675,7 @@ class TheOperatorAttention(Fixture):
         self.assertEqual(self.doc()["asks"]["share"], 0.5)
 
     def test_the_median_splits_by_who_answered(self):
-        """sd:14378: Decide, a person's session or a relayed `Operator` ruling, and an agent's own ruling each get
+        """sd:14378: Decide, a person's session and an agent's ruling, relayed or its own (sd:15044), each get
         their median; the first answer decides who answered."""
         items = [self.item(name, kind="task") for name in ("One", "Two", "Three", "Four", "Five")]
         asked = [self.written(item, "2026-09-01T10:00:00+00:00", "question", "Which?") for item in items]
@@ -691,8 +691,8 @@ class TheOperatorAttention(Fixture):
         self.connection.commit()
         found = self.read()
         self.assertEqual(found["by"], {"dashboard": {"answered": 1, "hours": 1.0},
-                                       "session": {"answered": 2, "hours": 3.0},
-                                       "agent": {"answered": 2, "hours": 9.0}})
+                                       "session": {"answered": 1, "hours": 2.0},
+                                       "agent": {"answered": 3, "hours": 8.0}})
         self.assertEqual((found["answered"], found["hours"]), (5, 4.0))
 
     def test_an_agent_ruling_a_review_batch_is_the_agents_answer(self):
@@ -708,76 +708,26 @@ class TheOperatorAttention(Fixture):
         found = self.read()["by"]
         self.assertEqual((found["agent"]["answered"], found["session"]["answered"]), (1, 0))
 
-    def test_an_option_ruling_relaying_the_operator_is_the_operators_answer(self):
-        """Lane review of build/sd-4367: `sd task note --option` writes `<option>: <text>` after the question
-        reference, so the `Operator` marker no longer opened the answer and the relay read as the agent's."""
-        one, two, three, four = (self.item(name, kind="task") for name in ("One", "Two", "Three", "Four"))
-        offers = "Which store?\nOption: Pack store (Recommended)\nOption: Local\nOption: Local: disk\nOption: Operator later"
-        # The longest label that opens the ruling is its option: `Local` alone would leave `disk: Operator`.
-        for item, text in ((one, "Pack store: Operator chose Pack store"), (two, "Local: disk: cheaper"),
-                           (three, "Local: disk: Operator chose it"), (four, "Operator later")):
+    def test_an_agent_ruling_that_says_operator_is_the_agents_answer(self):
+        """sd:15044: the writing session alone says who answered (operator 2026-12-20): an agent session's ruling
+        counts as the agent's whatever its text says, and a person's ruling as theirs."""
+        one, two, three = (self.item(name, kind="task") for name in ("One", "Two", "Three"))
+        offers = "Which store?\r\nOption: Pack store (Recommended)\r\nOption: Operator later\r\n"
+        for item, text, session in ((one, "Pack store: Operator chose Pack store", self.LEAD),
+                                    (two, "1: fix \u2014 Operator\u00a0chose fix", self.LEAD + ":builder"),
+                                    (three, "Pack store: cheaper", "operator")):
             asked = self.written(item, "2026-09-01T10:00:00+00:00", "question", offers)
-            self.written(item, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: {text}")
-        self.connection.commit()
-        found = self.read()["by"]
-        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (2, 2))
-
-    def test_a_round_cap_button_relaying_the_operator_is_the_operators_answer(self):
-        """Review of build/sd-4367: a round-cap button writes `N: fix - <text>` per blocker (`cap_button`), so
-        `Operator` followed the numbered verb and the relay read as the agent's."""
-        option = "Fix each blocker in the next build"
-        cap = f"Build run {'a' * 32}: past the cap of 3 rounds.\n1. One\n2. Two\nOption: {option} (Recommended)"
-        for name, text in (("One", "Operator chose fix"), ("Two", "the tests name each")):
-            item = self.item(name, kind="task")
-            asked = self.written(item, "2026-09-01T10:00:00+00:00", "question", cap)
-            ruling = needs_sweep.cap_button(cap, option, text)
-            self.assertTrue(ruling.startswith("1: fix - "), ruling)
-            self.written(item, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: {ruling}")
-        self.connection.commit()
-        found = self.read()["by"]
-        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (1, 1))
-
-    def test_a_batch_ruling_whose_comment_relays_the_operator_is_the_operators_answer(self):
-        """Lane review of build/sd-4367: a review batch keeps the text as an `On note #N:` comment written
-        before the ruling, which holds the option alone; the comment is no lead ruling."""
-        one = self.item("One", kind="task")
-        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Approve?\nOption: Approve")
-        for kind, body in (("comment", f"On note #{asked}: Operator chose Approve"),
-                           ("decision", f"Ruling on note #{asked}: Approve")):
-            self.connection.execute(
-                "INSERT INTO note (item, timestamp, kind, body, session, harness_session) VALUES (?, ?, ?, ?, ?, ?)",
-                (one, "2026-09-01T12:00:00+00:00", kind, body, "operator", self.LEAD))
+            self.written(item, "2026-09-01T11:00:00+00:00", "comment", f"On note #{asked}: Operator chose it",
+                         session=session)
+            self.written(item, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: {text}",
+                         session=session)
+        # An agent decision that opens with `Operator` is a lead ruling, and reverses nothing.
+        kept = self.written(one, "2026-09-02T09:00:00+00:00", "decision", "Keep the guard: it is cheap.")
+        self.written(one, "2026-09-03T09:00:00+00:00", "decision", f"Operator 2026-09-03: reverses ruling #{kept}.")
         self.connection.commit()
         found = self.read()
-        self.assertEqual((found["by"]["session"]["answered"], found["by"]["agent"]["answered"]), (1, 0))
-        self.assertEqual(found["rulings"], 0)
-
-    def test_an_earlier_operator_comment_leaves_a_later_agent_ruling_the_agents(self):
-        """Lane review of build/sd-4367: Decide saves an `On note #N:` comment on its own; only the comment
-        `_rule_batch` writes just before its ruling, by the same writer, relays it."""
-        one = self.item("One", kind="task")
-        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", "Approve?\nOption: Approve")
-        self.written(one, "2026-09-01T11:00:00+00:00", "comment", f"On note #{asked}: Operator needs context",
-                     session="dashboard")
-        self.connection.execute(
-            "INSERT INTO note (item, timestamp, kind, body, session, harness_session) VALUES (?, ?, ?, ?, ?, ?)",
-            (one, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{asked}: Approve", "operator",
-             self.LEAD))
-        self.connection.commit()
-        found = self.read()["by"]
-        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (0, 1))
-
-    def test_a_crlf_option_ruling_relaying_the_operator_is_the_operators_answer(self):
-        """Lane review of build/sd-4367: a CRLF question kept `\\r` on each `Option:` label, so the option
-        never matched and the `Operator` after it went unseen."""
-        one = self.item("One", kind="task")
-        offers = "Which store?\r\nOption: Pack store (Recommended)\r\nOption: Local\r\n"
-        asked = self.written(one, "2026-09-01T10:00:00+00:00", "question", offers)
-        self.written(one, "2026-09-01T12:00:00+00:00", "decision",
-                     f"Ruling on note #{asked}: Pack store: Operator chose Pack store")
-        self.connection.commit()
-        found = self.read()["by"]
-        self.assertEqual((found["session"]["answered"], found["agent"]["answered"]), (1, 0))
+        self.assertEqual((found["by"]["session"]["answered"], found["by"]["agent"]["answered"]), (1, 2))
+        self.assertEqual((found["rulings"], found["reversed"]), (2, 0))
 
     def test_an_unanswered_question_has_no_wait_and_an_old_one_is_outside_the_window(self):
         one = self.item("One", kind="task")

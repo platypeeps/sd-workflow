@@ -301,8 +301,8 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     identity without that rule, so a finished record can be closed and its
     branch alias released instead of staying active forever.
 
-    The base is the one publication reads (`sd_lib.policy_base`, the machine's store): a record is measured
-    against the branch its pull request targets, whatever `--database` the command opened.
+    The base is the one publication reads (`sd_lib.policy_base`): a record is measured against the branch its
+    pull request targets.
     """
     # Canonical identity is the configured remote, never the URL a local
     # `insteadOf` rewrite resolves for transport.

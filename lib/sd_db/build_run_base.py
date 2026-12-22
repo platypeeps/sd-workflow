@@ -143,6 +143,18 @@ GATE = ("import os, sys\n"
         "    sys.exit(125)\n"
         "os.execvp(sys.argv[2], sys.argv[2:])\n")
 
+#: `BRIEF`'s delete pass (sd:14564). It cuts what the base lacks, so a brief with no known base carries `NO_CUT`:
+#: any guessed commit can put a stacked pull request's parent branch in reach (sd:15024).
+CUT = """- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
+  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
+  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
+  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
+  that prevents data loss, a security check or a test (sd:14564).
+"""
+NO_CUT = """- Run no `ponytail:ponytail-review` pass: the open pull requests were not listed, so the base it
+  cuts against is not known. Add the Summary line `Cut: base not known`.
+"""
+
 BRIEF = """You are a headless builder run by the build dispatcher (pack sd:6094).
 
 Build these items, one commit per item, in the worktree {worktree} on branch {branch}:
@@ -170,14 +182,9 @@ Rules:
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
   `sd-ship lane enqueue` refuses a longer one.
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
-- After the tests and precheck pass, before the body: run the `ponytail:ponytail-review` skill on the diff
-  against {base}, apply each cut that keeps the tests green, rerun the touched tests and `make precheck`
-  (a cut moves the head the gate runs), and add one Summary line per cut, `Cut: <what>`, else `Cut: nothing found`; with no such skill, `Cut: skill not installed`.
-  A docs-only or deletion-only change skips this. Never cut validation at a trust boundary, error handling
-  that prevents data loss, a security check or a test (sd:14564).
-- Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
+{cut}- Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
   The body is public, so it names no local path (the worktree, a home directory): use repo-relative paths.
-  The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
+{jira}  The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
 - A change that moves state in steps, or adds a parser, a journal or event matching, carries a failure
   table in the body before review: step, state moved, failure, recovery, test (sd:9584).
 - Fence each failure table and any other line over 72 characters in the body in a code block.
@@ -346,6 +353,24 @@ of its own, even when two titles match, and its front matter names its item alon
 no word of it but its headings and what a ruling changes.
 {designs}
 """
+
+#: sd:15443: the one round a passing builder gets when it left its worktree dirty, on its own session, before the
+#: run blocks the whole bundle for a hand Retry. It names only what the builder's child left, never a file dirty
+#: before it, and may close no item no earlier commit closed (`tidy_closed`).
+TIDY = """Your worktree {worktree} is not clean. Your run left these `git status --porcelain` lines:
+{status}
+For each: commit it only when it is finished work of an item one of your earlier commits already closes,
+with that item's `Closes: sd:N` trailer; delete it only when it is a file you created that is no work (a
+scratch file, a log, a build output). Leave any other change, and every file not listed, as it is: the run
+then waits on the operator. Close no other item, stash nothing and never push. Your final message is your
+report: each line and what you did with it.
+"""
+#: The mark of a tidy round, the head it started at next: it lasts the run, so a replay runs no second one.
+TIDIED = "tidied:"
+#: The mark that the tidy round's commits were checked (`tidy_closed`), once: a later round's are not its.
+TIDY_CHECKED = "tidy-checked"
+#: The most status lines the tidy brief lists.
+TIDY_LINES = 40
 
 RESUME = """Your run was interrupted. Continue the brief in {worktree}: finish the items, commit, write the
 title to {title} and the body to {body}, and leave the worktree clean. Your final message is your report.
