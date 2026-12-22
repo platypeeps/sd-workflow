@@ -40,6 +40,7 @@ from sd_db import (
     build_asked,
     build_run,
     build_run_base,
+    build_run_dispatch,
     build_run_heart,
     database,
     draft,
@@ -977,10 +978,17 @@ class Stacked(Case):
     def test_a_stacked_verify_that_falls_back_to_a_full_review_keeps_the_feature_base(self):
         """sd:15105: a refused verify plan retries the branch in full; a stacked branch's full review still
         reads from its fork off the pull request's base, not the default branch."""
+        self.full_retry("garbage")
+
+    def test_a_stacked_delta_that_covers_nothing_retries_from_the_feature_base(self):
+        """sd:15084: a clean delta that covers no branch takes the same full retry, with the stacked base."""
+        self.full_retry("clean_uncovered")
+
+    def full_retry(self, verify_answer: str) -> None:
         feature = self.stack()
         self.press()
         self.write_pr()
-        self.plan(claude=["stack", "fix1"], sd_review=["blocking", "garbage", "clean"])
+        self.plan(claude=["stack", "fix1"], sd_review=["blocking", verify_answer, "clean"])
         ended = self.supervisor().run()
         self.assertIn("stacked on feature/x: land by hand", ended.get("blocked") or "", ended)
         _first, verify, retry = [call["argv"] for call in self.calls("sd-review")]
@@ -988,6 +996,30 @@ class Stacked(Case):
         self.assertNotIn("--verify-report", retry)
         self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
         self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
+
+    def test_an_unlisted_stack_gets_no_cut_pass_so_a_merged_parent_stays_out_of_scope(self):
+        """Review of build/sd-4607, rounds 1 and 2: with the listing failed the brief guessed a base for its cut
+        pass, first main, then the nearest origin commit, which a merge of the moved parent branch puts on the
+        wrong side. No commit is the base of an unlisted stack, so its brief has no cut pass."""
+        feature = self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        moved = support.git(self.repo, "commit-tree", f"{feature}^{{tree}}", "-p", feature, "-m", "feature moved")
+        support.git(self.repo, "push", "-q", "origin", f"{moved}:refs/heads/feature/x")
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        supervisor = self.supervisor()
+        supervisor.logs.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(supervisor.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        support.git(work, "reset", "-q", "--hard", topic)
+        support.git(work, "merge", "-q", "--no-edit", moved)
+        head = support.git(work, "rev-parse", "HEAD")
+        self.assertNotIn(head, (topic, moved))
+        prompt = " ".join(build_run.BRIEF.format(**supervisor.brief()).split())
+        self.assertEqual(re.findall(r"skill on the diff against (\S+),", prompt), [])
+        self.assertIn("`Cut: base not known`", prompt)
+        self.assertIn(f"check the commits since {head} and the body", prompt)
+        self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
 
     def test_a_stacked_branchs_own_gate_scopes_from_the_fetched_feature_base(self):
         """sd:15025: `sd gate check --base` takes a branch and reads `refs/remotes/origin/<branch>` itself, so
@@ -6079,14 +6111,14 @@ class Supervise(Case):
     def test_the_brief_runs_a_delete_pass_before_the_body(self):
         """sd:14564: no step looked for code to delete before a reviewer saw a change; the builder runs
         ponytail-review on its own diff after the tests pass and lists each cut in the body's Summary."""
-        rule = build_run.BRIEF.index("`ponytail:ponytail-review`")
-        self.assertLess(rule, build_run.BRIEF.index("Write the pull-request body"))
+        self.assertLess(build_run.BRIEF.index("{cut}"), build_run.BRIEF.index("Write the pull-request body"))
+        self.assertIn("`ponytail:ponytail-review`", build_run.CUT)
         for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
                        "docs-only or deletion-only", "trust boundary"):
             with self.subTest(needle=needle):
-                self.assertIn(needle, build_run.BRIEF[rule:rule + 700])
+                self.assertIn(needle, build_run.CUT)
         # Review round 1: a cut moves the head the gate runs, so precheck runs again after the cuts.
-        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.BRIEF[rule:rule + 700].split()))
+        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.CUT.split()))
 
     def test_the_brief_names_the_builds_own_base(self):
         """sd:14564 review round 1: the delete pass and the commit check read the diff against origin/main
@@ -7553,6 +7585,58 @@ class ItemCap(Case):
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
+
+    def lead_capped(self, drop_item):
+        """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
+        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
+        self.runs_before(1, members=2)
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
+            "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
+        drop.drop_item.side_effect = drop_item(drop)
+        hosts = build.lane_hosts(self.db)
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+            ended = self.supervisor().run()
+            self.assertEqual(ended["outcome"], "blocked", ended)
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
+            drop.drop_item.assert_not_called()
+            self.release()
+            build_run_dispatch.split_capped(self.db, hosts)
+            build_run_dispatch.split_capped(self.db, hosts)
+        return drop
+
+    def test_past_the_cap_the_uncapped_member_leaves_in_one_drop_once_released(self):
+        drop = self.lead_capped(lambda drop: None)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_refused_round_cap_split_leaves_the_question_for_the_bundle(self):
+        drop = self.lead_capped(lambda drop: drop.DropRefused("a commit cites no item"))
+        self.assertEqual(drop.drop_item.call_count, 1, "a refused split is tried once")
+        [question] = self.questions()
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
+        self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
+
+    def test_all_capped_drops_nothing(self):
+        """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
+        the tick, so its released run drops nothing and the question holds the whole bundle."""
+        drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+            ended = self.capped_run(members=2)
+            self.assertEqual(ended["outcome"], "blocked", ended)
+            self.release()
+            self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [])
+        drop.drop_item.assert_not_called()
+        self.assertIn(f"sd:{self.items[1]} 4", self.latest()["detail"], "both members are past the cap")
+        [question] = self.questions()
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM state WHERE kind = 'checkpoint' AND key = ?",
+                                          (f"{build_run_dispatch.CAP_SPLIT}{self.bundle['id']}",)).fetchone())
 
     def test_one_run_fixes_twice_rules_at_round_3_then_asks(self):
         """Within one run, round 2 takes a plain fix and round 3 the ruling round (sd:14520: no class pass);
@@ -9274,6 +9358,16 @@ class Tick(Case):
         self.spawned.clear()
         return run
 
+    def test_the_stop_rule_reads_the_blocked_rows_before_the_cap_split_cancels_them(self):
+        """Review of build/sd-4600: a round-cap split cancels the blocked rows of its bundle, so a tick that
+        split first hid a second blocked auto-pickup bundle from `stop_on_blocks`, which counts blocked leads."""
+        steps = mock.Mock()
+        steps.split.return_value, steps.stop.return_value = [], None
+        with mock.patch.object(build_run_dispatch, "split_capped", steps.split), \
+                mock.patch.object(build, "stop_on_blocks", steps.stop):
+            self.tick()
+        self.assertEqual([call[0] for call in steps.mock_calls], ["stop", "split"])
+
     def test_a_tick_claims_spawns_and_beats(self):
         items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
                  for _ in range(2)]
@@ -9750,6 +9844,21 @@ class Tick(Case):
         self.assertEqual(support.git(work, "rev-parse", "HEAD"), head)
         self.assertIn("whose lane entry failed", supervisor.brief()["findings"])
         self.assertIn("gate red", supervisor.brief()["findings"])
+
+    def test_a_failed_gh_listing_warns_and_the_builder_of_a_failed_branchs_rebuild_still_starts(self):
+        """sd:15024: the failed branch's origin copy sits under the rebuild's head, so its brief asked GitHub for
+        a stack and an outage ended the run before its builder. The review still refuses a guessed base."""
+        self.rebuilt_after_lane_failure(2, closes=True)
+        support.git(self.repo, "push", "-q", "origin", self.failed_branch)
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit('gh: HTTP 502')"])
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), 1, ended)
+        self.assertEqual((ended["outcome"], self.calls("sd-review")), (None, []), ended)
+        self.assertIn("HTTP 502", ended["why"])
+        [warned] = [body for body in self.notes(self.items[0]) if "pull requests were not listed" in body]
+        self.assertIn("HTTP 502", warned)
 
     def test_a_fresh_build_starts_from_the_failed_branch_as_the_operator_left_it(self):
         """Review of build/sd-1808: it preferred the entry's head, so a commit the operator removed from the failed
