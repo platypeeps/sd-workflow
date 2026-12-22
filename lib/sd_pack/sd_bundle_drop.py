@@ -271,33 +271,41 @@ def undo_split(done: dict) -> str:
     return " and ".join(left)
 
 
+def _dropped(plan: dict) -> str:
+    return ", ".join(f"sd:{one}" for one in (plan["item"], *plan.get("also", ())))
+
+
 def kept_note(done: dict) -> str:
     """The finding the kept items' next builder reads."""
     plan = done["plan"]
-    return (f"Bundle drop: sd:{plan['item']} left this bundle. {plan['new_branch']} now holds only the kept items' "
+    return (f"Bundle drop: {_dropped(plan)} left this bundle. {plan['new_branch']} now holds only the kept items' "
             f"{len(done['kept'])} commits, cherry-picked onto {done['onto'][:12]} "
             f"({done['base']} or where it forked from it). Check the kept work still stands "
-            f"without sd:{plan['item']}, fix what it needs, and enqueue.")
+            f"without {_dropped(plan)}, fix what it needs, and enqueue.")
 
 
-def dropped_note(done: dict) -> str:
-    """Where the dropped item's earlier work stays, for its own fresh build."""
+def dropped_note(done: dict, item: int, work: str | Path) -> str:
+    """Where dropped `item`'s earlier work stays, for its own fresh build: the dropped commits that cite it."""
     plan = done["plan"]
-    shas = ", ".join(sha[:12] for sha in done["dropped"]) or "none"
-    return (f"Bundle drop: sd:{plan['item']} left build {plan['lead']} and builds alone from {done['base']}. "
-            f"Its earlier commits stay on {plan['branch']}: {shas}.")
+    shas = ", ".join(sha[:12] for sha in done["dropped"]
+                     if item in sd_ship_body.cited_ids("", [(sha, _out("log", "-1", "--format=%B", sha, cwd=work))]))
+    return (f"Bundle drop: sd:{item} left build {plan['lead']} and builds alone from {done['base']}. "
+            f"Its earlier commits stay on {plan['branch']}: {shas or 'none'}.")
 
 
-def drop_item(connection, build, item: int, *, who: str) -> list[dict]:
-    """The drop end to end: plan, branch, then the writes; a refused write puts the branch back."""
+def drop_item(connection, build, item: int, *, who: str, also: tuple[int, ...] = (),
+              asked: int | None = None) -> list[dict]:
+    """The drop end to end: plan, branch, then the writes; a refused write puts the branch back. `also`: more
+    members out in the same split; `asked`: the round-cap question it resolves (`drop_plan`, sd:15113)."""
     try:
-        plan = build.drop_reserve(connection, build.drop_plan(connection, item))
+        plan = build.drop_reserve(connection, build.drop_plan(connection, item, also=also, asked=asked))
     except build.BuildRefused as refusal:
         raise DropRefused(str(refusal)) from None
     done: dict = {}
     try:  # one handler from the split's first move to the writes' commit, Ctrl-C included (rounds 2 and 11)
         split_branch(plan, done)
-        return build.drop_writes(connection, plan, who=who, note=kept_note(done), left=dropped_note(done))
+        notes = {one: dropped_note(done, one, plan["work"]) for one in (item, *plan["also"])}
+        return build.drop_writes(connection, plan, who=who, note=kept_note(done), left=notes)
     except BaseException as error:
         # A COMMIT that failed outside the helper's rollback leaves the transaction open, its writes visible to
         # this connection alone: roll it back before reading whether they committed (round 11).

@@ -35,6 +35,7 @@ import sd_ship_hold
 import sd_ship_hotfix
 import sd_ship_jenkins as sd_ship_jenkins
 import sd_ship_squash as sd_ship_squash
+import sd_store
 from sd_ship_bindings import binding_manifest as binding_manifest
 from sd_ship_cli_base import (
     ALLOW_FIELD,
@@ -942,8 +943,14 @@ def main(argv=None) -> int:
         print(json.dumps(failure(args.command, Refusal(f"install matching sd_db: {error}", code="library_incompatible",
                          boundary="runtime", state="operator_decision", next_action="Install the matching sd_db library, then retry."))))
         return 3
-    if args.command == "hotfix":
-        return hotfix_command(args, Patient, connect, default_path, (WorkflowError, SdDbError))
+    with sd_store.opened(args.database):
+        if args.command == "hotfix":
+            return hotfix_command(args, Patient, connect, default_path, (WorkflowError, SdDbError))
+        return repository_command(args, ship, Patient, connect, default_path, (WorkflowError, SdDbError))
+
+
+def repository_command(args, store, patient, connect, default_path, faults: tuple) -> int:
+    """A verb of the checkout it runs in, over the opened store (`run_verb`), its answer printed."""
     try:
         root = sd_lib.repo_root(None)
         unmanaged = github_only(root, args)
@@ -953,12 +960,12 @@ def main(argv=None) -> int:
                     or (args.command == "adjudicate" and not sd_ship_dispositions.records(args)))
         # A write a locked database refused is sent again, not a failed lane entry (sd:6855).
         # A read-only verb asks for the build check: a refusal hands over the gate (sd:13608).
-        connection = Patient(connect(database, write=not readonly, check_build=True))
+        connection = patient(connect(database, write=not readonly, check_build=True))
         try:
-            result = run_verb(root, connection, database, args, ship, readonly, unmanaged)
+            result = run_verb(root, connection, database, args, store, readonly, unmanaged)
         finally:
             connection.close()
-    except (Refusal, WorkflowError, SdDbError, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
+    except (Refusal, *faults, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
         result = failure(args.command, error)
         if is_hub_fault(error, BUILD_FAULTS):
             hand_over_gate()

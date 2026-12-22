@@ -14,7 +14,7 @@ import time
 from collections.abc import Collection
 from pathlib import Path
 
-from .build_asked import bundle_asked
+from .build_asked import bundle_asked, run_cap_question
 from .build_base import (
     _SAME,
     ASKED,
@@ -478,6 +478,7 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
     bundle ends blocked, never retried, whatever the outcome. A member in
     `skipped` that waits on no question, its own or the run's on the lead
     (sd:13852), goes back to ready instead (`_skip`, sd:11248), never the lead, which stays to hold the block.
+    The run's own round-cap question does not hold it (sd:15286).
     """
     ident = read["id"]
     with transaction(connection):
@@ -498,9 +499,13 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
             since = asked_since(connection, lead, row["run"])
             # Never the lead: its row is the bundle's status and its worktree holds the work, so a Retry of a
             # skipped lead left the blocked co-member out (review of sd:11248).
+            # The run's round-cap question rules the delivered work's blockers, none of a skipped member's
+            # (sd:15286): it does not hold one with the capped members.
+            on = next((member["item"] for member in members if member["id"] == lead), None)
+            cap = run_cap_question(connection, on, ident) if on is not None and skipped else None
             left = [member for member in members if member["item"] in skipped and member["id"] != lead
                     and not waits_on_operator(connection, member["item"], since)
-                    and not bundle_asked(connection, member["item"])]
+                    and not bundle_asked(connection, member["item"], passing=cap)]
             if len(left) < len(members):
                 for member in left:
                     _skip(connection, member, ident, row["final"], stamp)
