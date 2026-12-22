@@ -46,6 +46,10 @@ class Unread(Exception):
     """A read gave no answer: an unknown result, never a negative one."""
 
 
+class Unlisted(Unread):
+    """GitHub did not list the open pull requests, so whether the branch is stacked is unknown (sd:15024)."""
+
+
 def judge(lines: list[str], *, session: str | None = None) -> dict:
     """The builder's verdict from the stream-json lines one child wrote: its result line, never the exit code.
 

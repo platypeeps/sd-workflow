@@ -989,6 +989,30 @@ class Stacked(Case):
         self.assertIn("--base", retry, "the full retry lost the stacked branch's feature base")
         self.assertEqual(retry[retry.index("--base") + 1], feature, retry)
 
+    def test_an_unlisted_stack_gets_no_cut_pass_so_a_merged_parent_stays_out_of_scope(self):
+        """Review of build/sd-4607, rounds 1 and 2: with the listing failed the brief guessed a base for its cut
+        pass, first main, then the nearest origin commit, which a merge of the moved parent branch puts on the
+        wrong side. No commit is the base of an unlisted stack, so its brief has no cut pass."""
+        feature = self.stack()
+        topic = (self.plans / "stack.txt").read_text()
+        moved = support.git(self.repo, "commit-tree", f"{feature}^{{tree}}", "-p", feature, "-m", "feature moved")
+        support.git(self.repo, "push", "-q", "origin", f"{moved}:refs/heads/feature/x")
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        supervisor = self.supervisor()
+        supervisor.logs.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(supervisor.worktree(), "building")
+        work = Path(self.bundle["work_path"])
+        support.git(work, "reset", "-q", "--hard", topic)
+        support.git(work, "merge", "-q", "--no-edit", moved)
+        head = support.git(work, "rev-parse", "HEAD")
+        self.assertNotIn(head, (topic, moved))
+        prompt = " ".join(build_run.BRIEF.format(**supervisor.brief()).split())
+        self.assertEqual(re.findall(r"skill on the diff against (\S+),", prompt), [])
+        self.assertIn("`Cut: base not known`", prompt)
+        self.assertIn(f"check the commits since {head} and the body", prompt)
+        self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
+
     def test_a_stacked_branchs_own_gate_scopes_from_the_fetched_feature_base(self):
         """sd:15025: `sd gate check --base` takes a branch and reads `refs/remotes/origin/<branch>` itself, so
         the bare name `own_checks` passes finds the base `stacked` fetched, with no local branch of that name."""
@@ -6079,14 +6103,14 @@ class Supervise(Case):
     def test_the_brief_runs_a_delete_pass_before_the_body(self):
         """sd:14564: no step looked for code to delete before a reviewer saw a change; the builder runs
         ponytail-review on its own diff after the tests pass and lists each cut in the body's Summary."""
-        rule = build_run.BRIEF.index("`ponytail:ponytail-review`")
-        self.assertLess(rule, build_run.BRIEF.index("Write the pull-request body"))
+        self.assertLess(build_run.BRIEF.index("{cut}"), build_run.BRIEF.index("Write the pull-request body"))
+        self.assertIn("`ponytail:ponytail-review`", build_run.CUT)
         for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
                        "docs-only or deletion-only", "trust boundary"):
             with self.subTest(needle=needle):
-                self.assertIn(needle, build_run.BRIEF[rule:rule + 700])
+                self.assertIn(needle, build_run.CUT)
         # Review round 1: a cut moves the head the gate runs, so precheck runs again after the cuts.
-        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.BRIEF[rule:rule + 700].split()))
+        self.assertIn("rerun the touched tests and `make precheck`", " ".join(build_run.CUT.split()))
 
     def test_the_brief_names_the_builds_own_base(self):
         """sd:14564 review round 1: the delete pass and the commit check read the diff against origin/main
@@ -9718,6 +9742,21 @@ class Tick(Case):
         self.assertEqual(support.git(work, "rev-parse", "HEAD"), head)
         self.assertIn("whose lane entry failed", supervisor.brief()["findings"])
         self.assertIn("gate red", supervisor.brief()["findings"])
+
+    def test_a_failed_gh_listing_warns_and_the_builder_of_a_failed_branchs_rebuild_still_starts(self):
+        """sd:15024: the failed branch's origin copy sits under the rebuild's head, so its brief asked GitHub for
+        a stack and an outage ended the run before its builder. The review still refuses a guessed base."""
+        self.rebuilt_after_lane_failure(2, closes=True)
+        support.git(self.repo, "push", "-q", "origin", self.failed_branch)
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit('gh: HTTP 502')"])
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), 1, ended)
+        self.assertEqual((ended["outcome"], self.calls("sd-review")), (None, []), ended)
+        self.assertIn("HTTP 502", ended["why"])
+        [warned] = [body for body in self.notes(self.items[0]) if "pull requests were not listed" in body]
+        self.assertIn("HTTP 502", warned)
 
     def test_a_fresh_build_starts_from_the_failed_branch_as_the_operator_left_it(self):
         """Review of build/sd-1808: it preferred the entry's head, so a commit the operator removed from the failed
