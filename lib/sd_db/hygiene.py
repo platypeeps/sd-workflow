@@ -46,6 +46,11 @@ RUN_NOTE = f"""((note.session IS NULL AND substr(note.body, 1, 15) = 'Build bloc
     OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH', 'H', '[0-9a-f]')
     OR note.session GLOB replace('HHHHHHHH-HHHH-HHHH-HHHH-HHHHHHHHHHHH:?*', 'H', '[0-9a-f]'))"""
 
+#: SQL, over `note`: a runner run wrote the action; its session is the `runner_run` id, 32 lowercase hex with no
+#: dashes (sd:15138). A done move reads it beside `RUN_NOTE`; migration 064 and its dry run, which keep
+#: `RUN_NOTE` as it was, do not.
+RUNNER_RUN_NOTE = "note.session GLOB replace('" + "H" * 32 + "', 'H', '[0-9a-f]')"
+
 #: SQL: an `item` row whose waits read, `fields.blocked_by` and `fields.cleared_waits` each absent or a list of
 #: item ids, so a done move or a reopen may rewrite them (review of sd:13586). Any other value is a wait a build
 #: reads as unknown (`workflow.item_blocked_by`); a rewrite could turn it into one that reads and release the
@@ -85,7 +90,8 @@ def moved_waits(connection: sqlite3.Connection, item: int, current: str, target:
 def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     """What a move of `item` to done leaves behind, settled; a comment line, "" for nothing (sd:13586).
 
-    Each open action note a session or job wrote (`RUN_NOTE`) and no close
+    Each open action note a session, job or runner run wrote (`RUN_NOTE`,
+    `RUNNER_RUN_NOTE`) and no close
     kept (`fields.kept_followups`, sd:9869) is resolved: a done item's
     unkept followup is listed nowhere, so it was owed to nobody. The
     operator's own stays: it is owed until someone answers it (ruling on
@@ -107,7 +113,7 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     for note in connection.execute(
             "SELECT note.id, note.kind, note.body, note.session FROM note JOIN item ON item.id = note.item "
             f"WHERE note.item = ? AND note.kind = 'action' AND note.resolved_at IS NULL AND {UNKEPT} "
-            f"AND {RUN_NOTE}",
+            f"AND ({RUN_NOTE} OR {RUNNER_RUN_NOTE})",
             (item,)).fetchall():
         if not lane_post_merge(note):
             connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (stamp, note["id"]))
@@ -117,7 +123,10 @@ def done_hygiene(connection: sqlite3.Connection, item: int, stamp: str) -> str:
             f"AND json_type(fields, '$.blocked_by') = 'array' AND {WAITS_READ} "
             "AND EXISTS (SELECT 1 FROM json_each(fields, '$.blocked_by') WHERE value = ? AND type = 'integer') ORDER BY id",
             (item, item)).fetchall():
-        fields = json.loads(other["fields"])
+        try:
+            fields = json.loads(other["fields"])
+        except (TypeError, ValueError, RecursionError):
+            continue  # SQLite reads what Python does not (a 5,000-digit number): left for its repair (sd:15138)
         waits, kept = _id_list(fields, "blocked_by"), _id_list(fields, CLEARED_WAITS)
         if waits is None or kept is None:
             continue
@@ -173,19 +182,36 @@ def restore_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str:
         "JOIN item AS named ON named.id = cleared.value AND cleared.type = 'integer' "
         "WHERE me.id = ? AND named.status != 'done'", (item,)).fetchall()
     back = sorted({row[0] for row in own})
-    if back and not _wait_again(connection, item, set(back), stamp):
-        back = []
+    # One an open item now waits back through stays out: `reopen_waits` would drop it at once (sd:15138).
+    closing = [other for other in back if _closes_cycle(connection, item, other)]
+    back = [other for other in back if other not in closing]
+    if (back or closing) and not _wait_again(connection, item, set(back), stamp, dropped=set(closing)):
+        back = closing = []
     said = []
     if restored:
         said.append(f"{', '.join(f'sd:{other}' for other in restored)} waits on it again")
     if back:
         said.append(f"Waits on {', '.join(f'sd:{other}' for other in back)} again")
+    if closing:
+        said.append(f"No wait on {', '.join(f'sd:{other}' for other in closing)} again: each waits on it")
     return "; ".join(said)
 
 
-def _wait_again(connection: sqlite3.Connection, waiting: int, named: set[int], stamp: str) -> bool:
-    """Move `named` from `waiting`'s `fields.cleared_waits` back to its `blocked_by`; False when its fields or
-    waits do not read, which leaves them as they are."""
+def _closes_cycle(connection: sqlite3.Connection, item: int, other: int) -> bool:
+    """Whether `item` waiting on `other` would close a cycle among open items (`workflow._refuse_cycle`)."""
+    from .workflow import WorkflowError, _refuse_cycle
+
+    try:
+        _refuse_cycle(connection, item, [other])
+    except WorkflowError:
+        return True
+    return False
+
+
+def _wait_again(connection: sqlite3.Connection, waiting: int, named: set[int], stamp: str,
+                dropped: frozenset[int] | set[int] = frozenset()) -> bool:
+    """Move `named` from `waiting`'s `fields.cleared_waits` back to its `blocked_by`, and drop `dropped` from
+    it; False when its fields or waits do not read, which leaves them as they are."""
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (waiting,)).fetchone()
     try:
         fields = json.loads(row["fields"] or "{}")
@@ -196,8 +222,9 @@ def _wait_again(connection: sqlite3.Connection, waiting: int, named: set[int], s
     waits, cleared = _id_list(fields, "blocked_by"), _id_list(fields, CLEARED_WAITS)
     if waits is None or cleared is None:
         return False
-    fields["blocked_by"] = sorted({*waits, *named})
-    left = sorted(set(cleared) - named)
+    if waits or named:
+        fields["blocked_by"] = sorted({*waits, *named})
+    left = sorted(set(cleared) - named - dropped)
     if left:
         fields[CLEARED_WAITS] = left
     else:
