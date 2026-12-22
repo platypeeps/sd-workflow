@@ -64,9 +64,10 @@ URIs, styles are inline, and there is no script but one. The same page then
 opens identically over `file://` with no network, which is the other way these
 pages are read.
 
-`lib/sd_pack/sd_research_fonts.py` holds the vendored faces for the research renderer.
+The research plugin's `sd_research_fonts` holds the vendored faces for its renderer.
+That plugin ships `sd-research-kit`, the renderer and the mirror queue this contract names.
 The one script is the design foundation's theme control, inline and verbatim
-(`THEME_JS` in `lib/sd_pack/sd_research_tokens.py`). Where a policy blocks it, the page
+(`THEME_JS` in its `sd_research_tokens`). Where a policy blocks it, the page
 follows the reader's OS scheme and hides the control, so blocking it costs the
 choice and nothing else.
 A skill that emits its own HTML meets the same rule by itself.

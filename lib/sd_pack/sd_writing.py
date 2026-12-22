@@ -44,9 +44,9 @@ def _mirror(connection: Any, item: int) -> None:
     on stderr, and the next verb, or the Writing page's Stage or Park, queues the piece.
     """
     try:
-        import sd_research_publish  # noqa: PLC0415 - the pack's `bin/`, beside this file
+        import sd_main_plugin  # noqa: PLC0415 - only a write verb queues; the engine is the research plugin's
 
-        lines = sd_research_publish.enqueue_pieces(connection, {item})
+        lines = sd_main_plugin.module("research", "sd_research_publish").enqueue_pieces(connection, {item})
     except Exception as error:  # noqa: BLE001 - reported; the verb's result stands
         lines = [f"mirror: piece not queued: {error or type(error).__name__}"]
     for line in lines:

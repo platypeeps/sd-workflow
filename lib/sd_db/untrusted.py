@@ -11,7 +11,6 @@ or, where the agent fetches it itself, with `RULE` in its prompt:
     issue_filing.prompt_input                  the item, its alert titles and notes            claude -p, no tools
     review_suggest._prompt                     the question, its subject and evidence          a review provider
     sd_mail_realm_sweep.PROMPT (mail plugin)   mail, Drive, Notion, Jira, GitHub (it fetches)  claude -p, allowlist
-    research_experiments.TOLD                  Notion pages (it fetches)                       claude -p, allowlist
 
 The wording is the skill intake review's, which had the only guard before (sd:12599).
 """

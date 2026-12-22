@@ -584,12 +584,28 @@ class TheVerbs(Briefs):
                         (publish,))
         self.db.commit()
         self.note(TEXT + FINDINGS)
-        queue = self.root / "queue"
-        with patch.dict(os.environ, {"SD_MIRROR_QUEUE": str(queue)}):
-            taken = self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
+        self.research_plugin()
+        taken = self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertIn(f"mirror: queued {DAILY}", taken.stderr)
-        self.assertEqual(len(list(queue.glob("*.notion.json"))), 1)
+
+    def research_plugin(self):
+        """A registered plugin that holds the mirror engine (sd:13594); its answer names each designated brief."""
+        root = self.root / "research"
+        (root / "lib").mkdir(parents=True)
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "research"}), encoding="utf-8")
+        (root / "lib" / "sd_research_publish.py").write_text(
+            "def enqueue_briefs(connection):\n"
+            "    rows = connection.execute(\"SELECT title FROM item WHERE json_extract(fields, '$.publish') NOT NULL\")\n"
+            "    return [f'mirror: queued {row[0]}' for row in rows]\n", encoding="utf-8")
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or self.home / ".config") / "sd-ai-command-pack"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "config.json").write_text(json.dumps({"plugins": [str(root)]}), encoding="utf-8")
+
+    def test_an_add_without_the_research_plugin_files_the_brief_and_names_the_plugin(self):
+        filed = self.sd("add", str(self.note()), "--belongs-to", str(self.checkout))
+        self.assertEqual((filed.returncode, filed.stdout), (0, f"filed {DAILY}\n"), filed.stderr)
+        self.assertIn("mirror: briefs not queued: sd_research_publish ships with the research plugin", filed.stderr)
 
     def test_an_unreachable_hub_exits_1_and_writes_nothing(self):
         satellite = self.root / "satellite"

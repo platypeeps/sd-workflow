@@ -60,11 +60,7 @@ WRITER_SKILLS = (
 #: why that sentence does not make the skill a writer of this tree. An entry
 #: here is held to the predicate: the day its page stops matching, the entry
 #: is stale and the derivation test says so.
-NOT_WRITERS = {
-    "sd-research-repo": "matches `Write or edit through the file tools`; the "
-                        "files it writes are another repository's, its own "
-                        "`CLAUDE.md` among them, not this tree's",
-}
+NOT_WRITERS: dict[str, str] = {}
 
 #: A write verb, then within one clause a noun for the thing written. One
 #: clause: no full stop and no line break between them, so a verb in one
