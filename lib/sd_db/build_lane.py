@@ -258,7 +258,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 fresh.append(item)
         # The members an ended lane entry carried beside a fresh item build with it: nothing else takes them
         # (sd:15144). A closed press refuses them below, as it refuses any item it does not name.
-        carried = _carried(connection, fresh, items)
+        carried = _carried(connection, fresh, items, who=who)
         fresh += carried
         if closed and (routed or sorted(fresh) != sorted(items)):
             # Refused before any Retry or Fix writes; the transaction undoes a split's and the unparks above.
@@ -386,11 +386,13 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         return queued
 
 
-def _carried(connection, fresh: list[int], selected: Collection[int]) -> list[int]:
+def _carried(connection, fresh: list[int], selected: Collection[int], *, who: str) -> list[int]:
     """The items a lane-failed bundle delivered beside each `fresh` item, not selected: each still in_progress
     and its bundle's (`_send_back_candidates`), held by no lane entry or pull request, the bundle's entry
     cancelled, not handed back. Fix and Retry take no such bundle, and a press of one item rebuilt it alone, the
-    rest left with no build (sd:15144). None after a hand split, whose own rule builds each item fresh."""
+    rest left with no build (sd:15144). None after a hand split, whose own rule builds each item fresh. A member
+    its own press refuses, such as one that waits on the pressed item, stays out with a note: carried, it
+    refused the whole press, its prerequisite with it (review of build/sd-4686)."""
     carried: list[int] = []
     for item in fresh:
         row = _retry_row(connection, item, selected)
@@ -404,10 +406,17 @@ def _carried(connection, fresh: list[int], selected: Collection[int]) -> list[in
                 continue
         except BuildRefused:
             continue
-        carried += [member["item"] for member in _send_back_candidates(connection, last)
-                    if member["item"] not in (*selected, *fresh, *carried)
-                    and reads.items_by_ids(connection, [member["item"]])[member["item"]]["status"] == "in_progress"
-                    and not lane_waits(connection, member["item"]) and not _pull_waits(connection, member["item"])]
+        for member in _send_back_candidates(connection, last):
+            other = member["item"]
+            if (other in (*selected, *fresh, *carried)
+                    or reads.items_by_ids(connection, [other])[other]["status"] != "in_progress"
+                    or lane_waits(connection, other) or _pull_waits(connection, other)):
+                continue
+            if why := _press_refusal(connection, connection.execute(_REPO, (other,)).fetchone()):
+                add_note(connection, other, "comment", f"Build by {who} of sd:{item} left it out: {why}; "
+                                                       "Build it once that ends")
+                continue
+            carried.append(other)
     return carried
 
 
