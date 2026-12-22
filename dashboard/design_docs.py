@@ -379,6 +379,10 @@ def build_diagrams(root: Path, out_dir: Path, notes: list[str],
 # Pages
 
 
+#: The research plugin's modules a page is styled by: its stylesheet and theme script, and its fonts.
+HOUSE = ("sd_research_tokens", "sd_research_fonts")
+
+
 def house_module(name: str):
     """`name` from the research plugin, which holds the house style (sd:13594), or `Skip` naming what is missing."""
     import sd_main_plugin
@@ -395,8 +399,8 @@ def house_css() -> tuple[str, str, str]:
     A machine without the plugin renders nothing: a stylesheet of this file's own
     was a second palette that outlived the identity it stood in for.
     """
-    tokens = house_module("sd_research_tokens")
-    return tokens.TOKENS_CSS, house_module("sd_research_fonts").FONTS_CSS, tokens.THEME_JS
+    tokens, fonts = (house_module(name) for name in HOUSE)
+    return tokens.TOKENS_CSS, fonts.FONTS_CSS, tokens.THEME_JS
 
 
 DIAGRAM_CSS = """
@@ -879,7 +883,7 @@ def shared_inputs(diagram: bool = False) -> list[Path]:
     """
     here = [Path(__file__).resolve()]
     try:
-        here += [Path(house_module(name).__file__) for name in ("sd_research_tokens", "sd_research_fonts")]
+        here += [Path(house_module(name).__file__) for name in HOUSE]
     except Skip:
         pass
     if diagram:
@@ -1069,6 +1073,16 @@ def render(root: Path | None = None, check: bool = False) -> int:
         stale: list[tuple[str, bool]] = [
             (f"{name:28} published, but no source produces it any more", False)
             for name in sorted(orphans(out_dir, recorded, current))]
+        # Without the research plugin its modules drop out of every page's
+        # inputs, and each page read "inputs changed" -- exit 1, the plugin
+        # never named (sd:15326). Like archify, a missing plugin is "not
+        # configured here": its files are set aside, the rest still judged.
+        try:
+            house_css()
+            unstyled, house = "", set()
+        except Skip as why:
+            unstyled, house = str(why), {f"{name}.py" for name in HOUSE}
+        unjudged = False
         for target, inputs in current:
             named = sorted(label(i, root) for i in inputs)
             # Only these two findings can be archify's doing, and only on a
@@ -1088,6 +1102,9 @@ def render(root: Path | None = None, check: bool = False) -> int:
                 stale.append((f"{target.name:28} built without everything it names",
                               drawn))
                 continue
+            plugin = [n for n in was["inputs"] if n not in named and Path(n).name in house]
+            unjudged = unjudged or bool(plugin)
+            was["inputs"] = [n for n in was["inputs"] if n not in plugin]
             if was["inputs"] != named:
                 # The deletion case, which no comparison of surviving files can
                 # reach: the page still carries a job that is gone, and every
@@ -1115,7 +1132,9 @@ def render(root: Path | None = None, check: bool = False) -> int:
         print(f"design documents: {len(sources)} source(s), {len(stale)} stale")
         if any(not soft for _, soft in stale):
             return 1
-        if stale and not has_archify():
+        if stale and has_archify():
+            return 1
+        if stale:
             # The two modes used to contradict each other here: the build
             # exited 0, as the `Skip` contract says it should, and the check
             # exited 1 for ever over the same tree (#471, found in audit). A
@@ -1124,9 +1143,11 @@ def render(root: Path | None = None, check: bool = False) -> int:
             # verdict.
             print(f"archify is not on this machine ({ARCHIFY}); "
                   f"the diagram pages cannot be checked", file=sys.stderr)
+        if unjudged:
+            print(f"the research plugin is not on this machine ({unstyled}); "
+                  f"the pages it styled cannot be checked", file=sys.stderr)
+        if stale or unjudged:
             return 3
-        if stale:
-            return 1
         if missing:
             print(missing, file=sys.stderr)
             return 3
