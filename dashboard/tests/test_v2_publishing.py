@@ -802,6 +802,16 @@ class BriefUndesignation(brief_tests.BriefCase):
             publishing.undesignate_brief(self.connection, self.brief, "notion")
         self.assertEqual(self.fields()["publish"], {"notion": {}})
 
+    def test_an_untick_without_the_research_plugin_is_refused_and_changes_nothing(self):
+        # sd:15175: the engine is read before the first write, so no trash is
+        # queued and the designation stays for an untick on a machine with it.
+        before = self.fields()
+        missing = publishing.NoEngine("sd_research_publish ships with the research plugin")
+        with mock.patch.object(publishing, "kit", side_effect=missing), self.assertRaisesRegex(ValueError, "research plugin"):
+            publishing.brief_unrequest({"item": self.brief, "channel": "notion"})(self.connection)
+        self.assertEqual(self.fields(), before)
+        self.assertFalse(self.queue.exists())
+
     def test_the_post_checks_its_values(self):
         with self.assertRaisesRegex(ValueError, "notion or drive"):
             publishing.brief_unrequest({"item": self.brief, "channel": "obsidian"})
@@ -1204,7 +1214,9 @@ def publish_drain_bin(name: str) -> str:
 
 
 def publish_drain_kit() -> str:
-    return f"{sys.executable} {publishing.kit_command()[0]}"
+    """The stand-in engine's `bin/sd-research-kit`, named here: asking `kit_command`, the code under test, let a wrong
+    path pass (sd:15327)."""
+    return f"{sys.executable} {Path(research_engine.__file__).resolve().parent.parent / 'bin' / 'sd-research-kit'}"
 
 
 if __name__ == "__main__":

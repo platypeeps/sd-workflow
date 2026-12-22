@@ -87,6 +87,35 @@ SIX_LIVE = {"QUEUE_DIGEST": " ".join(SIX_DIGESTS),
             "QUEUE_RAW": '{"severity": "high", "path": "b@D.py", "line": @D, "summary": "finding @D whole"}'}
 
 
+def specificity(selector: str) -> tuple[int, int, int]:
+    """A selector's (ids, classes, elements), as the cascade ranks it: `:not`, `:is` and `:has` count their argument."""
+    rest = re.sub(r"\[[^\]]*\]", "[]", selector)
+    rest = re.sub(r":where\((?:[^()]|\([^()]*\))*\)", "", rest)
+    rest = re.sub(r":(?:not|is|has)\(", " ", rest).replace(")", " ")
+    return (len(re.findall(r"#[\w-]+", rest)),
+            len(re.findall(r"\.[\w-]+|\[\]|(?<!:):[\w-]+", rest)),
+            len(re.findall(r"(?:^|[\s>+~])[a-zA-Z][\w-]*|::[\w-]+", rest)))
+
+
+DISPLAY = re.compile(r"(?<![\w-])display:\s*([^;}]+)")
+
+
+def page_rules() -> list[tuple[int, str, str]]:
+    """Each plain rule of the stylesheets today.html links, in load order: its place, one selector, its body.
+
+    Comments are removed first: a rule commented out is no rule. `@media` and `@supports` blocks count as applying."""
+    html = (v2.HERE / "today.html").read_text(encoding="utf-8")
+    out = []
+    for name in re.findall(r'href="/ui/([\w-]+\.css)"', html):
+        sheet = v2.HERE / "static" / name
+        if not sheet.is_file():
+            continue
+        css = re.sub(r"/\*.*?\*/", "", sheet.read_text(encoding="utf-8"), flags=re.S)
+        for selectors, body in re.findall(r"([^{}@;]+)\{([^{}]*)\}", css):
+            out += [(len(out), sel.strip(), body) for sel in selectors.split(",")]
+    return out
+
+
 def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -3908,8 +3937,6 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         for box in ("suggested", "advisory", "parked"):
             self.assertNotIn(f'data-tile="{box}"', out["R"]["html"])
         self.assertEqual(re.findall(r'data-tile="(\w+)"', out["R"]["html2"])[-1], "parked")
-        css = (v2.HERE / "static" / "today.css").read_text(encoding="utf-8")
-        self.assertIn('.queue:not(:has([data-tile="advisory"])) .keys > abbr[title^="Advisory:"],\n.queue:not(:has([data-tile="suggested"])) .keys > abbr[title^="Suggested:"],\n.queue:not(:has([data-tile="parked"])) .keys > abbr[title^="Parked:"] { display: none; }', css)
         self.assertEqual(out["R"]["after"].count("parked"), 1)
         self.assertEqual(out["urls"][-1], {"show": "parked"})
         _, attrs, body = self.repo_detail(out["R"]["html2"], "system")
@@ -3917,6 +3944,23 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('title="1 · Parked: set aside by hand or by the nightly prune.">1</span>', body)
         kept = self.run_view("open('system'); R.kids = kids();", search="?show=parked", answers=answers)
         self.assertEqual(kept["R"]["kids"].count("parked"), 1)
+
+    def test_an_off_filters_head_label_is_hidden_by_a_rule_nothing_outranks(self):
+        """sd:15328: the test read the hiding rule's text, so the rule commented out, or outranked by a later
+        `display` on the label, still passed. Its selectors are read from the page's stylesheets with comments
+        removed, and no other `display` on an `abbr` in them may win the cascade over it."""
+        page = page_rules()
+        for box, title in (("advisory", "Advisory:"), ("suggested", "Suggested:"), ("parked", "Parked:")):
+            with self.subTest(box):
+                hide = f'.queue:not(:has([data-tile="{box}"])) .keys > abbr[title^="{title}"]'
+                hiding = [(at, sel) for at, sel, body in page if sel == hide and DISPLAY.findall(body) == ["none"]]
+                self.assertTrue(hiding, f"no stylesheet of the page hides {hide}")
+                at, rank = hiding[-1][0], specificity(hide)
+                for later, sel, body in page:
+                    if re.search(r"\babbr\b[^\s>+~]*$", sel) and DISPLAY.search(body) and sel != hide:
+                        self.assertNotIn("!important", body, sel)
+                        wins = (specificity(sel), later) > (rank, at)
+                        self.assertFalse(wins and "none" not in DISPLAY.findall(body), f"{sel} outranks {hide}")
 
     def test_a_press_on_a_filters_count_shows_that_type_alone(self):
         """sd:12211 (operator note #108870): a press on Parked's count shows only parked rows and turns the other
