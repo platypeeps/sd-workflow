@@ -711,6 +711,24 @@ class EntrypointTests(Fixture):
         self.assertEqual(detection.source, "package.json")
         self.assertEqual(detection.commands, {"test": ["npm", "run", "test"]})
 
+    def test_a_makefile_that_hands_test_to_ci_buildtools_yields_to_package_json(self) -> None:
+        """sd:15245: a Node repo's Makefile that downloads ci-buildtools and hands `test` to it fails on a
+        laptop, where `npm test` passes; a Makefile with a recipe of its own still wins."""
+        delegating = ("ci-buildtools:\n\tcurl -sLo ci-buildtools.tar.gz https://example.test/ci.tgz\n\n"
+                      ".PHONY: test\ntest: | ci-buildtools\n\tmake -f ci-buildtools/Makefile test $(MAKEOVERRIDES)\n\n"
+                      "%: | ci-buildtools\n\tmake -f ci-buildtools/Makefile $(*) $(MAKEOVERRIDES)\n")
+        scripts = json.dumps({"scripts": {"test": "jest", "lint": "eslint ."}})
+        cases = {
+            "delegating": ({"Makefile": delegating, "package.json": scripts}, "package.json"),
+            "delegating, no scripts": ({"Makefile": delegating, "package.json": "{}"}, "makefile"),
+            "a real recipe": ({"Makefile": "test:\n\tnpx jest\n", "package.json": scripts}, "makefile"),
+            "one real of two": ({"Makefile": delegating + "lint:\n\tnpx eslint .\n", "package.json": scripts},
+                                "makefile"),
+        }
+        for label, (files, source) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(sd_lib.detect_entrypoints(self.repo_with(files)).source, source)
+
     def test_the_local_block_wins(self) -> None:
         root = self.make_repo()
         (root / "Makefile").write_text("check:\n\techo c\n", encoding="utf-8")
