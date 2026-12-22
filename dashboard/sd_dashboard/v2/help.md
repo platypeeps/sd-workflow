@@ -1327,7 +1327,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - `adv` Advisory: a review advisory filed for a later fix.
   - `sug` Suggested: ready, due or planned, with no build yet.
   - `prk` Parked: set aside by hand or by the nightly prune.
-- The `prk` column shows only while the Parked filter is on.
+- The `adv`, `sug` and `prk` columns show only while their filters are on.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. M's pull request is its PR wait's, else its build run's or lane entry's. A rider an old lane entry of its own still holds rides too. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 
 ![The Queue's states: suggested, working, building, next and merging in the flow; blocked and review wait; parked and advisory are set aside; a merged item leaves](/ui/help/queue-states.svg)
