@@ -1389,6 +1389,24 @@ class UnlinkedWaits(ContributionCase):
         url = self.pull(48, observed_at=T3, events=[self.event("pushed", id="p", at=T2, actor_id="1", maintainer=None)])
         self.assertEqual(self.waits()[url]["since"], T2)
 
+    def test_a_pull_blocked_only_by_a_missing_required_check_waits_on_that_check_not_reviewers(self):
+        """sd:15449: a BLOCKED pull, no review, its branch needing no approval and one required check that never
+        posted: it is not on reviewers, and its wait names the check."""
+        url = self.pull(50, observed_at=T3, ci="pending", ci_ids=[],
+                        merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        wait = self.waits()[url]
+        self.assertEqual((wait["on"], wait["checks"], wait["on_reviewers"]), ("checks", ["sd/local-gate"], 0))
+        needs = self.pull(51, observed_at=T3, merge_gate={"review_required": True, "checks": ["sd/local-gate"]})
+        unknown = self.pull(52, observed_at=T3, merge_gate=None)
+        self.assertEqual((self.waits()[needs]["on"], self.waits()[unknown]["on"]), ("reviewers", "reviewers"))
+
+    def test_a_merge_gate_of_the_wrong_shape_is_refused(self):
+        gates: tuple[object, ...] = ({"review_required": "no", "checks": []}, {"review_required": False, "checks": "sd/local-gate"},
+                                     {"review_required": False, "checks": [""]}, {"checks": []}, ["sd/local-gate"])
+        for gate in gates:
+            with self.subTest(gate=gate), self.assertRaises(WorkflowError):
+                self.pull(53, observed_at=T3, merge_gate=gate)
+
     def test_an_unlinked_operator_draft_waits_on_you_marked_draft(self):
         url = self.pull(46, observed_at=T3, draft=True)
         wait = self.waits()[url]
@@ -1611,6 +1629,15 @@ class LaneNoteTests(ContributionCase):
         self.assertEqual([(w["item"], w["on"]) for w in c.pr_waits(self.db, now=T3)], [(made["task"], "reviewers")])
         self.assertEqual(c.link_shipped(self.db), ([], []), "a rerun links nothing")
         self.assertEqual(set(c.KINDS), set(delivering), "contributions take what the lane delivers")
+
+    def test_a_linked_pull_held_by_a_required_check_waits_on_it_from_its_current_reading(self):
+        """sd:15449: an item's pull, its lane on reviewers, now reads as waiting on the gate status alone."""
+        self.observe(merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
+        self.shipped(task, url=URL)
+        c.link_shipped(self.db)
+        [wait] = c.pr_waits(self.db, now=T3)
+        self.assertEqual((wait["on"], wait["checks"], wait["on_reviewers"]), ("checks", ["sd/local-gate"], 0))
 
     def test_the_operator_can_name_a_work_items_pull_request(self):
         work = create_item(self.db, kind="task", title="Slice", status="in_progress", priority=3)

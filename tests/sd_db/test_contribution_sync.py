@@ -381,9 +381,9 @@ class ContributionSync(SyncCase):
         self.api.rows[comments + "&page=2"] = Response(200, {"Link": page(3)}, json.dumps([comment(20)]))
         self.api.rows[comments + "&page=3"] = [comment(21)]
         planned = adapter.plan(self.db)
-        # The identity 1 and the pull's price 9 fit beside a reserve of 3; the
+        # The identity 1 and the pull's price 10 fit beside a reserve of 3; the
         # pull's two extra pages do not.
-        client = self.api.client(requests=1 + 9 + 3)
+        client = self.api.client(requests=1 + 10 + 3)
         result = adapter.refresh(self.db, planned, [], client=client, observed_at=self.now.isoformat(), reserve=3)
         self.assertEqual(client.budget.remaining, 3)
         self.assertEqual(result["incomplete"], ["github:" + URL + ": contribution collection budget exhausted"])
@@ -400,10 +400,10 @@ class ContributionSync(SyncCase):
 
     def test_details_run_until_the_request_budget_and_the_rest_stage_durably(self):
         urls = self.clone_pull(range(7, 15))
-        # 40 requests: the search spends 4, the identity 1, and a pull 8 of
-        # the 9 it is priced at, so four details fit and the fifth is stopped
+        # 45 requests: the search spends 4, the identity 1, and a pull 9 of
+        # the 10 it is priced at, so four details fit and the fifth is stopped
         # before it starts.
-        first = self.run_sync(urls, max_requests=40)
+        first = self.run_sync(urls, max_requests=45)
         self.assertTrue(first.ok, first.reason)
         self.assertEqual(first.queued, 4)
         self.assertEqual(first.incomplete, [])
@@ -415,8 +415,8 @@ class ContributionSync(SyncCase):
         # queued first (pack sd:7844, sd:8116): 14 to 11 are read and 7 heads
         # the queue.
         self.assertEqual(saved["pending"][0]["url"], urls[0])
-        self.assertLessEqual(first.requests, 40)
-        second = self.run_sync(max_requests=40)
+        self.assertLessEqual(first.requests, 45)
+        second = self.run_sync(max_requests=45)
         self.assertEqual(second.queued, 4)
         self.assertEqual(len(core.projection(self.db)), 8)
         self.assertEqual(len(adapter._queue(self.db)["pending"]), 8)
@@ -428,9 +428,9 @@ class ContributionSync(SyncCase):
         urls = self.clone_pull(range(7, 10))
         self.assertTrue(self.run_sync(urls, max_requests=100).ok)
         planned = adapter.plan(self.db)
-        # The identity spends 1 and each pull 8 of its 9; the third pull would
+        # The identity spends 1 and each pull 9 of its 10; the third pull would
         # reach into the 3 held back, so it waits with 4 unspent.
-        client = self.api.client(requests=21)
+        client = self.api.client(requests=23)
         result = adapter.refresh(self.db, planned, [], client=client, observed_at=self.now.isoformat(), reserve=3)
         self.assertEqual((result["attempted"], result["queued"], result["errors"]), (2, 1, []))
         self.assertEqual(client.budget.remaining, 4)
@@ -450,11 +450,11 @@ class ContributionSync(SyncCase):
         self.api.rows["repos/example/fleet/branches/main/protection"] = Response(404, {}, "")
         self.api.rows[protection.rules_path("example", "fleet", "main")] = []
         urls = self.clone_pull(range(7, 10))
-        # 30 requests: the search spends 4 and the identity 1, two pulls 16,
-        # and 9 are left -- enough for a third pull on its own, not with the
+        # 33 requests: the search spends 4 and the identity 1, two pulls 18,
+        # and 10 are left -- enough for a third pull on its own, not with the
         # eight protection requests reserved behind it. The pull waits;
         # protection is read.
-        result = self.run_sync(urls, max_requests=30)
+        result = self.run_sync(urls, max_requests=33)
         self.assertTrue(result.ok, result.reason)
         self.assertEqual((result.queued, result.incomplete), (1, []))
         self.assertEqual(len(core.projection(self.db)), 2)
@@ -463,7 +463,7 @@ class ContributionSync(SyncCase):
         mine = self.db.execute("SELECT body FROM state WHERE kind='heartbeat' AND key=? ORDER BY id DESC LIMIT 1",
                                (protection.HEARTBEAT_KEY,)).fetchone()
         self.assertEqual(json.loads(mine["body"])["requests"], 4)
-        self.assertEqual(result.requests, 4 + 1 + 16 + 4)
+        self.assertEqual(result.requests, 4 + 1 + 18 + 4)
 
     def test_a_detail_backlog_that_spends_the_clock_still_leaves_the_fleet_observed(self):
         """sd:1663: the nightly's detail backlog ran the budget to its
@@ -520,8 +520,8 @@ class ContributionSync(SyncCase):
         pull only once read, so a new one waited weeks. A pull GitHub has open that no run has read goes first."""
         urls = self.clone_pull(range(7, 11))
         self.queue_behind(urls[1:])
-        # 14 requests: the search spends 4, the identity 1, so one pull fits.
-        result = self.run_sync([urls[0]], max_requests=14)
+        # 15 requests: the search spends 4, the identity 1, so one pull fits.
+        result = self.run_sync([urls[0]], max_requests=15)
         self.assertTrue(result.ok, result.reason)
         self.assertEqual([row["url"] for row in core.projection(self.db)], [urls[0]])
 
@@ -536,7 +536,7 @@ class ContributionSync(SyncCase):
             store(self.db, [{"tracker": "github", "url": urls[0], "repo": "example/project", "number": 7,
                              "kind": "pull", "title": "Contribution", "state": "open", "author": "operator",
                              "updated_at": self.now.isoformat(), "why": ["author"]}])
-        result = self.run_sync(max_requests=14)
+        result = self.run_sync(max_requests=15)
         self.assertTrue(result.ok, result.reason)
         self.assertEqual([row["url"] for row in core.projection(self.db)], [urls[0]])
 
@@ -641,7 +641,7 @@ class ContributionSync(SyncCase):
         self.api.detail.update(state="closed")
         # Eight reads: the two head slots, the five newest never-read, then
         # the stale open pull ahead of the other five.
-        self.assertTrue(self.run_sync(max_requests=4 + 1 + 9 * 8).ok)
+        self.assertTrue(self.run_sync(max_requests=4 + 1 + 10 * 8).ok)
         rows = {row["url"]: row for row in core.projection(self.db)}
         self.assertEqual(rows[urls[0]]["external_state"], "closed")
         self.assertEqual(rows[urls[0]]["lane"], "closed")
@@ -836,8 +836,8 @@ class ContributionSync(SyncCase):
 
     def test_a_pull_whose_check_names_repeat_is_not_started_on_eight_requests(self):
         # A rerun leaves two `tests` runs, so the pull also reads its head's
-        # workflow runs: nine detail requests (sd:1776). The search spends 4
-        # and the identity 1; with eight left the pull waits, with nine it lands.
+        # workflow runs: ten detail requests (sd:1776). The search spends 4
+        # and the identity 1; with nine left the pull waits, with ten it lands.
         head = fixtures.HEAD
         run = {"head_sha": head, "name": "tests", "app": {"id": 7}, "status": "completed"}
         self.api.rows[ROOT + f"/commits/{head}/check-runs?filter=latest&per_page=100"] = {"total_count": 2, "check_runs": [
@@ -845,10 +845,10 @@ class ContributionSync(SyncCase):
             {**run, "id": 95, "conclusion": "success", "check_suite": {"id": 2}}]}
         self.api.rows[ROOT + f"/actions/runs?head_sha={head}&per_page=100"] = {"total_count": 2, "workflow_runs": [
             {"id": 1, "check_suite_id": 1, "workflow_id": 10, "event": "pull_request", "pull_requests": [{"number": 5, "base": {"ref": "main"}}]}, {"id": 2, "check_suite_id": 2, "workflow_id": 10, "event": "pull_request", "pull_requests": [{"number": 5, "base": {"ref": "main"}}]}]}
-        result = self.run_sync([URL], max_requests=4 + 1 + 8)
+        result = self.run_sync([URL], max_requests=4 + 1 + 9)
         self.assertTrue(result.ok, result.reason)
         self.assertEqual((result.queued, result.incomplete), (1, []))
-        result = self.run_sync(max_requests=4 + 1 + 9)
+        result = self.run_sync(max_requests=4 + 1 + 10)
         self.assertEqual((result.queued, result.incomplete), (0, []))
         self.assertEqual(core.snapshot(self.db, "github:" + URL)["observation"]["ci"], "success")
 

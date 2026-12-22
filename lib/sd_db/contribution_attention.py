@@ -1,7 +1,8 @@
 """The reasons a contribution row shows, with a hint on a comment the operator replied after (sd:13741).
 
 The hint is never an answer: the comment stays on the operator until they acknowledge it. Which comment a reply
-answers is not guessed, since every rule that did closed another person's question.
+answers is not guessed, since every rule that did closed another person's question. A pull's merge gate says
+whether it waits on a required check, not reviewers (sd:15449).
 """
 
 from __future__ import annotations
@@ -30,3 +31,17 @@ def merged(active: list[dict]) -> list[str]:
     never covers a request with no reply."""
     found = dict.fromkeys(reason for source in active for reason in source["reasons"])
     return sorted(found, key=lambda reason: not reason.endswith(REPLIED))
+
+
+def valid_gate(gate) -> bool:
+    """Whether a stored `merge_gate` is None or the shape `contribution_github._gate` gives, checked before use."""
+    return gate is None or (isinstance(gate, dict) and set(gate) == {"review_required", "checks"}
+                            and type(gate["review_required"]) is bool and isinstance(gate["checks"], list)
+                            and all(isinstance(name, str) and name for name in gate["checks"]))
+
+
+def gate_checks(observation: dict) -> list[str]:
+    """The required checks a pull waits on in place of reviewers (sd:15449): its branch needs no approval it lacks
+    and its head has not finished each one, as a gate status that never posted. [] when unknown or none."""
+    gate = observation.get("merge_gate") or {}
+    return [] if gate.get("review_required") is not False else list(gate.get("checks") or [])

@@ -759,7 +759,7 @@ def _blocked(connection, row: dict) -> dict:
 #: left its pull request open, so its wait still shows.
 LANED = ("merging", "next", "tripped", "blocked", "landed")
 #: What the page reads of each pull-request wait (`contributions.pr_waits`).
-PR_FIELDS = ("item", "title", "repo", "url", "lane", "on", "since", "waited", "approximate", "draft", "stale")
+PR_FIELDS = ("item", "title", "repo", "url", "lane", "on", "checks", "since", "waited", "approximate", "draft", "stale")
 
 
 def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
