@@ -476,6 +476,7 @@ window.TODAY_PINNED = [];
   // A row handed back to its builder names why and offers no Re-queue: `lane retry` refuses it (pack sd:8601).
   const back = r => !QV.lanes.requeue || r.reason ? '' : html`<div class="ctl" role="group" aria-label="Cancel of sd:${String(r.item)}">${sb('requeue', r, 'Re-queue', `Re-queue sd:${r.item} at head ${r.head}`, html` data-head="${r.expected_head}"`)}</div>`;
   const free = r => !r.claim ? '' : html`<div class="ctl" role="group" aria-label="Claim of sd:${String(r.item)}">${sb('reclaim', r, 'Release…', `Release sd:${r.item} from ${r.host || 'its holder'}`, html` data-claim="${r.claim}"`)}</div>`;
+  const stopped = r => r.waits ? 'waits on PR' : `${r.status}${r.step ? ` at ${r.step}` : ''}`;
   // Each lane state's glyph, type and fact line. A cancelled or landed entry is an ended row.
   const ENTRY = {
     merging: r => [r.lease_passed ? 'caution' : 'ok', 'merging', html`<b>${r.step || 'step not recorded'}</b> on <b>${r.host || 'host not recorded'}</b> · claimed ${r.claim_age == null ? 'at a time not recorded' : `${dur(r.claim_age)} ago`} · ${r.lease_until ? `lease ${r.lease_passed ? 'passed' : 'to'} ${at(r.lease_until)}` : 'lease not recorded'} · head ${r.head || 'not recorded'}`],
@@ -483,7 +484,8 @@ window.TODAY_PINNED = [];
     tripped: r => ['caution', 'blocked', ENTRY.next(r)[2]],
     next: r => [r.held ? 'caution' : 'queued', 'next', html`${r.tripped ? 'tripped, no place' : `${r.held ? 'held' : 'position'} ${r.position}`} · gate <b>${r.gate}</b>${r.gate_summary ? ` (${r.gate_summary})` : ''}${r.review ? html` · early review <b>${r.review}</b>${r.review_summary ? ` (${r.review_summary})` : ''}` : ''} · head ${r.head || 'not recorded'}${r.tripped ? ` · ${r.tripped}` : r.held ? ' · skipped until released' : ''}`],
     building: r => [{ running: 'ok', pass: 'ok', fail: 'warning' }[r.gate] || 'unknown', 'working', html`gate <b>${r.gate}</b>${r.summary ? ` · ${r.summary}` : ''}${r.head ? ` · head ${r.head}` : ''} · log changed ${at(new Date(r.changed * 1000).toISOString())}`],
-    blocked: r => ['warning', 'blocked', html`<b>${r.who} acts</b> · ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason} · head ${r.head || 'not recorded'}${moved(r)}${answered(r.failure)}`],
+    // sd:15119: a merge its pull request holds (an approval, a running check) waits; it did not fail.
+    blocked: r => [r.waits ? 'queued' : 'warning', 'blocked', html`<b>${r.who} acts</b> · ${stopped(r)} · ${r.reason} · head ${r.head || 'not recorded'}${r.waits ? '' : moved(r)}${answered(r.failure)}`],
     cancelled: r => ['queued', 'ended', html`cancelled at ${at(r.finished)} · head ${r.head || 'not recorded'}${r.reason ? ` · ${r.reason}` : QV.lanes.requeue ? '' : ` · Re-queue off: ${QV.lanes.requeue_off || 'not known whether the pack takes it'}`}`],
     landed: r => ['ok', 'ended', html`landed · ${r.pr ? `PR #${r.pr}` : 'PR not named'} · merge ${r.commit || 'not recorded'} · ${at(r.finished)}`],
   };
@@ -558,7 +560,7 @@ window.TODAY_PINNED = [];
     const s = p ? (p.on === 'you' ? 'warning' : 'queued') : s0;
     // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
     // with or without a PR wait read: it counts in review, never blocked.
-    const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
+    const review = r.state === 'blocked' && (r.status === 'prepared' || (r.waits && r.who !== 'checks')) ? (p ? p.on : /^reviewers/.test(r.who) ? 'reviewers' : 'you') : p && p.on;
     const ctl = html`${['next', 'tripped'].includes(r.state) ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
@@ -793,9 +795,9 @@ window.TODAY_PINNED = [];
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
     const drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
-      const p = r.state === 'blocked' && r.status === 'prepared' && r.item != null ? waitsOf([r.item])[0] : undefined;
+      const p = r.state === 'blocked' && (r.status === 'prepared' || r.waits) && r.item != null ? waitsOf([r.item])[0] : undefined;
       if (p) drawn.add(p);
-      if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
+      if (r.state === 'blocked' && !p && aside(r.item, `lane ${stopped(r)} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
       const current = !['cancelled', 'landed'].includes(r.state);
       if (current) own([r.item]);
       add(l.key, entryRow(l, r, p, current && r.item != null ? waitsOf([r.item]) : []), current ? [r.item] : []); }); });
@@ -1757,12 +1759,13 @@ window.TODAY_PINNED = [];
       source: '/api/now', what: 'the Today rows', adopt, clear, draw,
       current: row,
       first: () => $('rows').querySelector('tr[data-id]')?.dataset.id,
-      // ?row= on a group member opens its group, so the selection is a row on screen.
+      // ?row= on a group member opens its group, past its first five too (sd:14715), so the selection is a row on screen.
       select: id => {
         if (OTHER.has(id) || QOTHER.has(id) || isItem(id)) return select(id, false);
         const g = NEEDS.find(r => (r.members || []).some(m => m.id === id));
-        if (g && !OPEN.has(g.id)) { OPEN.add(g.id); FULL.add(g.id); needsTable(); }
-        return [...$('rows').querySelectorAll('tr[data-id]')].some(tr => tr.dataset.id === id) ? select(id, false) : reconcile();
+        const drawn = () => [...$('rows').querySelectorAll('tr[data-id]')].some(tr => tr.dataset.id === id);
+        if (g && !drawn()) { OPEN.add(g.id); FULL.add(g.id); needsTable(); }
+        return drawn() ? select(id, false) : reconcile();
       },
       unselect,
     });

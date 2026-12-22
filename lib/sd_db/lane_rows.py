@@ -12,6 +12,15 @@ from typing import Any
 
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
+#: The state of a lane entry whose merge waits on its pull request, and the refusals that say so: an approval, or a
+#: check still running (sd:15119). A failed check, or one that never reported, is a failure.
+WAITS_ON_PR = "waits on PR"
+PR_WAIT_CODES = ("approval_required", "ci_pending")
+
+
+def waits_on_pr(entry: dict[str, Any]) -> bool:
+    """Whether `entry` stopped at the merge on what its pull request waits for, not on a failure (sd:15119)."""
+    return (entry.get("status"), entry.get("step")) == ("failed", "merge") and entry.get("code") in PR_WAIT_CODES
 
 
 def lane_stored(connection: sqlite3.Connection, repository: str, item: int | None = None) -> list[dict[str, Any]]:

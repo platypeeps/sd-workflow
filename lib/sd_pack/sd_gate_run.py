@@ -54,6 +54,7 @@ import sd_gate_fix
 import sd_gate_receipts
 import sd_gate_slots
 import sd_lib
+import sd_store
 
 BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 #: GitHub truncates nothing and refuses a description past 140 characters.
@@ -159,7 +160,7 @@ def check_argv(tree: pathlib.Path, own: bool, timeout: int, base: str | None, sl
     runner = tree / "bin" if own and only is None else BIN
     return [sys.executable, str(runner / "sd-check"), "--json", "--timeout", str(timeout),
             *(["--base", base] if base else []), *(["--slot-timeout", str(slot_timeout)] * (slot_timeout > 0)),
-            *(["--only", only] if only else [])]
+            *(["--only", only] if only else []), *sd_store.store_argv()]
 
 
 def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = None, base: str | None = None,

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import build, contributions, draft, paths, repos, workflow
+from . import build, contributions, draft, jira_moves, paths, repos, workflow
 from .build_run_base import (
     ENQUEUE_TRIES,
     FAILURE_TABLE_RULE,
@@ -110,6 +110,23 @@ class LaneSteps:
             return []
         return [f"each design item the branch closes needs a docs/work/<date>-<slug>/design.md of its own: "
                 f"{', '.join(f'sd:{item}' for item in missing)} has none whose first `item:` line names it"]
+
+    def jira_keys(self, items: list[int]) -> dict[int, str]:
+        """The Jira key of each of `items` whose ref is one, `jira:KEY` (sd:14911)."""
+        rows = self.db.execute(f"SELECT id, external_id FROM item WHERE id IN ({', '.join('?' for _ in items)}) "
+                               "ORDER BY id", items)
+        return {row["id"]: found[1] for row in rows if (found := jira_moves.KEY.fullmatch(row["external_id"] or ""))}
+
+    def unkeyed(self, head: str, body: str) -> list[str]:
+        """The refusal of a body whose first line leaves out the Jira key of an item the branch closes, or none
+        (sd:14911): the ticket's readers find the change's place in the plan there. A skipped item needs no key."""
+        keys = self.jira_keys([self.lead, *self.others])
+        cited = self.cited(self.work, self.base(), head, body) if keys else None
+        first = next((line for line in body.splitlines() if line.strip()), "")
+        missing = [key for item, key in keys.items() if item in (cited or ())
+                   and not re.search(rf"(?<![A-Z0-9_-]){re.escape(key)}(?![0-9])", first)]
+        return [f"the body's first line names no {', '.join(missing)}: open the body with one line that names the "
+                "Jira key, its epic and its plan step"] if missing else []
 
     def untabled(self, head: str, body: str) -> list[str]:
         """The failure-table refusal for a change that moves state in steps, or none (sd:9770).

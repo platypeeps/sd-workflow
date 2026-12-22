@@ -8,6 +8,7 @@ It imports `sd_ship_cli_base`, never `sd_ship_cli`.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 import time
 from typing import TYPE_CHECKING, Any
@@ -240,8 +241,7 @@ class MergeSteps(ShipState):
         # below runs to completion in this process, so it is the wait (sd:1875).
         if self.args.watch and not self.state.get("watch_started") and self.api.ci != "local" and not self.jenkins_ci():
             self.save(watch_started=True)
-            run(self.root, ["gh", "pr", "checks", str(observed["number"]), "--repo", self.repository,
-                            "--watch", "--fail-fast"], timeout=self.args.wait_seconds)
+            self.watch_checks(observed["number"])
         metadata = self.merge_ownership()
         base = self.base_branch(metadata)
         method = self.merge_method()
@@ -292,6 +292,18 @@ class MergeSteps(ShipState):
         self.still_hosted()
         self.dispatch_merge(observed["number"], head, method, body)
         return self.reconcile()
+
+    def watch_checks(self, number: int) -> None:
+        """Wait on the pull request's checks; a wait that ran out is `ci_pending`: they still run (sd:15119)."""
+        try:
+            run(self.root, ["gh", "pr", "checks", str(number), "--repo", self.repository, "--watch", "--fail-fast"],
+                timeout=self.args.wait_seconds)
+        except Refusal as refusal:
+            if not isinstance(refusal.__context__, subprocess.TimeoutExpired):
+                raise
+            raise Refusal(f"the checks of pull request #{number} still run after {self.args.wait_seconds}s",
+                          code="ci_pending", boundary="ci", state="retryable_failure",
+                          next_action="Wait for the pull request's checks, then retry merge.") from None
 
     def dispatch_merge(self, number: int, head: str, method: str, body: str) -> None:
         """The merge `PUT` at `head`; a refusal of it is left to `reconcile`, but for a fault that merged nothing.

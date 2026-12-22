@@ -152,8 +152,9 @@ def _title(row: dict[str, Any]) -> str:
 
 
 def _lane_state(row: dict[str, Any]) -> str:
-    """A queued entry's state; a stopped one names the step it stopped at."""
-    return _state(row) + (f" ({row['step']})" if row.get("step") and not row.get("place") else "")
+    """A queued entry's state; a stopped one names the step it stopped at, but for one that waits on its pull request."""
+    named = row.get("step") and not row.get("place") and row.get("status") != "waits on PR"
+    return _state(row) + (f" ({row['step']})" if named else "")
 
 
 def _delivered_state(row: dict[str, Any]) -> str:

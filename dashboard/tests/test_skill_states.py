@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import server, skills_screen
+from sd_dashboard import routes, server, skills_screen
 from sd_db import registry, runner, skills_catalog
 from sd_db.writes import upsert_repo
 
@@ -164,13 +164,11 @@ class SkillStates(BrowserSession):
     def test_the_skill_arms_of_the_dashboard_call_no_git_or_gh(self):
         """Criterion 13's `no git or gh call`, narrowed the way the pack's
         #775 narrowed it: the screen and the two route arms name none of
-        the mutation surfaces. The arms are cut from the route function at
-        its `match =`/`if path ==` lines, so a reordered route still lands in
-        the right segment."""
-        source = inspect.getsource(server)
-        arms = [segment for segment in re.split(r"\n    (?=match = re\.fullmatch\(|if path == )", source)
-                if re.match(r'(?:match = re\.fullmatch\(|if path == )r?"/api/skill', segment)]
-        self.assertEqual(len(arms), 2, [arm.splitlines()[0] for arm in arms])
+        the mutation surfaces. The arms are the handlers the route tables
+        give the two skill addresses (sd:13600), so a moved route still lands."""
+        arms = [inspect.getsource(routes.route_for("POST", path)[0].handler)
+                for path in ("/api/skills/sd-review/try", "/api/skill-reviews/1/apply")]
+        self.assertEqual(len(set(arms)), 2, arms)
         banned = re.compile(r"--method|git push|pr create|subprocess")
         for text in [inspect.getsource(skills_screen), *arms]:
             self.assertIn("skills_catalog", text)

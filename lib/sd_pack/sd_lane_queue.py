@@ -923,6 +923,25 @@ def worktree_unmoved(last: dict[str, Any]) -> None:
                         "nothing was queued. Enqueue the new head from that worktree.", code=HEAD_MOVED)
 
 
+def at_merge(last: dict[str, Any]) -> dict[str, Any]:
+    """`last` at the head its pull request holds, marked `resume: merge`, when it stopped at the merge step (sd:15119).
+
+    A retry of it merges that head and runs no prepare, whose amend would
+    void an approval the head already has. An entry that stopped before the
+    merge, or that kept no full head, is `last` as it is.
+    """
+    head = last.get("head")
+    if last.get("step") != "merge" or last.get("status") not in ("failed", "cancelled") \
+            or not isinstance(head, str) or not COMMIT_NAME.fullmatch(head):
+        return last
+    return {**last, "expected_head": head, "resume": "merge"}
+
+
+def resumes(last: dict[str, Any], head: str) -> dict[str, str]:
+    """The `resume` mark a retry of `last` at `head` keeps, none once a catch-up moved the head (`at_merge`)."""
+    return {"resume": "merge"} if last.get("resume") and head == last["expected_head"] else {}
+
+
 def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: bool = False,
           expected_head: str | None = None, expected_branch: str | None = None) -> dict[str, Any]:
     """Queue `item`'s last entry again when it stopped short of a merge (sd:3254).
@@ -956,6 +975,9 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     the runner's head check (`checkout_for`) then skips it `HEAD_MOVED`.
     A `manual` grant, new or kept from the last entry, that the merge would
     refuse refuses before the publish (`refuse_unowned_manual`, sd:14073).
+    An entry that stopped at the merge step resumes there, at the pull
+    request's head (`at_merge`, sd:15119); a worktree here at prepare's
+    catch-up of that head is a new head, which prepares.
     """
     def newest_at_expected_head(connection: Any) -> dict[str, Any]:
         latest = newest_entry(connection, queue.repository, item)
@@ -996,6 +1018,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     authority = "manual" if manual or last.get("authority") == "manual" else None
     if authority:
         refuse_unowned_manual(root)
+    last = at_merge(last)
     if cancelled:
         branch_unmoved(root, last)
         check_unmerged(root, queue, last)
@@ -1020,7 +1043,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     keep = ("repository", "item", "branch", "title", "body", "acceptance", "claim", "closes", "cited", "enqueued_on",
             "worktree")
     entry = {**{key: last.get(key) for key in keep}, "id": entry_id(), "expected_head": head,
-             "authority": authority,
+             "authority": authority, **resumes(last, head),
              "status": "pending", "enqueued_at": stamp_now(), **session_field(environ)}  # watch --mine (sd:11249)
     added = add_entry(queue, entry, check=still_newest)
     return {**added, "retried": {"status": last["status"], "finished_at": last.get("finished_at")}}

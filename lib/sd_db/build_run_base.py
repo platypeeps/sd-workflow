@@ -184,7 +184,7 @@ Rules:
 - Write the pull-request title, a Conventional Commit of {title_max} characters or less, alone to {title}.
 {cut}- Write the pull-request body, with `## Summary` and `## Test plan`, to {body}; quote each fail-first line.
   The body is public, so it names no local path (the worktree, a home directory): use repo-relative paths.
-  The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
+{jira}  The body carries no `Closes:` line: enqueue takes items by `--item` and refuses one (sd:3704).
 - A change that moves state in steps, or adds a parser, a journal or event matching, carries a failure
   table in the body before review: step, state moved, failure, recovery, test (sd:9584).
 - Fence each failure table and any other line over 72 characters in the body in a code block.
