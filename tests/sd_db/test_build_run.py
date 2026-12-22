@@ -3675,7 +3675,8 @@ class Supervise(Case):
         self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
         self.assertIn("no gate slot", ended["why"])
 
-    def gate_check_refuses(self, stderr: str, *, main_moves=False, sd_review=("blocking", "offdelta", "clean")):
+    def gate_check_refuses(self, stderr: str, *, main_moves=False, conflicts=False, marked=False,
+                           sd_review=("blocking", "offdelta", "clean")):
         """A managed gate whose `sd-check` ran no check: exit 2, no report, its reason on stderr (sd:15203)."""
         said = json.dumps({"exit_code": 2, "status": "failure", "summary": "sd-check error (exit 2)",
                            "report": None, "stderr": stderr})
@@ -3685,6 +3686,11 @@ class Supervise(Case):
         move = (f"import os, subprocess\nif not os.path.exists({moved!r}):\n    open({moved!r}, 'w').close()\n"
                 f"    git = ['git', '--git-dir', {origin!r}]\n"
                 "    tree = subprocess.run([*git, 'rev-parse', 'main^{tree}'], capture_output=True, text=True).stdout\n"
+                f"    if {conflicts!r}:\n"  # main then holds another work.txt than the builder's
+                "        blob = subprocess.run([*git, 'hash-object', '-w', '--stdin'], input='theirs\\n',"
+                " capture_output=True, text=True).stdout.strip()\n"
+                "        tree = subprocess.run([*git, 'mktree'], input=f'100644 blob {blob}\\twork.txt\\n',"
+                " capture_output=True, text=True).stdout\n"
                 "    new = subprocess.run([*git, '-c', 'user.name=operator', '-c', 'user.email=operator@example.test',"
                 " 'commit-tree', tree.strip(), '-p', 'main', '-m', 'chore: main moves on'], capture_output=True,"
                 " text=True).stdout\n"
@@ -3697,7 +3703,10 @@ class Supervise(Case):
         self.press()
         self.write_pr()
         self.plan(claude=["pass", "fix1", "fix"], sd_review=list(sd_review))
-        return self.supervisor(checks=lambda work: []).run()
+        supervisor = self.supervisor(checks=lambda work: [])
+        if marked:  # as a replay restores it
+            supervisor.marks.add("schema-merge")
+        return supervisor.run()
 
     def asked(self):
         return self.db.execute("SELECT COUNT(*) FROM note WHERE kind = 'question'").fetchone()[0]
@@ -3716,6 +3725,23 @@ class Supervise(Case):
         self.assertIn("SchemaTooNew", self.latest()["detail"])
         self.assertIn("merged already", self.latest()["detail"])
         self.assertEqual((self.latest()["review_round"], self.asked(), len(self.calls("gate"))), (1, 0, 1))
+
+    def test_schema_too_new_whose_merge_conflicts_ends_blocked_with_the_branch_as_it_was(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
+                                        main_moves=True, conflicts=True)
+        self.assertEqual((ended.get("outcome"), self.asked()), ("blocked", 0), ended)
+        self.assertIn("SchemaTooNew", self.latest()["detail"])
+        self.assertIn("did not complete", self.latest()["detail"])
+        work = self.supervisor().work
+        self.assertEqual(support.git(work, "status", "--porcelain"), "")
+        self.assertEqual(support.git(work, "rev-list", "--merges", "--count", "HEAD"), "0")
+
+    def test_a_replay_past_the_schema_merge_mark_merges_no_second_time(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
+                                        main_moves=True, marked=True)
+        self.assertEqual((ended.get("outcome"), self.asked()), ("blocked", 0), ended)
+        self.assertIn("SchemaTooNew", self.latest()["detail"])
+        self.assertEqual(support.git(self.supervisor().work, "rev-list", "--merges", "--count", "HEAD"), "0")
 
     def test_schema_too_new_merges_the_base_once_and_reviews_the_merged_head(self):
         ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
