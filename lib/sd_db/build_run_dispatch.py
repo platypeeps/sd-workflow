@@ -660,8 +660,8 @@ def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
                                  (ident,)).fetchone()
         if ran is not None and not build.mine(ran, hosts):
             continue  # its own host's tick drops it, where its worktree is
-        if ran is not None and ran["outcome"] == "blocked" and ran["released_at"] is None:
-            continue  # held: the supervisor or a group may still live
+        if ran is not None and (ran["outcome"] is None or (ran["outcome"] == "blocked" and ran["released_at"] is None)):
+            continue  # live, or held: `capped_end` records it before `finish` ends the run (sd:15193)
         try:
             body = json.loads(row["body"])
         except (TypeError, ValueError):
@@ -687,9 +687,12 @@ def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
         except (drop.DropRefused, build.BuildRefused) as refused:
             if on is not None:
                 names = ", ".join(f"sd:{item}" for item in items)
+                # An answer given before the tick refuses the split too: then its ruling, not the question, holds.
+                holds = ("holds the whole bundle" if build.cap_question(connection, question, on["item"], ident)
+                         else "is answered: its ruling covers the whole bundle")
                 add_note(connection, on["item"], "comment",
                          f"Build run {ident}: the round-cap split of {names} refused: {refused}. Question note "
-                         f"#{question} holds the whole bundle"[:build.FINDING_MAX])
+                         f"#{question} {holds}"[:build.FINDING_MAX])
             continue
         split.append(ident)
     return split
