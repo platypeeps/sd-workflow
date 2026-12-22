@@ -134,8 +134,8 @@ def _text(value) -> str | None:
 
 def installed(entries: list[dict]) -> list[dict]:
     """Each registered plugin (sd:15418): its prefix, or its folder where the manifest no longer names one, its
-    description, the commit its checkout is at, whether the dashboard loaded it and at which commit, or why it skipped
-    it, and the problem `sd plugin list` names."""
+    description, whether the dashboard loaded it and at which commit, or why it skipped it, and the problem
+    `sd plugin list` names. A checkout that moved since shows in `pending`."""
     from .v2 import plugins
 
     loaded = {entry["root"]: entry for entry in plugins.LOADED}
@@ -145,7 +145,7 @@ def installed(entries: list[dict]) -> list[dict]:
         root, prefix = str(entry.get("root") or ""), _text(entry.get("prefix"))
         problem = entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError")
         rows.append({"name": prefix or root, "prefix": prefix, "root": root, "description": _text(entry.get("description")),
-                     "head": _text(entry.get("head")), "loaded": root in loaded,
+                     "loaded": root in loaded,
                      "loaded_head": _text(loaded.get(root, {}).get("head")), "skipped": str(skipped.get(root) or ""),
                      "problem": str(problem or "")})
     return rows
