@@ -372,19 +372,18 @@ FIELD_VALUES = { days: '2' }; shellRun(c, o); await flush(); await flush();""")
     def test_a_blog_idea_takes_accept_to_piece_which_asks_first_and_posts_its_revision(self):
         """sd:15336: a blog idea's card offered only "open its page"; Accept → piece makes it a Writing piece at
         Accepted from the card. It writes a file and moves the row, so it asks first, with an optional slug, and has
-        no Undo. Another vault row, a plain idea and a writing piece say why they take none."""
+        no Undo. Another vault row and a plain idea say why they take none."""
         row = self.doc_row(self.old)
         row.update(base="blog-idea", stage="inbox")
         out = self.run_page(f"""const o = C.get('idea:{self.old}'), as = ch => ({{ ...o, row: {{ ...o.row, ...ch }} }});
 R.off = [C.offWhy(cmd('idea.piece'), o), C.offWhy(cmd('idea.piece'), as({{ base: 'tip' }})),
-  C.offWhy(cmd('idea.piece'), as({{ base: null }})), C.offWhy(cmd('idea.piece'), as({{ base: null, piece: '2026/a-post' }}))];
+  C.offWhy(cmd('idea.piece'), as({{ base: null }}))];
 R.key = cmd('idea.piece').key; R.undo = typeof cmd('idea.piece').undo; R.said = cmd('idea.piece').consequence(o);
 R.cli = [cmd('idea.piece').cli(o, {{ slug: '' }}), cmd('idea.piece').cli(o, {{ slug: 'short-name' }})];
 FIELD_VALUES = {{ slug: ' short-name ' }}; shellRun(cmd('idea.piece'), o); await flush(); await flush();
 R.card = ELS['idea-card'].html;""")
         self.assertEqual(out["R"]["off"], ["", "only a blog idea becomes a writing piece",
-                                           "only a blog idea becomes a writing piece",
-                                           "a writing piece moves through sd writing: open its page"])
+                                           "only a blog idea becomes a writing piece"])
         self.assertEqual((out["R"]["key"], out["R"]["undo"]), ("a", "undefined"))
         self.assertIn("Accepted", out["R"]["said"])
         self.assertIn("no Undo", out["R"]["said"])
@@ -396,13 +395,21 @@ R.card = ELS['idea-card'].html;""")
         self.assertEqual(out["toasts"][-1], [f"Accepted as a writing piece · #{self.old} The oldest idea", False])
         self.assertNotIn("The oldest idea", out["R"]["card"], "the accepted idea leaves the card")
 
-    def test_a_writing_piece_offers_neither_promote_nor_park(self):
-        # Lead review of sd:11216: the server refuses both for a piece (workflow.py: its kind stays idea, and it parks
-        # through its own control, which moves its file), so the card must not offer them.
-        row = next(r for r in self.doc["rows"] if r["id"] == self.old)
-        row["piece"] = "2026-12-01-a-post"
-        out = self.run_page(f"R.off = ['idea.promote', 'idea.promote-linked', 'idea.park'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
-        self.assertEqual(set(out["R"]["off"]), {"a writing piece moves through sd writing: open its page"})
+    def test_a_writing_piece_leaves_the_ideas_queue_on_every_read(self):
+        """Review of build/sd-4665 (sd:15336): Accept → piece keeps the row's kind idea, so the next read put the
+        accepted idea back on the card. A piece is decided: Decide's tab, its count and Today's line leave it out, and
+        Tasks lists it, as it lists a parked idea."""
+        set_item_fields(self.connection, self.old, piece="2026/a-post")
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertIsNone(tasks_screen.on_decide(self.doc_row(self.old)))
+        self.assertEqual(self.doc["decide"]["ideas"], 1)
+        self.assertEqual(tasks_screen.ideas_waiting(self.connection, now=NOW), 1)
+        out = self.run_page("await window.decideQueue.load(); R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;")
+        self.assertNotIn("The oldest idea", out["R"]["card"])
+        self.assertIn(f"#{self.new} A newer idea", out["R"]["card"])
+        self.assertIn("1 idea left", out["R"]["tally"])
+        self.assertEqual(out["counts"]["ideas"], 1)
 
     def test_followups_split_who_owes_with_the_overdue_row_first(self):
         out = self.run_page(f"""R.owe = ELS['owe-list'].html; R.owed = ELS['owed-list'].html; R.tally = ELS['owe-tally'].html;
@@ -541,9 +548,11 @@ R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
         Decide's script), and they drifted: a parked idea was on no page. The scripts ask one copy, shell.onDecide,
         and this holds it to tasks_screen.on_decide over every kind, status, park and schedule."""
         base = self.doc_row(self.task)
-        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled, "machine": machine}
+        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled, "machine": machine,
+                 "piece": piece}
                 for kind in ("task", "idea", "followup", "report") for status in ("planning", "ready", "done")
-                for parked in (False, True) for scheduled in (None, "2026-12-01") for machine in (False, True)]
+                for parked in (False, True) for scheduled in (None, "2026-12-01") for machine in (False, True)
+                for piece in (None, "2026/a-post")]
         out = self.run_page(f"R.tabs = {json.dumps(rows)}.map(t => window.shell.onDecide(t, new Set({json.dumps(self.doc['ideas'])})));")
         self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])
         self.assertEqual({tab for tab in out["R"]["tabs"]}, {None, "ideas", "followups"})

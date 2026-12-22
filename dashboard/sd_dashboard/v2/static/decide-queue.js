@@ -54,9 +54,8 @@ addEventListener('DOMContentLoaded', () => {
   const back = t => () => { t.gone = false; return load(); };
 
   // ---------- Ideas ----------
+  // A writing piece is no card (shell.onDecide, sd:15336): it moves through sd writing on its own page.
   const vaultWhy = t => vault(t) ? `a ${t.base} row moves by its stage: open its page` : true;
-  // A writing piece keeps kind idea and parks through its own control, which moves its file (lead review of sd:11216).
-  const pieceWhy = t => t.piece != null ? 'a writing piece moves through sd writing: open its page' : vaultWhy(t);
   // Closing a repeating row opens its next occurrence and moves the rule there, so a move back leaves two open rows:
   // that close asks first and offers no Undo, as Tasks' Done → next occurrence does (class pass of sd:11216).
   const repeats = t => !!t.recurrence;
@@ -85,16 +84,16 @@ addEventListener('DOMContentLoaded', () => {
     // (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS): no one edit
     // undoes that idea's Promote, so it takes Promote → task, which asks first and offers no Undo.
     { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task with a repository and acceptance check; Undo reverts it.', key: 'p', risk: 'undo',
-      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : bodyWhy(o.row),
+      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : bodyWhy(o.row),
       fields: promoteFields, cli: promoteCli, run: promoteRun,
       undo: (o, v) => edit(o.row, { kind: 'idea', repo: null, body: (v && v.was) || '' }).then(back(o.row)) },
     { id: 'idea.promote-linked', on: 'idea', label: 'Promote → task', does: 'Makes this idea, which has a repository, a task with its acceptance check.', key: 'p', risk: 'confirm', executes: true,
-      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : !linked(o.row) ? 'it has no repository: Promote moves it' : bodyWhy(o.row),
+      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : !linked(o.row) ? 'it has no repository: Promote moves it' : bodyWhy(o.row),
       fields: promoteFields, cli: promoteCli,
       consequence: (o, v) => `Makes ${o.label} a task in ${(v && v.repo) || o.row.repo || o.row.repo_path}. A task goes back to an idea only without its repository, so there is no Undo: the Kind field on its page moves it back and clears the repository.`,
       run: promoteRun },
     { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
-      when: o => pieceWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
+      when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
       run: o => edit(o.row, { parked: true }).then(leave(o.row, `Parked · ${o.label}`)),
       undo: o => edit(o.row, { parked: false }).then(back(o.row)) },
     { id: 'idea.decline', on: 'idea', label: 'Decline', does: 'Closes the idea as done; Undo opens it again.', key: 'd', risk: 'undo',
@@ -105,7 +104,7 @@ addEventListener('DOMContentLoaded', () => {
     // sd:15336: a blog idea, which moves by its stage, takes Accept → piece: `writing.promote`, as `sd writing promote`,
     // makes the row a Writing piece at Accepted and scaffolds its file in one press. No one write undoes it: it asks first.
     { id: 'idea.piece', on: 'idea', label: 'Accept → piece', does: 'Accepts the blog idea as a Writing piece at Accepted.', key: 'a', risk: 'confirm', executes: true,
-      when: o => o.row.piece != null ? pieceWhy(o.row) : o.row.base === 'blog-idea' || 'only a blog idea becomes a writing piece',
+      when: o => o.row.base === 'blog-idea' || 'only a blog idea becomes a writing piece',
       fields: () => [{ name: 'slug', label: 'Slug', placeholder: 'from the title', help: 'The piece folder, content/<year>/<slug>; blank takes the title.' }],
       cli: (o, v) => `sd writing promote ${o.row.id}${v && v.slug ? ` --slug ${S.shq(v.slug)}` : ''}`,
       consequence: o => `Accepts ${o.label} as a Writing piece at Accepted and writes its index.md from the piece template. The row becomes the piece, so there is no Undo: the piece's page moves it on or declines it.`,
