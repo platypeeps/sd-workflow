@@ -933,8 +933,17 @@ window.TODAY_PINNED = [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
     const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
       ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    // Auto-pickup (pack sd:6097): On or Off, bound to the value this read saw. On has no end (pack sd:8930).
+    const pk = QV.built && QV.built.pickup;
+    // sd:12628: who last turned it, and why; a row from before the two were kept says so.
+    // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
+    const lift = pk && (pk.lifted || [])[0];
+    const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
+    // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
+    const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
+      : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup ${pk.on ? 'on' : 'off'}</button>`;
     // sd:12211: Parked comes after Advisories; sd:13784: External last.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}`);
+    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
@@ -945,15 +954,6 @@ window.TODAY_PINNED = [];
     // apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
     const word = t => box(t) ? html`<span>${String(box(t))} ${t}</span>` : '';
     put($('queue-tally'), html`${word('merging')}${prs ? html`<span>${prs}</span>` : ''}${['next', 'building', 'working', 'blocked'].map(word)}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
-    // Auto-pickup (pack sd:6097): its state, and On or Off, bound to the value this read saw. On has no end (pack sd:8930).
-    const pk = QV.built && QV.built.pickup;
-    // sd:12628: who last turned it, and why; a row from before the two were kept says so.
-    // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
-    const lift = pk && (pk.lifted || [])[0];
-    const pkBy = html`${pk && pk.since ? html` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
-    put($('queue-pickup'), !pk ? html`` : pk.error ? html`Auto-pickup not read: ${pk.error}`
-      : pk.on ? html`Auto-pickup is on: each tick queues ready items into free builder room.${pkBy} <button class="btn quiet sm" type="button" data-pickup="off"${QV.busy ? html` disabled` : ''}>Turn off</button>`
-      : html`Auto-pickup is off.${pkBy} <button class="btn quiet sm" type="button" data-pickup="on" aria-label="Turn auto-pickup on"${QV.busy ? html` disabled` : ''}>Turn on</button>`);
     const said = $('queue-said'); said.hidden = !qSaid; said.textContent = qSaid ? qSaid.text : ''; said.setAttribute('role', qSaid && !qSaid.ok ? 'alert' : 'status');
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
@@ -1653,36 +1653,45 @@ window.TODAY_PINNED = [];
       const p = e.target.closest('tr.repo'); if (p && !e.target.closest('a, [data-copy]')) { qOpen = qOpen === p.dataset.repo ? null : p.dataset.repo; return queueView(); }
       pickRow('tr[data-id]')(e);
     });
-    // sd:10915: Advisories posts its setting row with the value this read saw, so a change made elsewhere since is a 409;
-    // either way the page reads Today again, and the line above the table says what happened.
+    // sd:10915: Advisories posts its setting row with the value this read saw, then the page reads Today again.
+    // sd:15448: busy holds until that read lands; a press while it was out posted the old row and met a 409. A 409
+    // left (another writer moved the row) reads again and posts once more, unless the row read already holds the
+    // press. The pressed button says the outcome; only an error that is not stale writes a line.
     async function advToggle() {
       const a = DOC && DOC.advisories; if (!a || a.error || QV.busy) return;
-      QV.busy = true; queueView();
+      const show = !a.show, again = () => Promise.resolve(reading.reread()).catch(() => {});
+      const send = r => shell.post('/api/settings/row', { key: r.key, value: show ? 'on' : '', before: r.row ?? null });
+      QV.busy = true; qSaid = null; queueView();
       try {
-        await shell.post('/api/settings/row', { key: a.key, value: a.show ? '' : 'on', before: a.row ?? null });
-        qSaid = { ok: true, text: a.show ? 'Advisory items are hidden.' : 'Advisory items show.' };
+        await send(a).catch(async err => {
+          if (!err.stale) throw err;
+          await again();
+          const b = DOC && DOC.advisories;
+          if (b && !b.error && b.show !== show) await send(b);
+        });
       } catch (err) {
-        qSaid = { ok: false, text: `Advisory items not ${a.show ? 'hidden' : 'shown'}: ${err.message}` };
+        if (!err.stale) qSaid = { ok: false, text: `Advisory items not ${show ? 'shown' : 'hidden'}: ${err.message}` };
       }
+      await again();
       QV.busy = false;
-      await Promise.resolve(reading.reread()).catch(() => {});
       queueView();
     }
     $('queue').addEventListener('change', e => { const h = e.target.closest('select[data-hot-item]'); if (h && !h.disabled) hotAct(h); });
-    $('queue-pickup').addEventListener('click', async e => {
-      const b = e.target.closest('button[data-pickup]'); if (!b || b.disabled || !QV.built) return;
+    // sd:15448: Auto-pickup's button sits in the filter row; its pressed state says the outcome, an error a line.
+    async function pickupAct(b) {
+      if (!QV.built || !QV.built.pickup) return;
       const on = b.dataset.pickup === 'on';
-      QV.busy = true; queueView();
+      QV.busy = true; qSaid = null; queueView();
       try {
-        const out = await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.value });
-        qSaid = { ok: true, text: out.on ? 'Auto-pickup is on.' : 'Auto-pickup is off.' };
+        await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.value });
       } catch (err) {
         qSaid = { ok: false, text: `Auto-pickup not turned ${on ? 'on' : 'off'}: ${err.message}` };
       }
       QV.busy = false;
       await loadQueue();
-    });
+    }
     $('queue-filters').addEventListener('click', e => {
+      const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
       const h = e.target.closest('button[data-f="qhost"]');
       if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
