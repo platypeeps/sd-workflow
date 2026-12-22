@@ -82,8 +82,8 @@ function sections(S) {
     put(document.getElementById('plugin-list'), html`${(doc.installed || []).map(p => html`<li>
       <div class="what"><h3>${p.prefix || p.root}</h3><p>${p.description || 'No description'}</p>
       <p class="src">${p.root}</p><p class="src">${served(p)}</p>${p.problem ? html`<p class="src">${p.problem}</p>` : ''}</div>
-      <div class="control act"><button class="btn quiet" type="button" data-update="${p.name}">Update</button>
-      <button class="btn quiet" type="button" data-remove="${p.name}">Remove</button></div></li>`)}`);
+      <div class="control act"><button class="btn quiet" type="button" data-update="${p.root}" data-label="${p.prefix || p.root}">Update</button>
+      <button class="btn quiet" type="button" data-remove="${p.root}" data-label="${p.prefix || p.root}">Remove</button></div></li>`)}`);
     put(document.getElementById('plugin-install'), html`${(doc.available || []).map(a => html`<li>
       <div class="what"><h3>${a.prefix || a.root}</h3><p>${a.description || 'No description'}</p>
       <p class="src">${a.root}</p><p class="src">Declares ${declares(a)}</p></div>
@@ -94,14 +94,15 @@ function sections(S) {
       The dashboard reads its plugins when it starts.</p><button class="btn" type="button" data-restart>Restart dashboard</button>` : html``);
   }
   const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed' };
-  async function verb(v, name) {
+  // A row names its plugin by folder: two folders can hold one prefix (sd:2540), and sd takes a prefix as the earlier.
+  async function verb(v, name, label = name) {
     const out = document.getElementById('plugins-out');
-    if (v === 'remove' && !await S.confirm({ title: `Remove ${name}?`, ok: 'Remove',
+    if (v === 'remove' && !await S.confirm({ title: `Remove ${label}?`, ok: 'Remove',
       body: 'Its checkout and its settings stay. The dashboard drops its pages at the next restart.' })) return;
-    out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing' }[v]} ${name}…`;
+    out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing' }[v]} ${label}…`;
     try {
       await S.post('/api/settings/plugins', { verb: v, name });
-      out.textContent = `${DONE[v]} ${name}. Restart the dashboard to serve the change.`;
+      out.textContent = `${DONE[v]} ${label}. Restart the dashboard to serve the change.`;
     } catch (err) {
       out.textContent = err.status === 504 ? `Outcome unknown: ${err.message}` : `Not ${DONE[v].toLowerCase()}: ${err.message}`;
     }
@@ -127,7 +128,7 @@ function sections(S) {
   const on = (id, f) => document.getElementById(id).addEventListener('click', f);
   on('plugin-list', e => {
     const up = e.target.closest?.('[data-update]'), rm = e.target.closest?.('[data-remove]');
-    if (up) verb('update', up.dataset.update); else if (rm) verb('remove', rm.dataset.remove);
+    if (up) verb('update', up.dataset.update, up.dataset.label); else if (rm) verb('remove', rm.dataset.remove, rm.dataset.label);
   });
   on('plugin-install', e => { const b = e.target.closest?.('[data-install]'); if (b) verb('add', b.dataset.install); });
   on('plugin-restart', e => { if (e.target.closest?.('[data-restart]')) restart(); });

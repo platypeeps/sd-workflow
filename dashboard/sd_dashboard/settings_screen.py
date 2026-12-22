@@ -133,8 +133,7 @@ def _text(value) -> str | None:
 
 
 def installed(entries: list[dict]) -> list[dict]:
-    """Each registered plugin (sd:15418): its prefix, or its folder where the manifest no longer names one, its
-    description, whether the dashboard loaded it and at which commit, or why it skipped it, and the problem
+    """Each registered plugin (sd:15418): its folder, which names it to Update and Remove, its prefix, its description, whether the dashboard loaded it and at which commit, or why it skipped it, and the problem
     `sd plugin list` names. A checkout that moved since shows in `pending`."""
     from .v2 import plugins
 
@@ -144,7 +143,7 @@ def installed(entries: list[dict]) -> list[dict]:
     for entry in entries:
         root, prefix = str(entry.get("root") or ""), _text(entry.get("prefix"))
         problem = entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError")
-        rows.append({"name": prefix or root, "prefix": prefix, "root": root, "description": _text(entry.get("description")),
+        rows.append({"prefix": prefix, "root": root, "description": _text(entry.get("description")),
                      "loaded": root in loaded,
                      "loaded_head": _text(loaded.get(root, {}).get("head")), "skipped": str(skipped.get(root) or ""),
                      "problem": str(problem or "")})
@@ -293,16 +292,16 @@ def request_plugin(payload) -> object:
 
 
 def request_plugins(payload) -> object:
-    """`POST /api/settings/plugins {verb, name}` (sd:15418): `sd plugin add` takes a plugin's absolute folder, `update`
-    and `remove` its prefix or folder. `ValueError` (400) before sd runs; sd's refusal answers 400 with its reason."""
+    """`POST /api/settings/plugins {verb, name}` (sd:15418): each verb takes a plugin's absolute folder. Not a prefix:
+    two folders can hold one (sd:2540), and `sd plugin remove <prefix>` takes the earlier, not the row chosen.
+    `ValueError` (400) before sd runs; sd's refusal answers 400 with its reason."""
     verb, name = payload.get("verb"), payload.get("name")
     if set(payload) != {"verb", "name"} or verb not in VERBS or not isinstance(name, str):
         raise ValueError("Expected {verb, name}, the verb add, update or remove.")
     name = name.strip()
     folder = name.startswith("/") and len(name) <= 4096 and not any(ord(c) < 32 or ord(c) == 127 for c in name)
-    if not folder and (verb == "add" or not PREFIX.fullmatch(name)):
-        raise ValueError(f"{verb.capitalize()} takes " + ("a plugin's absolute folder." if verb == "add"
-                                                         else "a plugin's prefix or its absolute folder."))
+    if not folder:
+        raise ValueError(f"{verb.capitalize()} takes a plugin's folder, as an absolute path.")
     return lambda connection: _verb(verb, name)
 
 

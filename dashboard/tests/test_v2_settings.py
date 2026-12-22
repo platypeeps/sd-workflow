@@ -351,7 +351,7 @@ class ThePluginLifecycle(BrowserSession):
 
     def test_each_registered_plugin_is_a_row_with_its_description_and_loaded_commit(self):
         doc = self.read()
-        self.assertEqual([(p["name"], p["description"], p["loaded"]) for p in doc["installed"]],
+        self.assertEqual([(p["prefix"], p["description"], p["loaded"]) for p in doc["installed"]],
                          [("aa", ALPHA_SAYS, True), ("bb", None, True)])
         self.assertEqual(doc["restart"], [])
 
@@ -382,7 +382,7 @@ class ThePluginLifecycle(BrowserSession):
         doc = self.read()
         self.assertEqual(doc["restart"], [{"name": "dm", "root": str(top / "demo"), "change": "added"}])
         self.assertEqual(doc["available"], [])
-        self.assertEqual(next(p for p in doc["installed"] if p["name"] == "dm")["loaded"], False)
+        self.assertEqual(next(p for p in doc["installed"] if p["prefix"] == "dm")["loaded"], False)
         status, _, answer = self.post("/api/settings/restart", {})
         self.assertEqual(status, 409, answer)
         self.assertIn("LaunchAgent", answer["error"])
@@ -393,10 +393,10 @@ class ThePluginLifecycle(BrowserSession):
         self.assertIsNotNone(self.plugins.RESTART_AFTER)
 
     def test_remove_names_the_change_and_a_refused_update_answers_sds_reason(self):
-        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": "bb"})
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": str(self.tmp / "beta")})
         self.assertEqual(status, 200, answer)
         self.assertEqual(self.read()["restart"], [{"name": "bb", "root": str(self.tmp / "beta"), "change": "removed"}])
-        status, _, answer = self.post("/api/settings/plugins", {"verb": "update", "name": "aa"})
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "update", "name": str(self.tmp / "alpha")})
         self.assertEqual(status, 400, answer)
         self.assertIn("is not in a git checkout", answer["error"])
 
@@ -404,8 +404,27 @@ class ThePluginLifecycle(BrowserSession):
         self.plugins.LOADED[0]["head"] = "0" * 40
         self.assertEqual(self.read()["restart"], [{"name": "aa", "root": str(self.tmp / "alpha"), "change": "updated"}])
 
-    def test_another_verb_or_a_name_that_is_not_a_prefix_or_folder_is_refused_before_sd_runs(self):
+    def test_a_row_names_its_plugin_by_folder_so_a_shared_prefix_reaches_the_one_chosen(self):
+        """Review of build/sd-4697: a manifest edited after `add` can give two folders one prefix (sd:2540), and
+        `sd plugin remove aa` takes the earlier one. Each row names its folder, and the route takes no prefix."""
+        gamma = self.tmp / "gamma"
+        gamma.mkdir()
+        (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "gg"}), encoding="utf-8")
+        self.assertEqual(subprocess.run(["sd", "plugin", "add", str(gamma)], capture_output=True).returncode, 0)
+        (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "aa"}), encoding="utf-8")
+        rows = self.read()["installed"]
+        self.assertEqual([(p["prefix"], p["root"]) for p in rows if p["prefix"] == "aa"],
+                         [("aa", str(self.tmp / "alpha")), ("aa", str(gamma))])
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": "aa"})
+        self.assertEqual(status, 400, answer)
+        self.assertIn("a plugin's folder", answer["error"])
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": str(gamma)})
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([p["root"] for p in self.read()["installed"]], [str(self.tmp / "alpha"), str(self.tmp / "beta")])
+
+    def test_another_verb_or_a_name_that_is_not_a_folder_is_refused_before_sd_runs(self):
         for payload in ({"verb": "lock", "name": "aa"}, {"verb": "add", "name": "aa"}, {"verb": "add", "name": "-h"},
+                        {"verb": "update", "name": "aa"}, {"verb": "remove", "name": "bb"},
                         {"verb": "add", "name": "relative/demo"}, {"verb": "remove", "name": "aa\nbb"},
                         {"verb": "remove"}, {"verb": "remove", "name": "aa", "more": 1}, {"verb": "update", "name": 3}):
             status, _, answer = self.post("/api/settings/plugins", payload)
@@ -949,9 +968,9 @@ class TheFleetSection(unittest.TestCase):
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
 #: one without, and an Install list of one installable manifest and one whose prefix another plugin holds.
 PLUGINS_DOC = {**FLEET_DOC, "plugins": [], "plugins_reason": "", "restart": [], "installed": [
-    {"name": "aa", "prefix": "aa", "root": "/example/alpha", "description": "Adds alpha's rows.",
+    {"prefix": "aa", "root": "/example/alpha", "description": "Adds alpha's rows.",
      "loaded": True, "loaded_head": "a" * 40, "skipped": "", "problem": ""},
-    {"name": "bb", "prefix": "bb", "root": "/example/beta", "description": None, "loaded": True,
+    {"prefix": "bb", "root": "/example/beta", "description": None, "loaded": True,
      "loaded_head": None, "skipped": "", "problem": ""}], "available": [
     {"root": "/example/plugins/demo", "prefix": "dm", "description": "A demo page.", "pages": True, "kinds": [],
      "config": ["greeting"], "why": ""},
@@ -993,8 +1012,8 @@ class ThePluginControls(unittest.TestCase):
         self.assertIn("<p>Adds alpha&#39;s rows.</p>", out["R"]["list"])
         self.assertIn("<p>No description</p>", out["R"]["list"])
         self.assertIn("Loaded at aaaaaaaaaaaa", out["R"]["list"])
-        self.assertIn('data-update="aa"', out["R"]["list"])
-        self.assertIn('data-remove="bb"', out["R"]["list"])
+        self.assertIn('data-update="/example/alpha"', out["R"]["list"])
+        self.assertIn('data-remove="/example/beta" data-label="bb"', out["R"]["list"])
         self.assertEqual(out["R"]["restart"], "")
 
     def test_the_install_list_shows_each_description_and_marks_a_clash_with_no_install(self):
@@ -1016,13 +1035,13 @@ class ThePluginControls(unittest.TestCase):
         self.assertEqual(out["out"], "Installed /example/plugins/demo. Restart the dashboard to serve the change.")
 
     def test_update_posts_its_verb_and_a_refusal_says_why(self):
-        out = self.run_page(self.click("plugin-list", {"update": "aa"}),
+        out = self.run_page(self.click("plugin-list", {"update": "/example/alpha", "label": "aa"}),
                             self.answer("[400, { error: 'sd plugin update aa refused: not in a git checkout' }]"))
-        self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "update", "name": "aa"}, 64]])
+        self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "update", "name": "/example/alpha"}, 64]])
         self.assertEqual(out["out"], "Not updated: sd plugin update aa refused: not in a git checkout")
 
     def test_remove_asks_first_and_a_no_posts_nothing(self):
-        out = self.run_page(self.click("plugin-list", {"remove": "bb"}), self.answer("[200, {}]"), confirm="false")
+        out = self.run_page(self.click("plugin-list", {"remove": "/example/beta", "label": "bb"}), self.answer("[200, {}]"), confirm="false")
         self.assertEqual(out["confirms"], ["Remove bb?"])
         self.assertEqual(out["posts"], [])
 
