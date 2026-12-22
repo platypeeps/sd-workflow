@@ -10283,21 +10283,26 @@ roles:
     RECURRING = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness", "instances": ["src.py:1"],
                  "summary": "value breaks its caller", "evidence": "python3 src.py: Traceback", "trigger": "caller"}
 
-    def lane_rounds(self, count: int) -> None:
-        """`count` lane entries of the item in the fixture's lane: its round as the breaker counts it."""
+    def lane_rounds(self, count: int, last: dict) -> None:
+        """`count` lane entries of the item in the fixture's lane, its round as the breaker counts it, the newest
+        with the fields of `last`."""
         from sd_db.lane_rows import lane_store
         for number in range(count):
             lane_store(self.connection, "fixture/repo", {"id": f"entry-{number}", "item": self.item,
-                                                         "branch": "tiered", "status": "failed", "position": number})
+                                                         "branch": "tiered", "status": "failed", "position": number,
+                                                         **(last if number == count - 1 else {})})
 
-    def blocked_twice(self, rounds: int, *findings: dict) -> None:
-        """A lane prepare blocks on `RECURRING`; the item reaches lane round `rounds`; a fix commit's prepare
-        then blocks on `findings`."""
+    #: The lane runs an entry the operator released past the breaker.
+    RELEASED = {"status": "running", "released_trip": {"round": 6}}
+
+    def blocked_twice(self, rounds: int, *findings: dict, last: dict = RELEASED) -> None:
+        """A lane prepare blocks on `RECURRING`; the item reaches lane round `rounds`, its newest entry `last`; a
+        fix commit's prepare then blocks on `findings`."""
         calls = self.tiered_branch({"src.py": "value = 2\n"})
         self.reader_reports(calls, self.RECURRING)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal):
             self.prepare()
-        self.lane_rounds(rounds)
+        self.lane_rounds(rounds, last)
         self.commit_files({"src.py": "value = 3\n"})
         self.reader_reports(calls, *findings)
 
@@ -10335,6 +10340,22 @@ roles:
         for odd in (None, "passes", [7, {"report": 7}, {"report": {"findings": 7}}, {}]):
             with self.subTest(odd=odd):
                 self.assertEqual(ship.sd_ship_dispositions.blocked_paths(odd), set())
+
+    def test_a_recurring_blocker_with_no_released_entry_running_still_blocks(self):
+        """Lane review of build/sd-4713: six entries filed blockers with no release, as in a prepare by hand."""
+        for name, last in (("tripped", {"status": "tripped"}), ("running", {"status": "running"}),
+                           ("an ended release", {**self.RELEASED, "status": "failed"})):
+            with self.subTest(name):
+                self.assertIsNone(self.filed_with(last))
+        self.assertIsNotNone(self.filed_with(self.RELEASED))
+
+    def filed_with(self, last: dict) -> dict | None:
+        """What `filed_past_breaker` says of `RECURRING` in lane round 6 whose newest entry is `last`."""
+        self.lane_rounds(6, last)
+        operation = unittest.mock.Mock(connection=self.connection, repository="fixture/repo", state={"passes": [
+            {"report": {"findings": [{**self.RECURRING, "disposition": "blocking"}]}}, {}]})
+        operation.identity.item = self.item
+        return ship.sd_ship_dispositions.filed_past_breaker(operation, [{"raw_finding": self.RECURRING}])
 
     def test_a_recurring_blocker_before_the_breaker_still_blocks(self):
         self.blocked_twice(5, self.RECURRING)

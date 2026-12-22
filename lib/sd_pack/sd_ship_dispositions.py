@@ -938,21 +938,24 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
     """sd:15444. What `file_rows` needs to file every one of `rows`, or None when one of them still blocks.
 
     sd:13614 reached lane round 12 on one finding class, each round released by hand past the breaker. From
-    the breaker's round (`BREAKER_ROUND`, counted as `trip_breaker` counts it), a blocker that cites only files an
-    earlier pass also blocked, by `path` and `instances`, is filed, so the rest of the item lands; a loss, leak or trust-boundary blocker still
-    goes to the lead (`may_file`, fleet sd:14514). All or none, as `filed_since_lead`."""
+    the breaker's round (`BREAKER_ROUND`, counted as `trip_breaker` counts it), while the lane runs an entry the
+    operator released, a blocker that cites only files an earlier pass also blocked, by `path` and `instances`,
+    is filed, so the rest of the item lands; a loss, leak or trust-boundary blocker still goes to the lead
+    (`may_file`, fleet sd:14514). All or none, as `filed_since_lead`."""
     item = getattr(operation.identity, "item", None)
     if item is None:
         return None
     import sd_lane_base  # noqa: PLC0415 -- it imports sd_db, which a prepare has open
 
     try:
-        round_ = sum(row.get("item") == item for row in sd_lane_base.stored(operation.connection, operation.repository, item))
+        entries = [row for row in sd_lane_base.stored(operation.connection, operation.repository, item)
+                   if row.get("item") == item]
     except (ValueError, AttributeError) as error:  # a lane row that is no JSON object: no round known, so it blocks
         print(f"sd-ship: the lane's rounds of sd:{item} do not read ({error}); nothing is filed", file=sys.stderr)
         return None
-    earlier = blocked_paths(operation.state.get("passes"))
-    if round_ < sd_lane_base.BREAKER_ROUND or not all(
+    earlier, round_ = blocked_paths(operation.state.get("passes")), len(entries)
+    released = any(row.get("status") == "running" and row.get("released_trip") for row in entries)
+    if round_ < sd_lane_base.BREAKER_ROUND or not released or not all(
             may_file(row["raw_finding"].get("trigger")) and (places := cited_places(row["raw_finding"])) is not None
             and all(path in earlier for path, _line in places) for row in rows):
         return None
