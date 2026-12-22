@@ -951,8 +951,12 @@ class FaultRetry(unittest.TestCase):
                          'case "$*" in *--include*) printf \'HTTP/2.0 200 OK\\n\\n\';; esac\necho \'{"ok": true}\'\n')
         child.chmod(0o755)
         self.pauses: list[float] = []
+        real_sleep = time.sleep
+
+        def sleep(seconds: float) -> None:  # `subprocess` polls its child with sleeps under a second
+            self.pauses.append(seconds) if seconds >= 1 else real_sleep(seconds)
         for patcher in (mock.patch.dict(os.environ, {"PATH": f"{self.folder}:{os.environ['PATH']}"}),
-                        mock.patch.object(time, "sleep", self.pauses.append)):
+                        mock.patch.object(time, "sleep", sleep)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.remote = sd_ship_remote.GitHub(self.folder, "fixture/repo")
