@@ -1415,15 +1415,15 @@ class TheAddActions(Run):
         self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Add"), body)
         [(kind, title, fields, _)] = self.added
         self.assertEqual((kind, title, fields[:2]),
-                         ("sdw.learning", "A New Book", ["content-type=book", "url=https://press.example.test/new"]))
+                         ("sdw.learning", "A New Book", [(False, "content-type=book"), (False, "url=https://press.example.test/new")]))
         self.assertEqual(self.titles, [], "a typed title fetched the page")
 
     def test_add_video_reads_the_pages_title_and_names_a_youtube_link_youtube(self):
         status, body = self.run_("learning.add", view="videos", url="https://youtu.be/abc", title="")
         self.assertEqual((status, body["exit"]), (200, 0), body)
-        self.assertEqual((self.added[-1][1], self.added[-1][2][0]), ("Fetched Title", "content-type=youtube"))
+        self.assertEqual((self.added[-1][1], self.added[-1][2][0]), ("Fetched Title", (False, "content-type=youtube")))
         self.run_("learning.add", view="videos", url="https://media.example.test/talk", title="A Talk")
-        self.assertEqual(self.added[-1][2][0], "content-type=video")
+        self.assertEqual(self.added[-1][2][0], (False, "content-type=video"))
 
     def test_add_refuses_a_bad_url_a_known_url_or_another_view(self):
         for ids, said in (({"view": "books", "url": "javascript:alert(1)", "title": ""}, "http or https URL"),
