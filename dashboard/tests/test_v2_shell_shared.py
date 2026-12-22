@@ -720,7 +720,7 @@ class EveryFoldControlIsALink(unittest.TestCase):
         # table with the shell's pager since sd:5899, so it draws none. Today's group folds are today.js's
         # since sd:5921 deleted today-status.js.
         # reports.html's run table, with its Show all jobs, moved to Health > Jobs (sd:11304).
-        self.assertLessEqual({"shell.js", "notes.js", "research.js", "today.js"}, set(found))
+        self.assertLessEqual({"shell.js", "notes.js", "today.js"}, set(found))
 
 
 class EveryDialogHasAClose(unittest.TestCase):

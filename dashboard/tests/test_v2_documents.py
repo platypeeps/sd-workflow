@@ -37,7 +37,6 @@ from sd_dashboard import (
     documents,
     documents_screen,
     learning_screen,
-    research_screen,
     server,
     source_intake,
     v2,
@@ -105,6 +104,11 @@ def page(title="", h1="", stand="", meta=""):
     return f"<!doctype html><html><head>{head}</head><body><svg><title>Chart title</title></svg>{body}</body></html>"
 
 
+def research_page(case) -> None:
+    """The research plugin's page is loaded (sd:13594), so its render route answers."""
+    case.enterContext(mock.patch.object(v2, "action", lambda path: path == "/api/research/render" or None))
+
+
 def fixture(base: Path) -> None:
     """Two research documents (one render-stale by research.conf.py, one fresh by name), one without a source, a report,
     an empty root and a contested key."""
@@ -130,6 +134,7 @@ class TheDocument(ScreenCase):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture(self.base)
         self.conf = write(self.base / "documents.conf", "label|lab|Lab\n", T0)
+        research_page(self)
         self.doc = documents_screen.document(now=NOW, config_path=self.conf, repo_root=self.base)
 
     def rows(self):
@@ -155,16 +160,21 @@ class TheDocument(ScreenCase):
                           "lab": documents_screen._tilde(self.base / "lab"), "quiet": documents_screen._tilde(self.base / "quiet")})
 
     def test_a_research_root_names_the_checkout_key_researchs_render_takes(self):
-        # sd:5884: Render posts /api/research/render {"repo": <key>}, which research_screen.checkout resolves under the
+        # sd:5884: Render posts /api/research/render {"repo": <key>}, which source_intake.research_checkout resolves under the
         # repo root; a root that is no research checkout under it names none, so the page says why Render is off.
         self.assertEqual([(r["key"], r["render"]) for r in self.doc["roots"]], [("civic", ""), ("lab", "lab"), ("quiet", "")])
-        self.assertEqual(research_screen.checkout(self.base, "lab"), self.base / "lab")
+        self.assertEqual(source_intake.research_checkout(self.base, "lab"), self.base / "lab")
         elsewhere = Path(self.enterContext(tempfile.TemporaryDirectory()))
         write(elsewhere / "far" / "research.conf.py", "DOCS = []\n", T0)
         write(elsewhere / "far" / "docs" / "dashboard" / "x.html", page(title="Far"), T0)
         conf = write(self.base / "far.conf", f"root|far|Far|{elsewhere / 'far' / 'docs' / 'dashboard'}\n", T0)
         far = {r["key"]: r for r in documents_screen.document(now=NOW, config_path=conf, repo_root=self.base)["roots"]}["far"]
         self.assertEqual((far["research"], far["render"]), (True, ""))
+
+    def test_without_the_research_plugin_no_root_names_a_render(self):
+        with mock.patch.object(v2, "action", return_value=None):
+            roots = documents_screen.document(now=NOW, config_path=self.conf, repo_root=self.base)["roots"]
+        self.assertEqual({r["render"] for r in roots}, {""})
 
     def test_kind_and_render_state_come_from_the_checkout(self):
         rows = self.rows()
@@ -464,6 +474,7 @@ class TheScript(ScreenCase):
         super().setUp()
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture(base)
+        research_page(self)
         self.doc = documents_screen.document(now=NOW, config_path=base / "none.conf", repo_root=base)
         # The page shows the paths the document gives; a fixed one keeps the expected lines readable.
         for root in self.doc["roots"]:
@@ -755,7 +766,8 @@ R.after = r.when(plan); R.rereads = OUT.gets.filter(g => g === '/api/documents')
         for root in self.doc["roots"]:
             root["render"] = ""
         out = self.run_page("R.when = cmd('document.render').when(C.get('lab/plan.html'));")
-        self.assertEqual(out["R"]["when"], "~/repos/lab is not a research checkout under the repo root, so the dashboard cannot run its render")
+        self.assertEqual(out["R"]["when"], "~/repos/lab is not a research checkout under the repo root, or the research plugin is not registered, "
+                         "so the dashboard cannot run its render")
         self.assertEqual(out["posts"], [])
 
     def test_the_badge_rule_drops_a_hidden_stale_document(self):

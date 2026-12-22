@@ -16,8 +16,8 @@ argument applies to a second set of pages on the same shelf. Markdown in,
 one code path out.
 
 **Not a second visual identity.** The page shell reuses the pack's
-`TOKENS_CSS`, `FONTS_CSS` and `THEME_JS` verbatim, read from the pack checkout this
-file sits in on each run. A missing pack module is a SKIP for every page, never a
+`TOKENS_CSS`, `FONTS_CSS` and `THEME_JS` verbatim, read from the registered
+research plugin on each run. A missing plugin is a SKIP for every page, never a
 page in a stylesheet of this file's own.
 
 **Not an inventory.** The documents are whatever `docs/design/*.md` holds,
@@ -44,9 +44,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-#: Where the pack's stylesheet and embedded fonts come from: the pack checkout
-#: this file sits in (sd:5987).
+#: The pack checkout this file sits in (sd:5987); its helpers find the research plugin.
 PACK_ROOT = Path(__file__).resolve().parent.parent
+sys.path += [str(PACK_ROOT / "lib"), str(PACK_ROOT / "lib" / "sd_pack")]
 
 #: The Archify checkout. A skill directory rather than a command on PATH,
 #: which is what it is: the skill ships its own renderer.
@@ -379,28 +379,24 @@ def build_diagrams(root: Path, out_dir: Path, notes: list[str],
 # Pages
 
 
-def house_css() -> tuple[str, str, str]:
-    """The pack's stylesheet, embedded fonts and theme script.
+def house_module(name: str):
+    """`name` from the research plugin, which holds the house style (sd:13594), or `Skip` naming what is missing."""
+    import sd_main_plugin
 
-    A machine without the pack renders nothing: a stylesheet of this file's own
-    was a second palette that outlived the identity it stood in for. The theme
-    script is empty on a pack older than the foundation; the page then carries
-    no control that cannot work.
+    try:
+        return sd_main_plugin.module("research", name)
+    except ImportError as why:
+        raise Skip(str(why)) from None
+
+
+def house_css() -> tuple[str, str, str]:
+    """The house stylesheet, embedded fonts and theme script, from the research plugin.
+
+    A machine without the plugin renders nothing: a stylesheet of this file's own
+    was a second palette that outlived the identity it stood in for.
     """
-    tokens = PACK_ROOT / "lib" / "sd_pack" / "sd_research_tokens.py"
-    fonts = PACK_ROOT / "lib" / "sd_pack" / "sd_research_fonts.py"
-    if not tokens.is_file():
-        raise Skip(f"no command pack at {PACK_ROOT}")
-    scope: dict = {}
-    exec(compile(tokens.read_text(), str(tokens), "exec"), scope)  # nosec B102
-    if "TOKENS_CSS" not in scope:
-        raise Skip(f"{tokens} defines no TOKENS_CSS")
-    embedded = ""
-    if fonts.is_file():
-        font_scope: dict = {}
-        exec(compile(fonts.read_text(), str(fonts), "exec"), font_scope)  # nosec B102
-        embedded = font_scope.get("FONTS_CSS", "")
-    return scope["TOKENS_CSS"], embedded, scope.get("THEME_JS", "")
+    tokens = house_module("sd_research_tokens")
+    return tokens.TOKENS_CSS, house_module("sd_research_fonts").FONTS_CSS, tokens.THEME_JS
 
 
 DIAGRAM_CSS = """
@@ -878,12 +874,14 @@ def shared_inputs(diagram: bool = False) -> list[Path]:
     A renderer fix or a restyled house stylesheet changes every page, and
     `--check` read none of it -- it compared each page against its markdown and
     called a tree built by last month's code current (#471, found in review).
-    Only files that are here are named: a machine without the pack renders the
-    fallback stylesheet, and a missing file must not read as a deleted input.
+    Only files that are here are named: a machine without the research plugin
+    renders nothing, and a missing file must not read as a deleted input.
     """
-    here = [Path(__file__).resolve(),
-            PACK_ROOT / "lib" / "sd_pack" / "sd_research_tokens.py",
-            PACK_ROOT / "lib" / "sd_pack" / "sd_research_fonts.py"]
+    here = [Path(__file__).resolve()]
+    try:
+        here += [Path(house_module(name).__file__) for name in ("sd_research_tokens", "sd_research_fonts")]
+    except Skip:
+        pass
     if diagram:
         here.append(ARCHIFY / "bin" / "archify.mjs")
     return [path for path in here if path.is_file()]
@@ -948,7 +946,11 @@ def write_manifest(root: Path, out_dir: Path, sources: list[Path],
     So: an entry means "this build wrote this file", which is what makes it
     ours to withdraw later; `complete` says whether the file is the one its
     source asks for, which is what `--check` reads.
+
+    A page this build skipped keeps the last build's entry while its file is
+    there: that build wrote it, and it is still ours to withdraw (sd:13594).
     """
+    last = read_manifest(out_dir)
     record = {}
     for target, inputs in outputs(root, sources):
         if target.name not in written:
@@ -956,6 +958,8 @@ def write_manifest(root: Path, out_dir: Path, sources: list[Path],
             # published folder under a name this build would have used was
             # claimed as ours and deleted by a later sweep (#471, found in
             # audit) -- `Skip` writes nothing, and the file was still there.
+            if target.name in last and target.exists():
+                record[target.name] = last[target.name]
             continue
         record[target.name] = {
             "inputs": sorted(label(i, root) for i in inputs),
