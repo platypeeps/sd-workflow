@@ -760,7 +760,7 @@ def ask_wait(checkout: pathlib.Path, path: str, environ: dict[str, str]) -> dict
 
 #: The suite a gate failure names: `sd-check`'s `failed shard <suite>:` summary (pack sd:6739).
 FAILED_SUITE = re.compile(r"\bfailed shard (\S+?):")
-#: The suffix `run-tests.sh` gives one part of a module it splits by test id: `tests.test_x.part2of3`.
+#: The suffix `run-tests.py` gives one part of a module it splits by test id: `tests.test_x.part2of3`.
 SHARD_PART = re.compile(r"\.part\d+of\d+$")
 #: The statuses a gate passed in: the head the gate ran at is proved good.
 GATE_PASSED = ("merged", "prepared")

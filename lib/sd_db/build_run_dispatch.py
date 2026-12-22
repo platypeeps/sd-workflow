@@ -604,7 +604,7 @@ BUILDER_ENV = {
 
 
 #: The test thread counts a builder's child gets at its cap (sd:10393): the gate's own (`CPU_VARIABLES`), pytest-xdist's
-#: `-n auto`, and the pack's `run-tests.sh` workers. Unity reads none, so the brief names its flag.
+#: `-n auto`, and the pack's `run-tests.py` workers. Unity reads none, so the brief names its flag.
 THREAD_VARIABLES = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "TEST_WORKERS")
 
 

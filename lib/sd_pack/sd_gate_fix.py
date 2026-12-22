@@ -8,7 +8,7 @@ gate at a head that descends from it reads that record (`fix_plan`) and, when
 every condition below holds, runs the precheck (`sd-check --only precheck`)
 and then `sd-check --only test` with `CHANGED` and `GATE_SCOPED=1` handed to
 `make test` (through `MAKEFLAGS`, which make reads as its command line). So
-the normal runner runs: `run-tests.sh` asks the tree's own
+the normal runner runs: `run-tests.py` asks the tree's own
 `.github/scripts/select-tests.py` for the failed and touched test files'
 modules, the test modules importing them to a fixed point and the always-run
 set, keeps its split-module fixture checks and its skipped-test gate, and
@@ -67,12 +67,12 @@ HEAD_FIELDS = frozenset({"head", "tree", "fork", "inputs", "scope", "range"})
 TEST_FILE = re.compile(r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 PASSED_SHARD = re.compile(r"^shard (\S+): \d+s exit=0$", re.MULTILINE)
 #: What `make test`'s post-test checks read, which only a full run reaches: `coverage combine` (`.coveragerc`) and
-#: `check-installer-coverage.sh` (the installer, its include check, the installer's tests). A failing test stops
+#: `check-installer-coverage.py` (the installer, its include check, the installer's tests). A failing test stops
 #: `make test` before both, so the failed run never ran them either (sd:14153 round 3).
 INSTALLER_INPUT = re.compile(r"bin/sd_install[A-Za-z0-9_]*\.py|\.coveragerc|"
-                             r"\.github/scripts/(?:check-installer-coverage\.sh|check-coverage-include\.py)|"
+                             r"\.github/scripts/(?:check-installer-coverage\.py|check-coverage-include\.py)|"
                              r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_sd_install[A-Za-z0-9_]*\.py")
-#: The line `run-tests.sh` writes once every shard ended and its log is assembled, before its gh guard reads the
+#: The line `run-tests.py` writes once every shard ended and its log is assembled, before its gh guard reads the
 #: calls the shards made: a failed run without it stopped before that guard.
 ASSEMBLED = re.compile(r"^slowest shards:$", re.MULTILINE)
 #: The runner's own selection of test modules for a list of changed paths.
@@ -132,7 +132,7 @@ def changed_paths(root: pathlib.Path, failed: str, head: str) -> list[str] | Non
 
 
 def selected_modules(tree: pathlib.Path, paths: list[str]) -> list[str] | None:
-    """The modules the tree's own selector picks for `paths`, as `run-tests.sh` will; None for `full` or a fault."""
+    """The modules the tree's own selector picks for `paths`, as `run-tests.py` will; None for `full` or a fault."""
     if not (tree / SELECTOR).is_file():
         return None
     try:

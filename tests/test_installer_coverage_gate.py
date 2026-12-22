@@ -1,4 +1,4 @@
-"""Pin the behaviours check-installer-coverage.sh depends on.
+"""Pin the behaviours check-installer-coverage.py depends on.
 
 The gate replaced a literal `--include=` glob because a glob drifts in two
 directions and reports a green 100% through both: a new module lands outside
@@ -27,6 +27,7 @@ So MIN_STATEMENTS is checked structurally below and exercised for real on
 every `make check`, where the gate runs against combined data.
 """
 
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-GATE = REPO_ROOT / ".github/scripts/check-installer-coverage.sh"
+GATE = REPO_ROOT / ".github/scripts/check-installer-coverage.py"
 PATHSPEC = "bin/sd_install*.py"
 
 
@@ -94,7 +95,7 @@ class PathspecSemanticsTests(unittest.TestCase):
                 "bin/sd_install_core/helpers.py",
                 listed,
                 "if :(glob) started crossing separators the warning comment in "
-                "check-installer-coverage.sh would be wrong and should be fixed",
+                "check-installer-coverage.py would be wrong and should be fixed",
             )
 
 
@@ -104,35 +105,30 @@ class GateContractTests(unittest.TestCase):
     def test_gate_measures_the_installer_and_declares_both_floors(self):
         self.assertTrue(GATE.exists(), f"{GATE} is missing")
         source = GATE.read_text()
-        self.assertIn(f"git ls-files --deduplicate -- '{PATHSPEC}'", source)
-        self.assertIn("MIN_FILES=", source)
-        self.assertIn("MIN_STATEMENTS=", source)
+        self.assertIn('"git", "ls-files", "--deduplicate", "--", PATHSPEC]', source)
+        self.assertEqual(runpy.run_path(str(GATE))["PATHSPEC"], PATHSPEC)
+        self.assertIn("MIN_FILES = ", source)
+        self.assertIn("MIN_STATEMENTS = ", source)
         self.assertIn("--fail-under=100", source)
 
     def test_statement_floor_is_a_real_number_with_a_failure_path(self):
         """A floor of zero would be a declaration that checks nothing."""
         source = GATE.read_text()
-        declared = [
-            line.split("=", 1)[1].strip()
-            for line in source.splitlines()
-            if line.startswith("MIN_STATEMENTS=")
-        ]
-        self.assertEqual(len(declared), 1, "expected exactly one MIN_STATEMENTS")
-        self.assertGreater(int(declared[0]), 0)
-        self.assertIn('"$statements" -lt "$MIN_STATEMENTS"', source)
+        self.assertGreater(runpy.run_path(str(GATE))["MIN_STATEMENTS"], 0)
+        self.assertIn("statements < MIN_STATEMENTS", source)
         self.assertIn("lower MIN_STATEMENTS in this script", source)
 
     def test_file_floor_refuses_a_shrunken_surface(self):
         """Raising the floor above the real surface must fail loudly."""
         source = GATE.read_text()
-        raised = source.replace("MIN_FILES=1\n", "MIN_FILES=9999\n", 1)
+        raised = source.replace("MIN_FILES = 1\n", "MIN_FILES = 9999\n", 1)
         self.assertNotEqual(raised, source, "MIN_FILES anchor not found")
 
-        probe = REPO_ROOT / ".github/scripts/.floor-probe.sh"
+        probe = REPO_ROOT / ".github/scripts/.floor-probe.py"
         probe.write_text(raised)
         try:
             result = subprocess.run(
-                ["bash", str(probe)],
+                [sys.executable, str(probe)],
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
@@ -216,13 +212,13 @@ class UnmergedIndexTests(unittest.TestCase):
 
     def test_the_floor_is_not_satisfied_by_merge_stages(self):
         """One conflicted file must not add up to a surface of three."""
-        source = GATE.read_text().replace("MIN_FILES=1\n", "MIN_FILES=2\n", 1)
-        self.assertNotIn("MIN_FILES=1\n", source, "MIN_FILES anchor not found")
-        probe = self.root / ".github" / "scripts" / "probe.sh"
+        source = GATE.read_text().replace("MIN_FILES = 1\n", "MIN_FILES = 2\n", 1)
+        self.assertNotIn("MIN_FILES = 1\n", source, "MIN_FILES anchor not found")
+        probe = self.root / ".github" / "scripts" / "probe.py"
         probe.write_text(source)
 
         result = subprocess.run(
-            ["bash", str(probe)], capture_output=True, text=True
+            [sys.executable, str(probe)], capture_output=True, text=True
         )
 
         self.assertIn(

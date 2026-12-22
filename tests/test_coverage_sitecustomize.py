@@ -1,6 +1,6 @@
 """Pin the lazy subprocess-coverage start in tests/coverage_sitecustomize.
 
-`run-tests.sh` exports `SD_COVERAGE_PROCESS_START`, and the sitecustomize
+`run-tests.py` exports `SD_COVERAGE_PROCESS_START`, and the sitecustomize
 starts coverage in a child only when that child runs a file `[run] include`
 names. The installer gate cannot prove the lazy start still reaches a child:
 most installer lines are measured in the `coverage run` shard itself, so a

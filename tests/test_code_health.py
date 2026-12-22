@@ -1714,7 +1714,7 @@ UNSHIELDED = {
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
-    "test_gate_harness_isolation.py": 3,
+    "test_gate_harness_isolation.py": 2,
     "test_governed_pathspec.py": 4,
     "test_guest_artifact_refusal.py": 2,
     "test_home_relative.py": 2,
@@ -1832,7 +1832,7 @@ class CleanEnvironment(unittest.TestCase):
     """A test module's git and `bin/` children run in the shared clean environment."""
 
     def test_no_test_module_starts_an_unshielded_child_beyond_its_entry(self):
-        # The pack's own `tests/test_*.py`. `run-tests.sh` also runs the copied
+        # The pack's own `tests/test_*.py`. `run-tests.py` also runs the copied
         # `tests/sd_db/` suite (sd:3323); it stays out here until it is held to
         # the pack's rules, and its names would collide.
         modules = {path.name: path for path in tracked("tests/test_*.py") if re.fullmatch(r"test_\w+\.py", path.name)}

@@ -2,7 +2,7 @@
 
 Item 522. Three writer lanes lost a round to the same defect on one day, each
 concluding independently that a red local gate was their own change. It was
-not: `run-tests.sh` opened by running `rm -f .coverage .coverage.*` and
+not: `run-tests.py` opened by running `rm -f .coverage .coverage.*` and
 truncating `unittest-output.log` at the repo root, so the names it wrote were
 shared and mutable from a run's first second to its last. That is harmless
 while a checkout holds one run, and a killed parent is how a checkout comes to
@@ -48,11 +48,11 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HARNESS = REPO_ROOT / ".github/scripts/run-tests.sh"
+HARNESS = REPO_ROOT / ".github/scripts/run-tests.py"
 SITECUSTOMIZE = REPO_ROOT / "tests/coverage_sitecustomize/sitecustomize.py"
 
 # The slow module holds the run open for as long as the overlap needs; the
-# padding is what makes `ls -S` schedule it first, as it does in the real repo.
+# padding is what makes the runner schedule it first, as it does in the real repo.
 # `HARNESS_FIXTURE_RELEASE` names a file that ends the hold early: a test that
 # has seen the overlap it waited for releases the run rather than sleeping out
 # the rest of `HARNESS_FIXTURE_SLEEP`, which stays the cap (sd:1615).
@@ -84,6 +84,19 @@ class Fast(unittest.TestCase):
         self.assertTrue(True)
 """
 
+#: Puts a directory where its own shard's log stands, which no user can read as a file.
+BREAKS_ITS_LOG = """import os
+import pathlib
+import unittest
+
+
+class Breaks(unittest.TestCase):
+    def test_breaks(self):
+        log = pathlib.Path(os.environ["COVERAGE_FILE"]).parent / "tests.test_cc_breaks_its_log.log"
+        log.unlink()
+        log.mkdir()
+"""
+
 COVERAGERC = """[run]
 include =
     tests/*.py
@@ -92,99 +105,79 @@ branch = True
 """
 
 
-PUBLISH_RM_PREFIX = 'rm -f "$REPO_ROOT/.coverage"'
+PUBLISH_ANCHOR = '        for data in list(self.work.glob(".coverage.*")):\n'
 PUBLISH_SENTINEL = ".harness-publishing"
 PUBLISH_RELEASE = ".harness-publish-release"
 
 
-def _widen_publish_window(harness):
-    """Hold the publish open, in this copy of the script only, and say so with a sentinel.
+def _insert(harness, anchor, code, after=False):
+    """Put `code` before `anchor` (or after it), at its indent, in this copy of the runner only.
 
-    The window between the destructive `rm` and the `mv` that refills the root
-    is a few milliseconds, which is too short for a test to aim a signal at: a
-    first version of the signal test below polled for that window, never landed
-    a signal in it, and reported a pass having tested nothing. Inserting a hold
-    changes the width of the window and nothing else -- the same statements run
-    in the same order with the same traps installed.
+    A missing anchor raises rather than no-oping, so an edit that moves the anchored step
+    fails its test loudly instead of making it vacuous.
+    """
+    text = harness.read_text()
+    if text.count(anchor) != 1:
+        raise AssertionError(f"expected {anchor!r} once in the runner, found it {text.count(anchor)} times")
+    indent = anchor[:len(anchor) - len(anchor.lstrip())]
+    block = "".join(f"{indent}{line}\n" for line in code.splitlines())
+    harness.write_text(text.replace(anchor, anchor + block if after else block + anchor))
+
+
+def _widen_publish_window(harness):
+    """Hold the publish open, in this copy of the runner only, and say so with a sentinel.
+
+    The window between the destructive unlink and the move that refills the root is a few
+    milliseconds, which is too short for a test to aim a signal at: a first version of the signal
+    test below polled for that window, never landed a signal in it, and reported a pass having
+    tested nothing. A hold changes the width of the window and nothing else.
 
     The hold lasts until the test creates the release file, under a cap of
-    `HARNESS_PUBLISH_TENTHS` tenths (default 3000); `0` holds not at all, for a
-    run that is not the one under test. It was a fixed two seconds, and the
-    test waited 60 s for the run's process tree: under gate load the wait ran
-    out before the run reached it (sd:2826). The test now waits on the sentinel,
-    which the run writes inside the window, and the hold outlasts any delay
-    in the test's own signals. It is counted in tenths because bash runs a trap
-    only after its foreground command returns.
-
-    A missing anchor raises rather than no-oping, so a future edit that moves
-    the publish block fails this test loudly instead of making it vacuous again.
+    `HARNESS_PUBLISH_TENTHS` tenths (default 3000); `0` holds not at all, for a run that is not
+    the one under test. It was a fixed two seconds, and the test waited 60 s for the run's process
+    tree: under gate load the wait ran out before the run reached it (sd:2826). The test now waits
+    on the sentinel, which the run writes inside the window.
     """
-    lines = harness.read_text().splitlines(keepends=True)
-    anchors = [i for i, line in enumerate(lines) if line.startswith(PUBLISH_RM_PREFIX)]
-    if len(anchors) != 1:
-        raise AssertionError(
-            f"expected exactly one publish `rm` line to widen, found {len(anchors)}: "
-            "the publish block moved, and this test would otherwise assert nothing"
-        )
-    hold = (
-        f'held=0; while [ ! -e "$REPO_ROOT/{PUBLISH_RELEASE}" ] && '
-        '[ "$held" -lt "${HARNESS_PUBLISH_TENTHS:-3000}" ]; do sleep 0.1; held=$((held + 1)); done\n'
-    )
-    lines.insert(anchors[0] + 1, f': > "$REPO_ROOT/{PUBLISH_SENTINEL}"\n{hold}')
-    harness.write_text("".join(lines))
+    _insert(harness, PUBLISH_ANCHOR, f"""(ROOT / "{PUBLISH_SENTINEL}").touch()
+held = 0
+while not (ROOT / "{PUBLISH_RELEASE}").exists() and held < int(os.environ.get("HARNESS_PUBLISH_TENTHS", "3000")):
+    time.sleep(0.1)
+    held += 1""")
 
 
-CONCAT_ANCHOR = 'for shard in "${shards[@]}"; do'
-CONCAT_SENTINEL = ".harness-assembling"
+ASSEMBLY_ANCHOR = "            log, called = self.assemble(first, shards)\n"
+ASSEMBLY_SENTINEL = ".harness-assembling"
 
 
 def _widen_assembly_window(harness):
-    """Hold the log-assembly step open, in this copy of the script only.
+    """Hold the log-assembly step open, in this copy of the runner only.
 
-    Between the shard `wait` and the publish the script concatenates the shard
-    logs, and a launcher that dies in there leaves an orphan that goes on to
-    write the shared root files -- which is why the watchdog stand-down sits
-    after this loop and not before it. That placement had no regression guard:
-    moving the stand-down back up left the whole suite green.
+    Between the last shard's end and the publish the runner joins the shard logs, and a launcher
+    that dies in there leaves an orphan that goes on to write the shared root files -- which is why
+    the watchdog stands down after this step and not before it. That placement had no regression
+    guard: moving the stand-down back up left the whole suite green.
 
-    The inserted sentinel is what the test waits on, so the kill lands inside
-    the window instead of near it, and a missing anchor raises rather than
-    no-oping.
-
-    The hold lasts until the watchdog's TERM ends the run, under a cap of
-    two minutes. It was a fixed ten seconds, and under gate load the test's
-    poll for the sentinel plus the watchdog's two-second poll outlasted it:
-    the run left the window and published before the TERM landed (sd:2632).
-    A working watchdog now always lands inside the window, and a broken one
-    still reaches the publish at the cap, so the test still fails for it.
-
-    The hold is counted in tenths, not one long `sleep`: bash runs a trap
-    only after its foreground command returns, so a watchdog's TERM waited out
-    the whole sleep. `HARNESS_ASSEMBLY_TENTHS` shortens it for a run that is
-    not the one under test (sd:1615).
+    The inserted sentinel is what the test waits on, so the kill lands inside the window instead of
+    near it. The hold lasts until the watchdog's TERM ends the run, under a cap of two minutes. It
+    was a fixed ten seconds, and under gate load the test's poll for the sentinel plus the watchdog's
+    two-second poll outlasted it: the run published before the TERM landed (sd:2632). A broken
+    watchdog still reaches the publish at the cap, so the test still fails for it.
+    `HARNESS_ASSEMBLY_TENTHS` shortens it for a run that is not the one under test (sd:1615).
     """
-    lines = harness.read_text().splitlines(keepends=True)
-    anchors = [i for i, line in enumerate(lines) if line.startswith(CONCAT_ANCHOR)]
-    if len(anchors) != 1:
-        raise AssertionError(
-            f"expected exactly one log-assembly loop to widen, found {len(anchors)}: "
-            "the assembly step moved, and this test would otherwise assert nothing"
-        )
-    hold = 'held=0; while [ "$held" -lt "${HARNESS_ASSEMBLY_TENTHS:-1200}" ]; do sleep 0.1; held=$((held + 1)); done\n'
-    lines.insert(anchors[0], f': > "$REPO_ROOT/{CONCAT_SENTINEL}"\n{hold}')
-    harness.write_text("".join(lines))
+    _insert(harness, ASSEMBLY_ANCHOR, f"""(ROOT / "{ASSEMBLY_SENTINEL}").touch()
+time.sleep(int(os.environ.get("HARNESS_ASSEMBLY_TENTHS", "1200")) / 10)""")
 
 
 def _build_fixture(root, widen_publish=False, widen_assembly=False):
-    """A throwaway repo root the real `run-tests.sh` can be run against.
+    """A throwaway repo root the real `run-tests.py` can be run against.
 
-    The harness derives its own root from `BASH_SOURCE`, so a copy of it under
+    The harness derives its own root from `__file__`, so a copy of it under
     `<root>/.github/scripts/` measures this fixture and nothing else. The tests
     it discovers are the two written here, not this repository's suite.
     """
     scripts = root / ".github" / "scripts"
     scripts.mkdir(parents=True)
-    harness = scripts / "run-tests.sh"
+    harness = scripts / "run-tests.py"
     shutil.copy2(HARNESS, harness)
     (root / "lib" / "sd_pack").mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "lib" / "sd_pack" / "sd_gate_slots.py", root / "lib" / "sd_pack" / "sd_gate_slots.py")
@@ -206,8 +199,8 @@ def _build_fixture(root, widen_publish=False, widen_assembly=False):
 # `PYTHONPATH` would land the fixture's shards in the outer run's collection
 # and point it at the outer config. `TEST_CHANGED_FILES` is the changed-files
 # fast path (sd:10 criterion 16): `make check CHANGED=...` exports it to every
-# recipe and so to this process, and the copy of `run-tests.sh` below reads it.
-# It is inert only while this harness copies `run-tests.sh` alone and not
+# recipe and so to this process, and the copy of `run-tests.py` below reads it.
+# It is inert only while this harness copies `run-tests.py` alone and not
 # `select-tests.py`, because the selector call then fails and the fixture run
 # widens to the full fixture suite. The day a fixture copies `.github/scripts`
 # whole, an outer narrowed run would narrow its own nested runs. Drop it here
@@ -315,31 +308,33 @@ def _blocks(root):
 class OrphanControlTests(unittest.TestCase):
     """A run whose launcher is gone must not outlive it."""
 
-    def test_a_killed_parent_takes_the_whole_shard_tree_with_it(self):
+    def test_a_killed_launcher_takes_the_whole_shard_tree_with_it(self):
+        # `; exit` keeps the shell in place: bash execs the last command of a `-c`, and the kill then hit the runner.
+        self.assert_the_kill_clears_the_tree(["bash", "-c", '"$0" "$1"; exit "$?"', sys.executable])
+
+    def test_a_killed_runner_takes_the_whole_shard_tree_with_it(self):
+        """SIGKILL runs no handler, so only a process of its own can end the shards."""
+        self.assert_the_kill_clears_the_tree([sys.executable])
+
+    def assert_the_kill_clears_the_tree(self, launch):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
             log = root / "run.log"
-            parent = subprocess.Popen(
-                ["bash", "-c", 'bash "$0" > "$1" 2>&1', str(script), str(log)],
-                # Longer than the wait below on purpose: a shard that simply
-                # ran out of work would clear the tree without the fix, and
-                # the test would then pass on the defect it exists to catch.
-                env=_fixture_env(HARNESS_FIXTURE_SLEEP="120"),
-            )
+            started = root / "slow-started"
+            with open(log, "w", encoding="utf-8") as handle:
+                parent = subprocess.Popen(
+                    [*launch, str(script)], stdout=handle, stderr=subprocess.STDOUT,
+                    # Longer than the wait below on purpose: a shard that simply
+                    # ran out of work would clear the tree without the fix, and
+                    # the test would then pass on the defect it exists to catch.
+                    env=_fixture_env(HARNESS_FIXTURE_SLEEP="120", HARNESS_FIXTURE_STARTED=str(started)),
+                )
             tree = []
             try:
-                # The tree is the script, xargs, a wrapper shell and a coverage
-                # process; wait for it rather than assuming a startup time.
-                tree = _wait_for(
-                    lambda: [
-                        pid
-                        for pid in _descendants(parent.pid)
-                        if len(_descendants(parent.pid)) >= 3
-                    ],
-                    timeout=60,
-                )
-                self.assertTrue(tree, log.read_text() if log.exists() else "no tree")
+                self.assertTrue(_wait_for(started.exists, timeout=60), log.read_text())
+                tree = _descendants(parent.pid)
+                self.assertTrue(tree, log.read_text())
 
                 parent.kill()
                 parent.wait(timeout=30)
@@ -353,6 +348,7 @@ class OrphanControlTests(unittest.TestCase):
                     "the shard tree outlived the process that started it: "
                     f"{[pid for pid in tree if _alive(pid)]}",
                 )
+                self.assertFalse((root / "unittest-output.log").exists(), "the killed run published")
             finally:
                 if parent.poll() is None:
                     parent.kill()
@@ -377,7 +373,7 @@ class InFlightIsolationTests(unittest.TestCase):
             release = root / "release"
             with open(slow_log, "w", encoding="utf-8") as handle:
                 slow = subprocess.Popen(
-                    ["bash", str(script)],
+                    [sys.executable, str(script)],
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     env=_fixture_env(HARNESS_FIXTURE_SLEEP="30", HARNESS_FIXTURE_RELEASE=str(release)),
@@ -386,7 +382,7 @@ class InFlightIsolationTests(unittest.TestCase):
                     _wait_for(lambda: len(_descendants(slow.pid)) >= 2, timeout=60)
 
                     fast = subprocess.run(
-                        ["bash", str(script)],
+                        [sys.executable, str(script)],
                         capture_output=True,
                         text=True,
                         env=_fixture_env(HARNESS_FIXTURE_SLEEP="0"),
@@ -417,19 +413,19 @@ class PublishFailureTests(unittest.TestCase):
     """A publish that cannot land must not report the tests' success.
 
     One case per destructive step, because the guards are independent: a test
-    that only breaks the last of them leaves the other two free to lose their
-    `|| publish_status=1` in a later edit with the suite still green.
+    that only breaks the last of them leaves the other two free to lose theirs
+    in a later edit with the suite still green.
 
     None of the three depends on file permissions. A suite running as root
     ignores them, and skipping there is not available either -- `make test`
     fails the gate on any skipped test -- so the failures are arranged with a
     directory where a file has to be written, which refuses every user, and with
-    a failing `mv` on PATH.
+    a move that fails, put into this copy of the runner.
     """
 
     def _run(self, root, script, env=None):
         return subprocess.run(
-            ["bash", str(script)],
+            [sys.executable, str(script)],
             capture_output=True,
             text=True,
             env=env or _fixture_env(HARNESS_FIXTURE_SLEEP="0"),
@@ -444,7 +440,7 @@ class PublishFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
-            # `rm -f` refuses a directory for every user, root included.
+            # `unlink` refuses a directory for every user, root included.
             (root / ".coverage").mkdir()
             self._assert_reported(self._run(root, script))
 
@@ -452,23 +448,15 @@ class PublishFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
-            # The shard names carry a pid and a random suffix, so the move
-            # cannot be blocked by preparing its destination, and within one
-            # filesystem it is a rename that permissions do not stop under root.
-            # A failing `mv` earlier on PATH is the portable way in. The sentinel
-            # is asserted so that a script which stopped calling `mv` -- or
-            # called it by absolute path -- fails here instead of passing.
-            shim_dir = root / "shim"
-            shim_dir.mkdir()
-            sentinel = root / "mv-was-called"
-            shim = shim_dir / "mv"
-            shim.write_text(f'#!/bin/sh\n: > "{sentinel}"\nexit 1\n')
-            shim.chmod(0o755)
-            env = _fixture_env(HARNESS_FIXTURE_SLEEP="0")
-            env["PATH"] = f"{shim_dir}:{env['PATH']}"
-
-            self._assert_reported(self._run(root, script, env))
-            self.assertTrue(sentinel.exists(), "the failing `mv` was never called")
+            # The data files carry a pid and a random suffix, so the move cannot be blocked by preparing
+            # its destination. The sentinel fails a runner that stopped calling `shutil.move`.
+            sentinel = root / "move-was-called"
+            _insert(script, PUBLISH_ANCHOR, f"""def refuse(*_):
+    pathlib.Path({str(sentinel)!r}).touch()
+    raise OSError("move refused")
+shutil.move = refuse""")
+            self._assert_reported(self._run(root, script))
+            self.assertTrue(sentinel.exists(), "the failing move was never called")
 
     def test_a_log_write_that_fails_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -479,10 +467,8 @@ class PublishFailureTests(unittest.TestCase):
 
     def test_an_assembly_write_that_fails_publishes_nothing(self):
         # The run's own log is evidence: `make test` reads it to decide whether
-        # anything was skipped, so an append that failed half way would publish
-        # a log missing those shards and pass the skip gate by omission. The
-        # shim fails the per-shard appends and lets the run's own log through,
-        # which is how the two `cat` calls are told apart.
+        # anything was skipped, so a shard log the runner cannot read would publish
+        # a log missing that shard and pass the skip gate by omission.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
@@ -492,28 +478,10 @@ class PublishFailureTests(unittest.TestCase):
             published = root / "unittest-output.log"
             published.write_text("PREVIOUS COMPLETE RUN\n" + published.read_text())
 
-            shim_dir = root / "shim"
-            shim_dir.mkdir()
-            sentinel = root / "cat-was-refused"
-            shim = shim_dir / "cat"
-            shim.write_text(
-                "#!/bin/sh\n"
-                "for arg in \"$@\"; do\n"
-                "  case \"$arg\" in\n"
-                "    */unittest-output.log) exec /bin/cat \"$@\" ;;\n"
-                "  esac\n"
-                "done\n"
-                f': > "{sentinel}"\n'
-                "exit 1\n"
-            )
-            shim.chmod(0o755)
-            env = _fixture_env(HARNESS_FIXTURE_SLEEP="0")
-            env["PATH"] = f"{shim_dir}:{env['PATH']}"
-
-            blocked = self._run(root, script, env)
+            (root / "tests" / "test_cc_breaks_its_log.py").write_text(BREAKS_ITS_LOG)
+            blocked = self._run(root, script)
             self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
             self.assertIn("could not assemble this run's log", blocked.stderr)
-            self.assertTrue(sentinel.exists(), "the failing `cat` was never called")
             self.assertTrue(
                 published.read_text().startswith("PREVIOUS COMPLETE RUN"),
                 "a run that could not assemble its log published anyway",
@@ -524,10 +492,10 @@ class AssemblyWindowTests(unittest.TestCase):
     """A launcher that dies while the log is being assembled leaves no orphan."""
 
     def test_a_launcher_dying_during_assembly_publishes_nothing(self):
-        # The window between the shard `wait` and the publish is why the
-        # watchdog stand-down sits after the assembly loop rather than before
+        # The window between the last shard's end and the publish is why the
+        # watchdog stand-down sits after the assembly step rather than before
         # it. Nothing asserted that until now: moving the stand-down back up to
-        # the shard `wait` left every other test in this module green.
+        # the last shard's end left every other test in this module green.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root, widen_assembly=True)
@@ -535,7 +503,7 @@ class AssemblyWindowTests(unittest.TestCase):
 
             # Only the second run is the one under test; the first need not hold.
             first = subprocess.run(
-                ["bash", str(script)],
+                [sys.executable, str(script)],
                 capture_output=True,
                 text=True,
                 env={**env, "HARNESS_ASSEMBLY_TENTHS": "0"},
@@ -550,12 +518,12 @@ class AssemblyWindowTests(unittest.TestCase):
 
             # The first run left one behind; waiting on a stale sentinel would
             # sample the second run before it had started anything.
-            sentinel = root / CONCAT_SENTINEL
+            sentinel = root / ASSEMBLY_SENTINEL
             sentinel.unlink()
 
             log = root / "assembly.log"
             parent = subprocess.Popen(
-                ["bash", "-c", 'bash "$0" > "$1" 2>&1', str(script), str(log)],
+                ["bash", "-c", '"$0" "$1" > "$2" 2>&1; exit "$?"', sys.executable, str(script), str(log)],
                 env=env,
             )
             tree = []
@@ -600,7 +568,7 @@ class PublishSignalTests(unittest.TestCase):
 
     def test_a_signal_during_the_publish_cannot_halve_the_root(self):
         # Standing the watchdog down does not make the publish uninterruptible:
-        # the INT/TERM/HUP trap would still fire between the `rm` and the `mv`
+        # the INT/TERM/HUP handler would still fire between the unlink and the move
         # and exit with the old shards deleted and the new ones never moved in.
         # Reproduced with the window held open, before the signals were masked:
         # `exit=143 terms=13 blocks=2 shards=0` -- no coverage at the root at
@@ -613,7 +581,7 @@ class PublishSignalTests(unittest.TestCase):
 
             # Only the second run is the one under test; the first need not hold.
             first = subprocess.run(
-                ["bash", str(script)],
+                [sys.executable, str(script)],
                 capture_output=True,
                 text=True,
                 env={**env, "HARNESS_PUBLISH_TENTHS": "0"},
@@ -628,14 +596,14 @@ class PublishSignalTests(unittest.TestCase):
             log = root / "second.log"
             with open(log, "w", encoding="utf-8") as handle:
                 second = subprocess.Popen(
-                    ["bash", str(script)],
+                    [sys.executable, str(script)],
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     env=env,
                 )
                 try:
                     # The run says when it is inside the window: its sentinel
-                    # follows the destructive `rm`, and the hold keeps the `mv`
+                    # follows the destructive unlink, and the hold keeps the move
                     # back until the release below. The bound is generous on
                     # purpose; a run that ends early stops the wait at once.
                     # It used to wait 60 s for any child process, and lost that
@@ -648,7 +616,7 @@ class PublishSignalTests(unittest.TestCase):
                         sentinel.exists(),
                         f"the run never reached the publish: {log.read_text()}",
                     )
-                    self.assertEqual(_shards(root), [], "the sentinel came before the `rm`")
+                    self.assertEqual(_shards(root), [], "the sentinel came before the unlink")
                     delivered = 0
                     while second.poll() is None and delivered < 20:
                         try:
@@ -726,11 +694,11 @@ class GateSlotTests(unittest.TestCase):
             root = Path(tmp)
             script = _build_fixture(root)
             lock = root / "slots" / "slot.1.lock"
-            slow = subprocess.Popen(["bash", str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            slow = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="4"))
             try:
                 self.assertTrue(_wait_for(lambda: lock.exists() and not _slot_free(lock), timeout=60))
-                fast = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+                fast = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                                       env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="0"), timeout=300)
                 self.assertEqual(fast.returncode, 0, fast.stdout + fast.stderr)
                 self.assertIn("waiting for a gate slot", fast.stderr)
@@ -749,7 +717,7 @@ class GateSlotTests(unittest.TestCase):
             holder = _hold_slot(lock)
             holder.kill()
             holder.wait()
-            fast = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+            fast = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                                   env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="0"), timeout=300)
             self.assertEqual(fast.returncode, 0, fast.stdout + fast.stderr)
             self.assertNotIn("waiting for a gate slot", fast.stderr)
@@ -775,7 +743,7 @@ class GateSlotTests(unittest.TestCase):
             try:
                 err = root / "stderr.log"
                 with err.open("w") as err_file:
-                    waiter = subprocess.Popen(["bash", str(script)], stdout=subprocess.DEVNULL, stderr=err_file,
+                    waiter = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.DEVNULL, stderr=err_file,
                                               env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="0"))
                 try:
                     self.assertTrue(_wait_for(lambda: "waiting for a gate slot" in err.read_text(), timeout=60),
@@ -799,41 +767,31 @@ class GateSlotTests(unittest.TestCase):
                 holder.wait()
             self.assertTrue(_slot_free(lock))
 
-    def debug_hook(self, root, pattern, action):
-        """A `BASH_ENV` file that runs `action` once, before the first command matching `pattern`.
-
-        It drives the real script to one instant, deterministically, and
-        leaves a flag behind so a test can tell the hook fired.
-        """
-        fired = root / "hook-fired"
-        hook = root / "hook.env"
-        hook.write_text(
-            "set -o functrace\n"
-            f"trap 'case \"$BASH_COMMAND\" in {pattern}) "
-            f"if mkdir -- \"{fired}\" 2>/dev/null; then {action}; fi;; esac' DEBUG\n"
-        )
-        return hook, fired
-
     def test_a_signal_before_the_pid_is_written_releases_the_slot(self):
         """sd:1558. The slot is the run's from the lock on, so its exit frees it."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
-            hook, fired = self.debug_hook(root, 'printf*gate_slot*', "kill -TERM $$")
-            run = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
-                                 env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="0", BASH_ENV=str(hook)),
+            fired = root / "hook-fired"
+            _insert(script, "        self.slot = files[taken]\n",
+                    f"pathlib.Path({str(fired)!r}).touch()\nos.kill(os.getpid(), signal.SIGTERM)", after=True)
+            run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
+                                 env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="0"),
                                  timeout=300)
-            self.assertTrue(fired.is_dir(), "the hook never fired; this test asserted nothing")
+            self.assertTrue(fired.exists(), "the hook never fired; this test asserted nothing")
             self.assertEqual(run.returncode, 143, run.stdout + run.stderr)
-            self.assertTrue(_slot_free(root / "slots" / "slot.1.lock"))
+            self.assertNotIn("run-tests: start ", run.stderr)
+            lock = root / "slots" / "slot.1.lock"
+            self.assertEqual(lock.read_text(), "", "the pid was written first; the signal came too late")
+            self.assertTrue(_slot_free(lock))
 
     def orphan_waiter(self, root, script, **env):
         """A run started in the background by a launcher shell: (launcher, log, child-pid file)."""
         log = root / "run.log"
         child = root / "child.pid"
         launcher = subprocess.Popen(
-            ["bash", "-c", 'bash "$0" > "$1" 2>&1 & printf "%s\\n" "$!" > "$2"; wait "$!"',
-             str(script), str(log), str(child)],
+            ["bash", "-c", '"$0" "$1" > "$2" 2>&1 & printf "%s\\n" "$!" > "$3"; wait "$!"',
+             sys.executable, str(script), str(log), str(child)],
             env=self.slot_env(root, HARNESS_FIXTURE_SLEEP="0", **env))
         self.assertTrue(_wait_for(lambda: log.exists() and "waiting for a gate slot" in log.read_text(),
                                   timeout=60), log.read_text() if log.exists() else "no log")
@@ -904,16 +862,11 @@ class GateSlotTests(unittest.TestCase):
                     holder.kill()
                 holder.wait()
 
-    def test_the_slot_wait_runs_under_the_system_bash(self):
-        """sd:1996 review. macOS `/bin/bash` is 3.2: no `{fd}` allocation, no safe empty arrays.
-
-        `make test` runs `bash` from `PATH`, which can be that one, and it takes
-        a slot before any test starts.
-        """
+    def test_a_run_opens_every_slot_and_leaves_each_free(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
-            run = subprocess.run(["/bin/bash", str(script)], capture_output=True, text=True, check=False,
+            run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                                  env=self.slot_env(root, SD_GATE_SLOTS="2", HARNESS_FIXTURE_SLEEP="0"), timeout=300)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("run-tests: start ", run.stderr)
@@ -928,7 +881,7 @@ class GateSlotTests(unittest.TestCase):
             script = _build_fixture(root)
             env = self.slot_env(root, HARNESS_FIXTURE_SLEEP="0")
             del env["SD_GATE_SLOTS"]
-            fast = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+            fast = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                                   env=env, timeout=300)
             self.assertEqual(fast.returncode, 0, fast.stdout + fast.stderr)
             self.assertFalse((root / "slots").exists())
@@ -937,7 +890,7 @@ class GateSlotTests(unittest.TestCase):
         makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count', makefile)
         self.assertIn('SD_GATE_SLOTS="$(SD_GATE_SLOTS)"', makefile)
-        self.assertIn("export SD_GATE_SLOTS=0", HARNESS.read_text(encoding="utf-8"))
+        self.assertIn('env["SD_GATE_SLOTS"] = "0"', HARNESS.read_text(encoding="utf-8"))
 
 
 class RunHeaderTests(unittest.TestCase):
@@ -958,7 +911,7 @@ class RunHeaderTests(unittest.TestCase):
             head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
                                   capture_output=True, text=True).stdout.strip()
             (root / "untracked.txt").write_text("x\n")
-            run = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+            run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                                  env=_fixture_env(HARNESS_FIXTURE_SLEEP="0"), timeout=300)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             # stderr, because stdout is the run log and must equal unittest-output.log.
@@ -981,7 +934,7 @@ class RunHeaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = _build_fixture(root)
-            run = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+            run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                                  env=_fixture_env(HARNESS_FIXTURE_SLEEP="0", GIT_CEILING_DIRECTORIES=str(root.parent)),
                                  timeout=300)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -1012,7 +965,7 @@ class InterruptedRunTests(unittest.TestCase):
             log = root / "run.log"
             with open(log, "w", encoding="utf-8") as handle:
                 # Its own group, as `sd_lib.run_group` starts a check, which ends the whole group at the deadline.
-                run = subprocess.Popen(["bash", str(script)], stdout=handle, stderr=subprocess.STDOUT,
+                run = subprocess.Popen([sys.executable, str(script)], stdout=handle, stderr=subprocess.STDOUT,
                                        env=_fixture_env(HARNESS_FIXTURE_SLEEP="120"), start_new_session=True)
                 try:
                     self.assertTrue(_wait_for(lambda: _running_module(run.pid, "test_aaa_slow"), timeout=120),
@@ -1039,7 +992,7 @@ class InterruptedRunTests(unittest.TestCase):
             log = root / "run.log"
             started = root / "slow-started"
             with open(log, "w", encoding="utf-8") as handle:
-                run = subprocess.Popen(["bash", str(script)], stdout=handle, stderr=subprocess.STDOUT,
+                run = subprocess.Popen([sys.executable, str(script)], stdout=handle, stderr=subprocess.STDOUT,
                                        env=_fixture_env(HARNESS_FIXTURE_SLEEP="120",
                                                         HARNESS_FIXTURE_STARTED=str(started)),
                                        start_new_session=True)
@@ -1099,7 +1052,7 @@ class GhGuardTests(unittest.TestCase):
         root = Path(tmp.name)
         script = _build_fixture(root)
         (root / "tests" / "test_cc_gh.py").write_text(module)
-        return subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+        return subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False,
                               env=_fixture_env(HARNESS_FIXTURE_SLEEP="0"), timeout=300)
 
     def test_a_bare_gh_call_fails_the_run_naming_the_test(self):

@@ -11,7 +11,7 @@ Three layers are tested, each against a throwaway tree rather than this
 checkout, so a new test module here cannot move an expected set:
 
 * `.github/scripts/select-tests.py`, the selection itself;
-* `.github/scripts/run-tests.sh`, copied into the tree, which runs only what
+* `.github/scripts/run-tests.py`, copied into the tree, which runs only what
   the selection names and says so on the log's first line;
 * the `Makefile`, copied in, which passes `CHANGED` through only from the
   command line and skips the coverage steps only for a narrowed run.
@@ -157,7 +157,7 @@ class TreeCase(unittest.TestCase):
     def install_scripts(self) -> pathlib.Path:
         scripts = self.root / ".github/scripts"
         scripts.mkdir(parents=True)
-        shutil.copy2(SCRIPTS / "run-tests.sh", scripts / "run-tests.sh")
+        shutil.copy2(SCRIPTS / "run-tests.py", scripts / "run-tests.py")
         if SELECTOR.is_file():
             shutil.copy2(SELECTOR, scripts / "select-tests.py")
         return scripts
@@ -827,14 +827,14 @@ class TheSelectorHere(unittest.TestCase):
 
 
 class TheRunner(TreeCase):
-    """`run-tests.sh` runs what the selection names, and everything on any doubt."""
+    """`run-tests.py` runs what the selection names, and everything on any doubt."""
 
     def setUp(self) -> None:
         super().setUp()
         self.install_scripts()
 
     def run_harness(self, **extra: str) -> tuple[set[str], str, str]:
-        result = self.run_in_tree(["bash", str(self.root / ".github/scripts/run-tests.sh")],
+        result = self.run_in_tree([sys.executable, str(self.root / ".github/scripts/run-tests.py")],
                                   PYTHON_BIN=sys.executable, **extra)
         log = (self.root / "unittest-output.log").read_text()
         return ran_modules(self.ran_dir), (log.splitlines() or [""])[0], result.stderr
@@ -940,7 +940,7 @@ class TheSuiteRunner(TreeCase):
         self.install_scripts()
 
     def run_harness(self, *, expect: int = 0, **extra: str) -> tuple[set[str], str, str]:
-        result = self.run_in_tree(["bash", str(self.root / ".github/scripts/run-tests.sh")],
+        result = self.run_in_tree([sys.executable, str(self.root / ".github/scripts/run-tests.py")],
                                   expect=expect, PYTHON_BIN=sys.executable, **extra)
         log = self.root / "unittest-output.log"
         return ran_modules(self.ran_dir), ((log.read_text() if log.exists() else "").splitlines() or [""])[0], result.stderr
@@ -951,16 +951,6 @@ class TheSuiteRunner(TreeCase):
                 ran, first, _ = self.run_harness(TEST_SUITE=name)
                 self.assertEqual(ran, {"test_alpha"})
                 self.assertEqual(first, "test selection: suite tests.test_alpha")
-
-    def test_a_suite_runs_under_macos_system_bash(self) -> None:
-        """sd:14832: bash 3.2 calls an empty `selected[*]` unbound under `set -u`."""
-
-        if not pathlib.Path("/bin/bash").is_file():
-            self.fail("/bin/bash does not exist")
-        result = self.run_in_tree(["/bin/bash", str(self.root / ".github/scripts/run-tests.sh")],
-                                  PYTHON_BIN=sys.executable, TEST_SUITE="tests.test_alpha")
-        self.assertNotIn("unbound variable", result.stderr)
-        self.assertEqual(ran_modules(self.ran_dir), {"test_alpha"})
 
     def test_a_suite_wins_over_changed_files(self) -> None:
         ran, _, _ = self.run_harness(TEST_SUITE="tests.test_beta", TEST_CHANGED_FILES="bin/sd-alpha")
@@ -1003,7 +993,7 @@ class MakefileTree(TreeCase):
             self.fail("make is not on PATH")
         scripts = self.install_scripts()
         shutil.copy2(REPO_ROOT / "Makefile", self.root / "Makefile")
-        (scripts / "check-installer-coverage.sh").write_text('printf "%s\\n" "installer gate ran"\n')
+        (scripts / "check-installer-coverage.py").write_text('print("installer gate ran")\n')
         # A venv whose python is this one, except that `-m coverage combine`
         # only says it ran: the fixture measures nothing there is to combine.
         venv_bin = self.root / "venv/bin"
@@ -1322,7 +1312,7 @@ class TheCheckOrder(unittest.TestCase):
 class TheGateMark(MakefileTree):
     """The mark that skips the coverage steps counts on the first line, at its start.
 
-    `test selection: changed files` is written by `run-tests.sh` and by this
+    `test selection: changed files` is written by `run-tests.py` and by this
     module. The realistic way a *full* run's log carries it is a failing
     assertion in this module printing its expected value -- exactly when the
     coverage steps must not be skipped. `head -n 1` and the `^` anchor are
@@ -1331,8 +1321,8 @@ class TheGateMark(MakefileTree):
 
     def setUp(self) -> None:
         super().setUp()
-        (self.root / ".github/scripts/run-tests.sh").write_text(
-            'printf "%s" "$LOG_FIXTURE" > unittest-output.log\n')
+        (self.root / ".github/scripts/run-tests.py").write_text(
+            'import os\nopen("unittest-output.log", "w").write(os.environ["LOG_FIXTURE"])\n')
 
     def with_log(self, log: str, expect: int = 0) -> str:
         return self.make(LOG_FIXTURE=log, expect=expect)[1]
@@ -1353,11 +1343,11 @@ class TheGateMark(MakefileTree):
 
 
 class TheFixtureHarnesses(unittest.TestCase):
-    """The harnesses that copy `run-tests.sh` drop the fast-path variable.
+    """The harnesses that copy `run-tests.py` drop the fast-path variable.
 
     `make check CHANGED="<paths>"` exports `TEST_CHANGED_FILES` to every
     recipe and so to every test process. Both modules below build a throwaway
-    tree, copy `run-tests.sh` into it and run it, and that copy reads the
+    tree, copy `run-tests.py` into it and run it, and that copy reads the
     variable it inherits. It is inert only while neither copies
     `select-tests.py` as well -- the selector call then fails and the nested
     run widens to the whole fixture suite -- so an outer narrowed run would

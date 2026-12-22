@@ -47,7 +47,7 @@ GIT_LOCAL = frozenset({
     "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR"})
 #: The command-scope keys a child keeps, renumbered: the suite's guard against git's detached auto-maintenance
-#: racing a temporary directory's cleanup (`.github/scripts/run-tests.sh`). None names a location.
+#: racing a temporary directory's cleanup (`.github/scripts/run-tests.py`). None names a location.
 GIT_KEPT_CONFIG = frozenset({"maintenance.auto", "gc.auto", "receive.autogc"})
 #: More config entries than any caller sets; a larger count is no real one.
 GIT_CONFIG_MAX = 64

@@ -15,7 +15,7 @@ parallel = True
 branch = True
 
 [report]
-# Default report scope is the strict installer gate. check-installer-coverage.sh
+# Default report scope is the strict installer gate. check-installer-coverage.py
 # passes its own --include/--fail-under, and is the thing CI and `make test`
 # actually run.
 include =

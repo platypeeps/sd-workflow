@@ -506,9 +506,8 @@ RULES: tuple[Rule, ...] = (
     #: model by name and had the preflight refuse a name absent from
     #: `/v1/models`; nothing under `bin/` or `tests/` reads `/v1/models`,
     #: and the `providers.yaml` entry it shaped is gone (exo uninstalled).
-    #: `R11-D5` put the bash 3.2 gate in CI; no CI job invokes
-    #: `check-bash32-syntax.sh`, as `CONTRIBUTING.md` records, and the local
-    #: `make check` lane that survives is `R11-D6`'s subject, not this one.
+    #: `R11-D5` put the bash 3.2 gate in CI; no CI job ran it, and the gate
+    #: itself went with the last bash the test run used (sd:13610).
     Rule(
         id="R11-D1",
         subject="the local exo provider on `:52415` is model-pinned by name "
