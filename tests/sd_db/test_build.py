@@ -40,6 +40,7 @@ from sd_db.writes import (
     add_note,
     create_build,
     create_item,
+    park,
     park_record,
     read_settings,
     record_state,
@@ -4809,6 +4810,17 @@ class CancelParks(Case):
         workflow.edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
         workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
         self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
+
+    def test_a_park_it_answer_on_a_set_aside_writing_piece_is_recorded(self):
+        """A piece's own control parks it with no hand line, and `edit_item` refuses to move that park: the answer
+        has nothing to do, so it records and resolves the question."""
+        item = self.item()
+        with self.db:
+            self.db.execute("UPDATE item SET piece = 'a-piece' WHERE id = ?", (item,))
+        park(self.db, item, who="operator")
+        state = workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
+        self.assertIsNotNone(state["note"]["resolved_at"])
+        self.assertEqual(self.parked([item]), [True])
 
     def test_a_runner_requeue_refuses_a_member_cancelled_on_its_own(self):
         """sd:9269: `runner.requeue` (the palette's requeue) rewrote the result and dropped the ALONE marker, so
