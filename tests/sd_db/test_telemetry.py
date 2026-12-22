@@ -178,7 +178,7 @@ class Report(Case):
 
 class Export(Case):
     def test_the_otlp_export_is_gone(self):
-        """pack sd:7365: the genai-traces collector is the one sink; sd-db sends no traces."""
+        """pack sd:7365: the genai-traces collector is the one sink; sd db sends no traces."""
         with mock.patch.object(cli, "_open_for_read", return_value=connect(self.root / "sd.db", write=False)), \
                 mock.patch.dict("os.environ", {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:9/v1/traces"}), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as said:

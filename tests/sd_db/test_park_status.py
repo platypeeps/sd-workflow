@@ -9,6 +9,7 @@ from sd_db import build, reporting, workflow, writes, writing
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version
 from sd_db.migrate import migrate
+from sd_db.testing.family import patch_family
 from sd_db.workflow import WorkflowError, change_status, edit_item
 from sd_db.writes import TransitionRefused, create_item, upsert_repo
 
@@ -40,7 +41,7 @@ class ParkStatus(Case):
         ran = self.item()
         self.assertTrue(build.park(self.db, ran, ("ready",), "2026-12-04T00:00:00+00:00", "Parked: build run 9"))
         self.assertFalse(build.park(self.db, hand, ("ready", "parked"), "2026-12-04T00:00:00+00:00"))
-        with mock.patch.object(build, "pickup_state", return_value={"on": True}):
+        with patch_family(build, "pickup_state", return_value={"on": True}):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [])
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
         with self.assertRaisesRegex(build.BuildRefused, f"item {ran} is parked"):

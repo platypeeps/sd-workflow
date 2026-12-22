@@ -78,7 +78,6 @@ def agent_files() -> list[Path]:
     return sorted(AGENTS.glob("sd-*.md")) if AGENTS.is_dir() else []
 
 
-VERIFIER = AGENTS / "sd-claim-verifier.md"
 FACT_CHECK = REPO_ROOT / "skills" / "sd-fact-check" / "SKILL.md"
 
 #: `- **name** -- meaning`, the shape both pages write each verdict in.
@@ -102,47 +101,13 @@ def skill_verdicts() -> dict[str, str]:
     return verdicts(FACT_CHECK, "Assign exactly one verdict", "Do not remove an audited claim")
 
 
-def agent_verdicts() -> dict[str, str]:
-    return verdicts(VERIFIER, "Exactly one verdict for this claim", "defines the same five")
-
-
-class TheVerdictVocabularyIsOne(unittest.TestCase):
-    """Requirement 13: the agent emits the five verdicts the skill requires.
-
-    Nothing parsed either list, which is exactly why they drifted: the agent
-    carried `supported`, `refuted`, `uncertain` and the skill carried five
-    names sharing only `supported` with it. A parent running both over one
-    claim set had to translate, and a translation nobody wrote down is where
-    `refuted` and `contradicted` quietly stop meaning the same thing.
-
-    The agent spells the definitions out instead of citing the skill. The
-    installer copies `agents/**` verbatim into `~/.claude/agents`, and a
-    worker started from there runs against another project with no
-    `skills/sd-fact-check/` in it -- a citation resolves to nothing and the
-    worker guesses. So this compares the meanings and not only the names: a
-    copy that nothing checks is the drift this test exists to catch.
-
-    Both sides are read from the pages. A third copy here would only move the
-    drift, from between the two documents to between them and the test.
-    """
+class TheVerdictVocabulary(unittest.TestCase):
+    """Requirement 13: the skill defines five verdicts. The research plugin's
+    `sd-claim-verifier` spells the same five out, and its own tests compare
+    that copy with the skill (sd:13594)."""
 
     def test_the_skill_defines_five_verdicts(self) -> None:
-        """The bound that keeps the equality below from passing on nothing."""
         self.assertEqual(len(skill_verdicts()), 5, sorted(skill_verdicts()))
-
-    def test_the_agent_returns_exactly_the_skill_s_verdicts(self) -> None:
-        self.assertEqual(agent_verdicts(), skill_verdicts())
-
-    def test_the_agent_cites_no_path_for_the_meanings(self) -> None:
-        """An installed copy cannot open a path relative to this checkout."""
-        page = VERIFIER.read_text(encoding="utf-8")
-        start = page.index("Exactly one verdict for this claim")
-        # The list itself, not the paragraph under it: that paragraph names
-        # the skill on purpose, as provenance. What must not appear is a path
-        # a reader of the list has to open to know what a verdict means.
-        window = page[start:page.index("\n\n", page.index("- **outdated**", start))]
-        self.assertIn("**partially supported**", window)
-        self.assertNotIn("skills/", window)
 
 
 class ContractTests(unittest.TestCase):
@@ -170,23 +135,21 @@ class ContractTests(unittest.TestCase):
         """Prose and frontmatter must agree about authority.
 
         Scoped to agents that say "read-only" about themselves, so it checks a
-        claim the file makes rather than imposing one it never made.
+        claim the file makes rather than imposing one it never made. No agent
+        core ships says so since the read-only two moved (sd:13594).
         """
 
-        checked = 0
         for path in agent_files():
             text = path.read_text(encoding="utf-8")
             fields, tools = frontmatter(text)
             if "read-only" not in fields.get("description", "").lower():
                 continue
-            checked += 1
             with self.subTest(agent=path.name):
                 self.assertEqual(
                     sorted(WRITE_TOOLS & set(tools)),
                     [],
                     f"{path.name} calls itself read-only and can write",
                 )
-        self.assertGreater(checked, 0, "no read-only agent found to check")
 
     def test_no_agent_carries_the_command_marker(self) -> None:
         """`disable-model-invocation` is a command's key; an agent is dispatched."""
@@ -250,6 +213,20 @@ class SliceBuilderBodyTrailer(unittest.TestCase):
         self.assertIn("No line starts with `Closes:`, `Item:` or `Delivers:`", body)
 
 
+class SliceBuilderNamesAnItemOnEveryCommit(unittest.TestCase):
+    """sd:14753. The agent said partial work leaves the `Closes:` trailer
+    out, so a builder's commit below the tip named no item; `sd-ship
+    prepare` refuses that commit on a rebase merge, and the lead squashed
+    after review, which cost a review round."""
+
+    def test_the_slice_builder_names_its_item_on_a_partial_commit(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        flat = " ".join(body.split())
+        self.assertNotIn("partial work just leaves the trailer out", flat)
+        self.assertIn("names its item with `Refs: sd:N`", flat)
+        self.assertIn("refuses a commit below the tip that names no item", flat)
+
+
 class SliceBuilderDecisionNote(unittest.TestCase):
     """sd:3112. A builder that skips an item for an operator decision writes a
     `question` note with `Option:` lines, which the dashboard shows as buttons;
@@ -276,7 +253,7 @@ class SliceBuilderPageShots(unittest.TestCase):
                 self.assertIn(needle, body)
         launcher = (REPO_ROOT / "dashboard" / "dashboard.sh").read_text(encoding="utf-8")
         self.assertIn('  shots) shift; cmd_shots "$@" ;;', launcher)
-        workflow = (REPO_ROOT / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
+        workflow = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         self.assertIn("the lead also looks at the builder's page shots", workflow)
 
 
@@ -313,7 +290,7 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertLess(probe, body.index("sd task status N in_progress"), "probe before the claim")
         self.assertIn("stop, write nothing, and report `not verified: no run holds item N", body)
         self.assertNotIn("sd builds beat --start N [M ...]", body)
-        reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
+        reference = (AGENTS.parent / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         self.assertNotIn("a builder you did not register may have registered itself", reference)
 
 class SliceBuilderChecksEnqueueRules(unittest.TestCase):
@@ -325,6 +302,32 @@ class SliceBuilderChecksEnqueueRules(unittest.TestCase):
         check = body.index("sd-docs-lint --pr-body <file> --pr-title <title file>")
         self.assertLess(check, body.index("## Report"))
         self.assertIn("Fix every FAIL it prints before you report", body)
+
+
+    def test_the_slice_builder_runs_make_precheck_before_the_report(self) -> None:
+        """sd:12840: precheck and the mypy ratchet are a required step, not an example lint target."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        check = body.index("`make precheck`")
+        self.assertLess(check, body.index("## Report"))
+        self.assertIn("mypy ratchet", body)
+
+class SliceBuilderDeletePass(unittest.TestCase):
+    """sd:14564: no step looked for code to delete before a reviewer saw a change. After the tests pass and
+    before the body, the builder runs ponytail-review on its own diff and lists each cut in the Summary."""
+
+    def test_the_slice_builder_runs_a_delete_pass_before_the_body(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.index("`ponytail:ponytail-review`")
+        self.assertLess(body.index("`make precheck`"), step)
+        self.assertLess(step, body.index("Write the pull-request body"))
+        for needle in ("`Cut: <what>`", "`Cut: nothing found`", "`Cut: skill not installed`",
+                       "docs-only or deletion-only", "trust boundary"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, body)
+        # Review round 1: a cut moves the head, so precheck runs again; the diff is against the build's base.
+        step_text = " ".join(body[step:body.index("Write the pull-request body")].split())
+        self.assertIn("rerun step 5's tests and `make precheck`", step_text)
+        self.assertIn("against your base (`origin/main`, or the base your brief names)", step_text)
 
 
 class SliceBuilderTestPause(unittest.TestCase):
@@ -369,6 +372,17 @@ class SliceBuilderFormatCheck(unittest.TestCase):
                 self.assertIn(needle, step)
         report = body.split("## Report", 1)[1]
         self.assertIn("format check", report)
+
+    def test_the_slice_builder_runs_the_precheck_at_its_final_head(self) -> None:
+        """Pack sd:13824: the focused suites missed a file-mode failure the repository's precheck catches; the
+        lead ran it by hand before each enqueue. The builder runs `make precheck` where the Makefile has one."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+        self.assertIn("`make precheck`", step)
+        # After the merge of origin/main, not before it: the merge moves the head the gate runs (lead review).
+        merge = body.split("\n6. ", 1)[1].split("\n7. ", 1)[0]
+        self.assertIn("`make precheck` at that final head", merge)
+        self.assertIn("precheck", body.split("## Report", 1)[1])
 
 
 class RenderTests(unittest.TestCase):

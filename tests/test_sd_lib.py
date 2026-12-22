@@ -1,4 +1,4 @@
-"""Fixtures for bin/sd_lib.py: real git repositories, real temporary trees.
+"""Fixtures for lib/sd_pack/sd_lib.py: real git repositories, real temporary trees.
 
 Nothing here mocks git. Worktree behaviour is the whole point of two of these
 tests, and a mocked `git rev-parse` would have agreed with every wrong answer.
@@ -26,9 +26,11 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402 - `make setup` provisions it; `RowActivity` needs one
 import sd_lib  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 #: What a parent make exports to its children (sd:1641). Under `make check
 #: VENV=.venv` the command-line VENV reaches every child make through
@@ -135,6 +137,125 @@ class RepoRootTests(Fixture):
         worktree = self.add_worktree(root)
         self.assertEqual(sd_lib.repo_root(worktree), worktree)
         self.assertNotEqual(sd_lib.repo_root(worktree), root.resolve())
+        self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
+
+    def git_calls(self) -> tuple[Any, list[list[str]]]:
+        """A pass-through `subprocess.run` that records each `git` argv: real git still answers."""
+        calls: list[list[str]] = []
+        real = subprocess.run
+
+        def run(argv: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(argv, list) and argv[:1] == ["git"]:
+                calls.append(argv[1:])
+            return real(argv, *args, **kwargs)
+        return unittest.mock.patch.object(sd_lib.subprocess, "run", run), calls
+
+    def test_a_repeated_layout_question_asks_git_once(self) -> None:
+        """pack sd:14184: a ship test asked `rev-parse` 84 times; the answer is kept per root while `.git` stays put."""
+        root = self.make_repo()
+        worktree = self.add_worktree(root)
+        door, calls = self.git_calls()
+        with door:
+            for _ in range(3):
+                self.assertEqual(sd_lib.main_worktree_root(root), root.resolve())
+                self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
+            self.git(worktree, "commit", "--allow-empty", "-m", "a moved HEAD moves no layout")
+            self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
+        self.assertEqual(len([call for call in calls if call[0] == "rev-parse"]), 2)
+
+    def test_a_repeated_origin_question_asks_git_once_until_the_config_moves(self) -> None:
+        """pack sd:14184: `registered_base` asked `remote get-url` 28 times a test; a changed remote is read again."""
+        # The key stamps the global git config: a real one, touched by another process mid-test, would add a read.
+        home = self.tmp / "home"
+        home.mkdir()
+        isolated = unittest.mock.patch.dict(os.environ, {"HOME": str(home)})
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        os.environ.pop("XDG_CONFIG_HOME", None)
+        root = self.make_repo()
+        worktree = self.add_worktree(root)
+        self.git(root, "remote", "add", "origin", "https://github.com/example/one.git")
+        door, calls = self.git_calls()
+        with door:
+            self.assertEqual([sd_lib.origin_url(worktree) for _ in range(3)], ["https://github.com/example/one.git"] * 3)
+            self.git(worktree, "commit", "--allow-empty", "-m", "a moved HEAD")
+            self.assertEqual(sd_lib.origin_url(worktree), "https://github.com/example/one.git")
+            self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 1)
+            self.git(root, "remote", "set-url", "origin", "https://github.com/example/two.git")
+            self.assertEqual(sd_lib.origin_url(worktree), "https://github.com/example/two.git")
+            # A rewrite the global config makes, through the environment git reads it from.
+            rewrite = self.tmp / "global.gitconfig"
+            rewrite.write_text('[url "https://github.com/example/three"]\n\tinsteadOf = https://github.com/example/two\n',
+                               encoding="utf-8")
+            with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(rewrite)}):
+                self.assertEqual(sd_lib.origin_url(worktree), "https://github.com/example/three.git")
+            self.git(root, "remote", "remove", "origin")
+            self.assertIsNone(sd_lib.origin_url(worktree))
+            self.assertIsNone(sd_lib.origin_url(worktree))
+        self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 5)
+
+    def test_a_device_as_the_global_config_does_not_defeat_the_cache(self) -> None:
+        """pack sd:14184: the gate sets `GIT_CONFIG_GLOBAL=/dev/null`, whose times move on every write to it."""
+        root = self.make_repo()
+        self.git(root, "remote", "add", "origin", "https://github.com/example/one.git")
+        door, calls = self.git_calls()
+        with door, unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull}):
+            self.assertEqual(sd_lib.origin_url(root), "https://github.com/example/one.git")
+            time.sleep(0.02)
+            with open(os.devnull, "w", encoding="utf-8") as sink:
+                sink.write("a write to the device\n")
+            self.assertEqual(sd_lib.origin_url(root), "https://github.com/example/one.git")
+        self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 1)
+
+    def test_a_checkout_replaced_at_the_same_path_is_read_again(self) -> None:
+        """pack sd:14184: the key is `.git` itself, so a main checkout turned linked worktree reads its new main."""
+        first, second = self.make_repo("first"), self.make_repo("second")
+        self.assertEqual(sd_lib.main_worktree_root(first), first)
+        place = self.tmp / "place"
+        self.git(first, "worktree", "add", "-b", "one", str(place))
+        self.assertEqual(sd_lib.main_worktree_root(place), first)
+        self.git(first, "worktree", "remove", "--force", str(place))
+        self.git(second, "worktree", "add", "-b", "two", str(place))
+        self.assertEqual(sd_lib.main_worktree_root(place), second)
+        shutil.rmtree(place)
+        self.git(second, "worktree", "prune")
+        place.mkdir()
+        self.git(place, "init", "-b", "main")
+        self.assertEqual(sd_lib.main_worktree_root(place), place)
+
+    def test_a_rewritten_gitdir_file_is_read_again(self) -> None:
+        """pack sd:14184: a linked worktree's `.git` file names its git dir; a new name is a new main checkout."""
+        first, second = self.make_repo("first"), self.make_repo("second")
+        worktree = self.add_worktree(first, "wt")
+        other = self.add_worktree(second, "other")
+        self.assertEqual(sd_lib.main_worktree_root(worktree), first.resolve())
+        pointer = worktree / ".git"
+        pointer.write_text((other / ".git").read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(sd_lib.main_worktree_root(worktree), second.resolve())
+        pointer.write_text(f"gitdir: {first / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+        self.assertEqual(sd_lib.main_worktree_root(worktree), first.resolve())
+
+    def test_a_replaced_gitdir_target_is_read_again(self) -> None:
+        """pack sd:14184: the `.git` file's text stays, the folder it names is replaced by one with another common dir."""
+        first, second = self.make_repo("first"), self.make_repo("second")
+        worktree = self.add_worktree(first, "wt")
+        self.assertEqual(sd_lib.git_dirs(worktree)[0], (first / ".git").resolve())
+        target = first / ".git" / "worktrees" / "wt"
+        aside = first / ".git" / "worktrees" / "wt-aside"
+        target.rename(aside)  # the old folder lives on, so the new one cannot reuse its inode
+        shutil.copytree(aside, target, symlinks=True)
+        (target / "commondir").write_text(f"{second / '.git'}\n", encoding="utf-8")
+        self.assertEqual(sd_lib.git_dirs(worktree), ((second / ".git").resolve(), target.resolve()))
+        self.assertEqual(sd_lib.main_worktree_root(worktree), worktree)
+
+    def test_a_layout_git_gave_no_answer_for_is_asked_again(self) -> None:
+        """pack sd:14184: a timed-out read is unknown, so the fallback it returns is never kept."""
+        root = self.make_repo()
+        worktree = self.add_worktree(root)
+        stalled = subprocess.TimeoutExpired(["git"], sd_lib.GIT_TIMEOUT_SECONDS)
+        with unittest.mock.patch.object(sd_lib.subprocess, "run", side_effect=stalled):
+            self.assertEqual(sd_lib.main_worktree_root(worktree), worktree)
+            self.assertIsNone(sd_lib.origin_url(worktree))
         self.assertEqual(sd_lib.main_worktree_root(worktree), root.resolve())
 
     def test_a_missing_directory_is_not_a_repository(self) -> None:
@@ -259,7 +380,7 @@ class ModeTests(Fixture):
         """No `mode:` line is not a default of `full`; it is a question asked.
 
         This test used to read `mode(make_repo()) == "full"` and call that the
-        default, which is what `bin/sd_lib.py` did and what criterion 11 says is
+        default, which is what `lib/sd_pack/sd_lib.py` did and what criterion 11 says is
         wrong: `full` is the most permissive mode, and returning it for every
         repository with no line inverted detection in exactly the cases it
         exists for -- a fork, or a remote you cannot administer. `full` is still
@@ -699,6 +820,43 @@ class CorePolicyReadTests(Fixture):
             self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": "0" * 40}))
             self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start, "local": "y"},
                                                         {**policy, "tools": start}))
+
+    def test_the_lead_review_binding_covers_the_helpers_in_lib_sd_pack(self):
+        """sd:11310: the review code moved from bin/ to lib/sd_pack/, so `tools` names both trees. A change to
+        a verdict file there moves it; another helper does not; a binding from before the move, one tree,
+        does not compare and re-reviews."""
+        pack = self.tmp / "pack"
+        (pack / "bin").mkdir(parents=True)
+        (pack / "lib" / "sd_pack").mkdir(parents=True)
+        self.git(pack, "init", "-q")
+        (pack / "bin" / "sd-review").write_text("one\n")
+        for name in ("sd_lib.py", "sd_fleet.py"):
+            (pack / "lib" / "sd_pack" / name).write_text("one\n")
+
+        from tests.clean_env import clean_environment
+
+        def tools() -> str:
+            self.git(pack, "add", "-A")
+            self.git(pack, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "x",
+                     "--allow-empty")
+            with unittest.mock.patch.object(sd_lib, "__file__", str(pack / "lib" / "sd_pack" / "sd_lib.py")), \
+                    unittest.mock.patch.object(sd_lib, "repo_declaration", lambda *_: None):
+                binding = sd_lib.lead_review_binding(pack)
+            self.assertIsNotNone(binding)
+            return binding["tools"]
+
+        start = tools()
+        self.assertEqual(len(start.split()), 2, start)
+        bin_tree = subprocess.run(["git", "rev-parse", "HEAD:bin"], cwd=pack, check=True, capture_output=True,
+                                  text=True, env=clean_environment()).stdout.strip()
+        self.assertEqual(start.split()[0], bin_tree)
+        (pack / "lib" / "sd_pack" / "sd_fleet.py").write_text("two\n")
+        other = tools()
+        (pack / "lib" / "sd_pack" / "sd_lib.py").write_text("two\n")
+        review = tools()
+        self.assertEqual(sd_lib.review_code_moved(start, other, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, review, pack), ["sd_lib.py"])
+        self.assertIsNone(sd_lib.review_code_moved(bin_tree, review, pack))
 
     def test_review_tool_changes_strict_says_the_request_replay_still_keeps_a_review(self):
         """Review of build/sd-2285: strict is the reading before sd:10928, where the sd:1397 replay keeps a
@@ -1150,6 +1308,8 @@ class SetupStaysLocalTests(unittest.TestCase):
         self.git("init", "-q", "-b", "main", cwd=self.main)
         (self.main / "Makefile").write_text(
             self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        # The setup and hooks recipes run helpers beside the Makefile (sd:13616).
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", self.main / ".github" / "scripts")
         # A real executable, because the fallback tests for one.
         venv_python = self.main / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
@@ -1222,6 +1382,7 @@ class SetupStaysLocalTests(unittest.TestCase):
         loose = self.tmp / "loose"
         loose.mkdir()
         (loose / "Makefile").write_text(self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", loose / ".github" / "scripts")
         env = child_make_env(GIT_CEILING_DIRECTORIES=str(self.tmp))
         env.pop("SERVE", None)
         done = subprocess.run(["make", "-s", "-n", "setup"], cwd=loose, capture_output=True, text=True, env=env)
@@ -1298,6 +1459,8 @@ class BorrowedEnvironmentTests(unittest.TestCase):
         self.git("init", "-q", "-b", "main", cwd=self.main)
         (self.main / "Makefile").write_text(
             self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        # The setup and hooks recipes run helpers beside the Makefile (sd:13616).
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", self.main / ".github" / "scripts")
         for name in self.REQUIREMENTS:
             (self.main / name).write_text(f"# {name}\n", encoding="utf-8")
         self.git("add", "-A", cwd=self.main)
@@ -1607,6 +1770,8 @@ exit 0
         self.git("init", "-q", "-b", "main", cwd=self.main)
         (self.main / "Makefile").write_text(
             self.MAKEFILE.read_text(encoding="utf-8"), encoding="utf-8")
+        # The setup and hooks recipes run helpers beside the Makefile (sd:13616).
+        shutil.copytree(self.MAKEFILE.parent / ".github" / "scripts", self.main / ".github" / "scripts")
         for name in self.REQUIREMENTS:
             (self.main / name).write_text(f"# {name}\n", encoding="utf-8")
         self.git("add", "-A", cwd=self.main)
@@ -2105,8 +2270,9 @@ class TheCheckoutLibraryAnswersFirst(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve() / "pack"
         (self.root / "bin").mkdir(parents=True)
-        (self.root / "bin" / "sd_lib.py").write_text(
-            (REPO_ROOT / "bin" / "sd_lib.py").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.root / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (self.root / "lib" / "sd_pack" / "sd_lib.py").write_text(
+            (REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py").read_text(encoding="utf-8"), encoding="utf-8")
         self.copy(self.root / "lib", "lib")
         self.copy(self.root / ".venv/lib/python3.13/site-packages", "venv")
         self.copy(self.root.parent / "elsewhere", "pythonpath")
@@ -2120,7 +2286,7 @@ class TheCheckoutLibraryAnswersFirst(unittest.TestCase):
         from tests.clean_env import clean_environment
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sd_lib; "
                 "got = sd_lib.import_sd_db(); print(got.module.WHERE if got.module else got.problem)")
-        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "bin")],
+        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "lib" / "sd_pack")],
                               capture_output=True, text=True, check=False,
                               env=clean_environment(**extra))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2188,7 +2354,8 @@ class TheCheckoutLibraryIsTheOnlyCopy(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve() / "pack"
         (self.root / "bin").mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "bin" / "sd_lib.py", self.root / "bin" / "sd_lib.py")
+        (self.root / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py", self.root / "lib" / "sd_pack" / "sd_lib.py")
         self.database = self.root.parent / "sd.db"
 
     def library(self, where: str, built: int) -> None:
@@ -2207,7 +2374,7 @@ class TheCheckoutLibraryIsTheOnlyCopy(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sd_lib; "
                 "got = sd_lib.import_sd_db().module; print(got.WHERE, "
                 "any('site-packages' in entry for entry in sys.path))")
-        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "bin")],
+        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "lib" / "sd_pack")],
                               capture_output=True, text=True, check=False,
                               env=clean_environment(FAKE_DB=str(self.database)))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2847,6 +3014,7 @@ class TermEndsGroupTests(unittest.TestCase):
             script = (
                 "import pathlib, sys, time\n"
                 f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+                f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
                 "import sd_lib\n"
                 f"said = pathlib.Path({str(said)!r})\n"
                 "def say(text):\n"
@@ -2881,6 +3049,7 @@ class TermEndsGroupTests(unittest.TestCase):
             script = (
                 "import sys\n"
                 f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+                f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
                 "import pathlib, sd_lib\n"
                 "with sd_lib.term_ends_group():\n"
                 f"    sd_lib.run_group(['sleep', '60'], cwd=pathlib.Path('.'), env={{'PATH': '/usr/bin:/bin'}},\n"
@@ -2898,6 +3067,7 @@ class TermEndsGroupTests(unittest.TestCase):
         script = (
             "import signal, sys\n"
             f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+            f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
             "import sd_lib\n"
             "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
             "with sd_lib.term_ends_group():\n"
@@ -2908,12 +3078,12 @@ class TermEndsGroupTests(unittest.TestCase):
 
 
 class SiblingTests(unittest.TestCase):
-    """`sibling` loads a suffixless `bin/` tool that a caller shares."""
+    """`sibling` loads a pack module or a suffixless `bin/` tool that a caller shares."""
 
     def test_a_sibling_that_defines_a_dataclass_loads(self) -> None:
         # The dataclass decorator looks the module up by name while it is
         # built; an unregistered module failed with AttributeError (sd:3560).
-        adopt = sd_lib.sibling("sd_skill_adopt", "sd-skill-adopt")
+        adopt = sd_lib.sibling("sd_skill_adopt", "sd_skill_adopt_cli.py")
         self.assertEqual(adopt.Finding("warn", "rule", 1).line, 1)
 
 
@@ -2978,6 +3148,12 @@ class RepoDeclarationTests(Fixture):
         """bin/ keeps its own copy, as it imports the library only on demand; the two must not drift."""
         self.assertEqual(sd_lib.DECLARATION_KINDS, sd_db.repos.DECLARATION_KINDS)
 
+    def test_a_status_declaration_is_checked_by_the_workflow_file_reader(self) -> None:
+        """sd:13625: the reader left `sd_lib`; the `status` kind still reaches it."""
+        self.assertEqual(sd_lib.declaration_problems("status", {"accepted_gaps": []}), [])
+        self.assertEqual(sd_lib.declaration_problems("status", []),
+                         [f"{sd_workflow_files.ACKNOWLEDGEMENT_SOURCE}: the top level must be a JSON object"])
+
     def test_an_experiment_declaration_reads_back_from_the_row(self) -> None:
         """sd:5302. A research repository names its Notion experiment page and that page's data source."""
         root = self.make_repo()
@@ -2989,7 +3165,7 @@ class RepoDeclarationTests(Fixture):
 
 
 class ExperimentDeclarationTests(unittest.TestCase):
-    """sd:5302. What `sd-db repo declare PATH experiment` accepts: a Notion page and its data source, a title."""
+    """sd:5302. What `sd db repo declare PATH experiment` accepts: a Notion page and its data source, a title."""
 
     PAGE = "0123456789abcdef0123456789abcdef"
     SOURCE = "01234567-89ab-cdef-0123-456789abcdef"
@@ -3101,6 +3277,25 @@ class RemoveWorktree(unittest.TestCase):
             self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
         self.assertEqual(len(seen), 1)
         self.assertGreaterEqual(seen[0], 60)
+
+
+class PackFile(unittest.TestCase):
+    """sd:11310: a pack tool file by name, `bin/` first, then `lib/sd_pack/`."""
+
+    def test_bin_first_then_lib_sd_pack_then_bin_for_a_missing_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pack = pathlib.Path(directory)
+            helpers = pack / "lib" / "sd_pack"
+            helpers.mkdir(parents=True)
+            (pack / "bin").mkdir()
+            (helpers / "sd_moved.py").write_text("")
+            (helpers / "sd_both.py").write_text("")
+            (pack / "bin" / "sd_both.py").write_text("")
+            self.assertEqual(sd_lib.pack_file("sd_moved.py", pack / "bin"), helpers / "sd_moved.py")
+            self.assertEqual(sd_lib.pack_file("sd_both.py", pack / "bin"), pack / "bin" / "sd_both.py")
+            self.assertEqual(sd_lib.pack_file("sd_gone.py", pack / "bin"), pack / "bin" / "sd_gone.py")
+            with unittest.mock.patch.object(sd_lib, "BIN_ROOT", pack / "bin"):
+                self.assertEqual(sd_lib.pack_file("sd_moved.py"), helpers / "sd_moved.py")
 
 
 if __name__ == "__main__":

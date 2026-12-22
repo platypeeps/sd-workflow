@@ -21,11 +21,23 @@ AT = "2026-09-11T02:45:00Z"
 MAIN = "main"
 
 
+#: The real readers, before `setUpModule` names the test owner in their place.
+BASELINE_OWNERS, BASELINE_FLAGS = protection.baseline_owners, protection.baseline_flags
+OWNERS = frozenset({"example-org"})
+
+
+def owned_flags(protection_object, owner, classic_present, ci=None, ruleset_present=None, owners=None):
+    """`baseline_flags` judged for the test owner when the caller names none, as `sync` names them."""
+    return BASELINE_FLAGS(protection_object, owner, classic_present, ci, ruleset_present,
+                          OWNERS if owners is None else owners)
+
+
 def setUpModule():
     # The baseline owner is configured, never assumed: name the test owner.
-    owners = patch.object(protection, "BASELINE_OWNERS", frozenset({"example-org"}))
-    owners.start()
-    unittest.addModuleCleanup(owners.stop)
+    for pinned in (patch.object(protection, "baseline_owners", return_value=(OWNERS, "")),
+                   patch.object(protection, "baseline_flags", owned_flags)):
+        pinned.start()
+        unittest.addModuleCleanup(pinned.stop)
 
 
 def full_protection(**changes):
@@ -274,6 +286,10 @@ class SyncCase(unittest.TestCase):
         transport = Transport(rows)
         return Client(_SearchBudget(requests, time.monotonic() + seconds), transport=transport), transport
 
+    def every(self):
+        """Every registered path: the explicit scope these tests sweep (sd:13640)."""
+        return [row[0] for row in self.db.execute("SELECT path FROM repo")]
+
     def stored(self):
         return {row["repo"]: dict(row) for row in self.db.execute("SELECT * FROM repo_protection")}
 
@@ -296,7 +312,7 @@ class Sync(SyncCase):
             protection.rules_path("example-org", "bare", "trunk"): [],
             "repos/octocat/private": Response(403, {}, ""),
         })
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(summary, {"attempted": 3, "protected": 1, "unprotected": 1, "unknown": 1,
                                    "requests": 7,
                                    "errors": ["octocat/private: API HTTP 403; retry on a later collection"]})
@@ -347,7 +363,7 @@ class Sync(SyncCase):
             f"repos/example-org/own/branches/{MAIN}/protection": Response(404, {}, '{"message": "Branch not protected"}'),
             protection.rules_path("example-org", "own", MAIN): [],
         })
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         rows = self.stored()
         self.assertEqual(rows[own]["status"], "unprotected")
         for path in (hidden, blank):
@@ -388,7 +404,7 @@ class Sync(SyncCase):
             protection.rules_path("upstream", "core", MAIN): [review, checks],
             "repos/upstream/core/rulesets/7": ruleset,
         })
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         rows = self.stored()
         for path in (own, upstream):
             with self.subTest(path=path):
@@ -423,7 +439,7 @@ class Sync(SyncCase):
             rows[protection.rules_path("upstream", name, MAIN)] = [review]
             rows[f"repos/upstream/{name}/rulesets/7"] = ruleset
         client, _ = self.client(rows)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         stored = self.stored()
         for path, named in ((withheld, "guard (#7)"), (gone, "7 (#7)")):
             with self.subTest(path=path):
@@ -466,7 +482,7 @@ class Sync(SyncCase):
             rows[f"repos/example-org/{name}/branches/{MAIN}/protection"] = Response(404, {}, "{}")
             rows[protection.rules_path("example-org", name, MAIN)] = [review]
             rows[f"repos/example-org/{name}/rulesets/7"] = {"id": 7, "name": "guard", "bypass_actors": actors}
-        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=self.client(rows)[0], observed_at=AT)
         stored = self.stored()
         body = json.loads(stored[app]["body"])
         self.assertIs(body["detail"]["enforce_admins"], True)
@@ -517,7 +533,7 @@ class Sync(SyncCase):
             rows[protection.rules_path("example-org", name, MAIN)] = [review, checks]
             rows[f"repos/example-org/{name}/rulesets/7"] = {"id": 7, "name": "review", "bypass_actors": [admin]}
             rows[f"repos/example-org/{name}/rulesets/8"] = {"id": 8, "name": "checks", "bypass_actors": actors}
-        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=self.client(rows)[0], observed_at=AT)
         stored = self.stored()
         for path in (layered, exempt, half):
             with self.subTest(path=path):
@@ -569,7 +585,7 @@ class Sync(SyncCase):
         for budget, admins, spent in ((6, None, 3), (7, True, 4)):
             with self.subTest(budget=budget):
                 client, transport = self.client(rows, requests=budget)
-                summary = protection.sync(self.db, client=client, observed_at=AT)
+                summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
                 stored = self.stored()
                 self.assertEqual((stored[second]["status"], stored[second]["reason"]), ("unprotected", None))
                 self.assertEqual(json.loads(stored[second]["body"])["requests"], 3)
@@ -594,7 +610,7 @@ class Sync(SyncCase):
             f"repos/example-org/dark/branches/{MAIN}/protection": Response(404, {}, "{}"),
             protection.rules_path("example-org", "dark", MAIN): Response(403, {}, "{}"),
         })
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         row = self.stored()[path]
         self.assertEqual(row["status"], "unknown")
         self.assertEqual(row["reason"], "API HTTP 403; retry on a later collection")
@@ -614,7 +630,7 @@ class Sync(SyncCase):
             protection.rules_path("example-org", "deep", MAIN, 2): [gating],
             "repos/example-org/deep/rulesets/2": {"id": 2, "name": "review", "bypass_actors": []},
         })
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         row = self.stored()[path]
         self.assertEqual(row["status"], "protected")
         self.assertEqual(json.loads(row["body"])["detail"]["required_approving_review_count"], 2)
@@ -630,7 +646,7 @@ class Sync(SyncCase):
         for declarations, expected in ((None, []), ('{"policy":{"review":{"human":1}}}', ["reviews"])):
             with self.subTest(declarations=declarations):
                 self.db.execute("UPDATE repo SET declarations = ? WHERE path = ?", (declarations, path))
-                protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+                protection.sync(self.db, paths=self.every(), client=self.client(rows)[0], observed_at=AT)
                 gaps = json.loads(self.stored()[path]["body"])["gaps"]
                 self.assertEqual([gap["id"] for gap in gaps if gap["id"] == "reviews"], expected)
 
@@ -638,10 +654,10 @@ class Sync(SyncCase):
         path = self.register("one", "git@github.com:example-org/one.git", PR_WORKFLOW)
         rows = {"repos/example-org/one": repo_payload(),
                 f"repos/example-org/one/branches/{MAIN}/protection": full_protection()}
-        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=self.client(rows)[0], observed_at=AT)
         rows[f"repos/example-org/one/branches/{MAIN}/protection"] = Response(404, {}, "{}")
         rows[protection.rules_path("example-org", "one", MAIN)] = []
-        protection.sync(self.db, client=self.client(rows)[0], observed_at="2026-09-12T02:45:00Z")
+        protection.sync(self.db, paths=self.every(), client=self.client(rows)[0], observed_at="2026-09-12T02:45:00Z")
         stored = self.stored()
         self.assertEqual(list(stored), [path])
         self.assertEqual(stored[path]["status"], "unprotected")
@@ -651,7 +667,7 @@ class Sync(SyncCase):
         path = self.register("odd", "git@github.com:example-org/odd.git", PR_WORKFLOW)
         client, _ = self.client({"repos/example-org/odd": repo_payload(),
                                  f"repos/example-org/odd/branches/{MAIN}/protection": Response(200, {}, "not json")})
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.stored()[path]["status"], "unknown")
         self.assertIn("not bounded valid JSON", self.stored()[path]["reason"])
 
@@ -671,7 +687,7 @@ class Sync(SyncCase):
             f"repos/example-org/fine/branches/{MAIN}/protection": full_protection(),
             protection.rules_path("example-org", "fine", MAIN): [],
         })
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         rows = self.stored()
         self.assertEqual(rows[odd]["status"], "unknown")
         self.assertEqual(rows[odd]["reason"], "malformed API response (TypeError)")
@@ -689,7 +705,7 @@ class Sync(SyncCase):
                     f"repos/example-org/{name}/branches/{MAIN}/protection": dict(full_protection(), enforce_admins=value),
                     protection.rules_path("example-org", name, MAIN): [],
                 })
-                protection.sync(self.db, client=client, observed_at=AT)
+                protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
                 self.assertEqual(self.stored()[path]["status"], "unknown")
                 self.assertEqual(self.stored()[path]["reason"], "malformed API response (TypeError)")
 
@@ -702,7 +718,7 @@ class Sync(SyncCase):
                 required_pull_request_reviews={"required_approving_review_count": "oops"}),
             protection.rules_path("example-org", "odd", MAIN): [],
         })
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.stored()[path]["reason"], "malformed API response (ValueError)")
 
     def test_a_repository_without_a_default_branch_is_unknown_not_main(self):
@@ -717,7 +733,7 @@ class Sync(SyncCase):
                     f"repos/example-org/{name}/branches/{MAIN}/protection": full_protection(),
                     protection.rules_path("example-org", name, MAIN): [],
                 })
-                protection.sync(self.db, client=client, observed_at=AT)
+                protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
                 self.assertEqual(self.stored()[path]["status"], "unknown")
                 self.assertEqual(self.stored()[path]["reason"], "repository response has no default branch")
                 self.assertEqual([call for call in transport.calls if name in call], [f"repos/example-org/{name}"])
@@ -731,7 +747,7 @@ class Sync(SyncCase):
             "repos/example-org/rel/branches/release%2F2.x/protection": full_protection(),
             "repos/example-org/rel/rules/branches/release%2F2.x?per_page=30&page=1": [],
         })
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.stored()[path]["status"], "protected", transport.calls)
 
     def test_a_null_or_empty_protection_body_is_unknown_not_a_404(self):
@@ -746,7 +762,7 @@ class Sync(SyncCase):
                     f"repos/example-org/{name}/branches/{MAIN}/protection": Response(200, {}, body),
                     protection.rules_path("example-org", name, MAIN): [],
                 })
-                protection.sync(self.db, client=client, observed_at=AT)
+                protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
                 self.assertEqual(self.stored()[path]["status"], "unknown")
 
     def test_a_budget_that_runs_out_mid_fleet_leaves_the_rest_unknown_and_does_not_raise(self):
@@ -762,7 +778,7 @@ class Sync(SyncCase):
             "repos/example-org/third": repo_payload(),
             f"repos/example-org/third/branches/{MAIN}/protection": full_protection(),
         }, requests=4)
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual((summary["protected"], summary["unknown"], summary["requests"]), (1, 2, 4))
         rows = self.stored()
         self.assertEqual(rows[first]["status"], "protected")
@@ -796,14 +812,14 @@ class Sync(SyncCase):
         time, and a repository not reached keeps its earlier observation."""
         rows, paths = self.fleet(["a", "b", "c"])
         client, _ = self.client(rows, requests=6)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         stored = self.stored()
         self.assertEqual([stored[paths[n]]["status"] for n in "abc"], ["protected", "protected", "unknown"])
         self.assertEqual(stored[paths["c"]]["reason"], protection.REQUESTS_EXHAUSTED)
 
         later = "2026-09-12T02:45:00Z"
         client, transport = self.client(rows, requests=3)
-        summary = protection.sync(self.db, client=client, observed_at=later)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=later)
         self.assertEqual(transport.calls[0], "repos/example-org/c")
         stored = self.stored()
         self.assertEqual((stored[paths["c"]]["status"], stored[paths["c"]]["observed_at"]), ("protected", later))
@@ -818,28 +834,154 @@ class Sync(SyncCase):
 
         # The oldest observation goes next.
         client, transport = self.client(rows, requests=3)
-        protection.sync(self.db, client=client, observed_at="2026-09-13T02:45:00Z")
+        protection.sync(self.db, paths=self.every(), client=client, observed_at="2026-09-13T02:45:00Z")
         self.assertEqual(transport.calls[0], "repos/example-org/a")
 
     def test_managed_repositories_are_swept_first(self):
         rows, paths = self.fleet(["a", "b", "m"], managed=("m",))
         client, transport = self.client(rows, requests=3)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, client=client, observed_at=AT, paths=list(paths.values()))
         self.assertEqual(transport.calls[0], "repos/example-org/m")
         self.assertEqual(self.stored()[paths["m"]]["status"], "protected")
+
+    def test_by_default_only_managed_repositories_are_polled(self):
+        """sd:13640: 70 of 110 unmanaged repositories answered a permanent
+        404 every poll. The default sweep reads managed ones alone."""
+        rows, paths = self.fleet(["a", "m"], managed=("m",))
+        client, transport = self.client(rows)
+        summary = protection.sync(self.db, client=client, observed_at=AT)
+        self.assertNotIn("repos/example-org/a", transport.calls)
+        self.assertEqual(summary["attempted"], 1)
+        self.assertEqual(sorted(self.stored()), [paths["m"]])
+
+    def keep_row(self, path, status, body, observed_at=AT):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO repo_protection (repo, observed_at, status, default_branch, reason, body) "
+                "VALUES (?, ?, ?, 'main', NULL, ?)", (path, observed_at, status, json.dumps(body)))
+
+    OWNED = [{"id": "required_check", "flagged": True, "gap": "x", "value": "CI"}]
+
+    def test_the_default_sweep_clears_every_row_it_no_longer_reads(self):
+        """Lane review of sd:13640: an unmanaged repository's last `protected` row read as healthy for good."""
+        rows, paths = self.fleet(["u", "p", "n", "odd", "m"], managed=("m",))
+        paths["local"] = self.register("local", "/srv/git/local.git")
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["local"],))
+        for name, status in (("u", "unknown"), ("p", "protected"), ("n", "unprotected"), ("local", "protected")):
+            self.keep_row(paths[name], status, {})
+        self.keep_row(paths["odd"], "protected", {"merge_settings": 5})
+        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        stored = self.stored()
+        self.assertEqual(sorted(stored), [paths["m"]])
+        self.assertEqual(stored[paths["m"]]["status"], "protected")
+
+    def test_a_row_that_marks_the_repository_owned_turns_unknown_and_keeps_only_the_mark(self):
+        """A row's baseline flags are the ownership evidence a later sweep judges by; its verdict is not kept."""
+        for status in ("protected", "unprotected", "unknown"):
+            with self.subTest(status=status):
+                name = f"owned-{status}"
+                rows, paths = self.fleet([name, f"m-{status}"], managed=(f"m-{status}",))
+                self.keep_row(paths[name], status, {"merge_settings": self.OWNED, "gaps": [{"id": "x"}], "alerts": {}})
+                for _ in range(2):  # a second sweep changes nothing
+                    protection.sync(self.db, client=self.client(rows)[0], observed_at="2026-09-12T02:45:00Z")
+                    row = self.stored()[paths[name]]
+                    self.assertEqual((row["status"], row["reason"], row["observed_at"], row["default_branch"]),
+                                     ("unknown", protection.NOT_POLLED, AT, None))
+                    self.assertEqual(json.loads(row["body"]), {"merge_settings": self.OWNED})
+
+    def test_a_repository_unmanaged_while_the_sweep_runs_keeps_no_verdict(self):
+        rows, paths = self.fleet(["a", "m"], managed=("a", "m"))
+        client, _ = self.client(rows)
+        real = protection.enrich
+
+        def unmanage(*args):
+            with self.db:
+                self.db.execute("UPDATE repo SET managed = 0 WHERE path = ?", (paths["a"],))
+            return real(*args)
+
+        with patch.object(protection, "enrich", unmanage):
+            protection.sync(self.db, client=client, observed_at=AT)
+        row = self.stored().get(paths["a"])
+        self.assertTrue(row is None or row["status"] == "unknown", row and row["status"])
+        self.assertEqual(self.stored()[paths["m"]]["status"], "protected")
+
+    def test_a_repository_managed_again_goes_first_and_drops_the_not_polled_reason(self):
+        rows, paths = self.fleet(["a", "z"], managed=("a", "z"))
+        self.keep_row(paths["a"], "protected", {}, "2026-09-01T00:00:00Z")
+        self.keep_row(paths["z"], "protected", {"merge_settings": self.OWNED}, "2026-09-02T00:00:00Z")
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 0 WHERE path = ?", (paths["z"],))
+        protection.sync(self.db, client=self.client(rows, requests=0)[0], observed_at=AT)
+        self.assertEqual(self.stored()[paths["z"]]["reason"], protection.NOT_POLLED)
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["z"],))
+        protection.sync(self.db, client=self.client(rows, requests=0)[0], observed_at=AT)
+        self.assertEqual(self.stored()[paths["z"]]["reason"], protection.REQUESTS_EXHAUSTED)
+        self.assertEqual(json.loads(self.stored()[paths["z"]]["body"])["merge_settings"], self.OWNED)
+        with self.db:
+            self.db.execute("UPDATE repo_protection SET reason = ? WHERE repo = ?", (protection.NOT_POLLED, paths["z"]))
+        client, transport = self.client(rows, requests=3)
+        protection.sync(self.db, client=client, observed_at=AT)
+        self.assertEqual(transport.calls[0], "repos/example-org/z")
+
+    def test_an_old_answer_goes_before_a_newer_failed_read(self):
+        """A protected row's reason is NULL, and NULL compared in the order put each failed read before it for good."""
+        rows, paths = self.fleet(["failed", "old"], managed=("failed", "old"))
+        rows["repos/example-org/failed"] = Response(404, {}, "")
+        self.keep_row(paths["old"], "protected", {}, "2026-09-01T00:00:00Z")
+        with self.db:
+            self.db.execute("INSERT INTO repo_protection (repo, observed_at, status, reason, body) "
+                            "VALUES (?, '2026-09-02T00:00:00Z', 'unknown', 'API HTTP 404', '{}')", (paths["failed"],))
+        client, transport = self.client(rows, requests=3)
+        protection.sync(self.db, client=client, observed_at=AT)
+        self.assertEqual(transport.calls[0], "repos/example-org/old")
+        self.assertEqual(self.stored()[paths["old"]]["observed_at"], AT)
+
+    def test_the_reserve_holds_back_only_what_the_default_sweep_reads(self):
+        """The contribution refresh stops this far short: unmanaged repositories are no longer read behind it."""
+        _, paths = self.fleet(["a", "b", "m"])
+        self.assertEqual((protection.reserve(self.db), protection.reserve_seconds(self.db, 600)), (0, 0))
+        self.assertEqual(protection.reserve(self.db), 0, "a sweep that reads nothing reads no login")
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (paths["m"],))
+        self.assertEqual((protection.reserve(self.db), protection.reserve_seconds(self.db, 600)),
+                         (4 + 3 + 1, protection.SECONDS_PER_REPO))
+
+    def test_a_row_no_longer_read_shows_a_polled_sibling_and_never_lends(self):
+        rows, paths = self.fleet(["m"], managed=("m",))
+        for name in ("owned", "bare"):
+            paths[name] = self.register(name, "git@github.com:example-org/m.git", PR_WORKFLOW)
+        later = "2027-01-01T00:00:00Z"  # observed by name after the sweep's own time
+        self.keep_row(paths["owned"], "unprotected", {"merge_settings": self.OWNED}, later)
+        protection.sync(self.db, client=self.client(rows)[0], observed_at=AT)
+        shown = {row["repo"]: row for row in protection.rows(self.db)}
+        for name in ("owned", "bare"):
+            with self.subTest(name=name):
+                self.assertEqual((shown[paths[name]]["status"], shown[paths[name]]["borrowed_from"]),
+                                 ("protected", paths["m"]))
+
+    def test_an_explicit_path_observes_an_unmanaged_repository(self):
+        rows, paths = self.fleet(["a", "b"])
+        client, transport = self.client(rows)
+        summary = protection.sync(self.db, client=client, observed_at=AT, paths=[paths["b"]])
+        self.assertEqual(summary["attempted"], 1)
+        self.assertNotIn("repos/example-org/a", transport.calls)
+        self.assertEqual(self.stored()[paths["b"]]["status"], "protected")
 
     def test_a_deadline_is_named_as_the_limit_that_stopped_the_sweep(self):
         rows, paths = self.fleet(["a"])
         client, transport = self.client(rows, requests=100, seconds=-1)
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(transport.calls, [])
         self.assertEqual(self.stored()[paths["a"]]["reason"], protection.TIME_EXHAUSTED)
         self.assertEqual(summary["errors"], [f"example-org/a: {protection.TIME_EXHAUSTED}"])
 
     def test_reserve_seconds_covers_the_fleet_and_never_more_than_half_the_run(self):
-        self.fleet([f"r{n}" for n in range(19)])
+        names = [f"r{n}" for n in range(19)]
+        self.fleet(names, managed=names)
         self.register("local", "/srv/git/local.git")
-        self.assertEqual(protection.reserve(self.db), 19 * 4)
+        self.assertEqual(protection.reserve(self.db), 19 * (4 + 3) + 1)
         self.assertEqual(protection.reserve_seconds(self.db, 600), 19 * protection.SECONDS_PER_REPO)
         self.assertEqual(protection.reserve_seconds(self.db, 60), 30)
 
@@ -849,7 +991,7 @@ class Sync(SyncCase):
         client, _ = self.client({"repos/example-org/gone": repo_payload(),
                                  f"repos/example-org/gone/branches/{MAIN}/protection":
                                  full_protection(required_status_checks={"strict": True, "contexts": ["Other"]})})
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         body = json.loads(self.stored()[gone]["body"])
         self.assertEqual([gap["id"] for gap in body["gaps"]], [])
         self.assertIn("absent on this machine", body["detail"]["workflow_notes"][0])
@@ -895,7 +1037,7 @@ class ClassicAndRulesets(SyncCase):
                 protection.rules_path("example-org", name, MAIN): rules,
                 f"repos/example-org/{name}/rulesets/42": ruleset}
         client, transport = self.client(rows, **client)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         row = self.stored()[path]
         return row, json.loads(row["body"]), transport
 
@@ -1046,17 +1188,18 @@ class Baseline(SyncCase):
                 protection.rules_path(owner, name, MAIN): rules,
                 f"repos/{owner}/{name}/rulesets/42": RULESET_42}
         client, _ = self.client(rows)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         row = self.stored()[path]
         body = json.loads(row["body"])
         return row, body, {flag["id"]: flag for flag in body["merge_settings"]}
 
     def unset_owners(self):
-        """`SD_BASELINE_OWNERS` unset: the sweep must find the owners elsewhere."""
+        """No owners patched in: the sweep must find them in the setting, the config or the login."""
         import os
 
         # No machine config of this machine's either: the legacy list is read from it.
-        for unset in (patch.object(protection, "BASELINE_OWNERS", None),
+        for unset in (patch.object(protection, "baseline_owners", BASELINE_OWNERS),
+                      patch.object(protection, "baseline_flags", BASELINE_FLAGS),
                       patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")})):
             unset.start()
             self.addCleanup(unset.stop)
@@ -1078,7 +1221,7 @@ class Baseline(SyncCase):
                 protection.rules_path("example-org", "target", MAIN): CI_RULES,
                 "repos/example-org/target/rulesets/42": RULESET_42}
         client, _ = self.client(rows)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         flags = {flag["id"] for flag in json.loads(self.stored()[path]["body"])["merge_settings"]}
         self.assertIn("protection_source", flags)
 
@@ -1086,7 +1229,7 @@ class Baseline(SyncCase):
         self.unset_owners()
         self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
         client, _ = self.client({"user": Response(401, {}, "{}")})
-        summary = protection.sync(self.db, client=client, observed_at=AT)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertTrue(any("baseline owners" in error for error in summary["errors"]), summary["errors"])
 
     def target_rows(self, **more):
@@ -1103,7 +1246,7 @@ class Baseline(SyncCase):
         self.unset_owners()
         client, _ = self.client(self.target_rows(user=Response(401, {}, "{}")))
         later = "2026-09-12T00:00:00Z"
-        summary = protection.sync(self.db, client=client, observed_at=later)
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at=later)
         after = self.stored()[row["repo"]]
         self.assertEqual((after["observed_at"], after["status"]), (later, row["status"]), "the status is still observed")
         kept = [flag for flag in json.loads(after["body"])["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
@@ -1122,7 +1265,7 @@ class Baseline(SyncCase):
                                  "repos/example-org/target": repo_payload(owner={"login": "example-org"}),
                                  f"repos/example-org/target/branches/{MAIN}/protection": gone,
                                  protection.rules_path("example-org", "target", MAIN): []})
-        protection.sync(self.db, client=client, observed_at="2026-09-12T00:00:00Z")
+        protection.sync(self.db, paths=self.every(), client=client, observed_at="2026-09-12T00:00:00Z")
         after = self.stored()[row["repo"]]
         self.assertEqual(after["status"], "unprotected")
         now = {flag["id"]: flag["flagged"] for flag in json.loads(after["body"])["merge_settings"]}
@@ -1137,13 +1280,13 @@ class Baseline(SyncCase):
         self.unset_owners()
         failed, _ = self.client({"user": Response(401, {}, "{}"),
                                  "repos/example-org/target": Response(502, {}, "{}")})
-        protection.sync(self.db, client=failed, observed_at="2026-09-12T00:00:00Z")
+        protection.sync(self.db, paths=self.every(), client=failed, observed_at="2026-09-12T00:00:00Z")
         after = self.stored()[row["repo"]]
         self.assertEqual(after["status"], "unknown")
         kept = [flag for flag in json.loads(after["body"])["merge_settings"] if flag["id"] in protection.BASELINE_FLAG_IDS]
         self.assertEqual(kept, before)
         client, _ = self.client(self.target_rows(user=Response(401, {}, "{}")))
-        protection.sync(self.db, client=client, observed_at="2026-09-13T00:00:00Z")
+        protection.sync(self.db, paths=self.every(), client=client, observed_at="2026-09-13T00:00:00Z")
         again = [flag for flag in json.loads(self.stored()[row["repo"]]["body"])["merge_settings"]
                  if flag["id"] in protection.BASELINE_FLAG_IDS]
         self.assertEqual(again, before, "the good read after the failure still judges the baseline")
@@ -1158,12 +1301,12 @@ class Baseline(SyncCase):
         path = self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
         client, transport = self.client(self.target_rows(user={"login": "someone-else"}))
         with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")}):
-            protection.sync(self.db, client=client, observed_at=AT)
+            protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
             flags = {flag["id"] for flag in json.loads(self.stored()[path]["body"])["merge_settings"]}
             self.assertIn("protection_source", flags)
             self.assertNotIn("user", transport.calls)
             (config / "config.json").write_text(json.dumps({"fleet": {"owners": "example-org"}}), encoding="utf-8")
-            summary = protection.sync(self.db, client=client, observed_at="2026-09-12T00:00:00Z")
+            summary = protection.sync(self.db, paths=self.every(), client=client, observed_at="2026-09-12T00:00:00Z")
         self.assertTrue(any("fleet.owners" in error for error in summary["errors"]), summary["errors"])
         self.assertNotIn("user", transport.calls, "a list that does not read is not replaced by the token's login")
 
@@ -1177,17 +1320,20 @@ class Baseline(SyncCase):
             self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('setting', 'sd.fleet_owners', ?, ?)",
                             (now(), json.dumps({"value": "not a login!"})))
         client, transport = self.client(self.target_rows(user={"login": "someone-else"}))
-        summary = protection.sync(self.db, client=client, observed_at="2026-09-12T00:00:00Z")
+        summary = protection.sync(self.db, paths=self.every(), client=client, observed_at="2026-09-12T00:00:00Z")
         self.assertNotIn("user", transport.calls, "a row that does not read is not replaced by the token's login")
         self.assertTrue(any("sd.fleet_owners" in error for error in summary["errors"]), summary["errors"])
         after = json.loads(self.stored()[row["repo"]]["body"])["merge_settings"]
         self.assertEqual([flag["id"] for flag in after], [flag["id"] for flag in body["merge_settings"]])
 
     def test_the_reserve_holds_the_request_that_reads_the_tokens_login(self):
-        self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
-        known = protection.reserve(self.db)
+        path = self.register("target", "https://github.com/example-org/target.git", CI_WORKFLOW)
+        with self.db:
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (path,))
         self.unset_owners()
-        self.assertEqual(protection.reserve(self.db), known + 1)
+        per_repo = (protection.REQUESTS_PER_REPO + protection.BYPASS_MARGIN_PER_REPO
+                    + protection.ALERT_REQUESTS_PER_MANAGED)
+        self.assertEqual(protection.reserve(self.db), per_repo + 1)
 
     def test_flags_judged_with_no_owner_set_refuse(self):
         from sd_db.errors import SdDbError
@@ -1583,7 +1729,7 @@ class Rows(SyncCase):
                                  f"repos/example-org/seen/branches/{MAIN}/protection":
                                  full_protection(enforce_admins={"enabled": False}),
                                  protection.rules_path("example-org", "seen", MAIN): []})
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         row = {row["repo"]: row for row in protection.rows(self.db)}[path]
         self.assertEqual(row["status"], "protected")
         self.assertEqual([gap["id"] for gap in row["gaps"]], ["enforce_admins"])
@@ -1674,7 +1820,7 @@ class Alerts(SyncCase):
                     Response(200, next_page, json.dumps([alert(1, "critical"), alert(2, "low"), alert(3, "low")])),
                 protection.alert_path("example-org", "mine", "secret-scanning"): [{"number": 7}]}
         client, transport = self.client(rows)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine), {
             "dependabot": {"open": 3, "more": True, "severity": {"critical": 1, "low": 2},
                            "summaries": [summary(1, "critical"), summary(2, "low"), summary(3, "low")]},
@@ -1700,7 +1846,7 @@ class Alerts(SyncCase):
                 protection.alert_path("example-org", "off", "dependabot"): []}
         rows["repos/example-org/hidden"].pop("security_and_analysis")
         client, transport = self.client(rows)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.alerts(failed), {
             "dependabot": {"reason": "API HTTP 403; retry on a later collection"},
             "secret_scanning": {"visibility": "public", "setting": "enabled",
@@ -1721,7 +1867,7 @@ class Alerts(SyncCase):
         client, _ = self.client({**self.protected("mine"),
                                  protection.alert_path("example-org", "mine", "dependabot"): [],
                                  protection.alert_path("example-org", "mine", "secret-scanning"): [None, "invalid"]})
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine)["secret_scanning"]["reason"], "alert list holds an entry that is not an alert")
         self.assertNotIn("open", self.alerts(mine)["secret_scanning"])
 
@@ -1729,7 +1875,7 @@ class Alerts(SyncCase):
         mine = self.managed("mine")
         other = self.register("other", "git@github.com:example-org/other.git", PR_WORKFLOW)
         client, _ = self.client({**self.protected("mine"), **self.protected("other")}, requests=6)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         stored = self.stored()
         self.assertEqual((stored[mine]["status"], stored[other]["status"]), ("protected", "protected"))
         self.assertEqual(self.alerts(mine)["dependabot"], {"reason": protection.REQUESTS_EXHAUSTED})
@@ -1749,7 +1895,7 @@ class Alerts(SyncCase):
                      setting("example-org", "other"): Response(404, {}, "{}")})
         forbidden = {"reason": "API HTTP 403; retry on a later collection"}
         client, transport = self.client(rows)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.alerts(off), {"dependabot": {"setting": "disabled"},
                                             "secret_scanning": {"visibility": "public", "setting": "enabled",
                                                                 "open": 0, "more": False}})
@@ -1765,7 +1911,7 @@ class Alerts(SyncCase):
                 protection.alert_path("example-org", "mine", "dependabot"): Response(403, {}, "{}"),
                 setting("example-org", "mine"): Response(404, {}, "{}")}
         client, transport = self.client(rows, requests=4)
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine)["dependabot"], {"reason": "API HTTP 403; retry on a later collection"})
         self.assertNotIn(setting("example-org", "mine"), transport.calls)
 
@@ -1775,7 +1921,7 @@ class Alerts(SyncCase):
                                          protection.alert_path("example-org", "mine", "dependabot"):
                                              Response(404, {}, "{}"),
                                          setting("example-org", "mine"): Response(404, {}, "{}")})
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         self.assertEqual(self.alerts(mine)["dependabot"], {"reason": "API HTTP 404; retry on a later collection"})
         self.assertNotIn(setting("example-org", "mine"), transport.calls)
 
@@ -1795,7 +1941,7 @@ class Alerts(SyncCase):
         client, transport = self.client({**self.protected("mine"),
                                          protection.alert_path("example-org", "mine", "dependabot"): [full, odd],
                                          protection.alert_path("example-org", "mine", "secret-scanning"): []})
-        protection.sync(self.db, client=client, observed_at=AT)
+        protection.sync(self.db, paths=self.every(), client=client, observed_at=AT)
         dependabot = self.alerts(mine)["dependabot"]
         self.assertEqual({k: dependabot[k] for k in ("open", "more", "severity")},
                          {"open": 2, "more": False, "severity": {"high": 1, "unknown": 1}})
@@ -1813,7 +1959,7 @@ class Alerts(SyncCase):
         """Dependabot alerts, the setting probe a 403 costs, and secret-scanning alerts."""
         self.managed("mine")
         self.register("other", "git@github.com:example-org/other.git")
-        self.assertEqual(protection.reserve(self.db), 2 * 4 + 3)
+        self.assertEqual(protection.reserve(self.db), 4 + 3 + 1, "and the token's login, once")
 
 
 class Slugs(unittest.TestCase):
@@ -1835,6 +1981,8 @@ class InsideTheTrackerSync(SyncCase):
         super().setUp()
         self.now = datetime(2026, 9, 11, 2, 45, tzinfo=timezone.utc)
         self.path = self.register("fleet", "git@github.com:example-org/fleet.git", PR_WORKFLOW)
+        with self.db:  # the tracker's sweep reads managed repositories alone (sd:13640)
+            self.db.execute("UPDATE repo SET managed = 1 WHERE path = ?", (self.path,))
 
     def heartbeat(self, key):
         row = self.db.execute("SELECT body FROM state WHERE kind = 'heartbeat' AND key = ? "

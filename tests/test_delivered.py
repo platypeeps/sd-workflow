@@ -31,12 +31,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
+import sd_work  # noqa: E402
 
 #: A real item directory name, punctuation and all, rather than "item-1": the
 #: trailer is matched by string equality against whatever `sd-ship` wrote.
@@ -450,6 +453,164 @@ class DeliveredTests(GitFixture):
         immediately before it succeeded."""
         answer = self.deleted_branch_case(f"Item: {ITEM}")
         self.assertEqual(answer, "no")
+
+
+class PolicyBaseTests(GitFixture):
+    """sd:13040. A row declaring `policy.base` lands its work on that branch,
+    so delivery is asked of it, not of the remote's default branch. Only the
+    declaration is mocked: it is a database read, and git stays real."""
+
+    def nightly_delivery(self) -> pathlib.Path:
+        """A clone on `main` whose delivering merge landed on `nightly` alone."""
+        remote = self.seeded_remote()
+        author = self.clone(remote, "author")
+        self.git(author, "checkout", "--quiet", "-b", "nightly")
+        self.git(author, "push", "--quiet", "-u", "origin", "nightly")
+        self.git(author, "checkout", "--quiet", "-b", "slice")
+        (author / "work.txt").write_text("slice\n", encoding="utf-8")
+        self.git(author, "add", "-A")
+        self.git(author, "commit", "--quiet", "-m", "feat(slice): a change")
+        self.git(author, "checkout", "--quiet", "nightly")
+        self.git(author, "merge", "--no-ff", "--quiet", "-m", merge_message(
+            "feat: the slice (#1)", f"Item: {ITEM}", f"Delivers: {ITEM}"), "slice")
+        self.git(author, "push", "--quiet", "origin", "nightly")
+        return self.clone(remote, "work")
+
+    def main_delivery(self) -> pathlib.Path:
+        """A clone whose delivering merge landed on `main` before the row declared `nightly`."""
+        remote = self.seeded_remote()
+        author = self.clone(remote, "author")
+        self.git(author, "push", "--quiet", "origin", "main:nightly")
+        self.ship(author, "slice", merge_message(
+            "feat: the slice (#1)", f"Item: {ITEM}", f"Delivers: {ITEM}"))
+        return self.clone(remote, "work")
+
+    def test_a_delivery_on_the_previous_landing_branch_still_answers_yes(self) -> None:
+        """sd:13040 review: declaring a base must not undo a delivery already on the default branch."""
+        work = self.main_delivery()
+        self.git(work, "checkout", "--quiet", "--detach", "origin/nightly")  # HEAD does not answer for main
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_a_delivery_on_the_default_branch_answers_yes_with_an_unread_policy(self) -> None:
+        work = self.main_delivery()
+        unread = sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(sd_lib, "policy_base", side_effect=unread):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_a_receipt_on_the_previous_landing_branch_has_no_gap(self) -> None:
+        work = self.main_delivery()
+        commit = self.git(work, "rev-parse", "origin/main")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib._receipt_gap(work, commit, ITEM), "")
+
+    def test_a_hand_delivery_on_the_previous_landing_branch_is_recorded(self) -> None:
+        work = self.main_delivery()
+        self.git(work, "checkout", "--quiet", "main")
+        (work / "hand.txt").write_text("hand\n", encoding="utf-8")
+        self.git(work, "add", "-A")
+        self.git(work, "commit", "--quiet", "-m", "fix: by hand\n\nDelivers: sd:7")
+        self.git(work, "push", "--quiet", "origin", "main")
+        commit = self.git(work, "rev-parse", "HEAD")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            reason = sd_work._delivery_reason({"id": 7, "repo": str(work)}, commit)
+        self.assertEqual(reason, f"delivered at {commit} on origin/main")
+
+    def stale_base(self) -> pathlib.Path:
+        """`main_delivery`, then the declared `nightly` deleted on the remote: a stale declaration."""
+        work = self.main_delivery()
+        self.git(work, "push", "--quiet", "origin", "--delete", "nightly")
+        return work
+
+    def test_a_deleted_base_does_not_mask_a_delivery_on_the_default_branch(self) -> None:
+        """sd:13040 review, round 3: a base that fails to fetch ended the read before `main` was asked."""
+        work = self.stale_base()
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+            commit = self.git(work, "rev-parse", "origin/main")
+            self.assertEqual(sd_lib._receipt_gap(work, commit, ITEM), "")
+            self.assertEqual(sd_work._landing_ref(work, commit), "origin/main")
+
+    def test_a_deleted_base_with_no_delivery_answers_unknown_not_no(self) -> None:
+        work = self.stale_base()
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            answer = sd_lib.delivered(work, OTHER)
+            self.assertEqual(answer, "unknown")
+            self.assertEqual(answer.repair, "git fetch origin nightly")
+            seed = self.git(work, "rev-parse", "origin/main~1")
+            self.git(work, "checkout", "--quiet", "-b", "side", seed)
+            (work / "side.txt").write_text("side\n", encoding="utf-8")
+            self.git(work, "add", "-A")
+            self.git(work, "commit", "--quiet", "-m", "feat: unlanded")
+            side = self.git(work, "rev-parse", "HEAD")
+            self.assertIn("git fetch origin nightly", sd_lib._receipt_gap(work, side, ITEM))
+            with self.assertRaisesRegex(sd_work.WorkRefusal, "could not fetch origin nightly"):
+                sd_work._landing_ref(work, side)
+
+    def test_a_deleted_base_does_not_hide_a_mark_on_the_current_branch(self) -> None:
+        """Advisory of the declared-base review: a base that failed to fetch answered `unknown` before the
+        checkout's own branch and `HEAD` were asked, so a branch-only mark there went unread."""
+        work = self.stale_base()
+        self.git(work, "checkout", "--quiet", "-b", "side", "origin/main")
+        self.git(work, "commit", "--quiet", "--allow-empty", "-m", f"chore: cancelled\n\nCloses: {OTHER}")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, OTHER), "yes")
+
+    def test_a_merge_on_the_declared_base_answers_yes(self) -> None:
+        work = self.nightly_delivery()
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_no_declaration_keeps_the_default_branch(self) -> None:
+        work = self.nightly_delivery()
+        with mock.patch.object(sd_lib, "policy_base", return_value=None):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "no")
+
+    def test_an_unread_declaration_answers_unknown_not_no(self) -> None:
+        work = self.nightly_delivery()
+        unread = sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(sd_lib, "policy_base", side_effect=unread):
+            answer = sd_lib.delivered(work, ITEM)
+        self.assertEqual(answer, "unknown")
+        self.assertIn("sd db repo list", answer.repair)
+
+    def test_an_absent_library_leaves_git_answering_from_the_default_branch(self) -> None:
+        """The lane's shard failure at f9945fe2: with no `sd_db`, the real `policy_base` raises, and
+        `delivered` said `unknown` for every item of a fresh clone. No library is the revision-history
+        path (`_from_git`, `tests.test_status_source`), which names the library itself: git answers."""
+        work = self.nightly_delivery()
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "no")
+
+    def test_an_absent_library_still_sees_a_delivery_on_the_default_branch(self) -> None:
+        work = self.main_delivery()
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_an_absent_library_keeps_the_writers_strict(self) -> None:
+        """Class pass: the receipt reader and the hand delivery read `policy.base` through
+        `landing_branches` too. A row brought each of them there, so an unread base stays unknown
+        for them: a commit only the declared base reaches is never called unreachable or recorded."""
+        work = self.nightly_delivery()
+        nightly = self.git(work, "rev-parse", "origin/nightly")
+        main = self.git(work, "rev-parse", "origin/main")
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            self.assertIn("could not be checked", sd_lib._receipt_gap(work, nightly, ITEM))
+            with self.assertRaisesRegex(sd_work.WorkRefusal, "policy.base was not read"):
+                sd_work._landing_ref(work, nightly)
+            self.assertEqual(sd_work._landing_ref(work, main), "origin/main")
+
+    def test_a_receipt_on_the_declared_base_has_no_gap(self) -> None:
+        work = self.nightly_delivery()
+        commit = self.git(work, "rev-parse", "origin/nightly")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib._receipt_gap(work, commit, ITEM), "")
+
+    def test_a_hand_delivery_is_verified_on_the_declared_base(self) -> None:
+        work = self.nightly_delivery()
+        tip = self.git(work, "rev-parse", "origin/nightly")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_work._landing_ref(work, tip), "origin/nightly")
 
 
 if __name__ == "__main__":

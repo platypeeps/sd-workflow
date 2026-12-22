@@ -169,6 +169,46 @@ class TheRows(ScreenCase):
         self.assertEqual((area["rows"], area["extra"]["counts"]["unknown"]), ([], 0))
 
 
+class TheReviewProviders(ScreenCase):
+    """sd:13613: each review provider's failure rate over the ship receipts, and its cooldown."""
+
+    area = TheRows.area
+
+    def test_each_provider_is_a_row_with_its_failure_rate_and_a_cooling_one_is_caution(self):
+        outcomes = [{"backend": "agy", "status": "clean", "finished": "2026-09-06T09:00:00+00:00"},
+                    *({"backend": "agy", "status": "unavailable", "finished": f"2026-09-06T11:{minute}:00+00:00"}
+                      for minute in ("10", "20", "30")),
+                    {"backend": "codex", "status": "findings", "finished": "2026-09-06T11:00:00+00:00"},
+                    {"backend": "codex", "status": "rate_limited", "finished": "2026-09-06T11:05:00+00:00"}]
+        record_state(self.connection, "checkpoint", key="ship:x", body={"passes": [{"report": {"outcomes": outcomes}}]})
+        rows = {row["id"]: row for row in self.area()["rows"] if row["id"].startswith("stat:provider:")}
+        self.assertEqual({key: (row["state"], row["what"]) for key, row in rows.items()},
+                         {"stat:provider:agy": ("caution", "agy: 3 of 4 answers unusable (75%)"),
+                          "stat:provider:codex": ("ok", "codex: 0 of 1 answers unusable (0%)")})
+        self.assertEqual(rows["stat:provider:agy"]["detail"],
+                         "3 unusable in a row: sd-review reads it last for 30m more, then tries it again")
+        self.assertEqual(rows["stat:provider:agy"]["facts"]["Window"], "14 days of ship receipts")
+
+
+class TheSlotMirror(ScreenCase):
+    """sd:13645: each host's mirrored gate and review slots, one row per host from its `slots:<host>` heartbeat."""
+
+    area = TheRows.area
+
+    def test_each_host_is_a_row_naming_who_holds_its_slots(self):
+        held = {"slot": 1, "pid": 42, "label": "sd-check lane", "since": "2026-09-06T11:40:00Z"}
+        record_state(self.connection, "heartbeat", key="slots:host-a.example.test", timestamp="2026-09-06T11:50:00Z",
+                     body={"host": "host-a.example.test", "at": "2026-09-06T11:50:00Z",
+                           "pools": {"gate": {"held": [held], "more": 0}, "review": {"held": [], "more": 0}}})
+        record_state(self.connection, "heartbeat", key="slots:host-b.example.test", body="not a summary")
+        rows = {row["id"]: row for row in self.area()["rows"] if row["id"].startswith("stat:slots:")}
+        self.assertEqual({key: (row["state"], row["what"]) for key, row in rows.items()},
+                         {"stat:slots:host-a.example.test": ("ok", "host-a.example.test: 1 gate slot held, 0 review"),
+                          "stat:slots:host-b.example.test": ("unknown", "host-b.example.test: slot summary not read")})
+        self.assertIn("gate slot 1: sd-check lane (pid 42) since 2026-09-06T11:40:00Z",
+                      rows["stat:slots:host-a.example.test"]["detail"])
+
+
 class TheView(health_tests.Collectors, ScreenCase):
     run_doc, run_page = health_tests.TheScript.run_doc, health_tests.TheScript.run_page
 

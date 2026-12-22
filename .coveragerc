@@ -9,7 +9,7 @@
 # demand there would be met by mocking the interesting parts away. They are
 # covered by focused unit tests instead.
 include =
-    bin/sd_install.py
+    bin/sd_install*.py
     .github/scripts/*.py
 parallel = True
 branch = True
@@ -19,6 +19,6 @@ branch = True
 # passes its own --include/--fail-under, and is the thing CI and `make test`
 # actually run.
 include =
-    bin/sd_install.py
+    bin/sd_install*.py
 show_missing = True
 fail_under = 100

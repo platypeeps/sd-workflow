@@ -28,7 +28,7 @@ from sd_db import hub, initialise, registry, satellite
 from sd_db.database import Patient
 from sd_db.errors import RegistryError
 
-from .test_wire import SD_DB, Served, environment
+from .test_wire import SD, Served, environment
 
 #: The words `machine-setup.sh status` counts as drift.
 DRIFT = r"DIFFERS|MISSING|STALE|ABSENT|UNLOADED|EXTRA"
@@ -66,7 +66,7 @@ class TheServeStart(unittest.TestCase):
     def test_an_empty_home_exits_non_zero_naming_the_resolved_path_and_creates_nothing(self):
         home = self.root / "home"
         home.mkdir()
-        done = subprocess.run([sys.executable, str(SD_DB), "serve", "--loopback", "--port", "0"],
+        done = subprocess.run([sys.executable, str(SD), "db", "serve", "--loopback", "--port", "0"],
                               capture_output=True, text=True, env=environment(self.root), timeout=60)
         self.assertNotEqual(done.returncode, 0)
         missing = home.resolve() / ".local/share/sd/sd.db"
@@ -307,6 +307,33 @@ class TheSatelliteCheck(unittest.TestCase):
         self.assertIn(f"  DIFFERS {self.registry} differs from the hub's providers.yaml", lines)
         self.check(served.port, apply=True)
         self.assertEqual(self.registry.read_text(), REGISTRY)
+
+    def test_a_hub_awaiting_migration_still_reports_the_build(self):
+        """Ruling #137012: the check asks for the build on a read session,
+        so a hub database one schema behind reads; a write session raised
+        SchemaTooOld out of `run`."""
+        import sqlite3
+
+        from sd_db.database import SCHEMA_VERSION
+
+        initialise(self.hub_root / "sd.db")
+        raw = sqlite3.connect(self.hub_root / "sd.db")
+        raw.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
+        raw.close()
+        served = self.serve()
+        self.name_hub(served)
+        lines = self.check(served.port)
+        self.assertTrue(any(line.startswith("  ok      sd_db ") and "matches the hub's" in line
+                            for line in lines), lines)
+
+    def test_the_check_holds_its_read_session_to_the_build(self):
+        """Ruling #137012: a read session that asks for the build check."""
+        served = self.serve()
+        self.name_hub(served)
+        with mock.patch.object(satellite.remote, "connect", side_effect=satellite.remote.connect) as dial:
+            self.check(served.port)
+        self.assertEqual((dial.call_args.kwargs["write"], dial.call_args.kwargs["check_build"]),
+                         (False, True))
 
     def test_a_package_mismatch_differs_with_both_versions(self):
         served = self.serve_version("0.0.9")

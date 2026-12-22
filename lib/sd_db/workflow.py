@@ -17,11 +17,12 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import paths, repos
+from . import hygiene, paths, repos, status_notes
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
-from .reads import KEPT_FOLLOWUPS, item_by_id, item_notes
+from .lane_rows import LANE_PREFIX, lane_enqueue_order, lane_store, lane_stored
+from .reads import KEPT_FOLLOWUPS, done_delivered_at, item_by_id, item_notes
 from .recurrence import (
     ANCHORS,
     MAX_LEAD_DAYS,
@@ -36,6 +37,7 @@ from .writes import (
     TransitionRefused,
     add_note,
     create_item,
+    now,
     park,
     park_record,
     read_settings,
@@ -46,6 +48,24 @@ from .writes import (
     transition,
     unpark,
 )
+
+#: The question the mail plugin's realm sweep asks about an answered wait (sd:13023), and its two options. Here, with
+#: the one function that records an answer, so every way of answering it (the dashboard's Answer, `sd task note
+#: --answers`) closes the wait the same way; `sd_mail_realm_sweep` writes the question from this template.
+SWEEP_CLOSE, SWEEP_KEEP = "Close it", "Keep waiting"
+SWEEP_WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
+                       "asked answered what you asked.\nOption: " + SWEEP_CLOSE + " (Recommended)\nOption: " + SWEEP_KEEP)
+_SWEEP_FIRST_LINE = re.compile(re.escape(SWEEP_WAIT_QUESTION.split("\n", 1)[0]).replace(r"\{realm\}", "[a-z]+") + r"\Z")
+_SWEEP_CLOSES = re.compile(re.escape(SWEEP_CLOSE) + r"(?: \(recommended\))?(?:: .*)?\Z", re.IGNORECASE | re.DOTALL)
+_RULING = re.compile(r"\ARuling on note #([0-9]+): (.*)\Z", re.DOTALL)
+
+
+def closes_sweep_wait(question: str | None, ruling: str) -> bool:
+    """Whether `ruling` answers the sweep's wait `question` with `Close it`: the label, its `(Recommended)` mark
+    and the CLI's `label: words` form, case aside. Any other question or answer closes nothing."""
+    first = (question or "").split("\n", 1)[0]
+    return bool(_SWEEP_FIRST_LINE.match(first) and _SWEEP_CLOSES.match(ruling.strip()))
+
 
 USER_FIELDS = frozenset({"title", "body", "priority", "due", "repo", "kind"})
 
@@ -188,33 +208,11 @@ HOTFIX_SLOT = "hotfix_slot"
 #: have stood had it been pending (sd:13215). One the entry was placed ahead of by hand is absent, so that move
 #: holds; a requeue drops its id, so a later move holds too.
 HOTFIX_PASSED = "hotfix_passed"
-#: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
-LANE_PREFIX = "lane:v1:"
-
-
-def lane_stored(connection: sqlite3.Connection, repository: str) -> list[dict[str, Any]]:
-    """The latest row of each of `repository`'s lane entry keys, in queue order (`sd_lane.stored`)."""
-    prefix = f"{LANE_PREFIX}{repository}:"
-    rows = connection.execute(
-        "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
-        "AND key >= ? AND key < ? GROUP BY key)", (prefix, prefix[:-1] + ";")).fetchall()
-    return sorted((json.loads(row["body"]) for row in rows), key=lambda row: (row.get("position") or 0, row["id"]))
-
-
-def lane_store(connection: sqlite3.Connection, repository: str, entry: dict[str, Any]) -> None:
-    """A new row of a lane entry under its key (`sd_lane.store`)."""
-    from .writes import now  # noqa: PLC0415
-
-    connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                       (f"{LANE_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
-
-
-def lane_enqueue_order(connection: sqlite3.Connection, repository: str) -> dict[str, int]:
-    """Each lane entry id's first row id: the order the hub took the entries in (`sd_lane.enqueue_order`)."""
-    prefix = f"{LANE_PREFIX}{repository}:"
-    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
-        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
-        (prefix, prefix[:-1] + ";")).fetchall()}
+#: The ids of the entries running when an operator moved this hot entry (`sd_lane.move`), whenever it was marked:
+#: a requeued one goes behind it and moves no entry past it, so the latest move holds. A hot entry placed while
+#: it ran that no move touched moves to just ahead of it instead, as its placement would have had it waited
+#: (sd:13593). A new placement (`place_hot`) drops the ids running then; a move down, those not passed (sd:14050).
+HOTFIX_MOVED = "hotfix_moved"
 
 
 def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], entry: dict[str, Any],
@@ -258,7 +256,10 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     cancelled neighbour drops out of it, and an operator's move made before the mark holds (sd:13008).
     An ordinary entry whose mark held goes behind each leading hot entry placed while it ran (`HOTFIX_PASSED`):
     that one was placed among the pending ones, which it was not, so its old position put it ahead (sd:13215).
-    One it was moved ahead of by hand keeps the move. A read that fails raises."""
+    Each such hot entry moves to just ahead of it, so one it was moved ahead of by hand stays behind it, a
+    newer hotfix placed while it ran notwithstanding (sd:13593). A leading hot entry an operator moved while it
+    ran (`HOTFIX_MOVED`), whenever marked, stays: the entry goes behind it and passes none of them, so a later
+    move wins over the entry's own older one. A read that fails raises."""
     passed = [row for row in entries if type(row.get(HOTFIX_PASSED)) is list and entry.get("id") in row[HOTFIX_PASSED]]
     item = entry.get("item")
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
@@ -270,14 +271,22 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
         rows = _pending_order(entries)
         slots = [row.get("position") for row in rows]
         at = rows.index(entry)
-        rows.remove(entry)
-        lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
-        rows.insert(max([at, *(index + 1 for index in range(lead) if any(rows[index] is row for row in passed))]),
-                    entry)
+        rest = [row for row in rows if row is not entry]
+        lead = next((index for index, row in enumerate(rest) if not row.get(HOTFIX)), len(rest))
+        leading = [row for row in rest[:lead] if any(row is held for held in passed)]
+        moved = [index for index, row in enumerate(rest[:lead])
+                 if type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]]
+        at = max([at, *(index + 1 for index in moved)])
+        ahead = [row for index, row in enumerate(rest) if index >= at and index not in moved
+                 and any(row is hot for hot in leading)]
+        rows = [*rest[:at], *ahead, entry, *(row for row in rest[at:] if not any(row is hot for hot in ahead))]
         for row, slot in zip(rows, slots, strict=True):
             row["position"] = slot
     for row in passed:
         row[HOTFIX_PASSED] = [held for held in row[HOTFIX_PASSED] if held != entry.get("id")]
+    for row in entries:
+        if type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]:
+            row[HOTFIX_MOVED] = [held for held in row[HOTFIX_MOVED] if held != entry.get("id")]
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
@@ -364,6 +373,8 @@ def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[
     running = [row.get("id") for row in entries if row.get("status") == "running"]
     held = passed if isinstance(passed := entry.get(HOTFIX_PASSED), list) else []
     entry[HOTFIX_PASSED] = [*(row for row in held if row not in running), *running]
+    if type(entry.get(HOTFIX_MOVED)) is list:  # placed anew while they run: no move set this order
+        entry[HOTFIX_MOVED] = [row for row in entry[HOTFIX_MOVED] if row not in running]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     rows.insert(lead, entry)
@@ -400,7 +411,7 @@ def item_urgent(item: Any) -> bool:
     return isinstance(fields, dict) and fields.get(URGENT) is True
 
 #: The item kinds a person may set by hand: the four the pack's `sd task add`
-#: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
+#: files (`ADD_KINDS`, `lib/sd_pack/sd_work.py`), for the reason that list gives. Each
 #: other kind in `item.kind`'s CHECK has a producer -- `report` the job that
 #: ran -- or is `idea`, which `writing.list_pieces` reads as a draft article
 #: only when it carries a `piece` (pack sd:7064). A hand edit that made one would be a second way to
@@ -1151,7 +1162,7 @@ def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dic
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; what it waits on cannot be set here")
-    if named == fields.get("blocked_by", []):
+    if fields.pop(hygiene.CLEARED_WAITS, None) is None and named == fields.get("blocked_by", []):  # a set drops them
         return values, None  # no change: no write, no note, the revision holds
     if named and row["status"] == "done":
         raise WorkflowError(f"item {item} is done; a done item waits on nothing")
@@ -1300,8 +1311,6 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
 DEFAULT_BRANCHES = ("main", "master")
 #: The comment `ship.note_merge` writes for each merge of an item.
 CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
-#: The sentence every delivering transition writes.
-DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
 def branch_gone(connection: sqlite3.Connection, repo: str | None, branch: str) -> bool:
@@ -1360,7 +1369,9 @@ def _refuse_unlanded_branch(connection: sqlite3.Connection, state: dict, item: i
         return
     for note in state["notes"]:
         body = note.get("body") or ""
-        if CODE_DELIVERY.match(body) or (note.get("kind") == "status_change" and DELIVERED_AT.search(body)):
+        # A delivering move to done leads its reason with the sentence; one that only names a commit records no
+        # merge (pack sd:14488).
+        if CODE_DELIVERY.match(body) or (note.get("kind") == "status_change" and done_delivered_at(body)):
             return
     raise TransitionRefused(
         f"item {item} was worked on branch {branch}, and no merge of it is recorded; "
@@ -1457,6 +1468,8 @@ def change_status(
 
     A move out of a park answers with it as `left_park`; the Undo of that move sends it back as `restore`, with the
     target `parked`, so Unpark returns the status the first park left (sd:11275).
+    A reopen that marks a delivered receipt answers with the mark as `left_receipt`; its
+    Undo sends it back as `restore`, with the target `done`, and the mark goes (sd:13589).
 
     A move to ready lands while an item `fields.blocked_by` names is not done, and its result's `waits`
     names that wait (`build.waiting_on`, sd:12261): the press and auto-pickup hold the build until it is
@@ -1474,7 +1487,13 @@ def change_status(
         raise WorkflowError("resolve_actions must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
-    if restore is not None and target != PARKED:
+    if restore is not None and target == "done":
+        # The Undo of a reopen: the mark the reopen wrote on a delivered
+        # receipt, its answer's `left_receipt` (sd:13589 review).
+        if (not isinstance(restore, dict) or set(restore) != {"reopened"}
+                or not isinstance(restore["reopened"], str) or not restore["reopened"].strip()):
+            raise TransitionRefused("a restored receipt is {\"reopened\": <the reopen's stamp>}")
+    elif restore is not None and target != PARKED:
         raise TransitionRefused("a restored park goes with a move to parked")
     if not isinstance(target, str) or target not in STATUSES:
         # sd:2741: 'dropped' or 'cancelled' is a close; name the verbs that record one.
@@ -1486,6 +1505,8 @@ def change_status(
         row = state["item"]
         # The park a move out of one ends, for the Undo that returns it (sd:11275).
         left_park = park_record(row) if target != PARKED else None
+        # The mark a reopen writes on a delivered receipt, for the Undo that clears it (sd:13589 review).
+        left_receipt = None
         # Before the same-status no-op below, on purpose: criterion 7's clause
         # 7.19 refuses *every* status write while the runner owns the row,
         # and a write of the current status is a write. The only callers are
@@ -1515,7 +1536,7 @@ def change_status(
         # map's answer to its stage, so no status write is its own (sd:3972).
         refuse_base_status(row)
         if row["status"] == target:
-            return state
+            return item_state(connection, item) if status_notes.reblocked(connection, state, target, reason, who, session) else state
         if target == "ready":
             # A ready item is always buildable: an open question a draft run
             # asked is answered first (pack sd:6361, ruling #31097). Questions
@@ -1540,7 +1561,9 @@ def change_status(
             # with; a reopened task drops it, so a later plain `done` is not
             # read as cancelled. A delivered receipt, which migration 060 kept
             # on a former work row, records a landed change: it stays
-            # (sd:11977). Unreadable fields are left for their repair.
+            # (sd:11977), marked `reopened`, so a later plain `done` is not
+            # read as delivered (sd:13589). Unreadable fields are left for
+            # their repair.
             try:
                 held = json.loads(row["fields"]) if row["fields"] else {}
             except ValueError:
@@ -1548,9 +1571,14 @@ def change_status(
             if isinstance(held, dict):
                 receipt = held.get("completion")
                 cancel = isinstance(receipt, dict) and receipt.get("outcome") == "cancelled"
-                if cancel or KEPT_FOLLOWUPS in held:
+                landed = (receipt if isinstance(receipt, dict) and receipt.get("outcome") == "delivered"
+                          and "reopened" not in receipt else None)
+                if cancel or landed is not None or KEPT_FOLLOWUPS in held:
                     if cancel:
                         held.pop("completion")
+                    if landed is not None:
+                        left_receipt = {"reopened": now()}
+                        held["completion"] = {**landed, **left_receipt}
                     held.pop(KEPT_FOLLOWUPS, None)
                     set_item_fields(connection, item, fields=held)
         if target == "done":
@@ -1596,7 +1624,11 @@ def change_status(
                 add_note(connection, item, "comment", line, session=session or who)
         else:
             transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
+        if target == "done" and restore is not None:
+            _unmark_receipt(connection, item, restore["reopened"])
         left = {"left_park": left_park} if left_park is not None else {}
+        if left_receipt is not None:
+            left["left_receipt"] = left_receipt
         if target == "ready":
             # After the move, so a reopen's dropped cycle entry (`reopen_waits`) names nothing. A warning, not
             # a refusal: triage sets such items ready, and the press and auto-pickup hold their build (sd:12261
@@ -1611,6 +1643,22 @@ def change_status(
         spawned, ended = _next_occurrence(connection, row, who=who)
         return {**item_state(connection, item), **left, "next_occurrence": spawned,
                 "next_occurrence_reason": ended}
+
+
+def _unmark_receipt(connection: sqlite3.Connection, item: int, stamp: str) -> None:
+    """Drop the `reopened` mark from `item`'s delivered receipt when it is the one
+    `stamp` names: the Undo of that reopen. Any other mark stays, so a stale or
+    foreign restore proves no delivery (sd:13589 review)."""
+    row = item_by_id(connection, item)
+    try:
+        held = json.loads(row["fields"]) if row is not None and row["fields"] else {}
+    except ValueError:
+        return
+    receipt = held.get("completion") if isinstance(held, dict) else None
+    if (isinstance(receipt, dict) and receipt.get("outcome") == "delivered"
+            and receipt.get("reopened") == stamp):
+        held["completion"] = {key: value for key, value in receipt.items() if key != "reopened"}
+        set_item_fields(connection, item, fields=held)
 
 
 def _record_kept(connection: sqlite3.Connection, item: int, fields: str | None, kept: list[int]) -> None:
@@ -1754,9 +1802,84 @@ def add_item_note(
         raise WorkflowError(f"note kind must be one of {', '.join(NOTE_KINDS)}")
     with transaction(connection):
         _checked_state(connection, item, expected_revision)
+        if kind == "decision":
+            _whole_cap_ruling(connection, body)
         note = add_note(connection, item, kind, body, session=session or who, harness_session=harness_session)
         state = item_state(connection, item)
         state["note"] = next(row for row in state["notes"] if row["id"] == note)
+        return state
+
+
+def _whole_cap_ruling(connection: sqlite3.Connection, body: str) -> None:
+    """Refuse an answer to a build's round-cap question that is not one `N: fix|file|reject - reason` line per
+    blocker (operator ruling, pack sd:13655), before the CLI or Decisions resolves the question: it stays
+    open, and the refusal says why, with an example. Its ruling round carries out a whole ruling, so no
+    blocker goes back to the lead as an `ask`."""
+    from . import needs_sweep  # noqa: PLC0415 - needs_sweep imports this module
+    ruled = needs_sweep.RULING.match(body)
+    if ruled is None:
+        return
+    asked = connection.execute("SELECT body FROM note WHERE id = ? AND kind = 'question'",
+                               (int(ruled[1]),)).fetchone()
+    why = needs_sweep.cap_refusal(asked["body"] or "", body) if asked else ""
+    if why:
+        raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: {why}")
+
+
+def rule_question(
+    connection: sqlite3.Connection, item: int, note: int, ruling: str, *, who: str,
+    expected_revision: str | None = None, session: str | None = None,
+) -> dict:
+    """Record `ruling` as the decision on question `note` of `item` and resolve the question: the one answer path of
+    the dashboard's Answer and `sd task note --answers` (sd:5014). The caller checks the question; this writes.
+
+    The sweep's wait question (`SWEEP_WAIT_QUESTION`, sd:13023) also acts on its followup: `Close it` moves the
+    followup to done in the same transaction, so a refusal (an open action on it) writes nothing; the next sweep
+    skips a wait it asked about, so the answer is the only close. The state carries the ruling as `ruling`.
+    """
+    with transaction(connection):
+        asked = connection.execute("SELECT body FROM note WHERE id = ?", (note,)).fetchone()
+        ruled = add_item_note(connection, item, kind="decision", who=who, session=session,
+                              body=f"Ruling on note #{note}: {ruling}", expected_revision=expected_revision)
+        state = resolve_item_note(connection, note, who=who, expected_revision=ruled["revision"])
+        held = state["item"]
+        if held["kind"] == "followup" and held["status"] != "done" and asked and closes_sweep_wait(asked["body"], ruling):
+            change_status(connection, item, "done", who=who, expected_revision=state["revision"],
+                          reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} "
+                                 f"to question #{note}")
+            state = item_state(connection, item)
+        state["ruling"] = ruled["note"]
+        return state
+
+
+def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expected_revision: str, who: str) -> dict:
+    """Reverse ruling `note` of `item`: note the reversal and reopen the question it answered (pack sd:6015).
+
+    The item's status stays as it is: a followup the sweep's `Close it` closed stays done, and the operator
+    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). The state carries the
+    reversal note as `reversal`.
+    """
+    from .writes import reopen_note
+
+    with transaction(connection):
+        state = item_state(connection, item)
+        if state["revision"] != expected_revision:
+            raise StaleItem(f"item {item} changed; reload it before applying this change")
+        row = next((found for found in state["notes"] if found["id"] == note), None)
+        if row is None:
+            raise MissingNote(f"item {item} has no note {note}")
+        ruled = _RULING.match(row["body"]) if row["kind"] == "decision" else None
+        asked = ruled and next((found for found in state["notes"] if found["id"] == int(ruled[1])), None)
+        if not asked or asked["kind"] != "question":
+            raise WorkflowError(f"note {note} answered no question on sd:{item}; note the item to reverse it")
+        if asked["resolved_at"] is None:
+            raise WorkflowError(f"question #{asked['id']} is open already: answer it there")
+        # A done item's reopened question lists in Decisions too (pack sd:6329), so a done item reverses (was sd:6281).
+        done = add_item_note(connection, item, kind="decision", who=who, expected_revision=expected_revision,
+                             body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
+        reopen_note(connection, asked["id"])
+        state = item_state(connection, item)
+        state["reversal"] = done["note"]
         return state
 
 
@@ -1775,6 +1898,10 @@ def resolve_item_note(
         if row["kind"] not in NOTE_KINDS:
             raise WorkflowError("status and execution history cannot be resolved as user notes")
         resolve_note(connection, note)
+        if row["kind"] == "action":
+            # The operator answering a contribution followup takes its event off them (sd:13740).
+            from . import contributions  # noqa: PLC0415 -- contributions imports this module
+            contributions.answer_note(connection, note, who=who)
         state = item_state(connection, row["item"])
         state["note"] = next(found for found in state["notes"] if found["id"] == note)
         return state

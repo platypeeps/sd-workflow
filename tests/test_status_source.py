@@ -43,6 +43,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402 - installed into this virtualenv by `make setup`
 import sd_lib  # noqa: E402
@@ -60,7 +61,7 @@ def _load(name: str, module_name: str) -> Any:
     return module
 
 
-status_tool = _load("sd-status", "sd_status_for_status_source")
+status_tool = _load("../lib/sd_pack/sd_status_cli.py", "sd_status_for_status_source")
 review_tool = _load("sd-review", "sd_review_for_status_source")
 lint = _load("sd-docs-lint", "sd_docs_lint_for_status_source")
 
@@ -436,7 +437,7 @@ class TheRowDecides(Fixture):
         Built here rather than borrowed from this checkout: a test that asks
         the real `.venv` for a copy has to skip where there is none, and a
         skipped test in CI asserts nothing at all. The tree is a whole pack --
-        `bin/sd_lib.py` and a provisioned `sd_db` beside it -- so the helper
+        `lib/sd_pack/sd_lib.py` and a provisioned `sd_db` beside it -- so the helper
         resolves it from its own `__file__` exactly as it does in a real one.
 
         Run under `-S`: no `site`, so no installed `sd_db` on any path can
@@ -451,8 +452,9 @@ class TheRowDecides(Fixture):
         """
         pack = self.tmp / "pack"
         (pack / "bin").mkdir(parents=True)
-        (pack / "bin" / "sd_lib.py").write_bytes(
-            (REPO_ROOT / "bin" / "sd_lib.py").read_bytes())
+        (pack / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (pack / "lib" / "sd_pack" / "sd_lib.py").write_bytes(
+            (REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py").read_bytes())
         stub = pack / "lib" / "sd_db"
         stub.mkdir(parents=True)
         (stub / "__init__.py").write_text("", encoding="utf-8")
@@ -464,7 +466,7 @@ class TheRowDecides(Fixture):
         result = subprocess.run(
             [sys.executable, "-S", "-c", script, str(self.root)],
             capture_output=True, text=True,
-            env={**os.environ, "PYTHONPATH": str(pack / "bin")},
+            env={**os.environ, "PYTHONPATH": str(pack / "lib" / "sd_pack")},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -484,8 +486,9 @@ class TheRowDecides(Fixture):
         """
         pack = self.tmp / "pack"
         (pack / "bin").mkdir(parents=True)
-        (pack / "bin" / "sd_lib.py").write_bytes(
-            (REPO_ROOT / "bin" / "sd_lib.py").read_bytes())
+        (pack / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (pack / "lib" / "sd_pack" / "sd_lib.py").write_bytes(
+            (REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py").read_bytes())
         stub = pack / "lib" / "sd_db"
         stub.mkdir(parents=True)
         (stub / "__init__.py").write_text(
@@ -497,7 +500,7 @@ class TheRowDecides(Fixture):
         result = subprocess.run(
             [sys.executable, "-S", "-c", script, str(self.root)],
             capture_output=True, text=True,
-            env={**os.environ, "PYTHONPATH": str(pack / "bin")},
+            env={**os.environ, "PYTHONPATH": str(pack / "lib" / "sd_pack")},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("the provisioned copy is broken", result.stdout)
@@ -530,8 +533,9 @@ class TheRowDecides(Fixture):
         """
         pack = self.tmp / "pack"
         (pack / "bin").mkdir(parents=True)
-        (pack / "bin" / "sd_lib.py").write_bytes(
-            (REPO_ROOT / "bin" / "sd_lib.py").read_bytes())
+        (pack / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (pack / "lib" / "sd_pack" / "sd_lib.py").write_bytes(
+            (REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py").read_bytes())
         provisioned = pack / "lib" / "sd_db"
         provisioned.mkdir(parents=True)
         (provisioned / "__init__.py").write_text("", encoding="utf-8")
@@ -548,7 +552,7 @@ class TheRowDecides(Fixture):
             [sys.executable, "-S", "-c", script, str(self.root)],
             capture_output=True, text=True,
             env={**os.environ,
-                 "PYTHONPATH": f"{pack / 'bin'}{os.pathsep}{earlier}"},
+                 "PYTHONPATH": f"{pack / 'lib' / 'sd_pack'}{os.pathsep}{earlier}"},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(

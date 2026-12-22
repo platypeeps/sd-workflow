@@ -983,16 +983,42 @@ class BuildIdentity(unittest.TestCase):
                 path.unlink()
                 self.assertEqual(digests(), before)
 
-    def test_the_pack_modules_name_every_bin_module_sd_lane_and_sd_research_publish_import(self):
-        # A pin that gives `sd_lane`, `sd_registry` (Suggest labels' consent, sd:12212) or `sd_research_publish`
-        # (sd:5102) another bin/ import fails here, before a server misses its change.
-        from sd_dashboard import PACK_MODULES, pack_bin
+    def test_a_module_in_lib_sd_pack_changes_the_library_identity(self):
+        # sd:11310: the helper modules move from bin/ to lib/sd_pack/; a Queue module or any sibling it reaches there
+        # must still restart the server, and a folder a rollback left with bytecode only reads as none.
+        from sd_dashboard import PACK_MODULES
 
-        folder = pack_bin()
-        probe = ("import json, sys; sys.path[:0] = [sys.argv[2]]; sys.path.append(sys.argv[1]); import sd_lane, sd_registry, sd_research_publish; "
+        library = self.root / "pack" / "lib" / "sd_db"
+        library.mkdir(parents=True)
+        (library / "__init__.py").write_text("# package\n")
+        helpers = self.root / "pack" / "lib" / "sd_pack"
+        (helpers / "__pycache__").mkdir(parents=True)
+        (helpers / "__pycache__" / "sd_lane.cpython-313.pyc").write_bytes(b"stale")
+        def digests():
+            return runtime.build_digests(library_root=library, dashboard_root=self.dashboard, system_root=self.system)
+        before = digests()
+        for name in (*PACK_MODULES, "sd_sibling"):
+            with self.subTest(module=name):
+                path = helpers / f"{name}.py"
+                path.write_text("# v1\n")
+                added = digests()
+                self.assertNotEqual(added["library_digest"], before["library_digest"])
+                self.assertEqual(added["dashboard_digest"], before["dashboard_digest"])
+                path.write_text("# v2\n")
+                self.assertNotEqual(digests()["library_digest"], added["library_digest"])
+                path.unlink()
+                self.assertEqual(digests(), before)
+
+    def test_the_pack_modules_name_every_bin_module_sd_lane_and_sd_registry_import(self):
+        # A pin that gives `sd_lane` or `sd_registry` (Suggest labels' consent, sd:12212) another bin/ import fails
+        # here, before a server misses its change.
+        from sd_dashboard import PACK_MODULES, pack_folders
+
+        folder, helpers = pack_folders()
+        probe = ("import json, sys; sys.path[:0] = [sys.argv[2]]; sys.path += sys.argv[1::2]; import sd_lane, sd_registry; "
                  "print(json.dumps(sorted(name for name, module in sys.modules.items() "
-                 "if (getattr(module, '__file__', None) or '').startswith(sys.argv[1] + '/'))))")
-        done = subprocess.run([sys.executable, "-I", "-c", probe, str(folder), str(folder.parent / "lib")],
+                 "if (getattr(module, '__file__', None) or '').startswith((sys.argv[1] + '/', sys.argv[3] + '/')))))")
+        done = subprocess.run([sys.executable, "-I", "-c", probe, str(folder), str(folder.parent / "lib"), str(helpers)],
                               capture_output=True, text=True, check=True, cwd=self.root)
         self.assertEqual(json.loads(done.stdout), sorted(PACK_MODULES))
 
@@ -1290,6 +1316,73 @@ class PackLibrary(unittest.TestCase):
         self.assertEqual(marker.read_text(), str(self.source))
 
 
+class PluginModules(unittest.TestCase):
+    """`pack_module` finds a module a registered plugin ships in its `lib/`, after core (sd:15130).
+
+    The name spells the plugin: `sd_<prefix>` or `sd_<prefix>_<rest>`, so `sd_example_part` is the `example` plugin's.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="dashboard-plugin-module-")
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}).start()
+        path = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), path))
+        self.addCleanup(lambda: [sys.modules.pop(name, None) for name in ("sd_example", "sd_example_part")])
+
+    def register(self, *roots):
+        config = self.home / "config" / "sd-ai-command-pack" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"plugins": [str(root) for root in roots]}))
+
+    def plugin(self):
+        root = self.home / "plugin"
+        (root / "lib").mkdir(parents=True)
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}))
+        (root / "lib" / "sd_example.py").write_text("from sd_example_part import PART\nVALUE = 'plugin ' + PART\n")
+        (root / "lib" / "sd_example_part.py").write_text("PART = 'engine'\n")
+        return root
+
+    def test_a_registered_plugins_lib_module_loads_beside_its_siblings(self):
+        from sd_dashboard import pack_module
+
+        self.register(self.plugin())
+        self.assertEqual(pack_module("sd_example").VALUE, "plugin engine")
+        self.assertEqual(pack_module("sd_example_part").PART, "engine")
+
+    def test_without_the_plugin_the_lookup_names_it(self):
+        from sd_dashboard import pack_module
+
+        self.register()
+        with self.assertRaisesRegex(ImportError, "the example plugin, which is not registered"):
+            pack_module("sd_example")
+        root = self.plugin()
+        (root / "lib" / "sd_example.py").unlink()
+        self.register(root)
+        with self.assertRaisesRegex(ImportError, f"the example plugin at {root} ships no lib/sd_example.py"):
+            pack_module("sd_example")
+
+    def test_a_plugin_module_that_breaks_is_an_import_error_that_names_it(self):
+        from sd_dashboard import pack_module
+
+        root = self.plugin()
+        self.register(root)
+        for source in ("def broken(:\n", "1 / 0\n"):
+            (root / "lib" / "sd_example.py").write_text(source)
+            with self.subTest(source=source), self.assertRaisesRegex(ImportError, "sd_example did not load from the example plugin"):
+                pack_module("sd_example")
+
+    def test_core_answers_first_and_a_name_no_plugin_spells_refuses(self):
+        from sd_dashboard import pack_folders, pack_module
+
+        self.assertEqual(Path(pack_module("sd_lib").__file__).parent, pack_folders()[1])
+        for name in ("os", "sd_x", "sd_example.part", "sd_Example"):
+            with self.subTest(name=name), self.assertRaisesRegex(ImportError, "nor a plugin's"):
+                pack_module(name)
+
+
 class LaunchEnvironment(unittest.TestCase):
     """The LaunchAgent carries the installing shell's personal settings."""
 
@@ -1575,8 +1668,8 @@ class DetachedRunners(unittest.TestCase):
     its own and no installed `sd_db`, given `runner_environment()`, as the LaunchAgent's server starts it. A usage
     line on stderr means the module imported; a missing `sd_db` stops it before then."""
 
-    FILES = ("issue_filing", "adversarial", "publish_drain", "research_deck")
-    MODULES = ("hoa_download", "research_experiments", "realm_sweep")
+    FILES = ("issue_filing", "adversarial", "publish_drain")
+    MODULES = ()
 
     def clean(self, home):
         from sd_dashboard import runner_environment

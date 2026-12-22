@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import server, skills_screen
+from sd_dashboard import routes, server, skills_screen
 from sd_db import registry, runner, skills_catalog
 from sd_db.writes import upsert_repo
 
@@ -98,16 +98,37 @@ class SkillStates(BrowserSession):
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item WHERE kind='task' "
                                                  "AND json_extract(fields, '$.skill_review.action')='review'").fetchone()[0], 3)
 
-    def test_the_item_page_offers_each_recorded_proposal_under_one_apply_form(self):
-        item, _, proposals, _ = self.reviewed("sd-trial")
-        page = self.request(f"/item/{item}")[2]
-        forms = re.findall(rf'<form[^>]*action="/api/skill-reviews/{item}/apply"[^>]*>.*?</form>', page, re.S)
-        self.assertEqual(len(forms), 1, page)
-        boxes = re.findall(r'<input[^>]*type="checkbox"[^>]*name="notes"[^>]*>', forms[0])
-        self.assertEqual(len(boxes), 2)
-        self.assertIn("Accept and apply selected", forms[0])
-        for proposal in proposals:
-            self.assertIn(f"{proposal['path']}:{proposal['line_start']}–{proposal['line_end']} · {proposal['body']}", forms[0])
+    def test_details_list_the_open_proposals_and_their_apply_queues_one_build(self):
+        """sd:13654 review: the item page's Apply form went with the page, so Details' Apply proposals is the control. It
+        reads the proposals from the Details read and posts the same route; a second apply finds none open."""
+        item, build, proposals, _ = self.reviewed("sd-trial")
+        self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
+        self.connection.commit()
+        details = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])
+        self.assertEqual([(one["path"], one["lines"], one["body"]) for one in details["proposals"]],
+                         [(one["path"], f"{one['line_start']}–{one['line_end']}", one["body"]) for one in proposals])
+        notes = [one["note"] for one in details["proposals"]]
+        status, _, result = self.post(f"/api/skill-reviews/{item}/apply", {"revision": details["revision"], "notes": notes})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM build WHERE scope='skill-apply'").fetchone()[0], 1)
+
+    def test_details_list_no_proposals_for_another_task_or_a_bad_note(self):
+        plain = self.item("Not a review", kind="task")
+        self.assertEqual(json.loads(self.request(f"/api/tasks/{plain}", headers={"Cookie": self.cookie})[2])["proposals"], [])
+        item, _, _, state = self.reviewed("sd-contrib")
+        markup = json.dumps({"path": "<b>x</b>", "line_start": 1, "line_end": 2, "body": "line\nmore ü"})
+        for body in ("{not json", "[]", '{"path": "x"}', markup):
+            self.note(item, body, kind="proposal")
+        self.connection.commit()
+        listed = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])["proposals"]
+        self.assertEqual(len(listed), 3, listed)
+        self.assertEqual((listed[-1]["path"], listed[-1]["body"]), ("<b>x</b>", "line\nmore ü"))
+
+    def test_details_offers_apply_proposals_through_the_same_route(self):
+        js = (Path(server.__file__).parent / "v2" / "static" / "task-details.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'item.apply'", js)
+        self.assertIn("`/api/skill-reviews/${t.id}/apply`", js)
+        self.assertIn("sd skill apply", js)
 
     def test_applying_both_proposals_queues_one_apply_build_carrying_exactly_them(self):
         item, build, proposals, state = self.reviewed("sd-contrib")
@@ -143,13 +164,11 @@ class SkillStates(BrowserSession):
     def test_the_skill_arms_of_the_dashboard_call_no_git_or_gh(self):
         """Criterion 13's `no git or gh call`, narrowed the way the pack's
         #775 narrowed it: the screen and the two route arms name none of
-        the mutation surfaces. The arms are cut from the route function at
-        its `match =`/`if path ==` lines, so a reordered route still lands in
-        the right segment."""
-        source = inspect.getsource(server)
-        arms = [segment for segment in re.split(r"\n    (?=match = re\.fullmatch\(|if path == )", source)
-                if re.match(r'(?:match = re\.fullmatch\(|if path == )r?"/api/skill', segment)]
-        self.assertEqual(len(arms), 2, [arm.splitlines()[0] for arm in arms])
+        the mutation surfaces. The arms are the handlers the route tables
+        give the two skill addresses (sd:13600), so a moved route still lands."""
+        arms = [inspect.getsource(routes.route_for("POST", path)[0].handler)
+                for path in ("/api/skills/sd-review/try", "/api/skill-reviews/1/apply")]
+        self.assertEqual(len(set(arms)), 2, arms)
         banned = re.compile(r"--method|git push|pr create|subprocess")
         for text in [inspect.getsource(skills_screen), *arms]:
             self.assertIn("skills_catalog", text)

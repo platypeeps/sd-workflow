@@ -29,7 +29,7 @@ adds no collector:
   left out of Health's views and lamps (sd:11202); its Dependabot view
   (`dependabot_document`) holds the Dependabot alerts, once.
 - Credentials (sd:2203): the latest `credentials:nightly` heartbeat that
-  `sd-db credentials` writes each night: presence, validity and expiry,
+  `sd db credentials` writes each night: presence, validity and expiry,
   never a value. Expiry is judged against the request's time.
 - Services (sd:3707): `sd_db.services.inventory`, what `sd services list`
   and Operations > Services read, cut to the long-running user LaunchAgents.
@@ -63,11 +63,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import re
 import shlex
 import sqlite3
-import subprocess
 import sys
 import threading
 import time
@@ -91,7 +91,7 @@ __all__ = ["AREAS", "VIEWS", "document", "part", "summary"]
 AREAS = (
     ("disk", "Disk", "df -kPl · du -k -d 1 per dashboard.disk_storage folder · git worktree list per registered repo",
      ("build output sizes (its presence is read, not its size)", "build output in worktrees not yet merged")),
-    ("cred", "Credentials", "sd-db credentials (nightly) → state heartbeat credentials:nightly", ()),
+    ("cred", "Credentials", "sd db credentials (nightly) → state heartbeat credentials:nightly", ()),
     ("wt", "Worktrees", "the fleet's .git/worktrees registrations", ()),
     ("br", "Branches", "git for-each-ref --merged=origin/HEAD refs/heads per registered repo · "
      "git worktree list against the lane entries that merged", ()),
@@ -101,10 +101,11 @@ AREAS = (
     ("svc", "Services", "sd services list · launchctl print per user LaunchAgent · the dashboard's /health commit", ()),
     ("ctr", "Containers", "collect_ports · machine-setup.sh candidates service · docker ps", ()),
     ("doc", "Doctor", "machine-setup.sh doctor · its ok, WARN and FAIL lines", ()),
-    ("aws", "AWS", "sd-db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
+    ("aws", "AWS", "sd db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
     ("stat", "Service status", "agent-meter.py services (every 5 min) → state heartbeat service-status:<name> per "
-     "dashboard.status_services line", ()),
+     "dashboard.status_services line · ship receipts → each review provider's answers (sd:13613) · "
+     "heartbeat slots:<host> → each host's gate and review slots (sd:13645)", ()),
 )
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
@@ -178,9 +179,9 @@ def _worktree_rows(document) -> list[dict]:
             "id": "wt:ok", "state": "ok", "type": "check",
             "what": "No registration without a directory",
             "detail": f"checked {len(trees)} {_plural(len(trees), 'registration', 'registrations')} "
-                      f"in {repos} {_plural(repos, 'checkout', 'checkouts')} under {root}",
+                      f"in {repos} {_plural(repos, 'checkout', 'checkouts')} under {root}; run the line in each repo",
             "kind": "Worktrees", "facts": {"Registrations": str(len(trees)), "Root": root},
-            "cli": "git worktree list --porcelain  # per repo",
+            "cli": "git worktree list --porcelain",
         })
     return rows
 
@@ -327,9 +328,9 @@ def _protection_rows(found: list[dict]) -> tuple[list[dict], dict]:
         # An empty registry is not a protected fleet.
         rows.append({"id": "prot:none", "state": "unknown", "type": "check",
                      "what": "No repository registered: protection has nothing to read",
-                     "detail": "register one with sd-db repo add PATH, then run sd shadow sync",
+                     "detail": "register one with sd db repo add PATH, then run sd shadow sync",
                      "kind": "Branch protection", "facts": {"Registered": "0"},
-                     "cli": "sd-db repo add PATH && sd shadow sync"})
+                     "cli": "sd db repo add PATH && sd shadow sync"})
         return rows, {"counts": dict.fromkeys(ORDER, 0), "checks": [label for _, label in CHECKS], "columns": [],
                       "reasons": [], "at": None}
     order = sorted(rows, key=lambda row: (ORDER[row["status"]], -row["gaps"], row["name"]))
@@ -389,9 +390,9 @@ def _branch_rows(scan: dict) -> list[dict]:
     if not rows and scan["repos"]:
         repos = scan["repos"]
         rows.append({"id": "br:ok", "state": "ok", "type": "check", "what": "No merged branch left undeleted",
-                     "detail": f"checked the local branches of {repos} {_plural(repos, 'repo', 'repos')} against origin/HEAD",
+                     "detail": f"checked the local branches of {repos} {_plural(repos, 'repo', 'repos')} against origin/HEAD; run the line in each registered repo",
                      "kind": "Branches", "facts": {"Repos": str(repos)},
-                     "cli": "git -C <repo> branch --merged origin/HEAD  # per registered repo"})
+                     "cli": "git -C <repo> branch --merged origin/HEAD"})
     rows.extend(_merged_worktree_rows(scan.get("worktrees")))
     if scan["no_default"]:
         rows.append(_unread_repos(scan["no_default"], "br", "no origin/HEAD, so nothing says which branch is the default",
@@ -403,8 +404,8 @@ def _branch_rows(scan: dict) -> list[dict]:
         # An empty registry is not a fleet with nothing to delete.
         rows.append({"id": "br:none", "state": "unknown", "type": "check",
                      "what": "No repository registered: Branches has nothing to read",
-                     "detail": "register one with sd-db repo add PATH", "kind": "Branches",
-                     "facts": {"Registered": "0"}, "cli": "sd-db repo add PATH"})
+                     "detail": "register one with sd db repo add PATH", "kind": "Branches",
+                     "facts": {"Registered": "0"}, "cli": "sd db repo add PATH"})
     return rows
 
 
@@ -543,11 +544,11 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
         rows.append({
             "id": "build:merged", "state": "ok", "type": "check", "what": "No merged worktree keeps build output",
             "detail": f"checked {', '.join(name + '/' for name in health_collectors.BUILD_DIRS)} in {build['checked']} registered "
-                      f"{_plural(build['checked'], 'worktree', 'worktrees')}",
+                      f"{_plural(build['checked'], 'worktree', 'worktrees')}; run the line in each repo, then ls -d <path>/{{target,node_modules,.venv}}",
             "kind": "Disk · worktree build output",
             "facts": {"Rule": "delete build output once the PR merges (2026-09-25)", "Checked": f"{build['checked']} worktrees",
                       "Found": "0 merged with build output"},
-            "cli": "git worktree list --porcelain  # per repo, then ls -d <path>/{target,node_modules,.venv}",
+            "cli": "git worktree list --porcelain",
         })
     if build["unread"]:
         rows.append({"id": "build:unread", "state": "unknown", "type": "check",
@@ -721,7 +722,7 @@ def _security_rows(found: list[dict], *, now: str) -> tuple[list[dict], dict]:
 EXPIRY_CAUTION, EXPIRY_WARNING = 30, 7
 #: A heartbeat older than this means the nightly job has stopped.
 CREDENTIALS_STALE_HOURS = 48
-CREDENTIALS_CLI = "sd-db credentials"
+CREDENTIALS_CLI = "sd db credentials"
 
 
 def read_credentials(connection: sqlite3.Connection) -> tuple[str, dict] | None:
@@ -908,6 +909,66 @@ def _status_rows(found: list[dict], *, now: str, removed: bool = False) -> tuple
     return rows, extra
 
 
+def _provider_rows(connection: sqlite3.Connection, *, now: str) -> list[dict]:
+    """sd:13613: a row per review provider with an answer in the last `reads.PROVIDER_DAYS` days of ship receipts, its
+    unusable share; one sitting out sd-review's cooldown is caution. A rate limit or refusal is no answer."""
+    moment = _when(now)
+    since = datetime.fromtimestamp(moment.timestamp() - reads.PROVIDER_DAYS * 86400, timezone.utc).isoformat()
+    rows = []
+    for name, one in sorted(reads.provider_health(reads.provider_answers(connection, since=since), now=now).items()):
+        rate = round(100 * one["unusable"] / one["answers"])
+        left = max(1, round((_when(one["cooling_until"]).timestamp() - moment.timestamp()) / 60)) if one["cooling_until"] else 0
+        rows.append({
+            "id": f"stat:provider:{name}", "state": "caution" if left else "ok", "type": "review provider",
+            "what": f"{name}: {one['unusable']} of {one['answers']} answers unusable ({rate}%)",
+            "detail": (f"{one['streak']} unusable in a row: sd-review reads it last for {left}m more, then tries it again"
+                       if left else f"{one['streak']} unusable since its last usable answer"),
+            "kind": "Review provider", "cli": "sd-review --explain",
+            "facts": {"Provider": name, "Answers": str(one["answers"]), "Unusable": str(one["unusable"]),
+                      "Failure rate": f"{rate}%", "In a row": str(one["streak"]),
+                      "Window": f"{reads.PROVIDER_DAYS} days of ship receipts"},
+            "problem": [name, bool(left)]})
+    return rows
+
+
+def _slot_rows(connection: sqlite3.Connection) -> list[dict]:
+    """sd:13645: a row per host naming who holds its gate and review slots, as its last slot taken or given back
+    left them; a summary that does not parse is unknown, never idle."""
+    rows = []
+    for key, stamp, body in reads.slot_heartbeats(connection):
+        host = key.removeprefix("slots:")
+        try:
+            summary = json.loads(body) if isinstance(body, str) else None
+        except ValueError:
+            summary = None
+        summary = summary if isinstance(summary, dict) else {}
+        pools = summary.get("pools")
+        if not isinstance(pools, dict) or not all(isinstance(pools.get(name), dict) for name in ("gate", "review")):
+            rows.append({"id": f"stat:slots:{host}", "state": "unknown", "type": "slot mirror",
+                         "what": f"{host}: slot summary not read", "detail": "the row does not parse",
+                         "kind": "Slots", "facts": {"Host": host, "Written": stamp or "never"}, "problem": [host, "unread"]})
+            continue
+        at = str(summary.get("at") or stamp)
+        held = {name: [one for one in pools[name].get("held") or [] if isinstance(one, dict)] for name in ("gate", "review")}
+        more = {name: pools[name].get("more") for name in held}
+        counts = {name: len(held[name]) + (value if isinstance(value, int) else 0) for name, value in more.items()}
+        lines = [f"{name} slot {one.get('slot')}: {one.get('label') or 'unlabelled'} (pid {one.get('pid') or '?'}) "
+                 f"since {one.get('since') or '?'}" for name in held for one in held[name]]
+        rows.append({
+            "id": f"stat:slots:{host}", "state": "ok", "type": "slot mirror",
+            "what": f"{host}: {counts['gate']} gate {_plural(counts['gate'], 'slot', 'slots')} held, {counts['review']} review",
+            "detail": "; ".join(lines) + f" (as of {at})" if lines else f"no slot held as of {at}",
+            "kind": "Slots", "cli": "sd gate status",
+            "facts": {"Host": host, "Gate held": str(counts["gate"]), "Review held": str(counts["review"]), "As of": at},
+            "problem": [host, str(counts["gate"]), str(counts["review"])]})
+    return rows
+
+
+def _with_providers(found: tuple[list[dict], dict], connection: sqlite3.Connection, *, now: str) -> tuple[list[dict], dict]:
+    """Service status's rows, then the review providers' (sd:13613), then each host's slots (sd:13645)."""
+    return [*found[0], *_provider_rows(connection, now=now), *_slot_rows(connection)], found[1]
+
+
 DOCTOR_CLI = "local-machine-setup/machine-setup.sh doctor"
 DOCTOR_STATE = {"FAIL": "warning", "WARN": "caution"}
 
@@ -939,14 +1000,8 @@ def _doctor_rows(found: dict) -> tuple[list[dict], dict]:
 SERVICE_STATE = {"running": "ok", "idle": "caution", "unloaded": "caution", "failed": "warning", "unknown": "unknown"}
 
 
-def read_services(connection: sqlite3.Connection, backend=None) -> dict:
-    """`sd services list`'s inventory; the seam a test fills, since a real read runs launchctl."""
-    from sd_db import services
-
-    try:
-        return services.inventory(connection, backend=backend)
-    except subprocess.SubprocessError as failure:
-        raise RuntimeError(f"launchctl gave no answer: {failure}") from failure
+#: Services' reader (pack sd:14502); named here, the seam a test replaces.
+read_services = health_collectors.read_services
 
 
 #: The user LaunchAgents Services lists only when their last run failed, by `sd_db.services` category.
@@ -1008,10 +1063,10 @@ def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[d
             row["type"], row["kind"] = "dashboard service", "Service · this dashboard"
             row["kickstart"] = f"launchctl kickstart -k gui/{os.getuid()}/{label}"
             facts["Served commit"] = served_commit or "unknown"
+            from . import secret_retry
             from .v2 import plugins
-
             facts["Plugin heads"], skipped = _plugin_rows(plugins.LOADED, plugins.SKIPPED)
-            rows.extend(skipped)
+            rows.extend(skipped + secret_retry.rows(secret_retry.UNSET))  # sd:15442
             try:
                 behind = runtime.served_behind(served_commit)
             except runtime.RuntimeRefused as failure:
@@ -1033,8 +1088,8 @@ def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[d
 #: longest, so this is that figure and a margin; a reader still running at it is its area's error.
 PAGE_SECONDS = 13.0
 #: The areas whose reader walks subprocesses, each on its own scan thread; Protection, Dependencies, Security and
-#: Credentials read only the database, on this thread.
-POOLED = ("disk", "wt", "br", "ports", "ctr", "doc")
+#: Credentials read only the database, on this thread. Services reads the database first, launchctl on its thread.
+POOLED = ("disk", "wt", "br", "ports", "svc", "ctr", "doc")
 #: How long a doctor answer stands before a page read starts another run, and how long a page waits on a run in flight
 #: when no answer is kept.
 DOCTOR_FRESH_SECONDS = 600
@@ -1191,24 +1246,23 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
     # The storage folders' row, on this thread too (sd:5109); a failed read is the answer's `problem`, never a raise.
     storage = health_collectors.storage_list(connection) if disk is None else None
 
-    def registered() -> list[str]:
-        if isinstance(known, Exception):
-            raise known
-        return known
-
-    def merged() -> dict:
-        if isinstance(heads, Exception):
-            raise heads
-        return heads
+    def held(found):
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     read_fleet = fleet or fleet_module.collect
     collect_ports = _Once(ports or ports_screen._collect)
     read_protection = protection or protection_module.rows
     read_creds = credentials or read_credentials
-    scan_disk = disk or (lambda connection: health_collectors.disk_scan(connection, listed=storage, repo_paths=registered()))
+    scan_disk = disk or (lambda connection: health_collectors.disk_scan(connection, listed=storage, repo_paths=held(known)))
     scan_branches = branches or (lambda connection: health_collectors.branch_scan(
-        connection, repo_paths=registered(), heads=merged()))
+        connection, repo_paths=held(known), heads=held(heads)))
     read_doctor = doctor or (lambda: health_collectors.doctor_scan())
+    try:  # Services' database part, on this thread too; launchctl runs on its scan thread (sd:14502).
+        observe_services = read_services(connection, services)
+    except Exception as failure:  # noqa: BLE001 - raised again in the area's reader, under that area's guard
+        observe_services = failure
     return {
         "disk": lambda: _disk_rows(scan_disk(connection)),
         "wt": lambda: _fleet_rows(read_fleet("sessions")),
@@ -1218,11 +1272,12 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "prot": lambda: _protection_rows(read_protection(connection)),
         "sec": lambda: _security_rows(read_protection(connection), now=now),
         "cred": lambda: _credential_rows(read_creds(connection), now=now),
-        "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
+        "svc": lambda: _service_rows(held(observe_services)(), served_commit=served_commit),
         "doc": lambda: _doctor_rows(read_doctor()),
         "aws": lambda: _aws_rows(read_creds(connection), now=now),
-        "stat": lambda: _status_rows(usage_screen.services(connection, now=now), now=now,
+        "stat": lambda: _with_providers(_status_rows(usage_screen.services(connection, now=now), now=now,
                                      removed=usage_screen.ever_read(connection, usage_screen.STATUS_PREFIX)),
+                                        connection, now=now),
     }
 
 

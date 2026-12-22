@@ -14,6 +14,7 @@ import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from sd_db import connect
@@ -269,8 +270,9 @@ class WindowedGh:
             return 0, "", ""
         query = next(value[2:] for value in argv if value.startswith("q="))
         lower, upper = map(parse_iso, query.split("updated:", 1)[1].split(".."))
+        # `indexedAt`: when the index last saw the row, which may lag its `updatedAt` (sd:14729).
         selected = [value for value in self.nodes
-                    if lower <= parse_iso(value["updatedAt"]) <= upper]
+                    if lower <= parse_iso(value.get("indexedAt", value["updatedAt"])) <= upper]
         if not query.startswith("author:@me "):
             selected = []
         offset = next((int(value[6:]) for value in argv if value.startswith("after=")), 0)
@@ -349,10 +351,45 @@ class CompleteCoverage(SyncCase):
         self.assertIn("second-page failure", result.reason)
         self.assertIsNone(read_watermark(self.connection))
 
-    def test_a_result_outside_the_frozen_interval_refuses_coverage(self):
+    def test_a_result_outside_the_frozen_interval_is_skipped_on_one_line(self):
+        """sd:14729: the author search returned a row dated outside its window, and the hourly run failed.
+
+        The row is skipped and named once; coverage stays complete and the cursor moves. A later
+        update lands in the next window, which starts where this one ended."""
         result = sync(self.connection, now=self.now, since=self.now, runner=Gh(nodes=[node(11)]))
+        self.assertTrue(result.ok, result.reason)
+        self.assertTrue(result.watermark_moved)
+        self.assertTrue(all(window["complete"] for window in result.coverage), result.coverage)
+        self.assertEqual(read_watermark(self.connection), iso(self.now))
+        self.assertNotIn(node(11)["url"], self.shadow())
+        skipped = [line for line in result.report() if "outside its window" in line]
+        self.assertEqual(skipped, [f"shadow sync: skipped 1 search row dated outside its window: "
+                                   f"{node(11)['url']} at 2026-09-05T10:00:00Z"])
+
+    def test_many_skipped_rows_name_three_and_count_the_rest(self):
+        result = sync(self.connection, now=self.now, since=self.now, runner=Gh(nodes=[node(n) for n in range(5)]))
+        self.assertTrue(result.ok, result.reason)
+        (line,) = [line for line in result.report() if "skipped" in line]
+        self.assertTrue(line.startswith("shadow sync: skipped 5 search rows dated outside their window: "), line)
+        self.assertTrue(line.endswith("; +2"), line)
+
+    def test_a_row_dated_in_another_split_range_of_the_window_is_kept(self):
+        """Review: a split range's row dated in its sibling range lies inside the run's window; skipping it
+        would move the cursor past it."""
+        start = self.now - timedelta(seconds=1100)
+        nodes = [{**node(number), "updatedAt": iso(start + timedelta(seconds=number))} for number in range(1101)]
+        lagged = {**node(5000), "indexedAt": iso(start + timedelta(seconds=10)),
+                  "updatedAt": iso(start + timedelta(seconds=1000))}
+        result = sync(self.connection, now=self.now, since=start, runner=WindowedGh([*nodes, lagged]))
+        self.assertTrue(result.ok, result.reason)
+        self.assertIn(lagged["url"], self.shadow())
+        self.assertEqual([line for line in result.report() if "skipped" in line], [])
+
+    def test_a_result_with_no_readable_timestamp_still_refuses_coverage(self):
+        result = sync(self.connection, now=self.now, since=self.now,
+                      runner=Gh(nodes=[{**node(11), "updatedAt": "not a time"}]))
         self.assertFalse(result.ok)
-        self.assertIn("outside the requested interval", result.reason)
+        self.assertIn("search result timestamp is invalid", result.reason)
         self.assertIsNone(read_watermark(self.connection))
 
     def test_same_second_saturation_holds_cursor_and_marks_heartbeat_failed(self):
@@ -1190,11 +1227,24 @@ class TheLinks(SyncCase):
         self.assertEqual(self.links(), {"1": (None, None)})
 
 
+#: Repository reads that do not prove the 404's repository reads (sd:13715 review): each keeps the row unknown.
+UNPROVEN: tuple[tuple[str, tuple[int, Any]], ...] = (("not found", (404, {"message": "Not Found"})), ("forbidden", (403, {})), ("gone", (410, {})),
+            ("not an object", (200, ["x"])), ("empty object", (200, {})), ("message only", (200, {"message": "x"})),
+            ("number name", (200, {"full_name": 5})), ("another repository", (200, {"full_name": "example-org/else"})),
+            ("blank name", (200, {"full_name": ""})))
+
+
+def not_found_under(slug, answer):
+    """A read answering 404 for every issue or pull of `slug` and `answer` for the repository itself."""
+    return lambda path: answer if path == f"repos/{slug}" else (404, {"message": "Not Found"})
+
+
 class QueryGh(Gh):
     """A `gh` that answers each search from `answer(query)`, or fails the ones `failing(query)` names."""
 
-    def __init__(self, answer, *, failing=lambda query: False, count=None, read=None):
+    def __init__(self, answer, *, failing=lambda query: False, count=None, read=None, repository=()):
         super().__init__()
+        self.repository = repository
         self.answer = answer
         self.failing = failing
         self.counted = count
@@ -1204,8 +1254,10 @@ class QueryGh(Gh):
     def __call__(self, argv):
         if argv[:2] == ["gh", "auth"]:
             return super().__call__(argv)
-        if argv[:3] == ["gh", "api", "--include"] and ("/issues/" in argv[-1] or "/pulls/" in argv[-1]):
-            # A direct issue or pull read: `read(path)` answers `(status, payload)`, or None for a gh failure.
+        if argv[:3] == ["gh", "api", "--include"] and (
+                "/issues/" in argv[-1] or "/pulls/" in argv[-1] or argv[-1] in self.repository):
+            # A direct issue or pull read, or a repository read `repository` names (sd:13715): `read(path)`
+            # answers `(status, payload)`, or None for a gh failure.
             self.paths.append(argv[-1])
             answer = self.read(argv[-1]) if self.read else None
             if answer is None:
@@ -1404,6 +1456,21 @@ class TheIntakeSearch(SyncCase):
                 report = [line for line in result.report() if "intake sweep incomplete" in line]
                 self.assertTrue(report and node(1)["url"] in report[0], result.report())
 
+    def test_an_absent_issue_that_reads_404_closes_only_when_its_own_repository_reads(self):
+        """sd:13715 review: the intake sweep's read of an absent issue closes it on a 404 only when the
+        repository read names that repository; any other answer keeps it open and named."""
+        for name, answer, state in (*((name, answer, "open") for name, answer in UNPROVEN),
+                                    ("reads", (200, {"full_name": self.REPO}), "closed")):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM shadow")
+                self.connection.execute("DELETE FROM state")
+                self.connection.execute(
+                    "INSERT INTO shadow (tracker, repo, url, number, kind, title, state, first_seen, last_seen) "
+                    "VALUES ('github', ?, ?, 1, 'issue', 'old', 'open', 't1', 't1')", (self.REPO, node(1)["url"]))
+                sync(self.connection, now=self.now, runner=QueryGh(
+                    lambda query: [], read=not_found_under(self.REPO, answer), repository=[f"repos/{self.REPO}"]))
+                self.assertEqual(self.reasons()["1"][0], state)
+
     def test_the_read_closes_a_row_only_on_its_own_answer(self):
         """A closed state, a pull request, or another number closes the row. A
         transferred or converted issue that still answers open under the
@@ -1432,7 +1499,8 @@ class TheIntakeSearch(SyncCase):
         """Pack sd:5415. GitHub answers 410 for a deleted issue and for every
         issue of a repository whose Issues are disabled: no open issue is
         there, and no later read will say otherwise. A 404 stays unknown
-        (above): a token without access to a private repository gets one too."""
+        while its repository does not read (above): a token without access to a
+        private repository gets one too."""
         for message in ("Issues are disabled for this repo", "This issue was deleted"):
             with self.subTest(message):
                 self.connection.execute("DELETE FROM shadow")
@@ -1635,6 +1703,37 @@ class TheStaleRead(SyncCase):
         self.assertEqual(self.row(3)["state"], "open")
         self.assertTrue(any(self.url(3) in line for line in result.report()), result.report())
 
+    def test_a_not_found_row_in_a_repository_that_reads_closes(self):
+        """sd:13715: a deleted issue or pull answers 404 on every run while its repository reads, so the token
+        sees the repository and the row is gone: it closes with no date, as a 410 does, and is not read again."""
+        def read(path):
+            return (200, {"full_name": self.OTHER}) if path == f"repos/{self.OTHER}" else (404, {"message": "Not Found"})
+
+        self.stored(3)
+        url = self.url(3)
+        runner = QueryGh(lambda query: [], read=read, repository=[f"repos/{self.OTHER}"])
+        result = sync(self.connection, now=self.now, runner=runner)
+        self.assertEqual(runner.paths, [f"repos/{self.OTHER}/issues/3", f"repos/{self.OTHER}"])
+        self.assertEqual((self.row(3)["state"], self.row(3)["closed_at"]), ("closed", None))
+        self.assertFalse(any(url in line for line in result.report()), result.report())
+        again = QueryGh(lambda query: [], read=read, repository=[f"repos/{self.OTHER}"])
+        sync(self.connection, now=self.now + timedelta(hours=1), runner=again)
+        self.assertEqual(again.paths, [])
+
+    def test_a_not_found_row_whose_repository_does_not_read_stays_open(self):
+        """A repository read that fails, is refused or does not name the repository leaves the row unknown."""
+        for name, answer in UNPROVEN:
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM shadow")
+                self.connection.execute("DELETE FROM state")
+                self.stored(3)
+                url = self.url(3)
+                result = sync(self.connection, now=self.now, runner=QueryGh(
+                    lambda query: [], read=lambda path, answer=answer: answer if path == f"repos/{self.OTHER}"
+                    else (404, {"message": "Not Found"}), repository=[f"repos/{self.OTHER}"]))
+                self.assertEqual(self.row(3)["state"], "open")
+                self.assertTrue(any(url in line for line in result.report()), result.report())
+
     def test_an_open_answer_is_a_sighting_and_is_not_read_again_at_once(self):
         self.stored(3)
         result = sync(self.connection, now=self.now, runner=QueryGh(lambda query: [], read=lambda path: self.read(3)))
@@ -1753,6 +1852,19 @@ class TheRevisit(SyncCase):
                               runner=QueryGh(lambda query: [], read=lambda path, answer=answer: answer))
                 self.assertEqual(self.states(), {url: ("open", None, None)})
                 self.assertTrue(any(url in line for line in result.report()), result.report())
+
+    def test_a_not_found_pull_closes_only_when_its_own_repository_reads(self):
+        """sd:13715 review: a pull 404 closes the row only when the repository read names that repository."""
+        for name, answer, state in (*((name, answer, "open") for name, answer in UNPROVEN),
+                                    ("reads", (200, {"full_name": self.REPO}), "closed"),
+                                    ("reads, another case", (200, {"full_name": self.REPO.upper()}), "closed")):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM shadow")
+                self.connection.execute("DELETE FROM state")
+                url = self.stored(3)
+                sync(self.connection, now=self.now, runner=QueryGh(
+                    lambda query: [], read=not_found_under(self.REPO, answer), repository=[f"repos/{self.REPO}"]))
+                self.assertEqual(self.states()[url][0], state)
 
     def test_a_redirect_folds_the_row_into_the_new_url(self):
         """A transferred repository answers the old url under the new one."""

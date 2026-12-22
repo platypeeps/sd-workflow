@@ -109,13 +109,13 @@
     const reopen = (o, acked) => write(`/api/reports/${o.n}/reopen`, { revision: acked.revision }).then(() => true);
     const task = on => ({ id: `${on}.task`, on, label: 'Make task', does: 'Opens Capture to file a task about this report.', key: 'k', risk: 'safe', journal: () => 'new', cli: o => `sd task add --priority 3 ${shq(o.label)}`, run: o => { shell.capture(o, '', `${on}.task`); return null; } }); // the filed task is the write
     // sd:5886: the server prints the job's log, as commands.js's Show log does, and Details shows it under the report.
-    const log = on => ({ id: `${on}.log`, on, label: 'Show log', does: 'Prints the job\'s last 200 log lines in Details.', key: 'l', risk: 'safe', executes: true, when: o => logOf(o) || 'this report came from sd-db, not a job log', cli: o => window.commands.logLine(o.job),
+    const log = on => ({ id: `${on}.log`, on, label: 'Show log', does: 'Prints the job\'s last 200 log lines in Details.', key: 'l', risk: 'safe', executes: true, when: o => logOf(o) || 'this report came from sd db, not a job log', cli: o => window.commands.logLine(o.job),
       sends: o => `POST /api/actions/run {action: job.log, job: ${o.job}}`, run: o => window.commands.runAction(o, 'job.log', { job: o.job }) });
     C.register(
       // build: Acknowledge posts /api/reports/<n>/acknowledge with the report's revision, the route v1's form posts. It is off,
       // with the library's reason, for a report an open followup holds or whose fields cannot be read.
       // The design's risk, 'undo': reporting.reopen moves the report back to the status it was acknowledged from (sd:2395). It
-      // was 'confirm' while sd-db had no verb that reopens a report (operator ruling, sd:2121).
+      // was 'confirm' while sd db had no verb that reopens a report (operator ruling, sd:2121).
       { id: 'report.ack', on: 'report', label: 'Acknowledge', does: 'Marks the report done; Undo puts it back.', key: 'a', icon: 'check', risk: 'undo', journal: o => o.n, bulk: true, primary: o => o.open && !o.source.login, executes: true,
         when: o => !o.open ? 'already acknowledged' : !o.source.fields_read ? `its fields cannot be read: sd reports acknowledge ${o.n} finishes it`
           : o.source.followups.length ? `an open action holds it: sd note resolve ${o.source.followups[0]}` : true,

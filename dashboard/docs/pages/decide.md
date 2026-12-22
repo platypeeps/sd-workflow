@@ -13,7 +13,7 @@ the ruling and resolves the question, as
 batch's questions are not rows here; one line counts them and opens Scoring.
 
 Scoring is the labelling queue (sd:3709; the Review page until sd:5781). A
-batch is a task filed by `sd-db review file`; its questions are question
+batch is a task filed by `sd db review file`; its questions are question
 notes, and a label is the Decisions ruling. `GET /api/review`
 (`review_screen.document`) lists the open batches, nightly suggestions first,
 then by age, with each open question. A blind or sealed batch sends only the
@@ -25,7 +25,7 @@ recommendation. A label posts `/api/review/rule` under the batch revision the
 page read, one per question, so a batch that changed is refused (409) and gets
 no more writes that run; the toast and each row name what did not land. Its
 Undo posts `/api/review/withdraw`. `GET /api/review/<item>/export` downloads a
-batch's labels, the lines `sd-db review export` writes. The digits and j / k
+batch's labels, the lines `sd db review export` writes. The digits and j / k
 act on Scoring only.
 
 Each tab counts what waits there. The rail badge is their sum: the

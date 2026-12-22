@@ -3,9 +3,11 @@ question note: `/api/decisions` reads them and `/api/decisions/answer` records a
 last week's rulings group by session, and `/api/decisions/reverse` reopens the question a ruling answered (pack sd:6015). Scoring (sd:3709,
 the Review page until sd:5781) is the labelling queue: `/api/review` lists the open batches and their open questions; a
 label posts `/api/review/rule` and its undo `/api/review/withdraw`; a batch's labels download from
-`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd-db review` runs (`review_screen`). Suggest labels
+`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd db review` runs (`review_screen`). Suggest labels
 posts `/api/review/suggest` (sd:12212, `review_suggest`): the `fallback` provider role suggests an option for one
-selected question, never a label; the read's `suggest` says which provider a press asks, or why none."""
+selected question, never a label; the read's `suggest` says which provider a press asks, or why none.
+Ideas also shows the news leads: `/api/triage/leads` reads them (`triage.leads`, sd:14362), and their bulk Decline posts
+Today's `/api/triage/decline`."""
 
 from __future__ import annotations
 
@@ -52,6 +54,12 @@ def _read(read):
             "suggest": review_suggest.available(read.connection)}
 
 
+def _leads(read):
+    from ... import triage
+
+    return triage.leads(read.connection, now=read.now)
+
+
 def _export(read):
     import re
 
@@ -90,7 +98,7 @@ PAGE = Page(
          Api("/api/decisions/reverse", write=_reverse),
          Api("/api/review", _read), Api(pattern=EXPORT, example="/api/review/7/export", read=_export),
          Api("/api/review/rule", write=_rule), Api("/api/review/withdraw", write=_withdraw),
-         Api("/api/review/suggest", write=_suggest)),
+         Api("/api/review/suggest", write=_suggest), Api("/api/triage/leads", _leads)),
     count="/api/decisions",
     live=True,
 )

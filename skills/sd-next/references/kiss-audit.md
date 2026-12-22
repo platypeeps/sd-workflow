@@ -29,7 +29,7 @@ The audit's window is those 7 days, so every run this week reads the same commit
 
 ## 1. New mechanisms
 
-Run `sd-db repo list` and take the rows whose third field is `yes`: the managed repositories.
+Run `sd db repo list` and take the rows whose third field is `yes`: the managed repositories.
 `<path>` below is that row's path with a leading tilde written out as the home folder's absolute path: inside single quotes a tilde stays a literal character.
 For each, read `git -C '<path>' log origin/HEAD --since='<from> 00:00' --until='<YYYY-MM-DD> 00:00'` and its diffs.
 List each new command or subcommand, flag, config key, state store, gate or check, file kind and document, with its commit.
@@ -40,8 +40,8 @@ Count net lines per repository.
 
 Run `sd skill list --usage --json`.
 Take each skill whose last use is more than 60 days before that Monday, or never used and in `contrib/` for longer than that.
-Drop each skill a ruling kept: run `sd store items --grep 'Retire skills unused' --json`, and for each item whose `ref` field starts `skill-retire:`, read its notes as above.
-Drop the skill when a decision note there keeps it, naming it by its exact full name, not as part of a longer name.
+Drop each skill a ruling kept, on whatever item it was ruled: for each skill, run `sd store items --grep '<name>' --json` and `sd store items --grep '<name>' --parked --json`, and read the notes of each row with `sd task show <id> --json`.
+Drop the skill when a note of `kind` decision there keeps it, naming it by its exact full name, not as part of a longer name.
 If any remain, run exactly one `sd task add 'Retire skills unused 60 days: week to <date>' --priority 3 --no-repo --ref skill-retire:<YYYY-MM-DD> --body='<lines>'`, one line each: retire skill `<name>`, last `<date or never>`.
 That one call is the whole write: a refusal that names an item already carrying the ref means it is filed.
 
@@ -54,7 +54,7 @@ List each added `prd.md` as `<repo> starts new work in prd.md: <path>`.
 
 ## 3a. Review friction
 
-Run this step on the hub only, where `sd-db fence` exits 0: its database holds every lane's blocker and lane-failure notes.
+Run this step on the hub only, where `sd db fence` exits 0: its database holds every lane's blocker and lane-failure notes.
 Elsewhere skip it.
 Read only: each command here prints, and none writes.
 
@@ -86,6 +86,39 @@ These lines count toward the 10 question notes step 5 stops at, like every other
 ## 4. File the grill
 
 Build the findings, one line each, the ones most worth a question first: the new mechanisms, the drift, the review friction, each lane entry `sd today` shows running or pending for more than a day, and each ruling a commit in the window contradicts.
+
+Check each finding against earlier rulings and existing mechanisms before it enters the body; these lookups only read.
+Why: unchecked, one grill proposed a refusal that already existed and reversed operator rulings.
+Its terms are its subject, each file it names, each name its fix adds or removes (a command, a flag, a config key, a refusal text), and the item it names, as the term `sd:<n>`.
+Why `sd:<n>`: a decision note or a rule line may cite the item and share no other term with the finding.
+
+1. Rulings: for each term, run `sd store items --grep='<term>' --json`, and again with `--parked`, which the plain read leaves out.
+   For each row, run `sd task show <id> --json` and read every note on it whose `kind` is decision, with its `id` and `timestamp`, not only the notes its `matches` names.
+   A ruling's body may hold only the answer, as `Ruling on note #<id>: keep`: read it with the question it names.
+2. Mechanisms: for each term and each managed repository, run `git -C '<path>' grep -n -I -F -e '<term>' origin/HEAD --`.
+   Exit 1 means no hit. A hit in CLAUDE.md, AGENTS.md or `.claude/rules/` is a repository rule line, cited by its path and line.
+   Both searches match `sd:<n>` as text: keep its hit only where it stands as a whole token, as the binding rules below say.
+
+These hits are candidates, never rulings by themselves: a word a hit shares with the finding binds nothing.
+A candidate binds the finding only when one of these holds:
+
+- A decision note decides the change the finding proposes: its subject is the mechanism the fix adds, removes or changes, and it states an outcome for it, as `Keep the cap at 4 builders because of memory pressure`.
+  This holds for a note recorded with `--kind decision` alone, the way agents record routine rulings, and for one recorded with `--answers`, whose subject is the question its `Ruling on note #<id>` link names.
+- A rule line in a repository's committed CLAUDE.md, AGENTS.md or `.claude/rules/*.md` states policy for the mechanism the finding's fix adds, removes or changes, with or without a cite, as `Run at most 4 code-writing builders per machine`.
+- A decision note or a rule line cites the finding's item as `sd:<n>`, a whole token with no digit after it (`sd:144550` does not cite `sd:14455`), or the finding's fix edits or deletes that rule line.
+
+A decision or a rule line about another mechanism stays a candidate, even when it shares words with the finding: the term in an item title, in an aside, in the question of another ruling or in a rule on something else.
+Why: a shared word on an item title, on the ruling of an unrelated question or on a rule that only mentions it read as a ruling the operator never made.
+Drop every other candidate: it enters no `Rulings read` list and blocks no recommendation.
+
+Then, for each finding:
+
+- Its fix already exists in the code: drop the finding, or reword it to the gap the code leaves, naming the file that holds the mechanism.
+- Its change reverses a binding ruling: cite the ruling as `#<id>` with its date, or a rule line by its path, and recommend keeping it.
+  Recommend the reversal only when a commit or note dated inside the window shows new evidence against the ruling, and name that evidence in the line.
+- End its line with `Rulings read: #<id>, #<id>` or `Rulings read: none found`, naming only binding rulings, so its question names each one that binds it.
+- A lookup that fails, or exits above 1, is no answer: end the line `Rulings read: lookup failed`, and recommend no change.
+
 With no finding, file nothing and stop.
 Otherwise run exactly one `sd task add 'KISS audit and grill: week to <date>' --priority 3 --no-repo --ref grill:<YYYY-MM-DD> --body='<lists>'`.
 A refusal that names an item already carrying the ref means another run filed it: seed that item.
@@ -101,6 +134,7 @@ Go down the body from line 1, and stop when the item holds 10 question notes, ea
 Skip a line when a question note, open or answered, starts with its `[<n>] `; on an item an older procedure seeded, also skip a line one of its untagged questions already asks about, and a line that is no finding.
 Else file its question.
 File each with one `sd task note N --kind question --body='[<n>] <question>'` call; its body is that line, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
+The line's `Rulings read:` part stays in the question; when it cites a ruling, the recommended option keeps that ruling unless the line names new evidence.
 If any of these writes is refused, stop the run there: write no mark, so the next run's opening step finishes the item.
 After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one, and the walk closes the item only once it holds the mark.
 A run that stops before the mark leaves the item unfinished, and the next run's opening step finishes it.

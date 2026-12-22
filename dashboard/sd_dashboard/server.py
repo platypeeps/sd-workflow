@@ -24,7 +24,6 @@ a writer only after the request and finite action vocabulary are validated.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import hmac
 import json
@@ -43,7 +42,7 @@ from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import sd_db
 from sd_db import workflow
@@ -51,8 +50,8 @@ from sd_db.database import schema_version
 from sd_db.errors import SdDbError
 from sd_db.schema import SCHEMA_VERSION
 
-from . import auth, caching, runtime, screens
-from .pages import error_page
+from . import auth, caching, documents, runtime
+from .markup import escape
 
 __all__ = ["CSP", "Dashboard", "SECURITY_HEADERS", "build", "capture_followup", "main", "route"]
 
@@ -73,7 +72,7 @@ SECURITY_HEADERS = (
 
 STATIC = caching.STATIC
 
-#: The one CSS file and the one JavaScript file, and no third. Criterion 12
+#: The dashboard's icons, and nothing else: v1's script went with its last page (sd:13654). Criterion 12
 #: reads this tuple and the directory listing and asserts they agree.
 STATIC_FILES = caching.STATIC_FILES
 
@@ -92,6 +91,20 @@ READ_WAIT = 20.0
 
 class NotFound(Exception):
     """A path with no screen behind it."""
+
+
+class Moved(Exception):
+    """An old address whose page lives at `location` now: the server answers 308 (sd:13654)."""
+
+    def __init__(self, location: str):
+        super().__init__(location)
+        self.location = location
+
+
+def error_page(status: int, message: str) -> str:
+    """A plain page for a browser's failed read, linking back to Today; `message` is escaped (sd:13654)."""
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{status} · system</title></head>'
+            f'<body><h1>{status}</h1><p>{escape(message)}</p><p><a href="/">Back to Today</a></p></body></html>')
 
 
 BUSY = f"The dashboard is busy: {READ_SLOTS} reads held the store for {READ_WAIT:g} seconds. Try again shortly."
@@ -137,11 +150,12 @@ def _usage_kept(database):
     return Snapshot(read)
 
 
-def _warm(database, kept) -> None:
+def _warm(database, kept, served_commit) -> None:
     """Start the slow reads in the background so the first page after a start finds them (sd:5064): each kept read, and
-    Health's walkers and doctor, as `health_screen.summary` starts them."""
-    from . import health_screen
+    Health's walkers and doctor, with the served commit each request passes: without it Services kept a stale row."""
+    from . import health_screen, secret_retry
 
+    secret_retry.start()  # sd:15442: an @secret dashboard.sh unset at start is read again a few times
     for one in kept:
         one.warm()
 
@@ -149,7 +163,7 @@ def _warm(database, kept) -> None:
         try:
             connection = sd_db.connect(database, write=False)
             try:
-                health_screen.summary(connection, now=_now(), fleet=kept[0])
+                health_screen.summary(connection, now=_now(), fleet=kept[0], served_commit=served_commit)
             finally:
                 connection.close()
         except Exception as failure:  # noqa: BLE001 - a warm-up that fails leaves the first page to read as before
@@ -190,19 +204,17 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     """
     from . import v2
 
-    # The new design is the default (sd:2163): each registered page serves its routes. The old screens that are left
-    # keep their paths; a retired address answers 404 (sd:11236).
+    # The new design is the default (sd:2163): each registered page serves its routes; a retired address answers 404
+    # (sd:11236). v1's /item/<id> moved to the v2 item page, /items/<id>, the address old links and notes still name
+    # (sd:13654).
     found = v2.page(path)
     if found is not None:
         return found
     if path.startswith("/item/"):
-        tail = path[len("/item/") :].strip("/")
-        if not tail.isdigit():
-            raise NotFound(f"no item {tail!r}")
-        rendered = screens.item(connection, int(tail), now=now, parameters=parameters)
-        if rendered is None:
-            raise NotFound(f"no item {tail}")
-        return rendered
+        tail = re.fullmatch(r"/item/([1-9][0-9]{0,18})/?", path)
+        if tail is None:
+            raise NotFound(f"no item {path[len('/item/'):]!r}")
+        raise Moved(f"/items/{tail[1]}")
     raise NotFound(path)
 
 
@@ -234,7 +246,7 @@ def _reused(ref) -> bool:
 def capture_ref(connection, *, ref, who, **values):
     """A task filed under `ref`, as `sd task add --ref` files one (sd:4840, Today's issue intake).
 
-    The pack's verb (`_capture` in its `bin/sd_work.py`) refuses a ref a row already carries, then runs
+    The pack's verb (`_capture` in its `lib/sd_pack/sd_work.py`) refuses a ref a row already carries, then runs
     `workflow.capture_task` and `writes.set_item_fields(source="task-ref", external_id=ref)` in one transaction; the
     same calls here. The intake read already leaves out an issue an item carries in any letter case, so this refusal
     is for a second click or an agent that filed the same ref first.
@@ -438,374 +450,16 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
     not fall back to a name that fits every caller (sd:755).
     """
     from . import v2
+    from .routes import Post, route_for
 
     registered = v2.action(path)
     if registered is not None:
         return registered.write(payload, principal)
-    values = dict(payload)
-    if path == "/api/adversarial":
-        from . import adversarial
-
-        # sd:5064: a codex review of a task, a brief, a repository or a change, started in the background.
-        return adversarial.request(values)
-    if path == "/api/chat":
-        from . import chat
-
-        # sd:5294: the right pane's question, answered by one bounded, read-only claude -p; it writes nothing.
-        return chat.request(values)
-    if path == "/api/research/intake":
-        from . import source_intake
-
-        # sd:5112: pasted URLs and staged files become ledger rows on a fresh branch, landed through the lane.
-        return source_intake.request(values, principal)
-    issue_run = re.fullmatch(r"/api/issue-runs/([A-Za-z0-9-]{1,80})/(confirm|check|discard)", path)
-    if issue_run:
-        from . import issue_filing
-
-        # sd:5103: Confirm files the previewed issue once and links it back; Check looks again for the issue of a run
-        # whose outcome is not known, and never files; Discard ends a run.
-        if issue_run[2] == "confirm":
-            return issue_filing.confirm_request(issue_run[1], values)
-        if issue_run[2] == "check":
-            return issue_filing.check_request(issue_run[1], values)
-        return issue_filing.discard_request(issue_run[1], values)
-    if path == "/api/now/fix":
-        from . import fix_session
-
-        # sd:5652: Fix on a Today Now row no other command addresses, read again through the server's fleet seam.
-        return fix_session.row_request(values, fleet=fleet_backend, jobs=operations_backend)
-    if path == "/api/actions/run":
-        from . import run_actions
-
-        # sd:5886: a button that gave a line to copy runs it: the page names an action and ids, the registry the argv.
-        return run_actions.request(values, jobs=operations_backend)
-    if path == "/api/snooze":
-        from . import snooze
-
-        # Today and Health both post it (sd:1896), so it is not one page's `Api` write.
-        return snooze.request(values)
-    if path == "/api/contributions/acknowledge":
-        from sd_db import contributions
-
-        if (set(values) != {"key", "revision", "event_ids"}
-                or not isinstance(values["key"], str) or not isinstance(values["revision"], str)
-                or not isinstance(values["event_ids"], list) or not values["event_ids"]
-                or any(not isinstance(event, str) for event in values["event_ids"])):
-            raise ValueError("Provide the contribution key, current revision and exact event IDs.")
-        return lambda connection: contributions.acknowledge(connection, values["key"], values["event_ids"],
-            expected_revision=values["revision"], who="dashboard")
-    if path == "/api/palette/prepare":
-        from sd_db import runner_exec
-
-        if set(values) - {"item", "command", "values", "revision", "catalog", "screen", "target"} or not {"item", "command", "values", "revision", "catalog", "screen"} <= set(values):
-            raise ValueError("Choose a registered command, item and current revisions.")
-        if type(values["item"]) is not int or not 1 <= values["item"] <= 9223372036854775807 or not isinstance(values["command"], str) or not isinstance(values["screen"], str):
-            raise ValueError("Choose a valid item and registered command.")
-        return lambda connection: runner_exec.prepare(connection, values["item"], values["command"], values["values"],
-            expected_revision=values["revision"], expected_catalog=values["catalog"], screen=values["screen"],
-            target=values.get("target"), who="dashboard")
-    match = re.fullmatch(r"/api/palette/([1-9][0-9]{0,18})/(execute|reconcile)", path)
-    if match:
-        from sd_db import runner_exec
-
-        if values or int(match[1]) > 9223372036854775807:
-            raise ValueError("Execute the recorded command without additional arguments.")
-        operation = runner_exec.execute_immediate if match[2] == "execute" else runner_exec.reconcile
-        return lambda connection: operation(connection, int(match[1]))
-    if path == "/api/providers/configure":
-        from sd_db import provider_controls
-
-        if set(values) != {"revision", "enabled", "orders"}:
-            raise ValueError("Provide the complete provider configuration and current revision.")
-        return lambda connection: provider_controls.configure(connection, enabled=values["enabled"],
-            orders=values["orders"], expected_revision=values["revision"], who="dashboard")
-    from .metrics_screen import BILL_NAME
-
-    match = re.fullmatch(f"/api/bills/({BILL_NAME})/cap", path)
-    if match:
-        from sd_db import provider_controls
-
-        # Slice 12b (sd:234). The number is `set_cap`'s to judge: it refuses a
-        # stale revision (`StaleItem`, 409 below), an unknown bill and a cap on a
-        # bill a `start` entry is billed to (`WorkflowError`, `RegistryError`)
-        # and a number the ledger would not hold (`LedgerRefused`), the last
-        # three `SdDbError`s the `do_POST` mapping already answers with 400
-        # and the library's own sentence. `null` clears the cap.
-        if set(values) != {"revision", "cap_usd_month"}:
-            raise ValueError("Provide the new monthly cap, or null to clear it, and the current revision.")
-        return lambda connection: provider_controls.set_cap(connection, match[1], values["cap_usd_month"],
-            expected_revision=values["revision"], who="dashboard")
-    match = re.fullmatch(r"/api/skills/(sd-[a-z0-9-]+)/(try|review|promote|demote)", path)
-    if match:
-        from sd_db import skills_catalog
-
-        if set(values) - {"revision", "path_name"} or "revision" not in values:
-            raise ValueError("Provide the current skill revision and optional workflow path.")
-        if match[2] == "try":
-            return lambda connection: skills_catalog.trial(connection, match[1], expected_revision=values["revision"])
-        return lambda connection: skills_catalog.request(connection, match[1], match[2],
-            expected_revision=values["revision"], path_name=values.get("path_name"), who="dashboard")
-    match = re.fullmatch(r"/api/skill-reviews/([1-9][0-9]*)/apply", path)
-    if match:
-        from sd_db import skills_catalog
-
-        if set(values) != {"revision", "notes"}:
-            raise ValueError("Select proposals and provide the current review revision.")
-        return lambda connection: skills_catalog.apply_proposals(connection, int(match[1]), values["notes"], expected_revision=values["revision"], who="dashboard")
-    match = re.fullmatch(r"/api/reports/([1-9][0-9]*)/acknowledge", path)
-    if match:
-        if set(values) != {"revision"}:
-            raise ValueError("Provide the current report revision.")
-        return lambda connection: _acknowledge_report(connection, int(match[1]), expected_revision=values["revision"])
-    # The Reports page's Undo (sd:2395): it posts the revision its acknowledge answered, so a report changed since is stale.
-    match = re.fullmatch(r"/api/reports/([1-9][0-9]*)/reopen", path)
-    if match:
-        if set(values) != {"revision"}:
-            raise ValueError("Provide the revision the acknowledgement answered.")
-        return lambda connection: _reopen_report(connection, int(match[1]), expected_revision=values["revision"])
-    service_action = re.fullmatch(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/(start|stop|restart)", path)
-    if service_action:
-        from sd_db import services
-
-        label, action = service_action.groups()
-        if (set(values) != {"revision"} or not isinstance(values["revision"], str)
-                or not re.fullmatch(r"[a-f0-9]{64}", values["revision"])):
-            raise ValueError("The current service revision is required.")
-        mutation = {"start": services.start_service, "stop": services.stop_service,
-                    "restart": services.restart_service}[action]
-        return lambda connection: mutation(connection, label, backend=services_backend,
-            expected_revision=values["revision"], who="dashboard")
-    if path == "/api/repos/refresh":
-        # sd:5614: Repos' Refresh writes nothing; any answered post invalidates the fleet snapshot (sd:4955), so the
-        # page's next read waits for a git reading begun after it.
-        if values:
-            raise ValueError("Refresh repos takes no values.")
-        return lambda connection: {"refreshed": True}
-    if path == "/api/satellites/refresh":
-        from .management_screen import refresh_satellites
-
-        # sd:5108: one request row every satellite answers on its next follow run; the post carries nothing.
-        if values:
-            raise ValueError("Refresh satellites takes no values.")
-        return lambda connection: refresh_satellites(connection)
-    if path == "/api/shared-upload/regenerate":
-        from . import upload_link
-
-        # sd:5405: sign a new upload link with local-shared-upload's signer and keep it as one setting row.
-        if values:
-            raise ValueError("Regenerate takes no values.")
-        return lambda connection: upload_link.regenerate(connection)
-    match = re.fullmatch(r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope|jira-project)", path)
-    if match:
-        from .management_screen import set_repo
-
-        if match[1] == "channels":
-            # sd:3465: the value is an object of channels or null, no setting; `channels.validate` judges the object,
-            # and `before` is the canonical text the page showed, `none` for no setting.
-            if (set(values) != {"path", "value", "before"} or not isinstance(values["path"], str)
-                    or not isinstance(values["value"], (dict, type(None)))
-                    or not isinstance(values["before"], str) or not values["before"]):
-                raise ValueError("Provide the repository path, the new channels object or null, and the value the page showed.")
-            return lambda connection: set_repo(connection, "channels", values["path"], values["value"], values["before"])
-
-        # The sd-db repo verbs Management runs (sd:2118); `before` is what the page showed, refused when stale.
-        # A lane host is `hub` or a typed host name (sd:3075): `repos.set_lane_host` refuses a bad one by its rule.
-        def word(value) -> bool:
-            if match[1] in ("lane-host", "jira-project"):
-                # A Jira key or `off` (sd:5103): `repos.set_jira_project` refuses a bad key by its rule.
-                return isinstance(value, str) and value != ""
-            words = {"runner-merge": ("manual", "auto"), "github-issues": ("off", "read", "ask"),
-                     "issues-scope": ("all", "mine")}
-            return value in words.get(match[1], ("yes", "no"))
-
-        if (set(values) != {"path", "value", "before"} or not isinstance(values["path"], str)
-                or not word(values["value"]) or not word(values["before"]) or values["value"] == values["before"]):
-            raise ValueError(f"Provide the repository path, the new {match[1]} value and the value the page showed.")
-        return lambda connection: set_repo(connection, match[1], values["path"], values["value"], values["before"])
-    operation = re.fullmatch(r"/api/(jobs|builds)/([a-z0-9][a-z0-9_-]{0,99})/(retry|cancel)", path)
-    if operation:
-        from sd_db import operations
-
-        entity, identifier, action = operation.groups()
-        if set(values) != {"revision"} or not isinstance(values["revision"], str):
-            raise ValueError("The current operation revision is required.")
-        options = {"expected_revision": values["revision"], "who": "dashboard"}
-        if entity == "builds":
-            if action != "cancel" or not re.fullmatch(r"[1-9][0-9]*", identifier):
-                raise NotFound(path)
-            return lambda connection: operations.cancel_build(connection, int(identifier), **options)
-        mutation = operations.retry_job if action == "retry" else operations.cancel_job
-        return lambda connection: mutation(connection, identifier, backend=operations_backend, **options)
-    if path == "/api/items" and "fix" in values:
-        from sd_db.writes import now as clock
-
-        from . import builds
-
-        # pack sd:8113: Today's Fix and Fix all on flaky heads; the server writes each brief from its own lane read.
-        rows = values["fix"]
-        if (set(values) != {"fix"} or not isinstance(rows, list) or not rows or len(rows) > 50
-                or not all(isinstance(row, str) and FLAKY_REF.fullmatch(row) for row in rows) or len(set(rows)) != len(rows)):
-            raise ValueError("Fix takes up to 50 distinct flaky row ids, each flaky:<repo>:<head>.")
-        return lambda connection: builds.fix_flaky(connection, rows, now=clock(), capture=lambda c, **kw: capture_ref(
-            c, who="dashboard", **kw))
-    if path == "/api/items":
-        if set(values) - {"title", "body", "priority", "due", "repo", "kind", "followup_of", "ref", "build"}:
-            raise ValueError("Unknown task field.")
-        if values.pop("build", False) is not False:
-            from . import builds
-
-            # pack sd:8113: a broken row's Fix files (or answers the open item) under its ref, then queues the build.
-            ref = values.pop("ref", None)
-            if set(values) - {"title", "body", "repo"} or not isinstance(ref, str) or not BROKEN_REF.fullmatch(ref):
-                raise ValueError("Build on capture takes a title, body, repo and a broken:<row id> ref.")
-            return lambda connection: builds.file_and_build(
-                connection, lambda: capture_ref(connection, ref=ref, who="dashboard", **values))
-        if "title" not in values:
-            raise ValueError("A title is required.")
-        kind = values.pop("kind", "task")
-        parent = values.pop("followup_of", None)
-        ref = values.pop("ref", None)
-        reused = _reused(ref)
-        if ref is not None and (kind != "task" or not isinstance(ref, str)
-                                or not (GITHUB_REF.fullmatch(ref) or reused)):
-            raise ValueError("A ref files a task, and names a GitHub issue as github:<owner>/<repo>#<number>,"
-                             " a repository's alerts as dependabot:<owner>/<repo>, or a doctor row as doctor:<hash>.")
-        if kind == "task":
-            if parent is not None:
-                raise ValueError("Only a followup item names the item it follows up.")
-            if reused:
-                # Fix starts the session on it at once, so no draft is queued. A doctor finding is the system repo's.
-                if DOCTOR_REF.fullmatch(ref):
-                    from sd_db.config import system_checkout
-
-                    values["repo"] = str(system_checkout())
-                return lambda connection: capture_ref(connection, ref=ref, who="dashboard", **values)
-            if ref is not None:
-                return lambda connection: capture_drafted(
-                    connection, lambda: capture_ref(connection, ref=ref, who="dashboard", **values), who="dashboard")
-            return lambda connection: capture_drafted(
-                connection, lambda: workflow.capture_task(connection, who="dashboard", **values), who="dashboard")
-        if kind != "followup":
-            raise ValueError("Capture files a task or a followup item.")
-        if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
-            raise ValueError("Choose a valid item for the followup to follow up.")
-        return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
-    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
-    if not match:
+    served, match = route_for("POST", path)
+    if served is None:
         raise NotFound(path)
-    entity, number, suffix = match.groups()
-    revision = values.pop("revision", None)
-    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{64}", revision):
-        raise ValueError("The current item revision is required. Reload the item.")
-    options = {"who": "dashboard", "expected_revision": revision}
-    number = int(number)
-    if entity == "items" and suffix is None:
-        # A bundle row's Hotfix names the bundle's items; `edit_item` takes them on a hotfix mark alone.
-        bundle = {"bundle": values.pop("bundle")} if "bundle" in values else {}
-        return lambda connection: (_edit_base_row(connection, number, revision, values)
-                                   if _base_kind(connection, number) and not bundle else
-                                   workflow.edit_item(connection, number, values, **options, **bundle))
-    if entity == "items" and suffix == "/status":
-        if set(values) - {"status", "reason", "resolve_actions", "restore"} or "status" not in values:
-            raise ValueError("A status and optional reason are required.")
-        named = _shown_followups(values)
-
-        def move(connection):
-            # One route writes a status (criterion 7.17). Done, resolve all names the followups its confirm
-            # showed; one transaction holds the check for an unseen one and the close.
-            with workflow.transaction(connection) if named is not None else contextlib.nullcontext():
-                if named is not None:
-                    _refuse_unseen(connection, number, revision, named)
-                return workflow.change_status(connection, number, values["status"],
-                                              reason=values.get("reason") or None, followups=named,
-                                              restore=values.get("restore"), **options)
-        return move
-    if entity == "items" and suffix == "/notes":
-        if set(values) - {"body", "kind"} or "body" not in values:
-            raise ValueError("A note body and optional kind are required.")
-        return lambda connection: workflow.add_item_note(connection, number, **values, **options)
-    if entity == "notes" and suffix == "/resolve" and not values:
-        return lambda connection: workflow.resolve_item_note(connection, number, **options)
-    if entity == "items" and suffix in ("/park", "/revive"):
-        from sd_db import writing
-
-        if values:
-            raise ValueError("Parking accepts only the current item revision.")
-        def park(connection):
-            return _queued_piece(connection, number, writing.park_piece(connection, number,
-                parked=suffix == "/park", actor="human", **options))
-        return park
-    if entity == "items" and suffix == "/stage":
-        from sd_db import writing
-
-        if set(values) - {"stage", "reason", "correct"} or "stage" not in values:
-            raise ValueError("Provide a stage, optional correction and reason.")
-        if "correct" in values and type(values["correct"]) is not bool:
-            raise ValueError("Correction must be true or false.")
-
-        def stage(connection):
-            # A vault base row moves through its kind's graph (sd:3977); `published` there is a stage, not a publication.
-            if _base_kind(connection, number):
-                if set(values) != {"stage"}:
-                    raise ValueError("A base row's stage move takes the stage only.")
-                return _edit_base_row(connection, number, revision, values)
-            # A Studio project's item (sd:6921) moves along its kind's strip; a writing piece never does, whatever names it.
-            row = workflow.item_state(connection, number)["item"]
-            if not (row["kind"] == "idea" and row["piece"] is not None):
-                from . import studio
-
-                project = studio.naming(connection, number)
-                if project is not None:
-                    if set(values) != {"stage"} or not isinstance(values["stage"], str):
-                        raise ValueError("A Studio stage move takes the stage only.")
-                    return studio.move_stage(connection, number, project, values["stage"], who="dashboard",
-                                             expected_revision=revision)
-            if values["stage"] == "published":
-                raise ValueError("Publication uses the reviewed publishing workflow.")
-            return _queued_piece(connection, number, writing.change_stage(connection, number, values["stage"],
-                actor="human", reason=values.get("reason") or None,
-                correct=values.get("correct", False), **options))
-        return stage
-    if entity == "items" and suffix == "/cancel":
-        from sd_db import progress
-
-        if set(values) == {"reason"}:
-            return lambda connection: progress.cancel_work(connection, number, reason=values["reason"], **options)
-        raise ValueError("Provide the cancellation reason.")
-    if entity == "items" and suffix == "/fix":
-        from . import fix_session
-
-        # Fix (sd:3456): Tasks, Reports and Today post it, so it is no one page's `Api` write.
-        return fix_session.request(number, values, revision)
-    if entity == "items" and suffix == "/draft-email":
-        from . import email_draft
-
-        # Draft email (sd:3463): claude writes it, workspace-mcp saves it as a Gmail draft; nothing sends it.
-        return email_draft.request(number, values, revision)
-    if entity == "items" and suffix == "/file-issue":
-        from . import issue_filing
-
-        # File issue (sd:5103): a tool-less claude drafts a sanitized issue in the background; nothing files until Confirm.
-        return issue_filing.request(number, values, revision)
-    if entity == "items" and suffix == "/experiment":
-        # sd:4639: the values `sd task edit <n> --experiment` takes, to the same `projection.designate` (pack sd:3982).
-        specs = values.get("experiment")
-        if set(values) != {"experiment"} or not isinstance(specs, list) or not 1 <= len(specs) <= 2 \
-                or not all(isinstance(spec, str) for spec in specs):
-            raise ValueError("Provide the experiment values: yes, of:M or off, and row:ID or new.")
-        try:
-            import sd_db.projection as projection
-        except ImportError:
-            raise ValueError("This sd_db has no projection; update the command pack.") from None
-        return lambda connection: projection.designate(connection, number, specs, **options)
-    if entity == "items" and suffix == "/cancel-task":
-        from sd_db import progress
-
-        # `sd task cancel` (sd:3012, the Tasks page's Close): task_guard admits a task or followup, never work or a recurrence.
-        if set(values) != {"reason"}:
-            raise ValueError("Provide the reason nobody will do the task.")
-        return lambda connection: progress.cancel_work(connection, number, reason=values["reason"], guard=progress.task_guard, **options)
-    raise NotFound(path)
+    return served.handler(Post(path, principal, operations_backend, services_backend, fleet_backend), match,
+                         dict(payload))
 
 
 class Dashboard(BaseHTTPRequestHandler):
@@ -918,6 +572,10 @@ class Dashboard(BaseHTTPRequestHandler):
         """An error answer in the shape its caller reads: JSON for a script on `/api/`, the error page for a browser."""
         if path.startswith("/api/"):
             return self._json(status, {"error": message})
+        self._page(status, message)
+
+    def _page(self, status: int, message: str) -> None:
+        """The error page for a browser's failed read."""
         self._send(status, error_page(status, message).encode("utf-8"), "text/html; charset=utf-8")
 
     def _send(self, status: int, body: bytes, content_type: str, *, cookie=None,
@@ -975,7 +633,9 @@ class Dashboard(BaseHTTPRequestHandler):
         if path == "/ui/sections.js":
             return self._sections(context)
         if path.startswith("/ui/"):
-            return self._v2_asset(path[len("/ui/") :], split.query)
+            # sd:12382: a browser percent-encodes a name with a space or non-ASCII; the lookup is by the exact name.
+            # Bytes that are not UTF-8 decode to U+FFFD, which names no file: a 404.
+            return self._v2_asset(unquote(path[len("/ui/") :]), split.query)
         if path.startswith("/documents/"):
             return self._document(path[len("/documents/") :])
         if path.startswith("/designs/"):
@@ -986,22 +646,11 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._research_deck(context, path[len("/research/deck/") :])
         if path.startswith("/research/source/"):
             return self._research_source(context, path[len("/research/source/") :], split.query)
-        if path == "/home/assistant":
-            return self._home_assistant(context)
-        if path.startswith("/api/adversarial/") and not split.query:
-            from . import adversarial
+        from .routes import NO_ROUTE, route_for
 
-            # sd:5064: one review run's state, from its state file; no database read.
-            if not self._session(context):
-                return self._json(403, {"error": f"Reload the page to read a review run: {SESSION_ENDED}"})
-            return self._json(*adversarial.status(path[len("/api/adversarial/"):]))
-        if path.startswith("/api/issue-runs/") and not split.query:
-            from . import issue_filing
-
-            # sd:5103: one issue run's draft and state, from its state file; a read that never files.
-            if not self._session(context):
-                return self._json(403, {"error": f"Reload the page to read an issue run: {SESSION_ENDED}"})
-            return self._json(*issue_filing.status(path[len("/api/issue-runs/"):]))
+        served, match = route_for("GET", path)
+        if served is not None and not served.store:
+            return served.handler(self, context, match, split, None, None)
         parameters = parse_qs(split.query, keep_blank_values=True)
         if not self.reads.acquire(timeout=READ_WAIT):
             if self._session(context):
@@ -1013,10 +662,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.reads.release()
             if self._session(context):
                 self.badges.remember(path, None, self.clock())  # a counted read that could not run is unknown (sd:3446)
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         except BaseException:
             self.reads.release()
             raise
@@ -1030,118 +676,28 @@ class Dashboard(BaseHTTPRequestHandler):
         try:
             if path.startswith("/studio/files/"):
                 return self._studio_file(context, connection, path[len("/studio/files/"):])
-            if path.startswith("/api/"):
-                from . import v2
+            from . import v2
 
+            if path.startswith("/api/"):
                 registered = v2.api(path)
                 if registered is not None:
                     return self._api(context, connection, split, parameters, *registered, release)
-                if path == "/api/contributions":
-                    from sd_db import contributions
-
-                    if not self._session(context):
-                        return self._json(403, {"error": f"Reload the page to read contribution details: {SESSION_ENDED}"})
-                    if split.query:
-                        return self._json(400, {"error": "Contribution projection does not accept query parameters."})
-                    return self._json(200, {"contributions": contributions.projection(connection)})
-                if path == "/api/palette" or re.fullmatch(r"/api/executions/[1-9][0-9]{0,18}", path):
-                    from sd_db import runner_exec
-
-                    if not self._session(context):
-                        return self._json(403, {"error": f"Reload the page to read command details: {SESSION_ENDED}"})
-                    try:
-                        if path == "/api/palette":
-                            if set(parameters) - {"screen", "item"} or any(len(values) != 1 for values in parameters.values()):
-                                raise ValueError("Choose one screen and item.")
-                            item = parameters.get("item", [None])[0]
-                            if item is not None and (not re.fullmatch(r"[1-9][0-9]{0,18}", item) or int(item) > 9223372036854775807):
-                                raise ValueError("Invalid item.")
-                            return self._json(200, runner_exec.inventory(connection, screen=parameters.get("screen", ["item"])[0], item=int(item) if item else None))
-                        if set(parameters) - {"offset"} or any(len(values) != 1 for values in parameters.values()):
-                            raise ValueError("Provide one output offset.")
-                        offset = parameters.get("offset", ["0"])[0]
-                        if not re.fullmatch(r"[0-9]{1,10}", offset):
-                            raise ValueError("Invalid output offset.")
-                        return self._json(200, runner_exec.read_execution(connection, int(path.rsplit("/", 1)[1]), offset=int(offset)))
-                    except (ValueError, SdDbError) as error:
-                        return self._json(400, {"error": str(error)})
-                if path == "/api/now":
-                    from . import now_screen
-
-                    # The fleet child, the shadow read and the launchd jobs, for
-                    # a page that was opened first: the document describes this machine.
-                    if not self._session(context):
-                        return self._json(403, {"error": f"Reload the page to read Now: {SESSION_ENDED}"})
-                    if split.query:
-                        return self._json(400, {"error": "Now does not accept query parameters."})
-                    # Every page's rail shows what this read carried (sd:3446); a read that raised leaves its badge unknown.
-                    now, ticket = self.clock(), self.badges.ticket()
-                    try:
-                        document = now_screen.document(connection, now=now, fleet=self.fleet_backend,
-                                                       jobs=self.operations_backend, jev=self.jev_command)
-                    except BaseException:
-                        self.badges.remember(path, None, now, ticket)
-                        raise
-                    self.badges.remember(path, document, now, ticket)
-                    return self._json(200, document)
-                if path == "/api/usage":
-                    from .usage_screen import document
-
-                    # The read `sd usage --json` prints, as the same bytes.
-                    if not self._session(context):
-                        return self._json(403, {"error": f"Reload the page to read Usage: {SESSION_ENDED}"})
-                    if set(parameters) - {"month"} or any(len(values) != 1 for values in parameters.values()):
-                        return self._json(400, {"error": "Usage takes one month, YYYY-MM."})
-                    try:
-                        if self.usage_backend is not None and "month" not in parameters:
-                            body, observed, stale = self.usage_backend.read()
-                            if stale:
-                                return self._json(503, {"error": f"Usage was not read again: {stale}; the last read began {observed}."})
-                        else:
-                            body = document(connection, now=self.clock(), month=parameters.get("month", [None])[0])
-                    except SdDbError as error:
-                        return self._json(400, {"error": str(error)})
-                    return self._send(200, body.encode("utf-8"), "application/json; charset=utf-8")
-                if path == "/api/usage/strip":
-                    from .usage_screen import strip
-
-                    # The shell's Usage dropdown on every page (pack sd:9569; Today's /api/now carried it until then).
-                    if not self._session(context):
-                        return self._json(403, {"error": f"Reload the page to read Usage: {SESSION_ENDED}"})
-                    if split.query:
-                        return self._json(400, {"error": "The Usage strip does not accept query parameters."})
-                    try:
-                        return self._json(200, strip(connection, now=self.clock()))
-                    except Exception as failure:  # noqa: BLE001 - odd heartbeat input says why in the dropdown, as /api/now did
-                        return self._json(500, {"error": str(failure) or type(failure).__name__})
-                if path == "/api/capture-repos" and not split.query:
-                    from sd_db import repos
-
-                    # The capture box's repo picker (sd:3521): every registered repository's key and folder name.
-                    return self._json(200, {"repos": [{"path": row["path"], "name": Path(row["path"]).name}
-                                                      for row in repos.registered(connection)]})
-                match = re.fullmatch(r"/api/items/([1-9][0-9]{0,18})/capture-context", path)
-                if not match or split.query or int(match[1]) > 9223372036854775807:
-                    return self._json(404, {"error": "No capture context at this address."})
-                state = workflow.item_state(connection, int(match[1]))
-                # Only the selected identity and its revision belong in the
-                # picker response. Full note history stays on the item page.
-                return self._json(200, {
-                    "item": {key: state["item"][key]
-                             for key in ("id", "title", "kind", "status", "repo")},
-                    "revision": state["revision"],
-                })
+                served, match = route_for("GET", path)
+                if served is None:
+                    return self._json(404, {"error": NO_ROUTE})
+                return served.handler(self, context, match, split, parameters, connection)
+            raw = v2.raw(path)
+            if raw is not None:
+                return self._raw(context, connection, split, parameters, *raw, release)
             body = route(connection, path, parameters, now=self.clock())
         except workflow.MissingItem:
             return self._error(404, "The related item no longer exists. Choose another item.", path)
+        except Moved as moved:
+            return self._send(308, b"", "text/plain; charset=utf-8", overrides={"Location": moved.location})
         except NotFound as missing:
-            return self._send(
-                404, error_page(404, f"Nothing at {missing}.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, f"Nothing at {missing}.")
         except (SdDbError, sqlite3.Error) as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         finally:
             release()
         session = self._session(context) or self._new_session(context)
@@ -1272,7 +828,7 @@ class Dashboard(BaseHTTPRequestHandler):
         Unversioned and never cached, since the badges change. A request without a session gets the map alone: the
         badges are workflow state, and a page on another site that loads this script sends no cookie (SameSite).
         """
-        from . import places, v2
+        from . import documents, places, v2
 
         badges, realms = {}, []
         if self._session(context):
@@ -1293,7 +849,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms), "text/javascript; charset=utf-8")
+        self._send(200, v2.sections(badges, realms, documents.pinned() if self._session(context) else []), "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
         """The live pages' rail badges, read on the `Badges` thread (sd:9310). It takes no read slot: `refresh_later`
@@ -1333,12 +889,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not session or not re.fullmatch(r"[a-f0-9]{64}", csrf)
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
-        if urlsplit(self.path).path in ("/api/research/intake/file", "/api/hoa/attach/file", "/api/home/attach/file") and not urlsplit(self.path).query:
-            from . import hoa_attach, source_intake
+        from . import v2
 
-            # sd:6690, sd:8112: HOA's and Home's Upload stage the same way, with their own suffixes and cap.
-            bounds = ({"suffixes": hoa_attach.SUFFIXES, "limit": hoa_attach.UPLOAD_BYTES}
-                      if urlsplit(self.path).path != "/api/research/intake/file" else {})
+        split = urlsplit(self.path)
+        upload = v2.upload(split.path) if not split.query else None
+        if upload is not None:
+            from . import source_intake
 
             # sd:5112: a dropped file's raw bytes, past the JSON bound; the intake request names it by its hash.
             if self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
@@ -1346,7 +902,8 @@ class Dashboard(BaseHTTPRequestHandler):
             try:
                 self.connection.settimeout(source_intake.STAGE_READ_SECONDS)  # one wait; stage bounds the whole upload
                 return self._json(*source_intake.stage(self.headers.get("X-SD-File-Name", ""),
-                                                        self.headers.get("Content-Length", ""), self.rfile, **bounds))
+                                                        self.headers.get("Content-Length", ""), self.rfile,
+                                                        suffixes=upload.suffixes, limit=upload.limit))
             except OSError as problem:
                 return self._json(503, {"error": f"The file was not staged: {problem}"})
         if self.headers.get_content_type() != "application/json":
@@ -1421,7 +978,7 @@ class Dashboard(BaseHTTPRequestHandler):
         rather than fought: the document gets its own address and its own,
         tighter policy.
         """
-        from .documents import located, policy
+        from .documents import frame_headers, located, policy
 
         key, _, name = tail.partition("/")
         found = located(key, name)
@@ -1429,52 +986,40 @@ class Dashboard(BaseHTTPRequestHandler):
             # One answer for every way of missing. Telling a prober which of
             # "no such root" and "outside the root" they reached is telling
             # them how the check works.
-            return self._send(
-                404, error_page(404, "No such document.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such document.")
         root, target = found
         try:
             body = target.read_bytes()
         except OSError as problem:
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
-        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502).
-        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body))
+            return self._page(503, str(problem))
+        # A `*.app.html` page gets a sandbox and its own script; every other page gets none (sd:1502); a pinned one may be framed (sd:14637).
+        self._send(200, body, "text/html; charset=utf-8", policy=policy(root, name, body), overrides=frame_headers(root, name, target))
 
-    def _home_assistant(self, context) -> None:
-        """Home's web UI tile (sd:6163): a 302 to Home Assistant from local-ha-mcp's settings, or a 503 naming why not."""
-        from .home_screen import web
-
+    def _raw(self, context, connection, split, parameters, page, entry, release) -> None:
+        """A page's raw GET (sd:14967): its own bytes, type and headers, or its status and text as the error page."""
+        from . import v2
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open Home Assistant: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
-        location, why = web()
-        if location is None:
-            return self._send(503, error_page(503, f"Home Assistant cannot open: {why}.").encode("utf-8"), "text/html; charset=utf-8")
-        return self._send(302, b"", "text/plain; charset=utf-8", overrides={"Location": location})
+            return self._page(403, f"Reload the page to open {page.section}: {SESSION_ENDED}")
+        if split.query and not entry.query:
+            return self._page(400, f"{page.section} does not accept query parameters.")
+        status, body, *sent = v2.raw_answer(entry, self._read(connection, split.path, parameters, release=release))
+        return self._send(status, body, sent[0], overrides=sent[1]) if sent else self._page(status, body)
 
     def _research_source(self, context, key: str, query: str) -> None:
         """A ledger row's stored file, from its checkout or the bulk root, opened in its own tab (sd:11630)."""
-        from . import research_screen
-        from .research_deck import _root
-        from .source_intake import _bulk_root
+        from .source_intake import SOURCE_TYPES, _bulk_root, repo_root, source_file
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open a source: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open a source: {SESSION_ENDED}")
         file = (parse_qs(query).get("file") or [""])[0]
         try:
-            found = research_screen.source_file(_root(), key, file, _bulk_root() if file.startswith("/") else None)
+            found = source_file(repo_root(), key, file, _bulk_root() if file.startswith("/") else None)
             if found is None:
-                return self._send(404, error_page(404, "No stored source at this address.").encode("utf-8"),
-                                  "text/html; charset=utf-8")
+                return self._page(404, "No stored source at this address.")
             body = found.read_bytes()
         except (OSError, subprocess.SubprocessError) as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
-        kind = research_screen.SOURCE_TYPES[found.suffix.lower()]
+            return self._page(503, str(problem))
+        kind = SOURCE_TYPES[found.suffix.lower()]
         # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.
         policy = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
                   if kind.startswith("text/html") else "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
@@ -1483,18 +1028,18 @@ class Dashboard(BaseHTTPRequestHandler):
 
     def _research_deck(self, context, key: str) -> None:
         """One experiment's built status deck, `docs/dashboard/deck.pptx` in its checkout, as a download (pack sd:5525)."""
-        from .research_deck import built
+        from .source_intake import repo_root, research_checkout
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to download a deck: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
-        found = built(key)
+            return self._page(403, f"Reload the page to download a deck: {SESSION_ENDED}")
+        checkout = research_checkout(repo_root(), key)
+        found = None if checkout is None else checkout / "docs" / "dashboard" / "deck.pptx"
         try:
-            body = found.read_bytes() if found is not None else None
+            body = found.read_bytes() if found is not None and found.is_file() and not found.is_symlink() else None
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         if body is None:
-            return self._send(404, error_page(404, "No built deck at this address.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No built deck at this address.")
         name = key.replace("/", "-") + "-deck.pptx"
         self._send(200, body, "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                    overrides={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -1509,18 +1054,12 @@ class Dashboard(BaseHTTPRequestHandler):
 
         found = resolve(tail)
         if found is None:
-            return self._send(
-                404, error_page(404, "No such design file.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such design file.")
         target, kind = found
         try:
             body = read(target)
         except OSError as problem:
-            return self._send(
-                503, error_page(503, str(problem)).encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(503, str(problem))
         if kind.startswith("text/html"):
             return self._send(200, body, kind, policy=POLICY)
         self._send(200, body, kind, overrides=FONT_HEADERS if kind.startswith("font/") else ASSET_HEADERS)
@@ -1531,16 +1070,15 @@ class Dashboard(BaseHTTPRequestHandler):
         from . import studio
 
         if not self._session(context):
-            return self._send(403, error_page(403, f"Reload the page to open a Studio file: {SESSION_ENDED}").encode("utf-8"),
-                              "text/html; charset=utf-8")
+            return self._page(403, f"Reload the page to open a Studio file: {SESSION_ENDED}")
         found = studio.located(connection, tail)
         if found is None:
-            return self._send(404, error_page(404, "No such Studio file.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such Studio file.")
         target, kind = found
         try:
             handle = open(target, "rb")  # noqa: SIM115 - closed below, after the answer streams
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         with handle:
             size = os.fstat(handle.fileno()).st_size
             ranged = target.suffix.lower() in studio.RANGED
@@ -1582,11 +1120,11 @@ class Dashboard(BaseHTTPRequestHandler):
         shape = re.fullmatch(r"[^/]+/lane/logs/shots-[^/]+/[^/]+\.png", tail)
         found = resolve(tail, root) if root is not None and shape else None
         if found is None:
-            return self._send(404, error_page(404, "No such screenshot.").encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(404, "No such screenshot.")
         try:
             body = read(found[0])
         except OSError as problem:
-            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+            return self._page(503, str(problem))
         self._send(200, body, found[1], overrides=ASSET_HEADERS)
 
     def _v2_asset(self, name: str, query: str = "") -> None:
@@ -1594,16 +1132,13 @@ class Dashboard(BaseHTTPRequestHandler):
 
         found = asset(name)
         if found is None:
-            return self._send(404, error_page(404, "No such file.").encode("utf-8"), "text/html; charset=utf-8")
-        body, kind = found
-        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True)
+            return self._page(404, "No such file.")
+        body, kind = found  # a static page, such as a plugin's diagram, answers under a document's policy (sd:14980)
+        self._send(200, body, kind, cache=caching.cache_control(body, parse_qs(query)), compress=True, policy=documents.POLICY if kind.startswith("text/html") else None)
 
     def _static(self, name: str, query: str = "") -> None:
         if name not in STATIC_FILES:
-            return self._send(
-                404, error_page(404, "No such file.").encode("utf-8"),
-                "text/html; charset=utf-8",
-            )
+            return self._page(404, "No such file.")
         body = (STATIC / name).read_bytes()
         guessed = mimetypes.guess_type(name)[0] or "application/octet-stream"
         kind = f"{guessed}; charset=utf-8" if guessed.startswith("text/") or guessed.endswith("+xml") else guessed
@@ -1698,8 +1233,7 @@ class DashboardServer(Listener):
             return
         # The probe takes a second or, with a slow git or Tailscale, up to its bound: on the accept loop every
         # request waited that long (sd:3530). A thread runs it; the next tick after it ends acts on its answer.
-        self.probing = threading.Thread(target=self._probe, args=(current,), daemon=True,
-                                        name="sd-dashboard-restart-probe")
+        self.probing = threading.Thread(target=self._probe, args=(current,), daemon=True, name="sd-dashboard-restart-probe")
         self.probing.start()
 
     def _probe(self, build):
@@ -1854,7 +1388,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
         server.server_close()
         return 0
     kept = (options["fleet_backend"], options["metrics_backend"], options["usage_backend"])
-    server.warm_up = lambda: _warm(arguments.database, kept)
+    server.warm_up = lambda: _warm(arguments.database, kept, getattr(server.RequestHandlerClass, "served_commit", None))
     server.piece_sweep = lambda: _piece_sweep(arguments.database)
     # A run a command started before the last stop is watched again, so its journal record ends (sd:5541).
     from . import command_journal

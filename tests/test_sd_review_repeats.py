@@ -379,7 +379,7 @@ class ReproRuleTests(unittest.TestCase):
     def test_the_same_repro_on_a_reachable_or_untrusted_input_still_blocks(self) -> None:
         """sd:10288: a real caller, recorded data, input from outside the operator's control (a network
         reply), a data-loss or secret-leak path, or a reader that does not say, still blocks."""
-        for trigger in (*sorted(set(sd_review.TRIGGERS) - {"synthetic"}), None, "Synthetic", " synthetic", 3):
+        for trigger in (*sorted(set(sd_review.TRIGGERS) - {"synthetic", "out_of_model"}), None, "Synthetic", " synthetic", 3):
             with self.subTest(trigger=trigger):
                 raw = finding(REPRO) if trigger is None else finding(REPRO, trigger=trigger)
                 parsed = sd_review._finding(raw)
@@ -390,6 +390,60 @@ class ReproRuleTests(unittest.TestCase):
     def test_a_planning_review_keeps_the_floor_alone(self) -> None:
         [record] = sd_review.dispose([finding(REPRO, trigger="synthetic")], "high")
         self.assertEqual(record["disposition"], "blocking")
+
+    #: pack sd:14157: a kill between two writes, the corner 56% of last week's blockers were ruled away as.
+    KILL = "kill -9 between the two writes in save(): the second file is missing until the next run rewrites both"
+
+    def test_a_rare_timing_finding_outside_the_threat_model_is_advisory(self) -> None:
+        """pack sd:14157: under a personal-use threat model, a kill between two writes that loses no data
+        posts as advisory and says why; the reader marks it `out_of_model`."""
+        parsed = sd_review._finding(finding(self.KILL, trigger="out_of_model"))
+        assert parsed is not None
+        [record] = sd_review.dispose([parsed], "high", repro=True)
+        self.assertEqual((record["disposition"], record["summary"]),
+                         ("advisory", f"defect {sd_review.OUT_OF_MODEL_NOTE}"))
+
+    def test_the_same_kill_with_data_loss_or_a_secret_leak_still_blocks(self) -> None:
+        """pack sd:14157: the same kill that loses data, or a path that leaks a secret, is `loss_or_leak`
+        and blocks whatever the threat model says."""
+        for evidence in (self.KILL.replace("is missing until the next run rewrites both", "is truncated and the "
+                                           "user's saved notes are gone"),
+                         "python3 sync.py --debug prints the API token to the shared log"):
+            with self.subTest(evidence=evidence):
+                parsed = sd_review._finding(finding(evidence, trigger="loss_or_leak"))
+                assert parsed is not None
+                [record] = sd_review.dispose([parsed], "high", repro=True)
+                self.assertEqual((record["disposition"], record["summary"]), ("blocking", "defect"))
+
+    def test_an_out_of_model_finding_keeps_the_floor_in_a_plan_and_in_the_lanes_own_answer(self) -> None:
+        """A planning review keeps the floor alone, as for `synthetic`; so does the lane's own response path."""
+        [plan] = sd_review.dispose([finding(self.KILL, trigger="out_of_model")], "high")
+        [lane] = sd_review.dispose([finding(self.KILL, trigger="out_of_model", path="<review-response>")], "high",
+                                   repro=True)
+        self.assertEqual((plan["disposition"], lane["disposition"]), ("blocking", "blocking"))
+
+    def test_the_review_records_how_many_findings_it_downgraded(self) -> None:
+        """pack sd:14157: each review records the findings at the floor it posted as advisory, and how many
+        of them the threat model downgraded; a clean review records zeros, not a missing key."""
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        rows = (finding(self.KILL, trigger="out_of_model", instances=["src.py:1"]),
+                finding(REPRO, trigger="synthetic", path="b.py", instances=["b.py:1"]),
+                finding(REPRO, trigger="caller", path="c.py", instances=["c.py:1"]),
+                finding(REPRO, severity="low", trigger="out_of_model", path="d.py", instances=["d.py:1"]))
+        answer = sd_review.Outcome("fake", sd_review.FINDINGS, rows, "", (), ())
+        done = sd_review.finish_review(dict(result), [answer], ["fake"], repro=True)
+        self.assertEqual(done["status"], "blocking")
+        self.assertEqual(done["downgraded"], {"total": 2, "out_of_model": 1})
+        clean = sd_review.finish_review(dict(result), [sd_review.Outcome("fake", sd_review.CLEAN, (), "", (), ())],
+                                        ["fake"], repro=True)
+        self.assertEqual(clean["downgraded"], {"total": 0, "out_of_model": 0})
+
+    def test_every_prompt_asks_for_the_out_of_model_trigger(self) -> None:
+        """pack sd:14157: the prompt names the trigger the disposition reads, so the rule is a field, not prose."""
+        self.assertIn("out_of_model: ", sd_review.TRIGGER_ASK)
+        self.assertIn("loses no data and leaks no secret", sd_review.TRIGGERS["out_of_model"])
+        self.assertIn("trigger out_of_model", sd_review.OUT_OF_MODEL_RULE)
+        self.assertEqual(sd_review._finding_error(finding(REPRO, trigger="out_of_model", instances=["src.py:1"])), "")
 
     def test_a_synthetic_finding_below_the_floor_gets_no_note(self) -> None:
         [record] = sd_review.dispose([finding(REPRO, severity="medium", trigger="synthetic")], "high", repro=True)
@@ -1755,6 +1809,43 @@ class RebuttalScopeTests(RepeatFixture):
                 seen = sd_review.rebutted_findings(self.root, sd_review.resolve_subject(self.root, scope), None,
                                                    self.environment())
                 self.assertEqual([entry.text for entry in seen], ["on this branch", "at the base"])
+
+    def test_a_rejection_holds_after_a_message_only_amend_of_its_head(self) -> None:
+        """sd:14955: the lead rejects at A, then an amend that only rewrites the message moves the head
+        to A'. A was off the branch, so the review at A' blocked on the rejected finding again. A
+        receipt at a commit with the reviewed head's tree and parents judged that very code."""
+        rejected = self.head
+        self.head = self.commit("commit", "--quiet", "--amend", "--allow-empty", "-m", "anchor\n\nItem: sd:1")
+        self.adjudication(("lane claim", "rebutted", "x"), head=rejected)
+        self.assertEqual(self.review_answering(self.repeat("lane claim"))["lane claim"],
+                         ("advisory", "bin/tool.py"))
+        for scope in ("worktree", "branch"):
+            with self.subTest(scope=scope):
+                seen = sd_review.rebutted_findings(self.root, sd_review.resolve_subject(self.root, scope), None,
+                                                   self.environment())
+                self.assertEqual([entry.text for entry in seen], ["lane claim"])
+
+    def test_an_amend_that_changes_the_tree_or_parents_inherits_nothing(self) -> None:
+        """sd:14955: only a message-only amend carries; one that edits a file, or moves the commit onto
+        another parent, is other code. A ref name or a short id is never a receipt head."""
+        rejected = self.head
+        (self.root / "bin").mkdir(exist_ok=True)
+        (self.root / "bin" / "other.py").write_text("y = 2\n", encoding="utf-8")
+        self.commit("add", "bin/other.py")
+        edited = self.commit("commit", "--quiet", "--amend", "-m", "anchor, edited")
+        self.commit("checkout", "--quiet", "--detach", self.base)  # the edited tree on another parent
+        (self.root / "bin").mkdir(exist_ok=True)
+        (self.root / "bin" / "other.py").write_text("y = 2\n", encoding="utf-8")
+        self.commit("add", "bin/other.py")
+        moved = self.commit("anchor, edited")
+        self.commit("checkout", "--quiet", BRANCH)
+        self.commit("reset", "--quiet", "--hard", edited)
+        self.head = edited
+        for index, head in enumerate((rejected, moved, "HEAD", edited[:12])):
+            self.adjudication((f"claim {index}", "rebutted", "x"), head=head, key=f"k{index}", line=10 + index)
+        seen = sd_review.rebutted_findings(self.root, sd_review.resolve_subject(self.root, "branch"), None,
+                                           self.environment())
+        self.assertEqual([entry.text for entry in seen], [])
 
     def test_a_fix_verification_reads_the_receipts_at_its_base(self) -> None:
         """Round 10: sd-ship verifies a fix with `--base <the previous reviewed head>`; that head's receipt

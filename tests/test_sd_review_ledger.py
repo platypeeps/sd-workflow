@@ -28,7 +28,7 @@ from sd_db import connect, initialise, read_registry, record_cost, seed, writes
 from sd_db.calls import BYTES_PER_TOKEN, bound_for
 from sd_db.ledger import exposure
 
-from tests.test_sd_registry import SHIPPED, _Answer
+from tests.test_sd_registry import URL_ENTRIES, _Answer
 from tests.test_sd_review import (
     FakeClient,
     FakeRunner,
@@ -455,23 +455,6 @@ class TheBoundaries(LedgerFixture):
                 self.assertIn("database is locked", charged.detail)
         self.assertEqual(client.sent, [])
 
-    def test_a_library_older_than_calls_is_a_fault_not_a_crash(self) -> None:
-        """The pack's provisioned copy may predate sd:234's 8b: a library
-        without `sd_db.calls` names itself and the capped bill is refused."""
-        client = FakeClient(default=usage_answer())
-        real = __import__("builtins").__import__
-
-        def without_calls(name: str, *args: Any, **kwargs: Any) -> Any:
-            if name == "sd_db" and args and args[2] and "calls" in args[2]:
-                raise ImportError("cannot import name 'calls' from 'sd_db'")
-            return real(name, *args, **kwargs)
-
-        with mock.patch("builtins.__import__", side_effect=without_calls):
-            result = self.review(client)
-        self.assertIn("no library to hold the reservation: cannot import name 'calls'", result["ledger_fault"])
-        self.assertEqual(result["reviewed_by"], ["free"])
-        self.assertEqual(result["capped_bills"], {"paid": result["ledger_fault"]})
-
 
 class OverTheWire(LedgerFixture):
     """sd:2679. On a satellite the ledger refuses every reservation, naming the
@@ -502,8 +485,9 @@ class OverTheWire(LedgerFixture):
 
 
 class TheShippedBounds(unittest.TestCase):
-    """sd:1805 raised the shipped reviewers' `max_tokens`; the reservation
+    """sd:1805 raised the hosted url reviewers' `max_tokens`; the reservation
     must move with it, or a cap is held against a bound the call can exceed.
+    Those entries left the shipped file with sd:13595; `URL_ENTRIES` keeps them.
 
     Priced at the prompt that ran out of room on example-simulator#215:
     131600 bytes, estimated at the library's `BYTES_PER_TOKEN` (sd:2935 made
@@ -511,12 +495,12 @@ class TheShippedBounds(unittest.TestCase):
     """
 
     PROMPT = "x" * 131600
-    #: A monthly cap of the size an operator sets. The shipped registry sets
+    #: A monthly cap of the size an operator sets. The registry sets
     #: none (a cap is the operator's), so the test brings its own.
     CAP_USD_MONTH = 50.0
 
     def test_each_bound_reserves_the_whole_new_max_tokens(self) -> None:
-        registry = read_registry(SHIPPED)
+        registry = read_registry(URL_ENTRIES)
         entries = {name: entry for name, entry in registry.providers.items() if entry.url}
         self.assertEqual(sorted(entries), ["baseten", "kimi", "minimax"])
         tokens = len(self.PROMPT) // BYTES_PER_TOKEN

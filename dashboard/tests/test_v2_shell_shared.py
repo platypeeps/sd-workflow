@@ -65,7 +65,7 @@ LAMP_ONLY = re.compile(r'(?m)^\s*((\.annunciator\s+)?\.cell(\s*[{,]|:hover|:focu
 SHELL_ONLY = re.compile(LAMP_ONLY.pattern + r'|^\s*\.(fbar|fseg|fsum|tok)\b' + r'|^\s*\.ledger(\s+(th|td)\s*[{,]|\s*[{,]|\s+col\b|\s+tbody tr(:hover td|\[aria-selected="true"\] td)?\s*[{,])')
 # The pages whose script draws an annunciator; each draws it through markup.cells. Today's lamps are server HTML that
 # today.js fills in place, so its test reads today.html against the same grammar.
-LAMP_PAGES = ("activity", "briefs", "contributions", "designs", "health", "hoa", "metrics", "reports", "intake")
+LAMP_PAGES = ("activity", "briefs", "contributions", "designs", "health", "metrics", "reports", "intake")
 # One lamp as markup.cells draws it: a link, a button or a div; the page's attributes; then the label, the value and words
 # for a screen reader. A page that draws a lamp by hand fails here.
 CELL = re.compile(r'<li><(button|a|div) class="cell(?: [\w-]+)?"(?: type="button"| href="[^"]*")?((?: [\w-]+="[^"]*")*)>'
@@ -102,7 +102,7 @@ def cell_grammar(case, markup):
 
 def run_js(body):
     """The list block with markup.js, as the shell has it; body sets R."""
-    script = (STAND_IN + MARKUP_JS + "\nconst { html, plural } = window.markup;\n"
+    script = (STAND_IN + MARKUP_JS + "\nconst { html, plural, markdown } = window.markup;\n"
               + "const ICON = n => html`<svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-${n}\"/></svg>`;\n"
               + FETCH_JS + LIST_JS + "\nvar R = {};\n(async () => { try {\n" + body
               + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -201,6 +201,14 @@ class TheDefaultCapture(unittest.TestCase):
         self.assertEqual(out["note"], "Note added to sd:12")
         self.assertEqual(out["gets"], ["/api/items/12/capture-context"])
         self.assertEqual(out["posts"], [["/api/items/12/notes", {"body": "Seen it", "kind": "comment", "revision": "r" * 64}, 64]])
+
+    def test_the_box_says_a_captured_note_is_a_comment_and_where_the_other_kinds_are(self):
+        # sd:13654: the box holds one line, and a question needs its Option lines, so a captured note stays a comment;
+        # Details' Add note (test_v2_tasks) writes the five kinds, and the box points there.
+        box = SHELL_JS[SHELL_JS.index("function openCapture("):SHELL_JS.index("modal(cap, inp);")]
+        self.assertIn("`A comment on #${about.item}; Add note on its page writes the other kinds`", box)
+        block = SHELL_JS[SHELL_JS.index("  // capture:start\n"):SHELL_JS.index("  // capture:end\n")]
+        self.assertEqual(block.count("kind: 'comment'"), 1)
 
     def test_a_refusal_says_not_filed_and_no_answer_says_not_known(self):
         out = run_capture(self, """ANSWER = path => [400, { error: 'A title is required.' }];
@@ -335,9 +343,29 @@ class TheChat(unittest.TestCase):
         self.assertEqual(out["lost"], {"text": "No answer: the dashboard did not reply (Load failed).", "failed": True})
         self.assertEqual(out["empty"], {"text": "No answer: the server sent none.", "failed": True})
 
+    def test_an_answer_draws_its_markdown_and_a_failure_stays_text(self):
+        """sd:14379: the pane printed ** and backticks as typed. An answer draws bold, lists and inline code; a failure
+        is the server's words, drawn as text; markup in either is escaped."""
+        out = self.run_chat("""
+  R.answer = chatAnswer('**Next:** run `make test`.\\n\\n- one\\n- two\\n\\n1. first\\n\\n<b>raw</b>', false).text;
+  R.failed = chatAnswer('No answer: **x** `y`', true).text;""")
+        self.assertEqual(out["answer"], '<div class="answer"><p><strong>Next:</strong> run <code>make test</code>.</p>'
+                                        "<ul><li>one</li><li>two</li></ul><ol><li>first</li></ol>"
+                                        "<p>&lt;b&gt;raw&lt;/b&gt;</p></div>")
+        self.assertEqual(out["failed"], '<p class="failed">No answer: **x** `y`</p>')
+
+    def test_an_answers_lines_stay_lines(self):
+        """Review of sd:14379: a brief's renderer joins a paragraph's lines, so two commands on two lines drew as one
+        invalid command. An answer keeps each line break; a brief still joins them, as the server's renderer does."""
+        out = self.run_chat("""
+  R.answer = chatAnswer('Run:\\nsd task show 1\\nsd task note 1 x', false).text;
+  R.brief = markdown('one\\ntwo').text;""")
+        self.assertEqual(out["answer"], '<div class="answer"><p>Run:<br>sd task show 1<br>sd task note 1 x</p></div>')
+        self.assertEqual(out["brief"], "<p>one two</p>")
+
     def test_the_mockup_line_is_gone_from_the_built_dashboard(self):
         self.assertNotIn("No chat backend is connected", SHELL_JS)
-        self.assertIn(".msg p.answer, .msg p.failed { white-space: pre-wrap;", SHELL_CSS)
+        self.assertIn(".msg p.failed { white-space: pre-wrap;", SHELL_CSS)
 
 
 class TheActBar(unittest.TestCase):
@@ -408,8 +436,7 @@ R.text = String(list.help('Drag a card.')); R.none = String(list.help(''));""")
                 self.assertNotRegex(text, HOWTO)
 
     def test_each_moved_text_is_in_its_tables_help_line(self):
-        for name, text in (("tasks.js", PAGE_JS["tasks.js"]), ("writing.js", PAGE_JS["writing.js"]),
-                           ("hoa.html", (V2 / "hoa.html").read_text(encoding="utf-8"))):
+        for name, text in (("tasks.js", PAGE_JS["tasks.js"]),):
             with self.subTest(name):
                 self.assertTrue("list.help(" in text or 'class="list-help"' in text)
         self.assertIn(".list-help {", SHELL_CSS)
@@ -567,8 +594,6 @@ class TheSharedRules(unittest.TestCase):
 
     def test_no_page_restyles_the_lamp_or_the_ledger(self):
         for name, css in PAGE_CSS.items():
-            if name == "home.css":  # Home's lamp grid is its own component (home.js), not the annunciator
-                continue
             with self.subTest(name):
                 self.assertEqual([m.group(0).strip() for m in SHELL_ONLY.finditer(wide(css))], [])
 
@@ -695,7 +720,7 @@ class EveryFoldControlIsALink(unittest.TestCase):
         # table with the shell's pager since sd:5899, so it draws none. Today's group folds are today.js's
         # since sd:5921 deleted today-status.js.
         # reports.html's run table, with its Show all jobs, moved to Health > Jobs (sd:11304).
-        self.assertLessEqual({"shell.js", "notes.js", "research.js", "today.js"}, set(found))
+        self.assertLessEqual({"shell.js", "notes.js", "today.js"}, set(found))
 
 
 class EveryDialogHasAClose(unittest.TestCase):
@@ -715,9 +740,9 @@ class EveryDialogHasAClose(unittest.TestCase):
                 if not self.X.search(m.group(0)) or len(cancels) != 1:
                     wrong.append(f"{name}: {m.group(0)[:100]}")
         self.assertEqual(wrong, [])
-        # Confirm and capture, Start next, Build (commands.js, Tasks' and Today's, pack sd:7271), Writing's correction, the
-        # three Tasks prompts and Quick notes.
-        self.assertEqual(sorted(forms), sorted(["shell.js"] * 2 + ["tasks.js", "commands.js", "writing.js", "notes.html"] + ["task-details.js"] * 3))
+        # Confirm and capture, Start next, Build (commands.js, Tasks' and Today's, pack sd:7271), the three Tasks prompts
+        # and Quick notes; Writing's correction left with its page for the sdw plugin (pack sd:11262).
+        self.assertEqual(sorted(forms), sorted(["shell.js"] * 2 + ["tasks.js", "commands.js", "notes.html"] + ["task-details.js"] * 3))
         # The key sheet is the shell's one dialog without a form; its Close is the Cancel the X presses.
         keys = re.search(r"put\(keys, html`(.*?)`\);", SHELL_JS, re.S).group(1)
         self.assertRegex(keys, self.X)
@@ -725,7 +750,7 @@ class EveryDialogHasAClose(unittest.TestCase):
 
     def test_every_file_that_opens_a_dialog_is_swept(self):
         opens = {name for name, text in self.SOURCES.items() if re.search(r"showModal\(|createElement\('dialog'\)|<dialog\b", text)}
-        self.assertEqual(opens, {"shell.js", "tasks.js", "commands.js", "writing.js", "notes.html", "notes.js", "task-details.js"})
+        self.assertEqual(opens, {"shell.js", "tasks.js", "commands.js", "notes.html", "notes.js", "task-details.js"})
 
     def test_the_x_presses_the_dialogs_cancel_and_closes_nothing_itself(self):
         block = re.search(r"// dlgx:start\n(.*?)// dlgx:end", SHELL_JS, re.S)
@@ -801,7 +826,7 @@ class TheViewPicker(unittest.TestCase):
 
     def test_each_page_with_a_view_menu_wires_it_through_the_shell(self):
         pages = sorted(p.stem for p in V2.glob("*.html") if 'class="viewpick"' in p.read_text(encoding="utf-8"))
-        self.assertEqual(pages, ["tasks", "writing"])
+        self.assertEqual(pages, ["tasks"])  # Writing's left for the sdw plugin (pack sd:11262)
         for name in pages:
             with self.subTest(name):
                 self.assertIn("window.shell.viewPick(", PAGE_JS[f"{name}.js"])
@@ -1436,7 +1461,7 @@ class EverySetAsideIsOneSegmentGroup(unittest.TestCase):
     set rows aside their own way. Every one is now shell.aside: a .vseg of Open | Parked or Hidden with its counts.
     Pack sd:7263 (operator 2026-11-02) dropped All; an older <key>=all link lands on Open."""
 
-    PAGES = {"writing.js": "parked", "contributions.js": "hidden", "designs.js": "hidden", "issues.js": "hidden",
+    PAGES = {"contributions.js": "hidden", "designs.js": "hidden", "issues.js": "hidden",
              "places.js": "issues-hidden", "documents.js": "hidden", "tasks.js": "parked"}
 
     def test_the_shell_reads_the_choice_from_the_url_and_counts_each_segment(self):
@@ -1490,11 +1515,6 @@ class EveryPageHasOneReadAgain(unittest.TestCase):
         for name, text in self.PAGES.items():
             with self.subTest(page=name):
                 self.assertEqual([m.group(0) for m in bare.finditer(text)], [], "a Refresh that names no object")
-
-    def test_watches_refresh_says_it_runs_the_market_watch_job(self):
-        js = PAGE_JS["watches.js"]
-        self.assertIn("label: 'Refresh watches'", js)
-        self.assertRegex(js, r"label: 'Refresh watches'[^}]*does: '[^']*market-watch job")
 
 
 class EveryDisclosureHasOneArrow(unittest.TestCase):
@@ -1671,7 +1691,7 @@ class ThePaneFold(unittest.TestCase):
         """sd:5730: Notes, Tasks and Writing opened Details only below 1240 px, so a folded pane stayed folded; Notes' row
         click did not open it at all. Each page with Details opens it on a row click, the shell's openPane unfolding it."""
         pages = {name: js for name, js in PAGE_JS.items() if "openPane('tab-details')" in js}
-        self.assertTrue({"notes.js", "tasks.js", "writing.js", "reports.js"} <= set(pages))
+        self.assertTrue({"notes.js", "tasks.js", "reports.js"} <= set(pages))
         for name, js in pages.items():
             with self.subTest(name):
                 self.assertNotRegex(js, r"innerWidth\s*<\s*1240\)\s*(window\.shell\.)?openPane")
@@ -2083,9 +2103,9 @@ class TheOneViewModel(unittest.TestCase):
     """
 
     PAGES = {p.stem: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}
-    # Tasks' List, Board and Matrix and Writing's Board and Editor show one list three or two ways: a layout, not an area.
-    # Their ids predate the switch; each page keeps a realm of the same id out of PAGE_VIEWS (writing.js, tasks.js).
-    LAYOUT = {"tasks": {"btn", "menu", "board", "matrix", "list"}, "writing": {"btn", "menu", "board", "editor"}}
+    # Tasks' List, Board and Matrix show one list three ways: a layout, not an area.
+    # Their ids predate the switch; the page keeps a realm of the same id out of PAGE_VIEWS (tasks.js).
+    LAYOUT = {"tasks": {"btn", "menu", "board", "matrix", "list"}}
     TAB = re.compile(r"""role=["']?tab(list|panel)?\b|'role', 'tab|class="(subviews|sv)\b|\bsv-[a-z]""")
 
     def declared(self, stem):
@@ -2188,7 +2208,7 @@ class TheRowActions(unittest.TestCase):
     ROW_ACTIONS = re.search(r"  function rowActions\(id, \{ icons = false \} = \{\}\) \{.*?\n  \}\n", SHELL_JS, re.S).group(0)
 
     def row(self, command, call="rowActions('r1')", extra=""):
-        script = (STAND_IN + MARKUP_JS + "\nconst { html, plural } = window.markup;\n"
+        script = (STAND_IN + MARKUP_JS + "\nconst { html, plural, markdown } = window.markup;\n"
                   + "const ICON = n => html`<svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-${n}\"/></svg>`;\n"
                   + SETTLE_JS + "\nconst OBJ = new Map([['r1', { id: 'r1', type: 'row', label: 'notes.html' }]]);\n"
                   + f"const CMD = {command};\nconst live = () => [CMD{extra}];\n" + self.ROW_ACTIONS

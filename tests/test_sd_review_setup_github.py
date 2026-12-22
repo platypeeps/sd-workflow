@@ -1,4 +1,4 @@
-"""Fixtures for `bin/sd_setup_github.py`: the opt-in CI lane and its refusals.
+"""Fixtures for `lib/sd_pack/sd_setup_github.py`: the opt-in CI lane and its refusals.
 
 Every test here writes into a throwaway git repository. None installs a workflow
 into this checkout, and none reaches a network -- the installer writes one file
@@ -32,6 +32,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_REVIEW = REPO_ROOT / "bin" / "sd-review"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_setup_github as setup  # noqa: E402
 import sd_setup_guard as guard  # noqa: E402
@@ -501,7 +502,7 @@ class GuardTests(SetupFixture):
 
     def test_the_guard_module_writes_nothing(self) -> None:
         # Text in, text out: the installer is the one writer in the lane.
-        source = (REPO_ROOT / "bin" / "sd_setup_guard.py").read_text(encoding="utf-8")
+        source = (REPO_ROOT / "lib" / "sd_pack" / "sd_setup_guard.py").read_text(encoding="utf-8")
         self.assertNotIn(".write_text(", source)
         self.assertNotIn("open(", source)
 
@@ -748,7 +749,8 @@ class BothActionsTests(SetupFixture):
             for path in (REPO_ROOT / "actions").iterdir()
             if path.is_dir() and (path / "action.yml").is_file()
         }
-        self.assertEqual(shipped, set(guard.ACTIONS))
+        # docs-gate left with the research kit it ran (sd:13594); a pin of it still reads.
+        self.assertEqual(shipped | {"docs-gate"}, set(guard.ACTIONS))
         for action in guard.ACTIONS:
             with self.subTest(action=action):
                 block = guard.guard_block("", action)
@@ -890,7 +892,7 @@ class GuardActionTests(SetupFixture):
     def test_the_gate_is_the_only_action_blind_read_left(self) -> None:
         """Every `guard_state` call in the installer names its action."""
 
-        source = (REPO_ROOT / "bin" / "sd_setup_github.py").read_text(encoding="utf-8")
+        source = (REPO_ROOT / "lib" / "sd_pack" / "sd_setup_github.py").read_text(encoding="utf-8")
         calls = [
             line
             for line in source.splitlines()

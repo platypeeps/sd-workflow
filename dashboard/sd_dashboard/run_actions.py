@@ -1,9 +1,10 @@
 """Run (sd:5886, sd:5887): a button that gave a line to copy runs that line here, and Details shows the output.
 
 Every page posts `/api/actions/run` with `{"action": <name>, ...fields}`. `ACTIONS` is the one registry: each name maps to a
-check that reads its fields against what the server holds now and answers one `Step`. The page never sends a
+check that reads its fields against what the server holds now and answers one `Step`; a plugin page's `Page.actions`
+(`pages.Action`, sd:14967) join it while the plugin serves. The page never sends a
 command: a step's argv is fixed text and values the check found -- an installed job, a configured storage folder, a
-mounted volume, a port number, a Home Assistant tile, a registered repo row, a contribution row. No step runs a shell.
+mounted volume, a port number, a registered repo row, a contribution row. No step runs a shell.
 
 | action             | checked against                              | step                                          |
 | ------------------ | -------------------------------------------- | --------------------------------------------- |
@@ -13,29 +14,28 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | storage.du         | a configured storage folder or one inside it | `du -k -d 1 <folder>`, largest first          |
 | volume.df          | a mount point or a configured storage folder | `df -h <path>`                                |
 | port.lsof          | an integer port                              | `lsof -nP -iTCP:<port> -sTCP:LISTEN`          |
-| credentials.probe  | nothing                                      | `credentials.check`, as `sd-db credentials`   |
+| credentials.probe  | nothing                                      | `credentials.check`, as `sd db credentials`   |
 | credentials.signin | a probe `credentials.signin` finds on disk   | its consent URL, or its login in herdr        |
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
-| sensor.read        | a tile in Home's tile list                   | `GET /api/states/<entity>`                    |
 | skill.scan         | nothing                                      | `sd skill scan`                               |
 | needs.sweep        | nothing                                      | `sd reports sweep`                            |
 | idea.capture       | `notes_screen.quick_text`'s rules            | `sd store add sdw.blog-idea <text> ...`       |
 | declaration.write  | a registered repo row, the page's `before`   | `repos.set_declaration`, as `repo declare`    |
 | skill.run          | a skill on disk, a registered repo row       | claude `/<skill>` in herdr (`fix_session`)    |
-| skill.adopt        | an owner/repo[/path] source                  | claude `/sd-skill-adopt <source>` in herdr    |
+| skill.adopt        | an owner/repo[/path] source                  | claude adopts it with `sd-skill-adopt`, herdr |
 | contribution.nudge | a contribution row and its revision          | `gh pr|issue comment <url> --body-file -`     |
 | repo.pull          | `pull_refusal`, read again under the lock    | `git pull --ff-only`, under the lane's lock   |
 | watch.refresh      | an active market row, its routine row        | claude, one market-watch entity, in herdr     |
 | watch.add          | an http(s) URL, an optional name             | `sd store add sdw.market <name> ...`          |
 | watch.remove       | a market row not declined                    | `records.edit_row`, stage declined            |
 | watch.restore      | a declined market row                        | `records.edit_row`, stage candidate           |
-| watch.delete       | a market row                                 | `sd-db item remove <id>`, preview then apply  |
+| watch.delete       | a market row                                 | `sd db item remove <id>`, preview then apply  |
 | idea.restore       | a declined blog-idea row                     | `records.edit_row`, stage inbox               |
 | tip.restore        | a declined tip row                           | `records.edit_row`, stage inbox               |
 | topic.add          | a topic title                                | `sd store add sdw.topic <title> ...`          |
 | topic.remove       | a topic row not retired                      | `records.edit_row`, stage retired             |
 | topic.restore      | a retired topic row                          | `records.edit_row`, stage candidate           |
-| topic.delete       | a topic row                                  | `sd-db item remove <id>`, preview then apply  |
+| topic.delete       | a topic row                                  | `sd db item remove <id>`, preview then apply  |
 | learning.add       | books or videos, an http(s) URL, a title     | `sd store add sdw.learning <title> ...`       |
 | studio.check       | a Studio project the server finds again      | `make check` in its checkout                  |
 | studio.episode     | an episode project, a verb in its list       | `tools/episode.py <verb> <folder>`            |
@@ -98,6 +98,8 @@ CONSENT = re.compile(r"https://accounts\.google\.com/[^\s)\]>\"'`]+")
 DEVICE_URL = re.compile(r"https://[^\s)\]>\"'`]+")
 DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
 SOURCE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+#: The Adopt session's prompt; `intake.js` spells the same words (sd:13598 retired the slash skill).
+ADOPT = "Adopt the outside skill github.com/{source} with the sd-skill-adopt command; it screens before it writes."
 
 
 @dataclass(frozen=True)
@@ -271,7 +273,7 @@ def _credentials(connection, only: str | None = None) -> Callable[[], tuple[int,
 
 def credentials_probe(connection, values, jobs=None) -> Step:
     _fields(values, set())
-    return Step(line="sd-db credentials", call=_credentials(connection), seconds=60)
+    return Step(line="sd db credentials", call=_credentials(connection), seconds=60)
 
 
 def _google_consent(account: str) -> Callable[[], tuple]:
@@ -356,7 +358,7 @@ def _credential_check(connection, row: str) -> Step:
 
     probe = row.removeprefix("cred:")
     only = probe if probe.split(":")[0] in credentials.FAMILIES else None
-    return Step(line="sd-db credentials", call=_credentials(connection, only), seconds=60)
+    return Step(line="sd db credentials", call=_credentials(connection, only), seconds=60)
 
 
 #: Health check rows whose read this module runs, by the id's prefix; every other check's Re-check reads Health again.
@@ -373,32 +375,6 @@ def check_run(connection, values, jobs=None) -> Step:
     if found is None:
         raise ValueError(f"{row} has no read the dashboard runs; Re-check reads Health again.")
     return found(connection, row)
-
-
-def sensor_read(connection, values, jobs=None):
-    """One tile's state, as Home reads it after a service call: the tile must be in the tile list."""
-    from . import home_screen
-
-    entity = _text(_fields(values, {"entity_id"})["entity_id"], "tile")
-    if not home_screen.ENTITY.fullmatch(entity):
-        raise ValueError(f"{entity!r} is not an entity id (domain.object_id); nothing ran.")
-    try:
-        _, text = home_screen._current(connection, home_screen.CONFIG)
-    except home_screen._Unread as unread:
-        return 503, {"error": f"The tile list was not read: {unread}; nothing ran."}
-    headline, groups, _ = home_screen.parse(text or "")
-    if entity not in {tile["id"] for tile in ([headline] if headline else []) + [t for g in groups for t in g["tiles"]]}:
-        raise ValueError(f"{entity} is not a tile in the tile list; nothing ran.")
-
-    def call():
-        try:
-            base, token = home_screen._settings(os.environ)
-        except home_screen._Failed as failed:
-            return 1, failed.reason
-        state, unread = home_screen._reread(base, token, entity, home_screen.TIMEOUT)
-        return (1, unread) if state is None else (0, json.dumps({"entity_id": entity, **state}, indent=2))
-
-    return Step(line=f'curl -H "Authorization: Bearer $HA_TOKEN" "$HA_URL/api/states/{entity}"', call=call)
 
 
 def skill_scan(connection, values, jobs=None) -> Step:
@@ -423,10 +399,10 @@ def idea_capture(connection, values, jobs=None) -> Step:
 
 
 def declaration_write(connection, values, jobs=None):
-    """`sd-db repo declare <path> review <json>`, on the database this server serves.
+    """`sd db repo declare <path> review <json>`, on the database this server serves.
 
     `before` is the declaration text the page showed (`""` for none); a row that changed since refuses (409). The
-    pack reader's own validator (`sd_lib.declaration_problems`) judges the value, as `bin/sd-db` asks before it writes.
+    pack reader's own validator (`sd_lib.declaration_problems`) judges the value, as `bin/sd db` asks before it writes.
     `value` null removes the kind, as `repo declare ... off` does: that is the Undo of a first declaration."""
     import shlex
 
@@ -459,7 +435,7 @@ def declaration_write(connection, values, jobs=None):
         target, was = repos.set_declaration(connection, paths.disk(path), "review", value)
         return 0, f"{target}: review {'none' if was is None else 'declared'} -> {'none' if value is None else 'declared'}"
 
-    return Step(line=f"sd-db repo declare {shlex.quote(given['path'])} review {shlex.quote(word)}", call=call)
+    return Step(line=f"sd db repo declare {shlex.quote(given['path'])} review {shlex.quote(word)}", call=call)
 
 
 def _skill_on_disk(name: str) -> bool:
@@ -496,7 +472,7 @@ def skill_run(connection, values, jobs=None) -> Step:
 
 
 def skill_adopt(connection, values, jobs=None) -> Step:
-    """Adopt: claude runs `/sd-skill-adopt <owner/repo[/path]>` in a new herdr workspace in the pack checkout."""
+    """Adopt: claude adopts `<owner/repo[/path]>` with `sd-skill-adopt` in a new herdr workspace in the pack checkout."""
     from . import pack_library
 
     source = _text(_fields(values, {"source"})["source"], "source")
@@ -505,7 +481,8 @@ def skill_adopt(connection, values, jobs=None) -> Step:
     if not SOURCE.fullmatch(source):
         raise ValueError("Adopt takes owner/repo or owner/repo/path, or its github.com URL; nothing ran.")
     pack = pack_library().parent
-    return Step(line=f"cd {pack} && claude '/sd-skill-adopt {source}'", call=_herdr(pack, "skill-adopt", f"/sd-skill-adopt {source}"),
+    prompt = ADOPT.format(source=source)
+    return Step(line=f"cd {pack} && claude '{prompt}'", call=_herdr(pack, "skill-adopt", prompt),
                 seconds=100)
 
 
@@ -823,7 +800,7 @@ def _move(kind: str, restore: bool = False):
 
 
 def _delete(kind: str):
-    """Delete: the row, its notes and its builds go for good, through `sd-db item remove`. Its preview's
+    """Delete: the row, its notes and its builds go for good, through `sd db item remove`. Its preview's
     fingerprint is handed to its apply at once, and only when the verb's default store is the database the row was read
     from. The verb files its removal record and backs the store up first, and
     refuses a row another one still needs (an open question, a running build)."""
@@ -832,14 +809,14 @@ def _delete(kind: str):
         from sd_db import database
 
         row = _store_row(connection, values, kind)
-        # `sd-db item remove` opens the default store, and the dashboard may serve another (`--database`): the same id
+        # `sd db item remove` opens the default store, and the dashboard may serve another (`--database`): the same id
         # there is another row, so Delete runs only when both are one file (review of build/sd-206).
         served = next((r[2] for r in connection.execute("PRAGMA database_list") if r[1] == "main"), "")
         target = Path(str(database.default_path(Path.home())))
         if not served or Path(served).resolve() != target.resolve():
-            raise ValueError(f"sd-db item remove opens {target}, another database than the one this dashboard serves "
-                             f"({served or 'no file'}); nothing ran. Delete #{row['id']} with sd-db on its own store.")
-        verb = [_command("sd-db"), "item", "remove", str(row["id"]), "--who", "dashboard",
+            raise ValueError(f"sd db item remove opens {target}, another database than the one this dashboard serves "
+                             f"({served or 'no file'}); nothing ran. Delete #{row['id']} with sd db on its own store.")
+        verb = [_command("sd"), "db", "item", "remove", str(row["id"]), "--who", "dashboard",
                 "--reason", f"Deleted on the dashboard: sdw.{kind} {row['title']}"]
 
         def call():
@@ -855,11 +832,11 @@ def _delete(kind: str):
                 said.append((done.stdout + done.stderr).strip())
                 return done.returncode, "\n".join(said)
             except subprocess.TimeoutExpired:
-                return None, "\n".join([*said, f"sd-db item remove gave no answer, so whether #{row['id']} is gone is not known."])
+                return None, "\n".join([*said, f"sd db item remove gave no answer, so whether #{row['id']} is gone is not known."])
             except OSError as error:
                 return 1, f"{verb[0]} did not start: {error}; nothing ran."
 
-        return Step(line=" ".join(shlex.quote(a) for a in ["sd-db", *verb[1:]]), call=call, seconds=120)
+        return Step(line=" ".join(shlex.quote(a) for a in ["sd", *verb[1:]]), call=call, seconds=120)
 
     return check
 
@@ -881,7 +858,6 @@ ACTIONS = {
     "credentials.probe": ("Probe again", credentials_probe),
     "credentials.signin": ("Sign in", credentials_signin),
     "check.run": ("Re-check", check_run),
-    "sensor.read": ("Read state", sensor_read),
     "skill.scan": ("Scan", skill_scan),
     "needs.sweep": ("Clean up", needs_sweep),
     "idea.capture": ("Capture idea", idea_capture),
@@ -914,6 +890,13 @@ def _studio():
 _studio()
 
 
+def _all() -> dict:
+    """The core's actions and each page's own (`Page.actions`, sd:14967)."""
+    from . import v2
+
+    return {**ACTIONS, **v2.run_actions()}
+
+
 def _tool_env() -> dict:
     """The server's environment, its PATH led by `TOOL_DIRS` it does not already hold."""
     path = os.environ.get("PATH", "")
@@ -923,7 +906,7 @@ def _tool_env() -> dict:
 
 def run(name: str, step: Step) -> tuple[int, dict]:
     """The step, bounded: 200 with its exit and output tail, or 504 when it ran past its bound."""
-    answer = {"action": name, "label": ACTIONS[name][0], "line": step.line}
+    answer = {"action": name, "label": _all()[name][0], "line": step.line}
     extra: dict = {}
     if step.call is not None:
         code, output, *more = step.call()
@@ -950,10 +933,10 @@ def run(name: str, step: Step) -> tuple[int, dict]:
 def request(values: dict, *, jobs=None):
     """`POST /api/actions/run`'s checks before the server opens a writer; the write, as `action_route` takes it."""
     values = dict(values)
-    name = values.get("action")
-    if not isinstance(name, str) or name not in ACTIONS:
-        raise ValueError(f"Choose one of {', '.join(ACTIONS)}; nothing ran.")
-    check = ACTIONS[name][1]
+    name, actions = values.get("action"), _all()
+    if not isinstance(name, str) or name not in actions:
+        raise ValueError(f"Choose one of {', '.join(actions)}; nothing ran.")
+    check = actions[name][1]
 
     def write(connection):
         step = check(connection, values, jobs)

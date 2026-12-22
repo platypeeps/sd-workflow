@@ -55,8 +55,7 @@ ROOTS = (SKILLS, CONTRIB)
 # the roster when sd:10 requirement 13 cut its `contrib/` skill. The suggest
 # skill left it in sd:3040; the `sd suggest` verb stays.
 COMMANDS = frozenset({
-    "sd-check", "sd-review", "sd-ship", "sd-status", "sd-skill-adopt",
-    "sd-handoff",
+    "sd-check", "sd-review", "sd-ship", "sd-status", "sd-handoff",
 })
 EXPECTED = COMMANDS
 
@@ -148,8 +147,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn("publication-contract", text)
         import json
         paths = json.loads((SKILLS / "paths.json").read_text(encoding="utf-8"))
-        self.assertIn("sd-handoff", paths["paths"]["development"]["skills"])
-        self.assertNotIn("sd-handoff", paths["paths"]["research"]["skills"])
+        named = {skill for path in paths["paths"].values() for skill in path["skills"]}
+        self.assertNotIn("sd-handoff", named, "sd-handoff is contrib/ since sd:13598")
 
     def test_the_named_surfaces_are_all_present(self) -> None:
         found = {p.parent.name for p in surfaces()}
@@ -184,12 +183,13 @@ class InventoryTests(unittest.TestCase):
         and pinning that number would put back the roster this file just stopped
         keeping -- retiring one skill would fail here rather than where the
         retirement is decided. sd:9062 retired the never-used ones and sd:10156
-        those unused for 60 days; the floor is six -- close enough to the real number that losing a meaningful
+        those unused for 60 days; sd:13594 moved the
+        two research ones to their plugin; the floor is four -- close enough to the real number that losing a meaningful
         part of what is left fails, loose enough that ordinary movement in
         either direction does not.
         """
 
-        self.assertGreaterEqual(len(surfaces()) - len(EXPECTED), 6)
+        self.assertGreaterEqual(len(surfaces()) - len(EXPECTED), 4)
 
     def test_no_surface_kept_a_retired_prefix(self) -> None:
         for path in surfaces():
@@ -312,6 +312,9 @@ class DocumentedFlagTests(unittest.TestCase):
             if path.parent.name not in EXPECTED:
                 continue
             tool = REPO_ROOT / "bin" / path.parent.name
+            # A command folded into `sd` keeps its code in lib/sd_pack (sd:13597).
+            folded = REPO_ROOT / "lib" / "sd_pack" / f"{path.parent.name.replace('-', '_')}_cli.py"
+            tool = folded if folded.is_file() else tool
             if tool.is_file():
                 found.append((path.parent.name, path, tool))
         return found
@@ -320,7 +323,7 @@ class DocumentedFlagTests(unittest.TestCase):
         """The tool's text, plus that of every `bin/` module it imports.
 
         A surface is not always one file. `sd-review` dispatches `setup-github`
-        into `bin/sd_setup_github.py`, and that module owns four of the flags
+        into `lib/sd_pack/sd_setup_github.py`, and that module owns four of the flags
         the skill documents; reading only the entry point would have reported
         them as undocumented-in-the-tool. The imports are enumerated from the
         source rather than listed here, so a second split needs no edit.
@@ -335,7 +338,9 @@ class DocumentedFlagTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module]
             for name in names:
-                module = REPO_ROOT / "bin" / f"{name}.py"
+                module = REPO_ROOT / "lib" / "sd_pack" / f"{name}.py"
+                if not module.is_file():
+                    module = REPO_ROOT / "bin" / f"{name}.py"
                 if module.is_file():
                     parts.append(module.read_text(encoding="utf-8", errors="replace"))
         return "\n".join(parts)
@@ -427,8 +432,8 @@ class RunsAsColumn(unittest.TestCase):
     SENTENCE = re.compile(r"^There are ([a-z]+) named surfaces", re.M)
 
     def stated_total(self) -> int:
-        """The number of commands the pack reference states in prose (sd:11290)."""
-        readme = (REPO_ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8")
+        """The number of commands Help states in prose (sd:11290)."""
+        readme = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
         m = self.SENTENCE.search(readme)
         self.assertIsNotNone(m, "README no longer states how many named surfaces there are")
         word = m.group(1).capitalize()
@@ -582,6 +587,8 @@ class NewMachineCommands(unittest.TestCase):
     FIXED = re.compile(r"~/(repos|worktrees)\b|machine-setup\.sh")
     SCRIPT = re.compile(r"`([\w./-]+\.sh)\b")
     RUN = re.compile(r"\b[Rr]un `(sd[\w-]*)[ `]")
+    #: A command a plugin ships: the contract names the research plugin as its home (sd:13594).
+    PLUGIN = frozenset({"sd-research-kit"})
     #: A harness tool, and the words on its line that give the fallback.
     FALLBACK = {
         "AskUserQuestion": "numbered text question",
@@ -605,7 +612,7 @@ class NewMachineCommands(unittest.TestCase):
         found = [(w, c) for w, line in self.lines() for c in self.RUN.findall(line)]
         self.assertNotEqual(found, [], "the pattern matched nothing")
         self.assertEqual([f"{w} {c}" for w, c in found
-                          if not (REPO_ROOT / "bin" / c).is_file()], [])
+                          if not (REPO_ROOT / "bin" / c).is_file() and c not in self.PLUGIN], [])
 
     def test_harness_tools_name_a_fallback(self) -> None:
         bad = []

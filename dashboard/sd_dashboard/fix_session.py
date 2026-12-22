@@ -154,7 +154,7 @@ RUNNING = 3600
 SETTLE = 60
 #: The pane a start note names; "unknown" when the launch did not report one.
 PANE = re.compile(r", pane ([^,\s]+), at ")
-DEBUG = ("Use the sd-debug skill on report sd:{id}: read `sd task show {id}` and the job's log, find the root cause "
+DEBUG = ("Debug report sd:{id}: read `sd task show {id}` and the job's log, reproduce the failure, find the root cause "
          "and fix it. Acknowledge the report (`sd reports acknowledge {id}`) only after a clean run.")
 
 
@@ -362,6 +362,13 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
         raise workflow.WorkflowError(f"item {row['id']} is not a writing piece; {gate} refreshes a piece's report")
     if not PIECE.fullmatch(row["piece"]):
         raise workflow.WorkflowError(f"piece name {row['piece']!r} is not year/slug, so no skill line is built for it")
+    if gate == "research":
+        from .publishing import NoEngine, kit
+
+        try:
+            kit()  # the sd-research skill ships with the research plugin (sd:13594)
+        except NoEngine as missing:
+            raise workflow.WorkflowError(f"Refresh research runs the sd-research skill, and {missing}") from None
     from sd_db import publication
 
     publication.assert_mutable(connection, row["id"])  # a refresh rewrites the reports a publication stands on

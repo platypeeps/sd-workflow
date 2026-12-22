@@ -10,12 +10,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, initialise, protection, upsert_repo, writes
+from sd_db import build, connect, initialise, protection, upsert_repo, writes
 from sd_db import contribution_sync as adapter
 from sd_db import contributions as core
 from sd_db.contribution_github import Client
 from sd_db.database import transaction
 from sd_db.shadow_sync import _SearchBudget, read_watermark, sync
+from sd_db.testing.family import patch_family
 from sd_db.workflow import capture_task, change_status
 
 from . import test_contribution_github as fixtures
@@ -34,7 +35,7 @@ from .test_contribution_github import (
 def setUpModule():
     # A configured fleet: these budgets are counted to the request, and the
     # sweep reads the token's login only when no owner is set anywhere.
-    owners = patch.object(protection, "BASELINE_OWNERS", frozenset({"example"}))
+    owners = patch.object(protection, "baseline_owners", return_value=(frozenset({"example"}), ""))
     owners.start()
     unittest.addModuleCleanup(owners.stop)
 
@@ -434,17 +435,24 @@ class ContributionSync(SyncCase):
         self.assertEqual((result["attempted"], result["queued"], result["errors"]), (2, 1, []))
         self.assertEqual(client.budget.remaining, 4)
 
+    def manage(self):
+        """Every registered repository managed: the default protection sweep reads no other (sd:13640)."""
+        with transaction(self.db):
+            self.db.execute("UPDATE repo SET managed = 1")
+
     def test_the_detail_backlog_leaves_the_protection_collector_its_requests(self):
         upsert_repo(self.db, str(Path(self.temp.name) / "fleet"), remote="git@github.com:example/fleet.git")
         upsert_repo(self.db, str(Path(self.temp.name) / "local"), remote="/srv/git/local.git")
-        self.assertEqual(protection.reserve(self.db), 4)
-        self.api.rows["repos/example/fleet"] = {"default_branch": "main", "permissions": {"admin": True}}
+        self.manage()
+        self.assertEqual(protection.reserve(self.db), 8)
+        self.api.rows["repos/example/fleet"] = {"default_branch": "main", "permissions": {"admin": True}, "private": True}
+        self.api.rows[protection.alert_path("example", "fleet", "dependabot")] = []
         self.api.rows["repos/example/fleet/branches/main/protection"] = Response(404, {}, "")
         self.api.rows[protection.rules_path("example", "fleet", "main")] = []
         urls = self.clone_pull(range(7, 10))
         # 30 requests: the search spends 4 and the identity 1, two pulls 16,
         # and 9 are left -- enough for a third pull on its own, not with the
-        # four protection requests reserved behind it. The pull waits;
+        # eight protection requests reserved behind it. The pull waits;
         # protection is read.
         result = self.run_sync(urls, max_requests=30)
         self.assertTrue(result.ok, result.reason)
@@ -454,8 +462,8 @@ class ContributionSync(SyncCase):
         self.assertEqual((row["status"], row["reason"]), ("unprotected", None))
         mine = self.db.execute("SELECT body FROM state WHERE kind='heartbeat' AND key=? ORDER BY id DESC LIMIT 1",
                                (protection.HEARTBEAT_KEY,)).fetchone()
-        self.assertEqual(json.loads(mine["body"])["requests"], 3)
-        self.assertEqual(result.requests, 4 + 1 + 16 + 3)
+        self.assertEqual(json.loads(mine["body"])["requests"], 4)
+        self.assertEqual(result.requests, 4 + 1 + 16 + 4)
 
     def test_a_detail_backlog_that_spends_the_clock_still_leaves_the_fleet_observed(self):
         """sd:1663: the nightly's detail backlog ran the budget to its
@@ -470,12 +478,14 @@ class ContributionSync(SyncCase):
             path = str(Path(self.temp.name) / name)
             upsert_repo(self.db, path, remote=f"git@github.com:example/{name}.git")
             fleet.append(path)
-            self.api.rows[f"repos/example/{name}"] = {"default_branch": "main", "permissions": {"admin": True}}
+            self.api.rows[f"repos/example/{name}"] = {"default_branch": "main", "permissions": {"admin": True}, "private": True}
+            self.api.rows[protection.alert_path("example", name, "dependabot")] = []
             self.api.rows[f"repos/example/{name}/branches/main/protection"] = {
                 "enforce_admins": {"enabled": True},
                 "required_status_checks": {"strict": True, "contexts": ["CI Result"]},
                 "required_pull_request_reviews": {"required_approving_review_count": 1}}
             self.api.rows[protection.rules_path("example", name, "main")] = []
+        self.manage()
         urls = self.clone_pull(range(7, 47))
         clock = [1000.0]
 
@@ -494,7 +504,7 @@ class ContributionSync(SyncCase):
         mine = json.loads(self.db.execute(
             "SELECT body FROM state WHERE kind='heartbeat' AND key=? ORDER BY id DESC LIMIT 1",
             (protection.HEARTBEAT_KEY,)).fetchone()["body"])
-        self.assertEqual((mine["protected"], mine["unknown"], mine["requests"]), (19, 0, 57))
+        self.assertEqual((mine["protected"], mine["unknown"], mine["requests"]), (19, 0, 19 * 4))
         # The details that did not fit wait in the queue for the next run.
         self.assertGreater(result.queued, 0)
 
@@ -1232,7 +1242,10 @@ class MergeCloses(SyncCase):
             with self.subTest(target=target):
                 self.setUp()
                 item = self.item()
-                with patch(target, return_value="a lane entry delivers it"):
+                module, name = target.rsplit(".", 1)
+                held = (patch_family(build, name, return_value="a lane entry delivers it")
+                        if module == "sd_db.build" else patch(target, return_value="a lane entry delivers it"))
+                with held:
                     self.assertIn("a lane entry delivers it", self.kept(item))
 
     def test_an_unmet_dependency_keeps_it_open(self):

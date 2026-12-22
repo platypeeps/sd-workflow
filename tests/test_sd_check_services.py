@@ -19,6 +19,8 @@ import tempfile
 import unittest
 from typing import Any
 
+import sd_db
+
 from tests.clean_env import clean_environment
 from tests.clean_env import home as clean_home
 from tests.row_seed import seed_declaration
@@ -27,6 +29,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_CHECK = REPO_ROOT / "bin" / "sd-check"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 
@@ -162,6 +165,14 @@ class TestRecipe(ServiceFixture):
         self.assertEqual(log.read_text().split(), ["setup", "check", "teardown"])
         self.assertEqual([(row["name"], row["status"]) for row in report["recipe"]],
                          [("setup", "pass"), ("teardown", "pass")])
+
+    def test_a_named_database_answers_for_the_recipe(self) -> None:
+        """sd:14565: `sd-ship --database` starts this check, which read its recipe from the machine's store."""
+        self.recipe(setup="echo machine >> log")
+        other = self.root.parent / "other"
+        seed_declaration(other, self.root, "policy", {"test": {"setup": "echo copy >> log"}})
+        self.report("--database", str(sd_db.default_path(other)), expect=0)
+        self.assertEqual((self.root / "log").read_text().split(), ["copy", "check"])
 
     def test_a_missing_env_name_fails_every_check_unrun(self) -> None:
         log = self.recipe(env=["SD_TEST_RECIPE_TOKEN"], setup="echo setup >> log")

@@ -45,7 +45,7 @@
 -- at 56 with every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve
--- agent stopped, after `bin/sd-db backup`. It rebuilds `item` in 56's
+-- agent stopped, after `sd db backup`. It rebuilds `item` in 56's
 -- shape, `parked_at` where 56 had it, as a restore check compares column
 -- order; `legacy_alter_table` keeps the four foreign keys onto `item(id)`
 -- naming `item`, and the indexes come back with the table. A done row's

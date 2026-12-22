@@ -105,10 +105,6 @@ class FixtureHarness(unittest.TestCase):
     def claude(self) -> Path:
         return self.home / ".claude" / "skills"
 
-    @property
-    def opencode(self) -> Path:
-        return self.home / ".config" / "opencode" / "commands"
-
 
 class LocalCompanionTests(FixtureHarness):
     def test_a_skills_own_files_render_at_their_own_paths(self) -> None:
@@ -135,15 +131,6 @@ class LocalCompanionTests(FixtureHarness):
         self.write("skills/sd-probe/evals/case/history.jsonl", "{}\n")
         extras = [extra.relative for extra in self.surfaces()["sd-probe"].extras]
         self.assertEqual(extras, ["references/local.md"])
-
-    def test_companions_do_not_reach_the_flat_home(self) -> None:
-        """OpenCode's loader reads every file in that directory as a command."""
-
-        self.skill("sd-probe")
-        self.write("skills/sd-probe/references/local.md", "local\n")
-        self.install()
-        self.assertTrue((self.opencode / "sd-probe.md").is_file())
-        self.assertEqual(sorted(p.name for p in self.opencode.iterdir()), ["sd-probe.md"])
 
 
 class SharedReferenceTests(FixtureHarness):
@@ -402,24 +389,6 @@ class PublicationContractDrainTests(unittest.TestCase):
             step for step in self.steps if "page=" in step or "file=" in step)
         self.assertIn("page=", recording)
         self.assertIn("file=", recording)
-
-    def test_the_skill_states_the_same_order(self) -> None:
-        """The skill is shorter than the contract, never differently ordered."""
-
-        # The drain steps moved from the SKILL.md to this reference (sd:11302).
-        skill = (REPO_ROOT / "skills" / "sd-research-repo" / "references" / "mirror-drain.md").read_text(
-            encoding="utf-8")
-        records = skill.find("`page=`")
-        acknowledges = skill.lower().find(
-            "run `sd-research-kit delivered`\nonly after both")
-        self.assertNotEqual(records, -1, "the skill states no write-back")
-        self.assertNotEqual(
-            acknowledges, -1, "the skill does not order the delivered verb last")
-        self.assertLess(records, acknowledges)
-        # The contract forbids the hand delete, so the skill may not order one
-        # either. Before sd:1330 this line read "Delete the request only after
-        # both writes succeed", which this assertion fails.
-        self.assertNotIn("delete the request only after", skill.lower())
 
 
 class WorkflowReferenceTests(unittest.TestCase):

@@ -25,6 +25,7 @@ from urllib.parse import unquote
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_fleet  # noqa: E402
 import sd_standard  # noqa: E402
@@ -41,6 +42,7 @@ def model(**changes: Any) -> dict:
         "repo": {"full_name": "example/widget", "default_branch": "main", "private": True,
                  "html_url": "https://github.com/example/widget", "permissions": {"admin": True},
                  "squash_merge_commit_title": "COMMIT_OR_PR_TITLE", "squash_merge_commit_message": "COMMIT_MESSAGES",
+                 "allow_squash_merge": True, "allow_merge_commit": True,
                  "allow_rebase_merge": True, "delete_branch_on_merge": False, "has_issues": True,
                  "has_wiki": True, "has_projects": True},
         "classic": None, "rulesets": {}, "actions": {"enabled": True}, "workflows": [],
@@ -191,7 +193,7 @@ class Standard(unittest.TestCase):
         self.assertEqual(self.github.writes, [])
         self.assertEqual(self.row(), before)
         changed = {step["key"] for step in out["steps"] if step["state"] == "change"}
-        self.assertEqual(changed, {"G1", "G2", "G3", "G4", "G5", "G6", "G9", "D1", "D2", "D3", "D4"})
+        self.assertEqual(changed, {"G1", "G2", "G3", "G4", "G5", "G6", "G9", "D1", "D2", "D3", "D4", "D5"})
         self.assertFalse(out["managed"])
         self.assertFalse(out["used_before"])
 
@@ -209,6 +211,72 @@ class Standard(unittest.TestCase):
     def test_the_lane_steps_run_last(self) -> None:
         keys = [step.key for step in self.plan().steps]
         self.assertEqual(keys[-2:], ["D1", "D2"])
+
+    # --- D5: the merge method GitHub lands, declared (sd:15103) ----------------
+
+    def policy(self) -> dict:
+        from sd_db import repos
+
+        return (repos.declarations(self.connection, str(self.root)) or {}).get("policy") or {}
+
+    def merge_step(self) -> sd_standard.Step:
+        return next(step for step in self.plan().steps if step.key == "D5")
+
+    def test_an_employer_rebase_only_repository_declares_rebase(self) -> None:
+        """sd:15103: a work-owner repository with no merge_method was taken for squash, and prepare
+        refused as merge_method_not_allowed; the standard declares what GitHub allows."""
+        self.owners = ("someone-else",)
+        self.github.state["repo"].update(allow_squash_merge=False, allow_merge_commit=False)
+        self.assertEqual((self.merge_step().state, self.merge_step().after), ("change", "rebase"))
+        code, out = self.run_verb(apply=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.policy()["merge_method"], "rebase")
+        self.assertEqual(self.merge_step().state, "ok")
+        self.assertEqual(self.github.writes, [])
+
+    def test_the_base_ruleset_narrows_the_declared_method(self) -> None:
+        self.owners = ("someone-else",)
+        self.github = FakeGitHub(model(rulesets={"7": {
+            "id": 7, "name": "guard", "target": "branch", "enforcement": "active", "source_type": "Repository",
+            "bypass_actors": [], "rules": [{"type": "pull_request",
+                                            "parameters": {"allowed_merge_methods": ["merge"]}}]}}))
+        self.assertEqual(self.merge_step().after, "merge")
+
+    def test_an_owned_repository_reads_rebase_as_g3_leaves_it(self) -> None:
+        self.github.state["repo"].update(allow_squash_merge=False, allow_merge_commit=False)
+        self.assertEqual(self.merge_step().state, "skip")
+
+    def test_a_declared_method_is_kept(self) -> None:
+        from sd_db import repos
+
+        repos.set_declaration(self.connection, str(self.root), "policy", {"merge_method": "merge"})
+        self.github.state["repo"].update(allow_merge_commit=False)
+        self.assertEqual((self.merge_step().state, self.merge_step().before), ("ok", "merge"))
+
+    def test_unread_rulesets_declare_nothing(self) -> None:
+        self.github = FakeGitHub(model(fail={"GET /rules/branches/main": (502, "Bad Gateway")}))
+        self.assertEqual(self.merge_step().state, "unknown")
+
+    def test_settings_that_leave_a_method_out_declare_nothing(self) -> None:
+        """Ruling on sd:15103: settings with no squash field declared rebase, a later pick, for good."""
+        self.owners = ("someone-else",)
+        del self.github.state["repo"]["allow_squash_merge"]
+        step = self.merge_step()
+        self.assertEqual(step.state, "unknown")
+        self.assertIn("allow_squash_merge", step.detail)
+
+    def test_an_incomplete_ruleset_declares_nothing(self) -> None:
+        """Review of sd:15103: a ruleset answer with no enforcement read as no rule, so D5 declared squash
+        where the ruleset allows only rebase."""
+        self.owners = ("someone-else",)
+        self.github = FakeGitHub(model(rulesets={"7": {
+            "id": 7, "name": "guard", "target": "branch", "source_type": "Repository", "bypass_actors": [],
+            "rules": [{"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}}]}}))
+        step = self.merge_step()
+        self.assertEqual(step.state, "unknown")
+        self.assertIn("enforcement", step.detail)
+        code, out = self.run_verb(apply=True)
+        self.assertNotIn("merge_method", self.policy())
 
     # --- Dependabot alerts: off is a kept choice (sd:5611) --------------------
 
@@ -481,6 +549,97 @@ class Standard(unittest.TestCase):
                                 (item, "2026-10-21T00:00:00+00:00", "in_progress -> done by sd-ship: delivered"))
         self.connection.commit()
         self.assertTrue(self.plan().used_before)
+
+
+class GithubMethod(unittest.TestCase):
+    """`sd_protection.github_method` over GitHub answers of every shape (sd:15103)."""
+
+    def test_odd_answers_pick_nothing_they_do_not_say(self) -> None:
+        import sd_protection
+
+        unread = {"rules": [], "rulesets": {}, "error": "HTTP 502"}
+        empty = {"rules": [], "rulesets": {}, "error": ""}
+        linear = {"rules": [{"type": "required_linear_history", "ruleset_id": 1}],
+                  "rulesets": {1: {"id": 1, "enforcement": "active", "bypass_actors": []}}, "error": ""}
+        every = dict.fromkeys(sd_protection.ALLOW_FIELD.values(), True)
+        cases = [
+            (None, empty, None), ([], empty, None), ("allow_squash_merge", empty, None),
+            (every, unread, None), ({}, empty, None),
+            ({"allow_squash_merge": "true", "allow_rebase_merge": 1}, empty, None),
+            ({"allow_merge_commit": True, "allow_rebase_merge": False, "allow_squash_merge": False}, linear,
+             None),
+            ({"allow_merge_commit": True, "allow_rebase_merge": True, "allow_squash_merge": False}, linear,
+             "rebase"),
+            (every, empty, "squash"),
+        ]
+        for metadata, read, want in cases:
+            with self.subTest(metadata=metadata, read=read["error"]):
+                self.assertEqual(sd_protection.github_method(metadata, read), want)
+
+    def test_an_incomplete_ruleset_answer_picks_nothing(self) -> None:
+        """Review of sd:15103: a partial answer read as "every method allowed", and that answer was
+        declared for good. A rule with no ruleset id, a ruleset with no known enforcement, and a
+        pull_request rule whose method list is not a list of names are each an incomplete answer."""
+        import sd_protection
+
+        every = dict.fromkeys(sd_protection.ALLOW_FIELD.values(), True)
+        rebase_only = {"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}}
+        active = {"id": 1, "enforcement": "active", "bypass_actors": []}
+        cases = {
+            "no ruleset id": ([dict(rebase_only)], {}),
+            "ruleset id a string": ([dict(rebase_only, ruleset_id="1")], {}),
+            "rule not an object": ([dict(rebase_only, ruleset_id=1), "pull_request"], {1: active}),
+            "no enforcement": ([dict(rebase_only, ruleset_id=1)], {1: {"id": 1}}),
+            "unknown enforcement": ([dict(rebase_only, ruleset_id=1)], {1: {"id": 1, "enforcement": "on"}}),
+            "methods not a list": ([{"type": "pull_request", "ruleset_id": 1,
+                                     "parameters": {"allowed_merge_methods": "rebase"}}], {1: active}),
+            "methods not names": ([{"type": "pull_request", "ruleset_id": 1,
+                                    "parameters": {"allowed_merge_methods": [None]}}], {1: active}),
+            "parameters not an object": ([{"type": "pull_request", "ruleset_id": 1, "parameters": []}],
+                                         {1: active}),
+        }
+        for name, (rules, rulesets) in cases.items():
+            with self.subTest(name):
+                read = {"rules": rules, "rulesets": rulesets, "error": ""}
+                self.assertIsNone(sd_protection.github_method(every, read))
+                self.assertTrue(sd_protection.ruleset_gap(read))
+        # Review round 2 of sd:15103: an answer with no rules list, a rule with no type, and a pull_request
+        # rule with no parameters or no method list each read as "every method allowed".
+        missing = {
+            "rules missing": (None, {}),
+            "rules not a list": ({"type": "pull_request"}, {}),
+            "rule with no type": ([{"ruleset_id": 1, "parameters": {"allowed_merge_methods": ["rebase"]}}],
+                                  {1: active}),
+            "no parameters": ([{"type": "pull_request", "ruleset_id": 1}], {1: active}),
+            "no method list": ([{"type": "pull_request", "ruleset_id": 1,
+                                 "parameters": {"required_approving_review_count": 1}}], {1: active}),
+            # Ruling on sd:15103: a blank type is no type; `landing_rules` skipped it and picked squash.
+            "rule with an empty type": ([dict(rebase_only, type="", ruleset_id=1)], {1: active}),
+            "rule with a blank type": ([dict(rebase_only, type=" \n", ruleset_id=1)], {1: active}),
+        }
+        for name, (rules, rulesets) in missing.items():
+            with self.subTest(name):
+                read = {"rulesets": rulesets, "error": ""} | ({} if rules is None else {"rules": rules})
+                self.assertIsNone(sd_protection.github_method(every, read))
+                self.assertTrue(sd_protection.ruleset_gap(read))
+        # Ruling on sd:15103 (declare only on a complete read): `read_rulesets` dropped a rules entry that
+        # is no object before `ruleset_gap` saw it, and settings that leave a merge field out picked a
+        # later method in the order.
+        pages = {"rules": [None, dict(rebase_only, ruleset_id=1)], "ruleset": active}
+        fetched = sd_protection.read_rulesets(
+            lambda endpoint: (200, pages["rules"] if "/rules/" in endpoint else pages["ruleset"]),
+            "repos/operator/example", "main")
+        self.assertTrue(sd_protection.ruleset_gap(fetched))
+        self.assertIsNone(sd_protection.github_method(every, fetched))
+        complete = {"rules": [dict(rebase_only, ruleset_id=1)], "rulesets": {1: active}, "error": ""}
+        for field in sd_protection.ALLOW_FIELD.values():
+            with self.subTest(f"{field} not reported"):
+                partial = {key: value for key, value in every.items() if key != field}
+                self.assertIsNone(sd_protection.github_method(partial, complete))
+                self.assertIn(field, sd_protection.declaration_gap(partial, complete))
+        self.assertEqual(sd_protection.declaration_gap(every, complete), "")
+        self.assertEqual((sd_protection.github_method(every, complete), sd_protection.ruleset_gap(complete)),
+                         ("rebase", ""))
 
 
 if __name__ == "__main__":

@@ -46,14 +46,14 @@ correct, not a gap. `--only lint` still runs one on demand.
 | `--timeout SECONDS` | per-check timeout, default 900; a timeout is a `fail` |
 | `--base REF` | scope the run to the change since the merge base with `REF`; see Docs-only scope |
 | `--record-receipt` | Explicitly record eligible full-check evidence in the shared database. |
-| `--database PATH` | Select the receipt database; valid only with `--record-receipt`. |
+| `--database PATH` | Read declarations from, and record a receipt in, this workflow database instead of the machine's. |
 
 ## Docs-only scope
 
 A repository may declare a docs-only scope on its repo row:
 
 ```sh
-sd-db repo declare PATH check_scope '{"schema_version": 1, "docs_paths": ["docs/**", "*.md"], "docs_command": ["make", "docs-check"]}'
+sd db repo declare PATH check_scope '{"schema_version": 1, "docs_paths": ["docs/**", "*.md"], "docs_command": ["make", "docs-check"]}'
 ```
 
 With `--base REF`, when every path changed since the merge base matches a `docs_paths` glob, only `docs_command` runs.
@@ -85,7 +85,7 @@ A gate that read no receipt and ran in full says why in `reuse_miss`: no receipt
 The gate child drops the agent harness's session variables and fnm's per-shell `FNM_MULTISHELL_PATH`, and resolves each `PATH` entry, so two sessions' passes at one head bind equal.
 Inputs outside the repository are not bound: external makefiles, files a tool reads, machine state.
 The short same-head window is the accepted residual risk; a repository that needs more uses the explicit contract below.
-`bin/sd_gate_receipts.py` names the binding and `REUSE_WINDOW_SECONDS`.
+`lib/sd_pack/sd_gate_receipts.py` names the binding and `REUSE_WINDOW_SECONDS`.
 These receipts need no declaration and are separate from the optional receipts below.
 
 A repository whose check reads no commit history may key its gate receipts by tree instead of head:
@@ -94,13 +94,13 @@ A repository whose check reads no commit history may key its gate receipts by tr
 {"schema_version": 1, "key": "tree", "reason": "the check reads no commit message, range or tag"}
 ```
 
-Declare it as `sd-db repo declare PATH gate_reuse '<json>'`; the gate reads the repo row.
+Declare it as `sd db repo declare PATH gate_reuse '<json>'`; the gate reads the repo row.
 A database that does not answer fails the gate unrun: an unknown key neither reuses nor records.
 A new head with the same tree, and a merge base with the base branch of the same tree, then reuses the earlier pass.
 The merge base binds by its tree, not its commit, so a predicted landing and the real one match.
 That covers an empty commit, a reworded message, or a rebase that changed nothing.
 Without the declaration a new head runs again, since a commit-message lint can pass at one head and fail at the next.
-A run with no base branch or another `key` keeps the head key; `sd-db repo declare` refuses a declaration that does not parse.
+A run with no base branch or another `key` keeps the head key; `sd db repo declare` refuses a declaration that does not parse.
 A tree-keyed receipt stands for 6 hours (`TREE_REUSE_WINDOW_SECONDS`); a head-keyed one stays at 30 minutes.
 An optional `"tool": "tree"` is for the pack gating itself; the gate ignores it in any other repository.
 
@@ -159,7 +159,7 @@ may shrink and may not grow — and one is about where a file may live:
 - R11-D6 — shell placement: where a file with a shell suffix or shebang may
   live, held by `tests/test_no_shipped_shell.py`.
 
-The rows in `bin/sd_rules.py` state each number and the one directory; none
+The rows in `lib/sd_pack/sd_rules.py` state each number and the one directory; none
 is restated here.
 `sd-rules --for <path>` prints the rows in scope for the file being
 written.
@@ -175,7 +175,7 @@ Both rows are repealed as gates:
 - R13-D2 — a count of something the tree enumerates is derived, or carries
   the commit, pull request number or date it was measured at.
 
-The rows in `bin/sd_rules.py` state what each rule exempts; it is not
+The rows in `lib/sd_pack/sd_rules.py` state what each rule exempts; it is not
 restated here. `sd-rules --for <path>` prints the rows in scope for the
 page being written.
 
@@ -183,14 +183,14 @@ page being written.
 
 `sd plugin add` and `sd store` are the two verbs a plugin author meets, and
 the registry holds one rule about what they accept.
-Write a kind with keys only from `KIND_KEYS` in `bin/sd` (eight), with
+Write a kind with keys only from `KIND_KEYS` in `lib/sd_pack/sd_main_base.py` (eight), with
 `fields` and `initial-status` required and the other six optional; a ninth key
 is a decision record before it is a commit, and `validate_kind` turns a
 manifest carrying one away by name (R11-D14).
 A store block names `"driver": "db"`: the rows are the source, `sd store`
 reads and changes them. Each base also has one HTML page in the vault. The `vault`
 driver is gone, and a manifest that names it is refused with the fix.
-The rows in `bin/sd_rules.py` state each rule; none is restated here.
+The rows in `lib/sd_pack/sd_rules.py` state each rule; none is restated here.
 `sd-rules --for <path>` prints the rows in scope for the file being
 written.
 

@@ -25,6 +25,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 import sd_work  # noqa: E402
@@ -214,7 +215,7 @@ class DeliveryReasonTests(unittest.TestCase):
 
     A real repository, because every refusal here is a fact about git that a
     stubbed `git_output` would let the test invent. The repository has no
-    remote, which is the `_verified_tip` branch that requires `main`.
+    remote, which is the `_landing_ref` branch that requires `main`.
     """
 
     def setUp(self) -> None:
@@ -241,6 +242,54 @@ class DeliveryReasonTests(unittest.TestCase):
             f"delivered at {self.delivered} on refs/heads/main",
             sd_work._delivery_reason(self.row, self.delivered),
         )
+
+    def land(self, message: str) -> str:
+        """A commit on the checked-out branch with `message`; its full id."""
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_a_closes_trailer_on_main_is_recorded(self) -> None:
+        """sd:13137. A rebase merge lands the builder's `Closes: sd:7` as written; the close refused it twice."""
+        commit = self.land("fix: the item\n\nCloses: sd:7\n")
+        self.assertEqual(f"delivered at {commit} on refs/heads/main", sd_work._delivery_reason(self.row, commit))
+
+    def test_a_closes_trailer_matches_the_whole_item_and_the_trailer_block(self) -> None:
+        for message, said in (("fix: x\n\nCloses: sd:78\n", "carries no `Delivers: sd:7` trailer"),
+                              ("fix: x\n\nRefs: sd:7\n", "carries no `Delivers: sd:7` trailer"),
+                              ("fix: x\n\nCloses: sd:7\n\nCo-Authored-By: A <a@example.test>\n",
+                               "'Closes: sd:7' outside the trailer block")):
+            with self.subTest(message=message), self.assertRaisesRegex(sd_work.WorkRefusal, said):
+                sd_work._delivery_reason(self.row, self.land(message))
+
+    def test_a_closes_trailer_does_not_stand_in_for_an_associated_item(self) -> None:
+        """`sd work deliver --associated` asks for `Item:`; a `Closes:` is no answer to it."""
+        with self.assertRaisesRegex(sd_work.WorkRefusal, "carries no `Item: sd:7` trailer"):
+            sd_work._delivery_reason(self.row, self.land("fix: x\n\nCloses: sd:7\n"), trailer="Item")
+
+    def test_a_closes_trailer_a_merge_commit_brought_in_is_refused(self) -> None:
+        """`sd_lib._closed_by` walks first parents, since only a merge's own message was validated, so a
+        side-branch `Closes:` recorded here would name a delivery no git reader sees. A `Delivers:` there
+        is still taken: a held train member's recovery names its merge under the second parent."""
+        self.git("checkout", "-q", "-b", "side")
+        delivers = self.land("fix: one\n\nDelivers: sd:7\n")
+        closes = self.land("fix: two\n\nCloses: sd:7\n")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge branch side", "side")
+        with self.assertRaisesRegex(sd_work.WorkRefusal, "not reachable from refs/heads/main by first parents"):
+            sd_work._delivery_reason(self.row, closes)
+        self.assertEqual(f"delivered at {delivers} on refs/heads/main", sd_work._delivery_reason(self.row, delivers))
+
+    def test_a_held_closes_is_refused_and_a_held_delivers_is_taken(self) -> None:
+        """A tip whose `Reviewed-base:` is not its base closes nothing for git. The operator verifies a held
+        squash's combined tree and then closes it by its `Delivers:`, as reconcile says."""
+        held = f"Reviewed-base: {'0' * 40}"
+        with self.assertRaisesRegex(sd_work.WorkRefusal, "held at merge"):
+            sd_work._delivery_reason(self.row, self.land(f"chore: land\n\nCloses: sd:7\n{held}\n"))
+        commit = self.land(f"chore: land\n\nDelivers: sd:7\n{held}\n")
+        self.assertEqual(f"delivered at {commit} on refs/heads/main", sd_work._delivery_reason(self.row, commit))
+        base = self.git("rev-parse", "HEAD~1")
+        commit = self.land(f"fix: land\n\nCloses: sd:7\nReviewed-base: {base} ~2\n")
+        self.assertEqual(f"delivered at {commit} on refs/heads/main", sd_work._delivery_reason(self.row, commit))
 
     def test_a_demoted_delivers_trailer_is_named_as_demoted(self) -> None:
         """Not "no trailer". The author wrote one; git will not read it back.
@@ -769,7 +818,7 @@ class TaskDeliveryCLITests(unittest.TestCase):
         second = not_a_task.split("; ", 1)[1].rsplit(" one", 1)[0]
         self.assertEqual("belongs to no checkout", first)
 
-        readme = " ".join((ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8").split())
+        readme = " ".join((ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8").split())
         paragraph = readme.split("A task a commit delivered closes with that commit named", 1)[1]
         paragraph = paragraph.split("`sd store items --open`", 1)[0]
         for clause, item in ((first, unscoped), (second, scoped)):

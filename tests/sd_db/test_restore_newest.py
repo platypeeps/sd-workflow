@@ -125,9 +125,10 @@ class Case(unittest.TestCase):
 
     def job(self, *argv):
         # SD_NOTIFY: a failing job mails through it, and no test sends a mail.
-        return subprocess.run([sys.executable, str(support.SD_DB), "backup", *argv], capture_output=True,
+        return subprocess.run([sys.executable, str(support.SD), "db", "backup", *argv], capture_output=True,
                               text=True, check=False, input="",
-                              env={**os.environ, "HOME": str(self.home), "SD_NOTIFY": "/usr/bin/true"})
+                              env=support.isolated_lanes({**os.environ, "HOME": str(self.home),
+                                                         "SD_NOTIFY": "/usr/bin/true"}, self.base))
 
     def items(self, home):
         return [row["title"] for row in self.open(home).execute("SELECT title FROM item ORDER BY id")]
@@ -711,7 +712,8 @@ class MovedCopies(Case):
             "sys.exit(main(['--prune-only', '--destination', sys.argv[1], '--keep-days', '7']))\n"
         )
         completed = subprocess.run([sys.executable, "-c", script, str(self.nas)], capture_output=True, text=True,
-                                   check=False, env={**os.environ, "HOME": str(self.home), "SD_NOTIFY": "/usr/bin/true"})
+                                   check=False, env=support.isolated_lanes({**os.environ, "HOME": str(self.home),
+                                                         "SD_NOTIFY": "/usr/bin/true"}, self.base))
 
         self.assertEqual(completed.returncode, -15, completed.stdout + completed.stderr)
         self.assertEqual(completed.stdout, f"sd-db backup: removed {old[0]}\n")
@@ -935,7 +937,7 @@ class TheNewest(Case):
         copy = self.mirror(self.snapshot(NOW, title="only"))
         home = self.fresh_home()
         completed = subprocess.run(
-            [sys.executable, str(support.SD_DB), "restore", "--newest", str(self.nas)],
+            [sys.executable, str(support.SD), "db", "restore", "--newest", str(self.nas)],
             capture_output=True, text=True, check=False, input="",
             env={**os.environ, "HOME": str(home)})
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)

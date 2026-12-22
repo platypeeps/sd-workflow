@@ -3,8 +3,8 @@
 Activity's Commands lamp reads the execution journal, `runner_exec.execution_journal`. Its two writers retired: the v1
 palette (`runner_exec.prepare`) and the old runner (`runner.release`). The pages' buttons that start a process or call
 out (Run now, Publish now, Build deck, Import to Slides, Run sweep, ...) go through one place, the server's POST, and
-`COMMANDS` names them. A route that only writes the database (hide, acknowledge, a note, a setting) is no command; nor
-is a chat question, which runs nothing, or a Home Assistant call, which `home_screen` already journals itself.
+`COMMANDS` names the core's and each page its own (`Page.commands`, sd:13737). A route that only writes the database (hide, acknowledge, a note, a setting) is no command; nor
+is a chat question, which runs nothing, or a plugin page's route that journals itself, such as a Home Assistant call.
 
 The record is the palette's shape, so Activity and `/api/executions/<note>` read it with no second reader: `version` 1,
 `note` its own id, `command` the button's label and target, `scope` `dashboard`, and `output_path` a
@@ -19,7 +19,9 @@ The record is the palette's shape, so Activity and `/api/executions/<note>` read
    own (a deck, a job) is kept on one holder item, `HOLDER`, made once as a done task, since `note.item` is NOT NULL.
    A command on an item keeps its record there too, naming the item in its label: a note on the item would change
    the revision its answer handed the page, and the item's notes are its own evidence.
-3. `settle`: the run's own reader (`SETTLE`). A read that fails is no end: the record stays open.
+3. `settle`: the run's own reader (`_reader`): the `Settle` its route's page declares, found again by the route after a
+   restart, else `SETTLE`'s. A read that fails is no end: the record stays open. A page's reader is a plugin's code, so
+   any failure of it counts as one.
 4. `resume`, when the server starts: each open record is watched again, so a restart loses no run's end.
 
 A server stopped inside a command that answers in the POST leaves no record of it: the record is written once it
@@ -63,13 +65,14 @@ COPY_BYTES = 256 * 1024
 
 @dataclass(frozen=True)
 class Command:
-    """One route that runs something. `what(match, payload)` is the label's target; `run` the `SETTLE` key of a run
-    that a 202 starts and ends later; `runs(payload)` false for a request on the route that only writes the database."""
+    """One route that runs something. `what(match, payload)` is the label's target; `run` the reader of a run that a 202
+    starts and ends later, a `SETTLE` key or a page's own `Settle`; `runs(payload)` false for a request on the route that
+    only writes the database. A page declares its own in `Page.commands`, one for each route."""
 
     pattern: str
     label: str
     what: Callable[[re.Match, dict], str] = lambda match, payload: ""
-    run: str | None = None
+    run: str | Settle | None = None
     runs: Callable[[dict], bool] = lambda payload: True
 
 
@@ -89,7 +92,7 @@ def _items(match: re.Match, payload: dict) -> str:
     return ", ".join(f"sd:{item}" for item in payload.get("items") or [] if type(item) is int)
 
 
-#: Every route whose POST starts a process or calls out, as its button names it.
+#: Every core route no page's `commands` names whose POST starts a process or calls out, as its button names it.
 COMMANDS = (
     Command(r"/api/jobs/([a-z0-9][a-z0-9_-]{0,99})/retry", "Run now", _group),
     Command(r"/api/jobs/([a-z0-9][a-z0-9_-]{0,99})/cancel", "Cancel job", _group),
@@ -99,19 +102,8 @@ COMMANDS = (
     Command(r"/api/briefs/publish-now", "Publish now", lambda match, payload: f"brief sd:{payload.get('item')}",
             run="drain"),
     Command(r"/api/documents/publish-now", "Publish now", _key("root", "file"), run="drain"),
-    Command(r"/api/research/deck", "Build deck", _key("repo"), run="deck"),
-    Command(r"/api/research/render", "Render", _key("repo"), run="deck"),
-    Command(r"/api/research/review", "Review", _key("repo"), run="deck"),
-    Command(r"/api/research/slides", "Import to Slides", _key("repo")),
-    # Attach links a checkout to a page in the database; list, draft and apply start a run.
-    Command(r"/api/research/experiments/act", "Experiments", _key("verb", "action", "project", "run"), run="experiment",
-            runs=lambda payload: payload.get("verb") != "attach"),
     Command(r"/api/research/intake", "Add sources", _key("target")),
     Command(r"/api/adversarial", "Adversarial review", _key("kind", "target", "item"), run="review"),
-    Command(r"/api/hoa/sweep", "Run sweep", lambda match, payload: "hoa", run="sweep"),
-    Command(r"/api/hoa/download", "Download", _key("source"), run="download"),
-    Command(r"/api/hoa/phone/plan", "Plan phone line redeploy"),
-    Command(r"/api/hoa/phone/redeploy", "Redeploy phone line"),
     Command(r"/api/tasks/sweep", "Run sweep", _key("realm"), run="sweep"),
     Command(r"/api/tasks/start-next/run", "Start next", _items),
     Command(r"/api/shadow/sync", "Sync from GitHub", lambda match, payload: "shadow sync", run="shadow"),
@@ -136,8 +128,6 @@ COMMANDS = (
             lambda match, payload: f"build {payload.get('build')}" + (" with a finding" if payload.get("finding") else "")),
     Command(r"/api/tasks/build", "Build", _items),
     Command(r"/api/today/github/copilot-review", "Request Copilot", _key("repo", "number")),
-    Command(r"/api/hoa/attach", "Attach", _key("asset", "name")),
-    Command(r"/api/home/attach", "Attach", _key("asset", "name")),
 )
 
 
@@ -170,7 +160,9 @@ def said(connection, note: int, code) -> str:
 
 def command(path: str, payload: dict | None = None):
     """`(Command, match)` for a POST path, and payload, that runs something, else None."""
-    for entry in COMMANDS:
+    from .v2 import registry
+
+    for entry in (*COMMANDS, *(entry for page in registry.PAGES for entry in page.commands)):
         match = re.fullmatch(entry.pattern, path)
         if match and (payload is None or entry.runs(payload)):
             return entry, match
@@ -213,14 +205,16 @@ def record(database, connection, path: str, payload: dict, principal: str, start
     from sd_db import runner_exec, writes
     from sd_db.database import refuse_hub_only, transaction
 
-    found = command(path, payload)
-    if found is None or isinstance(failure, REFUSALS):
+    if isinstance(failure, REFUSALS):
         return None
     status, body = (500, None) if failure is not None else result if isinstance(result, tuple) else (200, result)
     if 400 <= status < 500:
         return None
-    entry, match = found
     try:
+        found = command(path, payload)
+        if found is None:
+            return None
+        entry, match = found
         said = (f"raised {type(failure).__name__}: {failure}" if failure is not None
                 else f"answered {status}: {json.dumps(body, sort_keys=True, default=str)[:COPY_BYTES]}")
         refuse_hub_only(connection, "the runner's executions directory")
@@ -235,12 +229,13 @@ def record(database, connection, path: str, payload: dict, principal: str, start
         ran = body.get("exit") if path == "/api/actions/run" and isinstance(body, dict) and type(body.get("exit")) is int and status < 400 else None
         ended, code = writes.now(), UNKNOWN if unknown else ran if ran is not None else 0 if status < 400 else 1
         if failure is None and status == 202 and entry.run is not None:
-            value["run"] = SETTLE[entry.run].handle(body if isinstance(body, dict) else {}, value)
+            own = isinstance(entry.run, Settle)
+            value["run"] = (entry.run if own else SETTLE[entry.run]).handle(body if isinstance(body, dict) else {}, value)
             if value["run"] is None:
                 said += "\nThe answer names no run to follow, so how it ended is not known."
                 code = UNKNOWN
             else:
-                value["run"] = {"kind": entry.run, **value["run"]}
+                value["run"] = {**value["run"], "kind": PAGE_READER if own else entry.run}
                 ended = code = None
         # The log first: a note that ends with no log would fail the next backup's evidence check.
         with runner_exec.open_output(value) as output:
@@ -250,8 +245,8 @@ def record(database, connection, path: str, payload: dict, principal: str, start
             note = writes.add_note(connection, item, "exec", "{}", session=principal, started=started, ended=ended,
                                    exit_code=code, output_path=value["output_path"])
             writes.set_note_body(connection, note, json.dumps({**value, "note": note, "item": item}, sort_keys=True))
-    except (OSError, ValueError, TypeError, KeyError, SdDbError, sqlite3.Error) as problem:
-        _say(f"{path} ran unrecorded: {problem}")
+    except Exception as problem:  # noqa: BLE001 - the command ran: a page's hook that raises must not turn its answer into a failure
+        _say(f"{path} ran unrecorded: {type(problem).__name__}: {problem}")
         return None
     if value["run"] is not None:
         threading.Thread(target=watch, args=(database, note), daemon=True, name=f"sd-journal {note}").start()
@@ -332,10 +327,13 @@ def _moment(text):
 
 
 def _sweep(handle):
-    from . import sweep
+    from . import pack_module, sweep
 
     realm = handle["realm"]
-    out = sweep.status(Path(handle["repo"]), realm)
+    if realm not in sweep.REALMS:  # a page's own sweep (sd:14967): its record is the page's to read
+        return UNKNOWN, f"the core runs no {realm} sweep, so how it ended is not known"
+    # Work and Personal are the mail plugin's (sd:13652); without it the read fails, which leaves the record open.
+    out = pack_module("sd_mail_sweep").status(realm)
     if out["error"]:
         raise OSError(out["error"])
     last = out["last"] or {}
@@ -351,37 +349,8 @@ def _sweep(handle):
 
 
 def _sweep_handle(answer, record):
-    """The sweep's place and realm: HOA's, or the realm `/api/tasks/sweep` named, which `record` kept as the target."""
-    if not isinstance(answer.get("started"), str) or not isinstance(answer.get("repo"), str):
-        return None
-    return {"started": answer["started"], "repo": answer["repo"], "realm": record.get("target") or "hoa"}
-
-
-def _download(handle):
-    """A portal download (sd:5626): its record's end once its lock is free; a record of another start is unknown."""
-    from . import hoa_download
-
-    out = hoa_download.status(handle["source"])
-    if out["error"]:
-        raise OSError(out["error"])
-    if out["running"]:
-        return None
-    if _moment(out["started"]) != _moment(handle["started"]):
-        return UNKNOWN, f"the {handle['source']} download's last record is not the run started at {handle['started']}\n" + _tail(out["log"])
-    reason = f": {out['reason']}" if out["reason"] else ""
-    code = {"done": 0, "unavailable": 3}.get(out["state"], 1)
-    return code, f"{handle['source']} download {out['state']}{reason}\n" + _tail(out["log"])
-
-
-def _experiment(handle):
-    from . import research_experiments, sweep
-
-    state = research_experiments.state_dir()
-    run = research_experiments._run(state / "runs" / handle["run"], sweep._held(state) or "")
-    if run["state"] in ("queued", "running"):
-        return None
-    reason = f": {run['reason']}" if run.get("reason") else ""
-    return (0 if run["state"] == "done" else 1), f"run {handle['run']} {run['state']}{reason}\n" + _tail(run["log"])
+    """The sweep's realm, which `/api/tasks/sweep` named and `record` kept as the target."""
+    return {"started": answer["started"], "realm": record.get("target")} if isinstance(answer.get("started"), str) else None
 
 
 def _shadow(handle):
@@ -398,20 +367,28 @@ def _shadow(handle):
     return (1 if failed else 0), f"shadow sync {'failed' if failed else 'done'}{reason}\n{said}"
 
 
-#: `Command.run` -> how its run is read.
+#: `Command.run` -> how its run is read, for a run the core reads. A page's own reader is its `Command.run` itself.
 SETTLE = {
     "drain": _by_id("publish_drain", ("queued", "running"), ("done",)),
-    "deck": _by_id("research_deck", ("queued", "running"), ("done",)),
     "review": _by_id("adversarial", ("queued", "running"), ("done",)),
     "issue": _by_id("issue_filing", ("queued", "drafting"), ("ready",)),
     "sweep": Settle(_sweep_handle, _sweep),
-    "download": Settle(lambda answer, record: {"started": answer["started"], "source": record.get("target")}
-                       if isinstance(answer.get("started"), str) and record.get("target") else None, _download),
-    "experiment": Settle(lambda answer, record: {"run": answer["run"]} if isinstance(answer.get("run"), str) else None,
-                         _experiment),
     "shadow": Settle(lambda answer, record: {"started": answer["started"]} if isinstance(answer.get("started"), str)
                      else None, _shadow),
 }
+
+
+#: The `run.kind` of a record whose reader is its page's own.
+PAGE_READER = "page"
+
+
+def _reader(value: dict) -> Settle | None:
+    """How a record's run is read: its route's own `Settle`, else `SETTLE`'s by the kind it kept; None when its page is
+    gone. The route first, so a record from before a reader moved to its page (sd:13737) still ends."""
+    found = command(str(value.get("route") or ""))
+    if found is not None and isinstance(found[0].run, Settle):
+        return found[0].run
+    return SETTLE.get((value.get("run") or {}).get("kind"))
 
 
 def settle(connection, note: int) -> bool:
@@ -419,15 +396,21 @@ def settle(connection, note: int) -> bool:
     row = _row(connection, note)
     if row["ended"]:
         return True
-    run = json.loads(row["body"]).get("run") or {}
+    value = json.loads(row["body"])
+    reader = _reader(value)
+    if reader is None:
+        return False  # its plugin is gone or skipped: `resume` said so, and the next start may bring it back
     try:
-        seen = SETTLE[run["kind"]].look(run)
-    except (OSError, ValueError, KeyError, TypeError) as problem:
-        _say(f"note {note}: its run did not read, so it stays open: {problem}")
+        seen = reader.look(value.get("run") or {})
+        if seen is None:
+            return False
+        code, text = seen
+        if type(code) is not int or not isinstance(text, str):
+            raise TypeError(f"its reader answered {seen!r}, not an exit code and a text")
+    except Exception as problem:  # noqa: BLE001 - a page's reader that fails is no end, whatever it raises
+        _say(f"note {note}: its run did not read, so it stays open: {type(problem).__name__}: {problem}")
         return False
-    if seen is None:
-        return False
-    _end(connection, note, *seen)
+    _end(connection, note, code, text)
     return True
 
 
@@ -472,6 +455,8 @@ def resume(database) -> None:
                     continue
                 if not isinstance(value, dict) or value.get("scope") != SCOPE or value.get("note") != row["id"]:
                     continue
+                if _reader(value) is None:
+                    _say(f"note {row['id']}: no page declares a reader for {value.get('route')}, so it stays open")
                 threading.Thread(target=watch, args=(database, row["id"]), daemon=True,
                                  name=f"sd-journal {row['id']}").start()
         finally:

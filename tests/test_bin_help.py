@@ -5,6 +5,9 @@ the dashboard run them, so a help text answers what to type and what the exit
 status means, not why the tool exists. Each module docstring keeps the why.
 """
 
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import subprocess
@@ -15,8 +18,8 @@ from pathlib import Path
 from tests.clean_env import clean_environment
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
-#: The five tools the ruling named, the longest helps when it was made.
-TOOLS = ("sd-research-kit", "sd-review", "sd-note", "sd", "sd-ship")
+#: The tools the ruling named, the longest helps when it was made; `sd-research-kit` is the research plugin's.
+TOOLS = ("sd-review", "sd-note", "sd", "sd-ship")
 #: Lines one help may take at 80 columns.
 LIMIT = 40
 

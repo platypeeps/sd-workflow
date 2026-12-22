@@ -25,6 +25,7 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "bin"))
+sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_ci  # noqa: E402
 import sd_db  # noqa: E402 - installed into this virtualenv by `make setup`
@@ -115,7 +116,7 @@ class TheDirectCommands(Fixture):
         "sd-ship": ["observe", "--item", "1", "--json"],
         "sd-review": ["--scope", "branch", "--explain", "--json"],
         "sd-check": ["--dry-run", "--json"],
-        "sd-status": ["--json"],
+        "sd-status": ["--json"],  # runs lib/sd_pack/sd_status_cli.py
     }
 
     def run_command(self, name: str, root: pathlib.Path, *extra: str) -> subprocess.CompletedProcess:

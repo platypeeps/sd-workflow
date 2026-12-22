@@ -1,10 +1,12 @@
-"""`bin/sd-db` runs the database verbs from this checkout's `lib/` (sd:3285).
+"""`sd db` runs the database verbs from this checkout's `lib/` (sd:3285, sd:11278).
 
-Two halves. A fixture tree holds a copy of the launcher beside a fake `lib/`,
+Two halves. A fixture tree holds a copy of `bin/` beside a fake `lib/`,
 so each test can say what the library answered and with which exit code, and
 a decoy `sd_db` on `PYTHONPATH` proves `lib/` answers first. One real run
 drives the copied library end to end against a database under a temporary
 `HOME`.
+
+The shim for the old name is gone (sd:13764); `tests/test_retired.py` holds it so.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from pathlib import Path
 from tests.clean_env import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SD_DB = REPO_ROOT / "bin" / "sd-db"
+SD = REPO_ROOT / "bin" / "sd"
 CLI_VERBS = ("init", "migrate", "status", "restore", "repo", "item", "import",
              "verify", "usage", "judgments", "review", "credentials",
              "records", "telemetry")
@@ -56,14 +58,15 @@ def main(argv):
 
 
 class LauncherTree(unittest.TestCase):
-    """A copy of the launcher and `sd_lib` beside a fake `lib/`; no tests of its own."""
+    """A copy of `bin/` beside a fake `lib/`; no tests of its own."""
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="sd-db-launcher-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        (self.root / "bin").mkdir()
-        for name in ("sd-db", "sd_lib.py"):
-            shutil.copy2(REPO_ROOT / "bin" / name, self.root / "bin" / name)
+        shutil.copytree(REPO_ROOT / "bin", self.root / "bin",
+                        ignore=shutil.ignore_patterns("__pycache__", "fonts"))
+        shutil.copytree(REPO_ROOT / "lib" / "sd_pack", self.root / "lib" / "sd_pack",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         self.write("lib/sd_db/__init__.py", "")
         self.write("lib/sd_db/jobs/__init__.py", "")
         self.write("lib/sd_db/jobs/cli.py", FAKE_CLI)
@@ -83,8 +86,12 @@ class LauncherTree(unittest.TestCase):
         return path
 
     def run_sd_db(self, *argv: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        """`sd db ARGV`, the verbs' one home."""
+        return self.run_bin(["sd", "db", *argv], **extra)
+
+    def run_bin(self, argv: list[str], **extra: str) -> subprocess.CompletedProcess[str]:
         steer = {"PYTHONPATH": str(self.root / "decoy"), "SD_NOTIFY": str(self.notify), **extra}
-        return subprocess.run([sys.executable, str(self.root / "bin" / "sd-db"), *argv],
+        return subprocess.run([sys.executable, str(self.root / "bin" / argv[0]), *argv[1:]],
                               capture_output=True, text=True, env=clean_environment(**steer), timeout=60)
 
     def mails(self) -> list[str]:
@@ -109,7 +116,7 @@ class TheLauncher(LauncherTree):
                 run = self.run_sd_db(*argv)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(run.stdout, "")
-                self.assertIn("Usage: sd-db <verb>", run.stderr)
+                self.assertIn("Usage: sd db <verb>", run.stderr)
 
     def test_help_exits_zero_and_no_verb_or_an_unknown_one_exits_one(self) -> None:
         for argv, code in (((), 1), (("help",), 0), (("-h",), 0), (("--help",), 0), (("nope",), 1),
@@ -117,7 +124,7 @@ class TheLauncher(LauncherTree):
             with self.subTest(argv=argv):
                 run = self.run_sd_db(*argv)
                 self.assertEqual(run.returncode, code, run.stderr)
-                self.assertIn("Usage: sd-db <verb>", run.stderr)
+                self.assertIn("Usage: sd db <verb>", run.stderr)
 
     def test_serve_runs_lib_with_its_arguments(self) -> None:
         run = self.run_sd_db("serve", "--loopback", "--port", "0")
@@ -147,7 +154,7 @@ class TheLauncher(LauncherTree):
 
         steer = {"PYTHONPATH": str(self.root / "decoy"), "SD_NOTIFY": str(self.notify),
                  "FAKE_BACKUP_EXIT": "0", "FAKE_BACKUP_HANG": "1"}
-        process = subprocess.Popen([sys.executable, str(self.root / "bin" / "sd-db"), "backup", "--prune-only"],
+        process = subprocess.Popen([sys.executable, str(self.root / "bin" / "sd"), "db", "backup", "--prune-only"],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    env=clean_environment(**steer), start_new_session=True)
         try:
@@ -166,6 +173,16 @@ class TheLauncher(LauncherTree):
         run = self.run_sd_db("backup", FAKE_BACKUP_EXIT="5", SD_NOTIFY=str(self.root / "absent"))
         self.assertEqual(run.returncode, 1)
         self.assertIn("sd-db backup: the failure mail did not leave", run.stderr)
+
+
+class LeadingDirectory(LauncherTree):
+    """`sd -C DIR db VERB` runs the verb there."""
+
+    def test_sd_db_after_a_leading_directory_runs_there(self) -> None:
+        (self.root / "here").mkdir()
+        self.write("lib/sd_db/jobs/cli.py", "import os\ndef main(argv):\n    print(os.getcwd())\n    return 0\n")
+        run = self.run_bin(["sd", "-C", str(self.root / "here"), "db", "status"])
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, str((self.root / "here").resolve())), run.stderr)
 
 
 class NoVenvCopyAnswers(LauncherTree):
@@ -213,13 +230,13 @@ class TheRealLibrary(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
 
         def sd_db(*argv: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run([sys.executable, str(SD_DB), *argv], capture_output=True, text=True,
+            return subprocess.run([sys.executable, str(SD), "db", *argv], capture_output=True, text=True,
                                   env=clean_environment(HOME=home, XDG_CONFIG_HOME=home), timeout=120)
 
         self.assertEqual(sd_db("init").returncode, 0)
         listed = sd_db("repo", "list")
         self.assertEqual((listed.returncode, listed.stdout),
-                         (1, "sd-db: the `repo` table is empty; run `bin/sd-db repo seed`\n"))
+                         (1, "sd-db: the `repo` table is empty; run `bin/sd db repo seed`\n"))
         status = sd_db("status")
         self.assertEqual(status.returncode, 0, status.stderr)
         schema = (REPO_ROOT / "lib" / "sd_db" / "schema.py").read_text(encoding="utf-8")
@@ -236,6 +253,7 @@ class NoRetiredEntrypoint(unittest.TestCase):
         sources = [path for path in (REPO_ROOT / "bin").iterdir()
                    if path.is_file() and (path.suffix == ".py" or path.read_bytes().startswith(b"#!/usr/bin/env python3"))]
         sources += sorted((REPO_ROOT / "lib" / "sd_db").rglob("*.py"))
+        sources += sorted((REPO_ROOT / "lib" / "sd_pack").glob("*.py"))
         found = []
         for path in sources:
             tree = ast.parse(path.read_text(encoding="utf-8"))

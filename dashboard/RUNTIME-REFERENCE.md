@@ -72,7 +72,7 @@ It does not create a Serve route or expose a LAN listener.
 Each request resolves its TCP peer through `tailscale whois --json --proto=tcp`.
 Only the configured operator can access the dashboard.
 Tagged devices, forwarded identity headers, and unavailable identity evidence are refused.
-The peer rules live in `sd_db.tailnet`, which `sd-db serve` shares; the installed library must carry that module.
+The peer rules live in `sd_db.tailnet`, which `sd db serve` shares; the installed library must carry that module.
 The current node address and absence of a conflicting Serve listener are checked on each remote request.
 Session expiry, operator and origin binding, CSRF, HttpOnly, and SameSite remain enforced.
 The IP origin uses HTTP, so its cookie omits the browser's Secure attribute.
@@ -113,7 +113,7 @@ Operations is gone, and its addresses answer 404.
 `/api/usage` (`usage_screen.py`) and Metrics' month (`/api/metrics?month=`, pack sd:7524) read
 `sd_db.usage.read` -- `reads.usage_month` under the registry's merged caps, so
 a legacy row cap on a `start` bill is no cap there (sd:234 slice 12h) -- on the request's read-only
-connection and write nothing; the orphan sweep that `sd-db usage` runs is the verb's alone. Metrics'
+connection and write nothing; the orphan sweep that `sd db usage` runs is the verb's alone. Metrics'
 Configure saves provider enabled flags and both role orders together, after the
 complete proposal passes the author/reviewer guard. The machine and vault views reuse bounded
 read-only collectors; research configuration is parsed as data, never executed.
@@ -127,7 +127,7 @@ The run calls `gh` with the LaunchAgent's environment; gh's keychain login under
 Fix on Tasks, Reports and Today (sd:3456, `fix_session.py`) runs
 `local-herdr/herdr.sh launch` from this checkout: a new workspace in the
 operator's herdr session, with claude given a builder prompt for a task or an
-`sd-debug` prompt for a report. It never starts a process of its own:
+debug prompt for a report. It never starts a process of its own:
 herdr.sh starts a down session as herdr's headless server,
 and a 503 in herdr.sh's words means herdr is missing or that server did not
 start.
@@ -152,7 +152,7 @@ Refresh all on Watches is Run now on the `market-watch` job, `/api/jobs/market-w
 Document Request and Research Run file through `/api/items`, as Capture does, and their Undo is `cancel-task`.
 Three stay copy only, each with its reason in the UI: Publish posts outside, Kickstart would end its own request, and Schedule needs a launchd agent sd does not add.
 
-Draft email on Tasks (sd:3463, `email_draft.py`) runs `claude -p` on Sonnet with no tools and no MCP servers.
+Draft email on Tasks (sd:3463) is the mail plugin's `sd_mail_email_draft` (sd:13652); with no `mail` plugin registered the request is a 400 that says so. It runs `claude -p` on Sonnet with no tools and no MCP servers.
 The item's title, description and notes go on stdin.
 It loads the token on the same line with `claude_env.SHELL_ENV`, which sources `~/.config/shell/env.sh` and maps `CUSTOM_CLAUDE_CODE_OAUTH_TOKEN` to `CLAUDE_CODE_OAUTH_TOKEN`.
 It finds claude on PATH, else at `~/.local/bin/claude`.
@@ -160,7 +160,7 @@ It saves the reply through workspace-mcp's `draft_gmail_message`, as `EMAIL_FROM
 The model has 120 seconds and the draft call 30. Every run that reaches the model adds a note to the item: the subject, draft id and Drafts link, or the failure.
 A draft call with no answer is recorded as not known, never as no draft.
 
-Chat in every page's right pane (sd:5294, `chat.py`) runs Draft email's `claude -p` line with `--tools Read,Grep,Glob` in place of none.
+Chat in every page's right pane (sd:5294, `chat.py`) runs `claude_env.command`, the `claude -p` line with `--tools Read,Grep,Glob`.
 `POST /api/chat` waits for the answer: the page, the scope, the selected row and its item go on stdin with the question.
 The run's directory is the selected item's repo, else the pack checkout for scope `pack`, the hoa repo for `hoa`, else this checkout; an item whose repo is not on disk gets no answer.
 It has 120 seconds, plus its own `perl` alarm 10 seconds later, so a run a restarted server left still ends. One run at a time: a second question is a 409.
@@ -183,28 +183,23 @@ Regenerate on Management > Deploys (sd:5405, `upload_link.py`) signs a new share
 It reads `<config>/shared-upload/.env` and runs `aws configure export-credentials` for the signing profile, bounded at 30 seconds; `aws` must be on the LaunchAgent's PATH.
 The link is the workflow database setting row `dashboard.shared_upload_link`; the request answers its expiry, and no log line holds the link.
 
-Run sweep on HOA (sd:5095, `sd_dashboard/sweep.py`) runs the hoa checkout's `tools/sweep.py run`, detached, from that checkout.
-`POST /api/hoa/sweep` answers 202 at once; a second while a run holds `~/.local/state/system/hoa-sweep/lock` is a 409.
-The run calls `sd`, `sd-ship`, `git` and `claude`: the start adds `~/.local/bin` to the LaunchAgent's PATH, and the script finds claude as the portal pulls do.
-Its stdout and stderr go to `start.log` beside the lock; the script keeps its own record and log under `~/.local/state/hoa-sweep/`.
-Run sweep on Tasks under Realm Personal or Work is the same start with a realm: `POST /api/tasks/sweep {"realm"}` runs `python3 -m sd_dashboard.realm_sweep run <realm>` from this folder.
-Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together; the run keeps `last.json` and `runs/` there.
+Run sweep on Tasks under Realm Personal or Work: `POST /api/tasks/sweep {"realm"}` has the mail plugin's `sd_mail_sweep` (sd:13652) run its `sd_mail_realm_sweep.py run <realm>`, detached, from this folder, and answers 202 at once; without that plugin it is a 400, and Tasks names the plugin beside each realm.
+Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together, and a second start of one is a 409; the run keeps `last.json` and `runs/` there.
+The start (`sd_dashboard/sweep.py`, `spawn`) adds `~/.local/bin` to the LaunchAgent's PATH, for `sd` and `claude`; the run's stdout and stderr go to `start.log` beside the lock.
+A plugin page starts its own sweep through the same `spawn`, as the hoa plugin's `POST /api/hoa/sweep` does with the hoa checkout's `tools/sweep.py run` (sd:14967).
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
-Publishing (sd:5102, `publishing.py`, `publish_drain.py`) reuses the pack's mirror queue and receipts; it adds no store.
-Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs `sd-research-kit publish`.
+Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
+Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs the plugin's `sd-research-kit publish`.
 Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the pack's `enqueue_briefs`; each brief add queues it again.
 Unticking either calls the pack's `enqueue_trash` first, then drops the key or field; the next drain moves that one copy to the trash.
 A document has no Obsidian box: the vault copy is gone.
 Publish now answers 202 with a run id; the run takes Adversarial review's shape under `~/.local/state/system/publish-drain/`, one at a time, bounded at 900 seconds.
-It runs `claude -p` on Sonnet, `--restricted`, allowing Notion and Drive read and write tools, Edit on the queue, and Bash on `sd-db repo channels` and `sd-research-kit delivered` only.
+It runs `claude -p` on Sonnet, `--restricted`, allowing Notion and Drive read and write tools, Edit on the queue, and Bash on `sd db repo channels` and `sd-research-kit delivered` only.
 A drain holding a trash request also gets `notion-delete-pages` and `update_drive_file`; both trash recoverably.
 A drain holding a Drive update, a Drive request that names its `file`, also gets `get_doc_as_markdown`, `update_drive_file`,
 the kit's `highlight` and Write to `sd-<run id>-*` names at the top of the workspace-mcp attachments folder, to mark what
 changed.
 The outcome is read from the queue, not the model. claude is `CLAUDE_BIN`, else on PATH, else `~/.local/bin/claude`; it needs the MCP servers `notion` and `workspace-mcp`.
-Experiment on the Research page (sd:5296, `research_experiments.py`) starts `python3 -m sd_dashboard.research_experiments run <folder>` from this folder through `sweep.spawn`.
-One lock, `~/.local/state/system/research-experiments/lock`, holds every run: a second start is a 409. Each run is one `claude -p` with an exact allowlist: Notion reads and writes through the user's `notion` server alone.
-It reads `sd.notion_experiments`; the link is the repo declaration `experiment`, and attach writes it from the server.
 A realm place's Overview buttons (sd:6162, sd:6164, `place_tiles.py`) run the commands `<config>/project-dashboard/place-tiles.conf` names, through `sweep.spawn`: `POST /api/place/tiles {realm, tile, action}` names a line, never a command.
 Each command is split with no shell and runs in its tile's folder; one lock per action, `~/.local/state/system/place-tiles/<realm>/<tile>/<action>/lock`, makes a second start a 409 while Stop still runs beside Start.
 Its output goes to `start.log` there, and a wrapper writes `exit` when it ends; a command that needs a login PATH (npm through fnm) names `/bin/zsh -lc "..."` in its line.
@@ -212,12 +207,12 @@ Every tile also gets Update, `git pull --ff-only` in its folder, when the folder
 Refresh stops at the first step that fails: a non-zero Stop runs no Update unless Start's lock is free and the tile's link refuses, Start's lock still held `STOP_WAIT` seconds after Stop runs no Update, and a Stop or Update past `STEP_SECONDS` is ended with its children (exit 124).
 A hosted tile's Refresh runs on its host and writes no row for Start, so the hub's Start button does not show that start; Refresh's hover says so.
 A tile line that names another machine's `<host>` runs nothing here: its button writes the setting row `place_tiles.request.<host>.<realm>.<tile>.<action>`, and that host's `repo-sync.sh follow` runs the act line of its own place-tiles.conf (system `local-repo-sync/satellite_tiles.py`) and writes `place_tiles.result.<...>` back; the tile reads pending until then.
-Add source (sd:5112, `source_intake.py`) on the Research page writes ledger rows without a model and never writes the operator's checkout.
+Add source (sd:5112, `source_intake.py`) on the research plugin's page writes ledger rows without a model and never writes the operator's checkout.
 A dropped file is staged first, raw, through `POST /api/research/intake/file` (up to 200 MB, under `~/.local/state/system/source-intake/staged/`, a day at most); `POST /api/research/intake` then fetches origin, adds a worktree in `~/worktrees/` on `source-intake/<stamp>` at `origin/main`, appends one grade `U` row per source, commits as `Authored-with: script`, files an item with `--ref source-intake:<stamp>` and runs `sd-ship lane enqueue --deliver`.
 A file over 5 MB goes under `sd.bulk_storage_root` as `<root>/<checkout>/sources/`, and its row links it there; a URL's title comes from the source review's bounded fetch, so the server reaches the network here too.
 A failure before the item removes the worktree, its branch and any bulk copy; a failed enqueue keeps them and notes the item with the line that retries.
 
-File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draft with Draft email's `claude -p` line: no tools, no MCP servers, 180 seconds.
+File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draft with `claude_env.CLAUDE`, a `claude -p` line: no tools, no MCP servers, 180 seconds.
 `POST /api/items/<id>/file-issue` answers 202 with a run id; `GET /api/issue-runs/<id>` reads the draft; only `POST /api/issue-runs/<id>/confirm` with the previewed text's digest files.
 One draft or filing at a time: the runner holds `~/.local/state/system/issue-filing/lock`. A draft that `local-leak-guard/leak-guard.sh scan` refuses, or that finds no `<config>/privacy-patterns`, is blocked.
 GitHub files through `gh issue create`, on the LaunchAgent's PATH or at `/opt/homebrew/bin/gh`, signed in as the operator; Jira through `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, read from the server's environment (`<config>/project-dashboard/.env` or exported), as the Sync from GitHub reads them.

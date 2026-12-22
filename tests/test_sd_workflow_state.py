@@ -270,16 +270,16 @@ class PolicyReferenceBinding(unittest.TestCase):
         walks the `sd_*` imports of `sd-ship`, `sd-review` and `sd-check`
         transitively over `bin/` and names any module that is in no class and
         not exempt: the enumeration the tuples cannot be. It walked `sd-ship`
-        alone until sd:1834, which left `sd_jev.py` and `sd_opencode.py`,
-        both on the review path, unbound."""
+        alone until sd:1834, which left `sd_jev.py` on the review path
+        unbound."""
         pattern = re.compile(r"^\s*(?:import|from)\s+(sd_[a-z_]+)", re.MULTILINE)
         seen, todo = set(), ["sd-ship", "sd-review", "sd-check"]
         while todo:
             name = todo.pop()
-            if name in seen or name in bindings.IMPORT_EXEMPT or not (bindings.BIN / name).is_file():
+            if name in seen or name in bindings.IMPORT_EXEMPT or not bindings.tool_path(name).is_file():
                 continue
             seen.add(name)
-            todo.extend(f"{module}.py" for module in pattern.findall((bindings.BIN / name).read_text()))
+            todo.extend(f"{module}.py" for module in pattern.findall(bindings.tool_path(name).read_text()))
         self.assertEqual(sorted(seen - set(bindings.REVIEW_TOOL_FILES)), [],
                          "modules a review tool imports that no binding class holds")
 
@@ -287,7 +287,7 @@ class PolicyReferenceBinding(unittest.TestCase):
         classes = bindings.VERDICT_FILES + bindings.GATE_FILES + bindings.CHECK_FILES
         self.assertEqual(len(classes), len(set(classes)))
         self.assertFalse(set(classes) & set(bindings.IMPORT_EXEMPT))
-        self.assertTrue({"sd_jev.py", "sd_opencode.py", "sd_review_request.py"}.issubset(bindings.VERDICT_FILES))
+        self.assertIn("sd_review_request.py", bindings.VERDICT_FILES)
 
     def test_no_verdict_file_reads_its_docstrings(self):
         """The normalizer drops docstrings, which is only sound while no
@@ -295,7 +295,7 @@ class PolicyReferenceBinding(unittest.TestCase):
         without moving the binding."""
         for name in bindings.VERDICT_FILES:
             with self.subTest(name=name):
-                self.assertIsNone(re.search(r"__doc__|getdoc|getsource", (bindings.BIN / name).read_text()))
+                self.assertIsNone(re.search(r"__doc__|getdoc|getsource", bindings.tool_path(name).read_text()))
 
     def test_the_normalized_hash_ignores_comments_and_docstrings_only(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -13,7 +13,7 @@ computes its data is read from the `docs/dashboard/research.json` its last
 render wrote, as on Research (sd:5666); with no manifest, or one from an older
 config, Details and the state slot say so and name `sd-research-kit render`.
 Open document opens the served page. Render (sd:5884) runs
-the render as Research's does: it posts `/api/research/render` with the
+the render as the research plugin's page does: it posts `/api/research/render` with the
 root's checkout key, one run at a time, and reads the list again when the run
 ends. Request (sd:5887) files the task the line names, `Document request: <title>`, through `POST /api/items` as Capture does, under the repository the line names (`repo:`); Undo closes it with `cancel-task`. The field also shows the `sd task add` line for Copy. Pin, hide
 and tag (sd:3428) are the workflow database's `view` state, keyed
@@ -62,6 +62,12 @@ that prefix), the channel, the date, the URL and the watched state (to
 watch, watching, watched, dropped); the newest date sorts first. It reads
 and writes as Books does.
 
-A row `sd-db records documents` moved (pack sd:6262) carries
+A row `sd db records documents` moved (pack sd:6262) carries
 `fields.document-type`, `books` or `videos`. It shows in that view and in
 no other, whatever its content type, and it leaves Tasks and Today.
+
+A `pin|<key>|<file>|<label>` line in `documents.conf` (sd:14637) pins one
+served `*.app.html` to Today as a view of its own. Only that page's response
+carries `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, plus its
+`Last-Modified`; every other response, a 404 under the same key included,
+keeps `'none'` and `DENY`. A pinned file that is skipped or gone is no view.

@@ -16,8 +16,8 @@ argument applies to a second set of pages on the same shelf. Markdown in,
 one code path out.
 
 **Not a second visual identity.** The page shell reuses the pack's
-`TOKENS_CSS`, `FONTS_CSS` and `THEME_JS` verbatim, read from the pack checkout this
-file sits in on each run. A missing pack module is a SKIP for every page, never a
+`TOKENS_CSS`, `FONTS_CSS` and `THEME_JS` verbatim, read from the registered
+research plugin on each run. A missing plugin is a SKIP for every page, never a
 page in a stylesheet of this file's own.
 
 **Not an inventory.** The documents are whatever `docs/design/*.md` holds,
@@ -44,16 +44,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-#: Where the pack's stylesheet and embedded fonts come from: the pack checkout
-#: this file sits in (sd:5987).
+#: The pack checkout this file sits in (sd:5987); its helpers find the research plugin.
 PACK_ROOT = Path(__file__).resolve().parent.parent
+sys.path += [str(PACK_ROOT / "lib"), str(PACK_ROOT / "lib" / "sd_pack")]
 
 #: The Archify checkout. A skill directory rather than a command on PATH,
 #: which is what it is: the skill ships its own renderer.
 ARCHIFY = Path(os.environ.get("ARCHIFY_HOME", "~/.claude/skills/archify")).expanduser()
 
-#: Sources in, pages out. Both repo-relative; the repository is the system
-#: checkout (`repo_root`), never an argument (R10-D6).
+#: Sources in, pages out. Both repo-relative; the repository is this pack
+#: checkout (`repo_root`), never an argument (R10-D6, sd:13545).
 SOURCES = "docs/design"
 PUBLISHED = "docs/dashboard"
 
@@ -111,11 +111,17 @@ class Broken(Exception):
 
 
 def repo_root(start: Path | None = None) -> Path:
-    """The system checkout, whose `docs/design` this renders: `$SYSTEM_TOOLS_ROOT`, else `~/repos/system`, as
-    `sd_db.config.system_checkout` reads it (sd:5987)."""
-    if start is not None:
-        return start
-    return Path(os.environ.get("SYSTEM_TOOLS_ROOT") or "~/repos/system").expanduser()
+    """The checkout whose `docs/design` this renders: this pack's own (sd:13545)."""
+    return PACK_ROOT if start is None else start
+
+
+def jobs_dir(root: Path) -> Path:
+    """The job catalogue `@jobs` reads: the system checkout's when `root` is this pack, which ships none --
+    `$SYSTEM_TOOLS_ROOT`, else `~/repos/system`, as `sd_db.config.system_checkout` reads it (sd:5987) --
+    else `root`'s own, so a fixture never reads the machine's files."""
+    if root.resolve() == PACK_ROOT:
+        root = Path(os.environ.get("SYSTEM_TOOLS_ROOT") or "~/repos/system").expanduser()
+    return root / "local-cron-jobs" / "examples"
 
 
 def frontmatter(text: str) -> tuple[dict, str]:
@@ -373,28 +379,28 @@ def build_diagrams(root: Path, out_dir: Path, notes: list[str],
 # Pages
 
 
-def house_css() -> tuple[str, str, str]:
-    """The pack's stylesheet, embedded fonts and theme script.
+#: The research plugin's modules a page is styled by: its stylesheet and theme script, and its fonts.
+HOUSE = ("sd_research_tokens", "sd_research_fonts")
 
-    A machine without the pack renders nothing: a stylesheet of this file's own
-    was a second palette that outlived the identity it stood in for. The theme
-    script is empty on a pack older than the foundation; the page then carries
-    no control that cannot work.
+
+def house_module(name: str):
+    """`name` from the research plugin, which holds the house style (sd:13594), or `Skip` naming what is missing."""
+    import sd_main_plugin
+
+    try:
+        return sd_main_plugin.module("research", name)
+    except ImportError as why:
+        raise Skip(str(why)) from None
+
+
+def house_css() -> tuple[str, str, str]:
+    """The house stylesheet, embedded fonts and theme script, from the research plugin.
+
+    A machine without the plugin renders nothing: a stylesheet of this file's own
+    was a second palette that outlived the identity it stood in for.
     """
-    tokens = PACK_ROOT / "bin" / "sd_research_tokens.py"
-    fonts = PACK_ROOT / "bin" / "sd_research_fonts.py"
-    if not tokens.is_file():
-        raise Skip(f"no command pack at {PACK_ROOT}")
-    scope: dict = {}
-    exec(compile(tokens.read_text(), str(tokens), "exec"), scope)  # nosec B102
-    if "TOKENS_CSS" not in scope:
-        raise Skip(f"{tokens} defines no TOKENS_CSS")
-    embedded = ""
-    if fonts.is_file():
-        font_scope: dict = {}
-        exec(compile(fonts.read_text(), str(fonts), "exec"), font_scope)  # nosec B102
-        embedded = font_scope.get("FONTS_CSS", "")
-    return scope["TOKENS_CSS"], embedded, scope.get("THEME_JS", "")
+    tokens, fonts = (house_module(name) for name in HOUSE)
+    return tokens.TOKENS_CSS, fonts.FONTS_CSS, tokens.THEME_JS
 
 
 DIAGRAM_CSS = """
@@ -688,12 +694,12 @@ def jobs_table(root: Path) -> str:
     machine runs are private config in `<config>/cron-jobs/jobs`, copied from
     them, and a design document does not render one machine's private list.
     """
-    jobs_dir = root / "local-cron-jobs" / "examples"
-    if not jobs_dir.is_dir():
-        raise Skip("local-cron-jobs/examples is not in this checkout")
+    examples = jobs_dir(root)
+    if not examples.is_dir():
+        raise Skip(f"{examples} is not there")
 
     rows = []
-    for job in sorted(jobs_dir.glob("*.job")):
+    for job in sorted(examples.glob("*.job")):
         text = job.read_text()
         lead = []
         for line in text.splitlines():
@@ -837,7 +843,7 @@ def dependencies(source: Path, root: Path) -> list[Path]:
         if named:
             deps.append(root / SOURCES / "diagrams" / f"{named.group(1)}.json")
         elif JOBS.match(line):
-            deps += sorted((root / "local-cron-jobs" / "examples").glob("*.job"))
+            deps += sorted(jobs_dir(root).glob("*.job"))
     # No existence filter on what the document names. A named input that is
     # gone is the thing `--check` most needs to see, and filtering it out is
     # what made a deleted job file invisible to it. The shared inputs are
@@ -872,12 +878,14 @@ def shared_inputs(diagram: bool = False) -> list[Path]:
     A renderer fix or a restyled house stylesheet changes every page, and
     `--check` read none of it -- it compared each page against its markdown and
     called a tree built by last month's code current (#471, found in review).
-    Only files that are here are named: a machine without the pack renders the
-    fallback stylesheet, and a missing file must not read as a deleted input.
+    Only files that are here are named: a machine without the research plugin
+    renders nothing, and a missing file must not read as a deleted input.
     """
-    here = [Path(__file__).resolve(),
-            PACK_ROOT / "bin" / "sd_research_tokens.py",
-            PACK_ROOT / "bin" / "sd_research_fonts.py"]
+    here = [Path(__file__).resolve()]
+    try:
+        here += [Path(house_module(name).__file__) for name in HOUSE]
+    except Skip:
+        pass
     if diagram:
         here.append(ARCHIFY / "bin" / "archify.mjs")
     return [path for path in here if path.is_file()]
@@ -942,7 +950,11 @@ def write_manifest(root: Path, out_dir: Path, sources: list[Path],
     So: an entry means "this build wrote this file", which is what makes it
     ours to withdraw later; `complete` says whether the file is the one its
     source asks for, which is what `--check` reads.
+
+    A page this build skipped keeps the last build's entry while its file is
+    there: that build wrote it, and it is still ours to withdraw (sd:13594).
     """
+    last = read_manifest(out_dir)
     record = {}
     for target, inputs in outputs(root, sources):
         if target.name not in written:
@@ -950,6 +962,8 @@ def write_manifest(root: Path, out_dir: Path, sources: list[Path],
             # published folder under a name this build would have used was
             # claimed as ours and deleted by a later sweep (#471, found in
             # audit) -- `Skip` writes nothing, and the file was still there.
+            if target.name in last and target.exists():
+                record[target.name] = last[target.name]
             continue
         record[target.name] = {
             "inputs": sorted(label(i, root) for i in inputs),
@@ -1059,6 +1073,16 @@ def render(root: Path | None = None, check: bool = False) -> int:
         stale: list[tuple[str, bool]] = [
             (f"{name:28} published, but no source produces it any more", False)
             for name in sorted(orphans(out_dir, recorded, current))]
+        # Without the research plugin its modules drop out of every page's
+        # inputs, and each page read "inputs changed" -- exit 1, the plugin
+        # never named (sd:15326). Like archify, a missing plugin is "not
+        # configured here": its files are set aside, the rest still judged.
+        try:
+            house_css()
+            unstyled, house = "", set()
+        except Skip as why:
+            unstyled, house = str(why), {f"{name}.py" for name in HOUSE}
+        unjudged = False
         for target, inputs in current:
             named = sorted(label(i, root) for i in inputs)
             # Only these two findings can be archify's doing, and only on a
@@ -1078,6 +1102,9 @@ def render(root: Path | None = None, check: bool = False) -> int:
                 stale.append((f"{target.name:28} built without everything it names",
                               drawn))
                 continue
+            plugin = [n for n in was["inputs"] if n not in named and Path(n).name in house]
+            unjudged = unjudged or bool(plugin)
+            was["inputs"] = [n for n in was["inputs"] if n not in plugin]
             if was["inputs"] != named:
                 # The deletion case, which no comparison of surviving files can
                 # reach: the page still carries a job that is gone, and every
@@ -1105,7 +1132,9 @@ def render(root: Path | None = None, check: bool = False) -> int:
         print(f"design documents: {len(sources)} source(s), {len(stale)} stale")
         if any(not soft for _, soft in stale):
             return 1
-        if stale and not has_archify():
+        if stale and has_archify():
+            return 1
+        if stale:
             # The two modes used to contradict each other here: the build
             # exited 0, as the `Skip` contract says it should, and the check
             # exited 1 for ever over the same tree (#471, found in audit). A
@@ -1114,9 +1143,11 @@ def render(root: Path | None = None, check: bool = False) -> int:
             # verdict.
             print(f"archify is not on this machine ({ARCHIFY}); "
                   f"the diagram pages cannot be checked", file=sys.stderr)
+        if unjudged:
+            print(f"the research plugin is not on this machine ({unstyled}); "
+                  f"the pages it styled cannot be checked", file=sys.stderr)
+        if stale or unjudged:
             return 3
-        if stale:
-            return 1
         if missing:
             print(missing, file=sys.stderr)
             return 3
@@ -1200,6 +1231,7 @@ def hashes(root: Path | None = None) -> int:
 
     # Read at call time, from the module that sends the policy, so a test that
     # stands in for the pin and the pin itself are the same object.
+    from sd_dashboard.documents import DIAGRAM_BUILDS as builds
     from sd_dashboard.documents import DIAGRAM_SCRIPTS as pinned
 
     out_dir = repo_root(root) / PUBLISHED
@@ -1230,13 +1262,15 @@ def hashes(root: Path | None = None) -> int:
     if not seen:
         problems.append("no page carries an inline script")
     problems += [f"{d} is on {len(seen[d])}/{len(pages)} pages" for d in sorted(set(seen) - shared)]
-    problems += [f"{d} is pinned and on no page" for d in sorted(set(pinned) - set(seen))]
+    # sd:14980 review: a pin of another build is on no page by design; the pages must carry one whole build.
+    if not any(set(seen) == set(build) for build in builds):
+        problems += [f"{d} is pinned and on no page" for d in sorted(set(pinned) - set(seen))]
     problems += [f"{d} is on every page and not pinned" for d in sorted(shared - set(pinned))]
     for why in problems:
         print(f"  STALE    {why}", file=sys.stderr)
     if problems and seen and set(seen) == shared:
-        print("  the set is consistent: move sd_dashboard/documents.py DIAGRAM_SCRIPTS "
-              "to the digests above", file=sys.stderr)
+        print("  the set is consistent: add the digests above as a build to sd_dashboard/documents.py "
+              "DIAGRAM_BUILDS, which DIAGRAM_SCRIPTS reads", file=sys.stderr)
     return 1 if problems else 0
 
 

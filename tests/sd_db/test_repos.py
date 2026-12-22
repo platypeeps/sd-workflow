@@ -865,7 +865,7 @@ class TheChannelsWriter(RepoCase):
 
 
 class TheChannelsVerb(RepoCase):
-    """`sd-db repo channels PATH [notion=.. drive=.. | none]`.
+    """`sd db repo channels PATH [notion=.. drive=.. | none]`.
 
     No setting word prints the value, `none` clears it, and `channel=folder`
     words set it, `channel=` meaning the default folder. A read that fails
@@ -1340,14 +1340,14 @@ class TheDeclarationsSetting(RepoCase):
         self.assertIsNone(self._value(path))
 
     def test_an_experiment_is_a_kind(self):
-        """sd:5302. A research repository's Notion experiment; `bin/sd-db` checks the object's fields."""
+        """sd:5302. A research repository's Notion experiment; `bin/sd db` checks the object's fields."""
         path = self._registered()
         value = {"page": "0123456789abcdef0123456789abcdef", "data_source": "0123456789abcdef0123456789abcdef"}
         self.assertEqual(set_declaration(self.connection, path, "experiment", value), (path, None))
         self.assertEqual(declarations(self.connection, path), {"experiment": value})
 
     def test_the_writer_refuses_an_experiment_its_reader_cannot_read(self):
-        """sd:5302. The dashboard writes through `set_declaration`, not `bin/sd-db`, so the library checks the shape."""
+        """sd:5302. The dashboard writes through `set_declaration`, not `bin/sd db`, so the library checks the shape."""
         from sd_db import repos
 
         path = self._registered()
@@ -1762,7 +1762,7 @@ class TheCloneSeed(RepoCase):
 
 
 class TheCloneVerbs(TheCloneSeed):
-    """`sd-db repo clones`, `dependabot`, `list --clones` and `seed --clones`, as the operator types them."""
+    """`sd db repo clones`, `dependabot`, `list --clones` and `seed --clones`, as the operator types them."""
 
     def run_verb(self, *argv: str) -> tuple[int, str, str]:
         import contextlib
@@ -1860,7 +1860,8 @@ class TheMergeAndCiPolicy(RepoCase):
         self.assertEqual(self._row(path), ("manual", "local", {"policy": {"issues": "read", "ci": {"provider": "local"}}}))
         self.assertEqual(repo_ci(self.connection, path), "local")
         self.assertEqual(set_ci(self.connection, path, "github"), (path, "local"))
-        self.assertEqual(self._row(path), ("manual", "github", {"policy": {"issues": "read"}}))
+        # sd:13474: `github` is written as itself, the declared opt-in that skips the local gate at prepare.
+        self.assertEqual(self._row(path), ("manual", "github", {"policy": {"issues": "read", "ci": {"provider": "github"}}}))
 
     def test_the_ci_writer_refuses_a_row_whose_policy_declares_jenkins(self):
         path = self._registered()
@@ -2036,6 +2037,7 @@ class TheOwnerPreset(RepoCase):
         from sd_db import repos
 
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+        sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
         import sd_repo_policy  # type: ignore[import-not-found]  # bin/ is not a package
 
         for owner in ("Example-Org", "example", "1password", "", "a_b", "Ex.ample"):

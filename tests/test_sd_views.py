@@ -21,6 +21,7 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402
 import sd_views  # noqa: E402
@@ -202,7 +203,7 @@ Work across the shared database (2)
 
 
 def load_status():
-    path = ROOT / "bin" / "sd-status"
+    path = ROOT / "lib" / "sd_pack" / "sd_status_cli.py"
     loader = importlib.machinery.SourceFileLoader("sd_status_views", str(path))
     spec = importlib.util.spec_from_file_location("sd_status_views", str(path), loader=loader)
     assert spec is not None
@@ -321,6 +322,11 @@ class SdStatus(Zone):
         load_status()._render_views(section, stream.write, now=MOMENT, width=100)
         self.maxDiff = None
         self.assertEqual(stream.getvalue(), STATUS)
+
+    def test_a_lane_entry_that_waits_on_its_pr_names_no_failed_step(self):
+        """sd:15119: `sd today` read `failed (merge)` for a merge that waits on an approval or a running check."""
+        for status, shown in (("waits on PR", "waits on PR"), ("failed", "failed (merge)")):
+            self.assertEqual(sd_views._lane_state({"status": status, "step": "merge", "place": None}), shown)
 
     def test_two_renders_print_the_same_bytes(self):
         fill(self.connection)

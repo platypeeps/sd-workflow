@@ -54,7 +54,6 @@ from .writes import (
     close_shadow,
     open_shadow_issues,
     record_state,
-    resolve_state,
     restate_reasons,
     see_shadow,
     settle_shadow,
@@ -322,14 +321,13 @@ def write_watermark(
     partial collect deliberately leaves the cursor where it was, so the next
     run re-queries the window that was missed instead of stepping over it.
     """
-    row = record_state(
+    return record_state(
         connection,
         WATERMARK,
         key=tracker,
         body={"collected_at": collected_at, "window_start": start},
+        resolved=True,
     )
-    resolve_state(connection, row)
-    return row
 
 
 # ----------------------------------------------------------------- the fetch
@@ -465,11 +463,16 @@ def search(query: str, runner=None, *, budget=None, observed=None) -> tuple[list
 
 
 def _search_window(qualifier, start, end, runner, budget):
-    """Split capped inclusive ranges, sharing endpoints to avoid precision gaps."""
+    """Split capped inclusive ranges, sharing endpoints to avoid precision gaps.
+
+    A row dated outside the whole window is skipped and named (sd:14729): the
+    index lags the row, and its newer update falls in a later window. One
+    dated in another range of this window is kept: the cursor passes it."""
     pending = [(start, end)]
     found: dict[str, dict] = {}
     coverage = []
     errors = []
+    skipped = []
     splits = []
     leaves = []
     while pending:
@@ -479,9 +482,12 @@ def _search_window(qualifier, start, end, runner, budget):
         nodes, cut, error = search(query, runner, budget=budget, observed=observed)
         for node in nodes:
             updated = parse_iso(node.get("updatedAt"))
-            if updated is None or not lower <= updated <= upper:
-                error = "search result timestamp is invalid or outside the requested interval"
+            if updated is None:
+                error = "search result timestamp is invalid"
                 cut = False
+                continue
+            if not start <= updated <= end:
+                skipped.append(f"{node['url']} at {iso(updated)}")
                 continue
             previous = found.get(node["url"])
             if previous is None or updated >= parse_iso(previous["updatedAt"]):
@@ -508,7 +514,7 @@ def _search_window(qualifier, start, end, runner, budget):
                 for window in coverage:
                     if lower <= parse_iso(window["start"]) and parse_iso(window["end"]) <= upper:
                         window["complete"] = False
-    return list(found.values()), coverage, "; ".join(dict.fromkeys(errors))
+    return list(found.values()), coverage, "; ".join(dict.fromkeys(errors)), skipped
 
 
 def _utc_second(value, name):
@@ -599,6 +605,8 @@ class Collected:
     reached: list[tuple[str, ...]] = field(default_factory=list)
     assigned: set[str] = field(default_factory=set)
     mentioned: set[str] = field(default_factory=set)
+    #: Search rows dated outside their window, `url at time`, once each (sd:14729): named, never a failure.
+    skipped: list[str] = field(default_factory=list)
 
 
 def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
@@ -645,11 +653,13 @@ def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
     merged: dict[str, dict] = {}
     truncated: list[str] = []
     errors: list[str] = []
+    skipped: list[str] = []
     coverage = []
     groups = [" ".join(f"repo:{slug}" for slug in intake[at:at + INTAKE_GROUP])
               for at in range(0, len(intake), INTAKE_GROUP)]
     for why, qualifier in BUCKETS:
-        nodes, windows, error = _search_window(qualifier, start, end, runner, budget)
+        nodes, windows, error, outside = _search_window(qualifier, start, end, runner, budget)
+        skipped.extend(outside)
         coverage.extend({"bucket": why, **window} for window in windows)
         if error:
             errors.append(f"{why}: {error}")
@@ -735,6 +745,7 @@ def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
         reached=reached,
         assigned={row["url"] for row in rows if "assigned" in row["why"]},
         mentioned={row["url"] for row in rows if {"mentioned", "review-requested"} & set(row["why"])},
+        skipped=list(dict.fromkeys(skipped)),
     )
 
 
@@ -824,10 +835,11 @@ def confirm_absent(connection: sqlite3.Connection, swept, client, *,
     match (round 2). An open answer leaves the row, a transferred issue that
     keeps its number too: it is open somewhere, and Today offers it. A 410
     closes the row: GitHub gives it for a deleted issue and for every issue
-    of a repository whose Issues are disabled. Any other failed, refused,
-    malformed or over-budget read is unknown, a 404 too, since a token that
-    lost access gets one: the row stays open and is named in `unknown`, and
-    the next run reads it again.
+    of a repository whose Issues are disabled, and so does a 404 while the
+    repository reads (`read_or_gone`, sd:13715). Any other failed, refused,
+    malformed or over-budget read is unknown, a 404 whose repository does
+    not read too, since a token that lost access gets one: the row stays
+    open and is named in `unknown`, and the next run reads it again.
     """
     from .contribution_github import ISSUE, Gone, Unavailable
 
@@ -842,7 +854,7 @@ def confirm_absent(connection: sqlite3.Connection, swept, client, *,
             unknown.append(f"{url}: not an issue url")
             continue
         try:
-            payload = client.get(f"repos/{match[1]}/{match[2]}/issues/{match[3]}")
+            payload = read_or_gone(client, f"{match[1]}/{match[2]}", f"issues/{match[3]}")
         except Gone:
             close[url] = None
             continue
@@ -862,6 +874,34 @@ def confirm_absent(connection: sqlite3.Connection, swept, client, *,
         else:
             opened.append(url)
     return close, unknown, opened
+
+
+def read_or_gone(client, slug: str, path: str):
+    """`repos/<slug>/<path>` read through `client`; a 404 whose repository still reads is `Gone` (sd:13715).
+
+    A token that lost access gets a 404 for the repository too, so that stays
+    unknown; a 404 under a repository the token reads is a deleted issue or
+    pull request, which no later read will find. A failed or refused
+    repository read, or one whose `full_name` is not `slug` (any case),
+    keeps the 404 unknown; a spent budget stays `Exhausted`.
+    """
+    from .contribution_github import Exhausted, Gone, Unavailable
+
+    payload = client.get(f"repos/{slug}/{path}", missing=True)
+    if payload is not None:
+        return payload
+    try:
+        repository = client.get(f"repos/{slug}")
+    except Exhausted:
+        raise
+    except Unavailable as error:  # a 410 here too: it says nothing of this row
+        raise Unavailable(f"API HTTP 404, and repository {slug} does not read: {error}") from None
+    # Only a read naming this repository proves it reads: an empty or malformed object, or one a moved
+    # repository answers under another name, says nothing of the row (sd:13715 review).
+    named = repository.get("full_name") if isinstance(repository, dict) else None
+    if not isinstance(named, str) or named.lower() != slug.lower():
+        raise Unavailable(f"API HTTP 404, and the read of repository {slug} does not name it")
+    raise Gone(f"API HTTP 404 while repository {slug} reads: deleted")
 
 
 def identity(url) -> tuple[str, str, int] | None:
@@ -939,8 +979,10 @@ def revisit(client, url: str) -> dict:
     `{unknown: reason}`, with `unread` when the budget stopped the read.
     An issue read follows `confirm_absent`'s rules: a 410, a pull request
     or, unmoved, another number closes it. A pull request read settles it
-    `merged` or `closed` on its own answer. Any other failed, refused or
-    malformed read is unknown, a 404 too.
+    `merged` or `closed` on its own answer. A 404 while the repository
+    reads closes either kind (`read_or_gone`, sd:13715). Any other failed,
+    refused or malformed read is unknown, a 404 whose repository does not
+    read too.
     """
     from .contribution_github import Exhausted, Gone, Unavailable
 
@@ -949,7 +991,7 @@ def revisit(client, url: str) -> dict:
         return {"unknown": f"{url}: not a pull request or issue url"}
     kind, slug, number = name
     try:
-        payload = client.get(f"repos/{slug}/{'pulls' if kind == 'pull' else 'issues'}/{number}")
+        payload = read_or_gone(client, slug, f"{'pulls' if kind == 'pull' else 'issues'}/{number}")
     except Gone:
         return {"state": "closed", "closed_at": None}
     except Exhausted as error:
@@ -1011,6 +1053,8 @@ class Synced:
     attention: list[str] = field(default_factory=list)
     #: What the pull-request lane pass could not link or note (sd:7859); a side observation, never a failure.
     lanes: list[str] = field(default_factory=list)
+    #: `Collected.skipped`: said on one line, never a failure (sd:14729).
+    skipped: list[str] = field(default_factory=list)
 
     def report(self) -> list[str]:
         lines = [
@@ -1030,6 +1074,11 @@ class Synced:
             lines.append(f"shadow sync: contribution detail backlog: {self.queued} queued")
         if self.intake_incomplete:
             lines.append(f"shadow sync: intake sweep incomplete: {'; '.join(self.intake_incomplete)}")
+        if self.skipped:
+            shown = "; ".join(self.skipped[:3]) + (f"; +{len(self.skipped) - 3}" if len(self.skipped) > 3 else "")
+            one = len(self.skipped) == 1
+            lines.append(f"shadow sync: skipped {len(self.skipped)} search {'row' if one else 'rows'} "
+                         f"dated outside {'its' if one else 'their'} window: {shown}")
         lines += [f"shadow sync: {line}" for line in self.attention]
         if self.lanes:
             lines.append(f"shadow sync: pull-request lanes: {'; '.join(self.lanes)}")
@@ -1195,7 +1244,7 @@ def _sync(
     client = contribution_client or Client(budget, runner=runner)
     client.budget = budget
     # Details run until the budget runs out, stopping short of what the
-    # protection collector below needs to reach every registered repository:
+    # protection collector below needs to reach every managed repository:
     # its requests and its time. The time is the limit that ran out first
     # (sd:1663): with the requests reserved alone, a detail backlog spent
     # the deadline and the sweep filed every row on zero requests.
@@ -1259,6 +1308,7 @@ def _sync(
         intake_incomplete=result.incomplete,
         attention=attention,
         lanes=lanes,
+        skipped=result.skipped,
     )
 
 

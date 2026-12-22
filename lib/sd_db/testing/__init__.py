@@ -35,6 +35,8 @@ What each module holds:
   fixture only this library may build: nothing outside it opens the database.
 * `patience` -- a test's wall-clock budget, scaled by the machine's load, so a
   wait that holds on a quiet machine holds under a shared gate too.
+* `family` -- `patch_family`, a patch across a split module's facade and
+  siblings, so a patch on a moved name cannot miss its caller.
 
 Nothing here patches `subprocess`. A suite that patches it proves a call was
 made; a suite that puts the command on PATH proves the call was made and

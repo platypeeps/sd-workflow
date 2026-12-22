@@ -1,6 +1,6 @@
 """The README's one-machine quick start runs as written (sd:11286).
 
-No page said to run `sd-db init`, so a newcomer's first `sd task add` failed.
+No page said to run `sd db init`, so a newcomer's first `sd task add` failed.
 This test reads the quick start's command block out of `README.md` and runs it
 in a fresh `HOME`, so the page cannot name a step the pack does not take.
 The one substitution is the clone: the test links this checkout instead of
@@ -107,11 +107,8 @@ class QuickStartTests(unittest.TestCase):
 def ship_parser():
     if str(ROOT / "bin") not in sys.path:
         sys.path.insert(0, str(ROOT / "bin"))
-    loader = importlib.machinery.SourceFileLoader("sd_ship_quick_start", str(ROOT / "bin" / "sd-ship"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+        sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
+    module = importlib.import_module("sd_ship_cli")  # the verbs, split from bin/sd-ship (sd:11310)
     return module.parser()
 
 
@@ -263,7 +260,7 @@ class ShipRunTests(unittest.TestCase):
         self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
         # Setup alone publishes nothing: prepare refuses until the operator's own step wrote the patterns.
         patterns = self.home / ".config/system/privacy-patterns"
-        self.assertFalse(patterns.exists(), "`sd-db init` writes no pattern file")
+        self.assertFalse(patterns.exists(), "`sd db init` writes no pattern file")
         with self.assertRaises(self.fixture.ship.Refusal) as refused:
             self.run_documented(commands[0])
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
@@ -292,8 +289,18 @@ class PythonVersionTests(unittest.TestCase):
             "quick start": (re.findall(r"allows (\d+\.\d+) or later", quick_start()) or ["none"])[0],
             **{name: (re.findall(r"--python-version (\d+\.\d+)", (ROOT / name).read_text(encoding="utf-8")) or ["none"])[0]
                for name in ("requirements-dev.txt", "requirements-security.txt")},
+            **{f"{name} requires-python": tomllib.loads((ROOT / name).read_text(encoding="utf-8"))
+               ["project"]["requires-python"].removeprefix(">=")
+               for name in ("lib/pyproject.toml", "dashboard/pyproject.toml")},
+            **{name: (re.findall(r'^REQUIRES_PYTHON = ">=(\d+\.\d+)"$', (ROOT / name).read_text(encoding="utf-8"), re.M)
+                      or ["none"])[0]
+               for name in ("lib/_build.py", "dashboard/_build.py")},
+            "sd-db version guard": ".".join(re.findall(r"sys\.version_info < \((\d+), (\d+)\)",
+                                                       (ROOT / "lib/sd_pack/sd_db_verbs.py").read_text(encoding="utf-8"))[0]),
         }
         self.assertEqual(len(set(found.values())), 1, found)
+        # The backup's snapshots are zstd, which the stdlib has from 3.14 (sd:13615).
+        self.assertGreaterEqual(tuple(map(int, found["pyproject requires-python"].split("."))), (3, 14), found)
 
     def test_the_tested_version_is_one_version(self) -> None:
         found = {

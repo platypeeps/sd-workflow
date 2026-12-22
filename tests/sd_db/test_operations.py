@@ -604,6 +604,29 @@ class Operations(unittest.TestCase):
         self.assertEqual(lane_state(self.db, item),
                          {"id": "c", "status": "cancelled", "reason": "handed back", "merge_commit": None})
 
+    def test_lane_state_names_a_breaker_hold_until_a_release(self):
+        """Lane review of pack sd:13602: `sd builds watch --until merged` read a breaker-held entry as a pending
+        one and polled it to the timeout. `lane_state` names the hold; a release (`held` false) ends it, and an
+        operator's own hold, with no breaker, names none."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+
+        def entry(ident, **body):
+            self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, 'now', ?)",
+                            (f"lane:v1:example/repo:{ident}", json.dumps({"id": ident, "item": item, **body})))
+
+        entry("a", status="tripped", breaker={"round": 6, "held": reason})
+        self.assertEqual((lane_state(self.db, item) or {}).get("breaker"), reason)
+        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+        entry("b", status="pending", released_trip={"round": 6, "held": reason})
+        self.assertNotIn("breaker", lane_state(self.db, item) or {})
+        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+        entry("c", status="pending", held=True)
+        self.assertNotIn("breaker", lane_state(self.db, item) or {})
+        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+        entry("d", status="pending", held=True, breaker={"round": 6, "held": reason})  # the earlier encoding
+        self.assertNotIn("breaker", lane_state(self.db, item) or {})
+
     def test_lane_state_since_a_build_start_skips_an_earlier_attempt(self):
         """Lead review of sd:11279: a teammate build ends before its lead enqueues it, so an earlier attempt's
         failed entry read as this build's end. With `since`, an entry enqueued before it does not count; an
@@ -636,6 +659,12 @@ class Operations(unittest.TestCase):
         self.assertTrue(off_lane(self.db, item))
         self.assertFalse(off_lane(self.db, loose))
         self.assertFalse(off_lane(self.db, item + 999))
+
+    def test_build_state_names_a_members_bundle_lead(self):
+        """sd:13775: `sd builds list` shows a member under its lead, so the state carries `parent`."""
+        lead = create_build(self.db, role="author", status="running")
+        member = create_build(self.db, role="author", status="running", parent=lead)
+        self.assertEqual((build_state(self.db, lead)["parent"], build_state(self.db, member)["parent"]), (None, lead))
 
     def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
@@ -729,7 +758,8 @@ class Operations(unittest.TestCase):
         lead = create_build(self.db, role="author", status="queued", item=item)
         member = create_build(self.db, role="author", status="queued", item=other)
         self.db.execute("UPDATE build SET scope = 'build' WHERE id IN (?, ?)", (lead, member))
-        self.db.execute("UPDATE build SET parent = ? WHERE id = ?", (lead, member))
+        # Its count is the lead's newest run, as the claim moves it (`_open_run`).
+        self.db.execute("UPDATE build SET parent = ?, run_count = 2 WHERE id = ?", (lead, member))
         self.assertEqual(build_end(self.db, lead), {"worktree": None, "report": None})
         for run, (ident, path) in enumerate((("r1", "/w/one"), ("r2", "/w/two")), 1):
             self.db.execute(
@@ -740,6 +770,10 @@ class Operations(unittest.TestCase):
         add_note(self.db, item, "comment", "Build run r2 report:\nBuilt sd:1.\nTests OK.")
         self.assertEqual(build_end(self.db, lead), {"worktree": "/w/two", "report": "Built sd:1.\nTests OK."})
         self.assertEqual(build_end(self.db, member), build_end(self.db, lead))
+        # Review of build/sd-4582: a Fix left the member out of the second run, so its count stays at the first.
+        # The read took the lead's newest run, and the member's report became the Fix's.
+        self.db.execute("UPDATE build SET run_count = 1 WHERE id = ?", (member,))
+        self.assertEqual(build_end(self.db, member), {"worktree": "/w/one", "report": "old"})
         self.assertEqual((newest_build(self.db, item), newest_build(self.db, other)), (lead, member))
         lone = capture_task(self.db, title="Unbuilt", who="operator")["item"]["id"]
         with self.assertRaisesRegex(WorkflowError, "has no build"):

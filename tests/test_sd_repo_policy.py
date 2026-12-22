@@ -7,6 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "bin"))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 import io  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
@@ -158,7 +159,7 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_repo_policy.with_preset(preset, None), preset)
         self.assertEqual([sd_repo_policy.owner_key(o) for o in ("Example-Org", "example", "1password", "")],
                          ["policy.owner.example_org", "policy.owner.example", None, None])
-        # sd:11412: the writer, `sd-db repo declare owner:LOGIN`, names the row this reader reads.
+        # sd:11412: the writer, `sd db repo declare owner:LOGIN`, names the row this reader reads.
         from sd_db.jobs.cli import owner_setting
 
         self.assertEqual([owner_setting(o) for o in ("Example-Org", "example")],
@@ -200,7 +201,7 @@ class Policy(unittest.TestCase):
 
     def test_the_session_start_line_names_what_an_agent_may_do(self):
         self.assertEqual(sd_repo_policy.summary(ORG),
-                         "Repository policy (sd-db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
+                         "Repository policy (sd db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
                          r"merge=squash, issues=read, review=human(1), types=feat|fix|doc|chore, aliases=docs->doc, "
                          r"body=required, footer=^Ref: LOG-\d+$, title<=63, lines<=72")
 
@@ -208,7 +209,7 @@ class Policy(unittest.TestCase):
         line = sd_repo_policy.summary({**ORG, "links": ["~/repos/system", "~/repos/example-org/sd-writing"]})
         self.assertTrue(line.endswith(", links=~/repos/system|~/repos/example-org/sd-writing"), line)
         self.assertEqual(sd_repo_policy.summary({"links": ["~/repos/system"]}),
-                         "Repository policy (sd-db repo declare . policy): mode=managed, commit=auto, push=auto, "
+                         "Repository policy (sd db repo declare . policy): mode=managed, commit=auto, push=auto, "
                          "pr=auto, merge=squash, issues=off, review=none, links=~/repos/system")
 
     def test_an_alias_is_rewritten_before_the_commit(self):
@@ -482,6 +483,30 @@ class Policy(unittest.TestCase):
         again = review("reviewer-a", "2026-09-19T20:03:00Z")
         self.assertEqual(sd_repo_policy.approvals([early, *bots, late, again], head, order),
                          ["reviewer-a", "reviewer-b"])
+
+    def test_a_copilot_review_under_any_login_alias_takes_its_turn(self):
+        """sd:13575: GitHub posts a Copilot review under any of its logins, so a `bot_order` naming one
+        reads the others as the same reviewer; no second request is owed. Another bot stays exact."""
+        head, earlier = "a" * 40, "2026-09-19T20:00:00Z"
+
+        def bot(login, when):
+            return {"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": when}
+
+        for named in sd_repo_policy.COPILOT_LOGINS:
+            for posted in ("Copilot", "copilot-pull-request-reviewer",
+                           "copilot-pull-request-reviewer[bot]"):
+                with self.subTest(named=named, posted=posted):
+                    order = ["linter[bot]", named]
+                    reviews = [bot("linter[bot]", earlier), bot(posted, "2026-09-19T20:01:00Z")]
+                    self.assertIsNone(sd_repo_policy.pending_bot(order, reviews, head))
+                    self.assertEqual(sd_repo_policy.approvals(
+                        [*reviews, {**bot("reviewer-a", "2026-09-19T20:02:00Z"), "state": "APPROVED"}],
+                        head, order), ["reviewer-a"])
+        self.assertEqual(sd_repo_policy.pending_bot(
+            ["linter[bot]", "copilot"], [bot("linter[bot]", earlier), bot("copilot-extra", earlier)], head),
+            "copilot")
+        self.assertEqual(sd_repo_policy.pending_bot(["scanner[bot]"], [bot("copilot", earlier)], head),
+                         "scanner[bot]")
 
     def test_a_dco_check_is_no_cla(self):
         """sd:12016 review: a DCO check certifies each commit's origin, not a signed CLA, so its pass

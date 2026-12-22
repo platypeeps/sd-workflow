@@ -528,6 +528,8 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
                              "AND runner_run.released_at IS NULL) AS build_run, "
                              f"(SELECT runner_run.step FROM runner_run WHERE {build.rides()} "
                              "AND runner_run.released_at IS NULL) AS build_step, "
+                             f"EXISTS (SELECT 1 FROM runner_run WHERE {build.rides()} "
+                             f"AND runner_run.released_at IS NULL AND {build.IN_LANE}) AS landing, "
                              f"(SELECT runner_run.cancel_requested FROM runner_run WHERE {build.rides()} "
                              "AND runner_run.released_at IS NULL) AS cancel_requested "
                              "FROM build LEFT JOIN item ON item.id=build.item WHERE build.id=?",
@@ -558,8 +560,13 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
         reason = "a runner attempt still holds this build's lease"
     else:
         reason = ""
+    # `parent` is the bundle lead: a member builds in its lead's run, not a builder of its own (sd:13775).
     result = {key: row[key] for key in ("id", "item", "title", "role", "provider", "status", "started", "ended",
-                                        "scope", "build_run", "cancel_requested")}
+                                        "scope", "parent", "build_run", "cancel_requested")}
+    # The status `sd builds list` shows: a run at a lane step holds no builder slot (sd:8277), so it is landing,
+    # not running (operator ruling, sd:13980). Enqueue ends the build `done` while its run stays open (sd:15133).
+    # `status` stays the row's, which watch and cancel read.
+    result["listed"] = "landing" if row["status"] == "done" and row["landing"] else row["status"]
     # A queued build lead's cancel parks by `build.parks`, and its confirm names which items park (pack sd:9290):
     # each one's outcome is in the revision, so a park or unpark between preview and confirm refuses.
     parking = []
@@ -579,14 +586,15 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
 
 def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
     """The worktree and builder report of build `build_id`'s newest run, each None until a run has one: what
-    `sd builds watch` prints at the end (sd:11279). A member's run is its lead's (`build.rides`); the report
+    `sd builds watch` prints at the end (sd:11279). A member's run is the lead's last that built it (`build.BUILT`),
+    not a Fix's that left it out and wrote the lead's report; the report
     is the run's `Build run ID report:` note, its first line dropped. A teammate or design run writes none
     (sd:12038): a design run's is its `Design:` or `Draft spec:` note, and else the build's recorded result,
     a teammate lead's end reason or a draft's block."""
     _identifier(build_id, "build")
     run = connection.execute(f"SELECT runner_run.id, runner_run.work_path, build.scope, build.result "
                              f"FROM build JOIN runner_run "
-                             f"ON {build.rides()} WHERE build.id = ? "
+                             f"ON {build.BUILT} WHERE build.id = ? "
                              "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1",
                              (build_id,)).fetchone()
     if run is None:
@@ -625,15 +633,19 @@ def off_lane(connection: sqlite3.Connection, item: int) -> bool:
 
 def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
+    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798); `breaker` names the
+    lane circuit breaker's reason for a tripped one, which ends it (pack sd:13602). A cancelled one
     counts: it is the current attempt's end, and an older merge must not stand in for it. With `since`, the
     watched build's start, an entry enqueued before it is an earlier attempt's and does not count (sd:11279)."""
     found = [entry for _, _, entry in reads.item_lane_entries(connection, item)
              if not _before(entry.get("enqueued_at"), since)]
     if not found:
         return None
-    held = {"delivery_pending": True} if found[-1].get("delivery_pending") is True else {}  # pack sd:9923
-    return {**{key: found[-1].get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
+    last = found[-1]
+    held: dict[str, object] = {"delivery_pending": True} if last.get("delivery_pending") is True else {}  # pack sd:9923
+    if breaker := reads.breaker_hold(last):  # held until the lead releases it: no end comes by waiting
+        held["breaker"] = breaker
+    return {**{key: last.get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
 
 
 def _before(stamp: object, since: str | None) -> bool:

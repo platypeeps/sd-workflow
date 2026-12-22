@@ -184,6 +184,10 @@
 @media (pointer: coarse) { .queue { --q-tile: var(--row-touch); } }
 .queue .keys { display: block; margin-top: var(--space-3xs); white-space: nowrap; }
 .queue .keys > abbr { display: inline-block; width: var(--q-tile); margin-right: var(--space-3xs); text-align: center; text-decoration: none; cursor: help; }
+/* sd:15299, sd:15386: with a Show filter off no row draws its box, so its label goes too. */
+.queue:not(:has([data-tile="advisory"])) .keys > abbr[title^="Advisory:"],
+.queue:not(:has([data-tile="suggested"])) .keys > abbr[title^="Suggested:"],
+.queue:not(:has([data-tile="parked"])) .keys > abbr[title^="Parked:"] { display: none; }
 .queue .pip { display: inline-block; box-sizing: border-box; width: var(--q-tile); margin-right: var(--space-3xs); padding: 2px 0; text-align: center; border: var(--rule-hair) solid var(--color-rule-2); border-radius: var(--radius-sm); font: 400 var(--text-xs)/1.2 var(--font-data); font-variant-numeric: tabular-nums; color: var(--color-muted); }
 .queue .pip.on { border-color: var(--color-accent); color: var(--color-ink); }
 .queue .pip.warn { background: var(--color-warning-lamp); border-color: transparent; color: var(--color-warning-ink); }
@@ -266,3 +270,10 @@
 .st .what button { color: var(--color-ink); overflow-wrap: anywhere; }
 .st .what button:hover { text-decoration: underline; }
 @media (pointer: coarse) { .st .what button { min-height: var(--row-touch); } }
+
+/* A pinned view (sd:14637): one served *.app.html, framed sandboxed under its heading, full panel width, filling the
+ * viewport below the page head. Hallmark · component: framed document · theme: design.md panel · states: loading
+ * (the frame's own) · not read (the time line says why) -- no control of its own beyond the link. */
+.pinned .why { margin: 0 0 var(--space-xs); color: var(--color-ink-2); }
+.pinned .frame iframe { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule-2); border-radius: var(--radius-md); }

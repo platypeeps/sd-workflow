@@ -41,6 +41,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_rules  # noqa: E402 - the table the verb reads
 
@@ -48,6 +49,8 @@ import sd_rules  # noqa: E402 - the table the verb reads
 from tests.test_doc_citations import points_into_code  # noqa: E402
 
 SCRIPT = REPO_ROOT / "bin" / "sd-rules"
+#: The code behind `sd rules`, since sd:13597; `SCRIPT` is the shim that runs it.
+MODULE = REPO_ROOT / "lib" / "sd_pack" / "sd_rules_cli.py"
 
 
 def load_rules_for() -> ModuleType:
@@ -62,7 +65,7 @@ def load_rules_for() -> ModuleType:
         return sys.modules["sd_rules_for"]
     spec = importlib.util.spec_from_loader(
         "sd_rules_for",
-        importlib.machinery.SourceFileLoader("sd_rules_for", str(SCRIPT)),
+        importlib.machinery.SourceFileLoader("sd_rules_for", str(MODULE)),
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -75,7 +78,7 @@ def row(identifier: str, scope: str, state: str = sd_rules.LIVE) -> sd_rules.Rul
     return sd_rules.Rule(
         id=identifier,
         subject=f"the subject of {identifier}",
-        checker=None if state == sd_rules.REPEALED else "bin/sd_lib.py::repo_root",
+        checker=None if state == sd_rules.REPEALED else "lib/sd_pack/sd_lib.py::repo_root",
         proof=None if state == sd_rules.REPEALED else "a proof",
         scope=scope,
         teaches=f"skills/sd-check/SKILL.md#{identifier} section",
@@ -141,7 +144,7 @@ class ScopeMatching(unittest.TestCase):
         self.assertEqual(ids_in(out), ["R10-D5", "R11-D31"])
 
     def test_a_python_path_draws_the_code_and_both_rows(self) -> None:
-        code, out, _ = run(["--for", "bin/sd_lib.py"], cwd=REPO_ROOT)
+        code, out, _ = run(["--for", "lib/sd_pack/sd_lib.py"], cwd=REPO_ROOT)
         self.assertEqual(code, 0)
         self.assertEqual(ids_in(out), ["R10-D5", "R10-D6"])
 
@@ -187,7 +190,7 @@ class TheBlock(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_each_block_carries_id_subject_and_the_teaching_section(self) -> None:
-        _, out, _ = run(["--for", "bin/sd_lib.py"], cwd=REPO_ROOT)
+        _, out, _ = run(["--for", "lib/sd_pack/sd_lib.py"], cwd=REPO_ROOT)
         blocks = [block for block in out.split("\n\n") if block.strip()]
         self.assertEqual(len(blocks), 2, out)
         for block, identifier in zip(blocks, ["R10-D5", "R10-D6"], strict=True):
@@ -202,7 +205,7 @@ class TheBlock(unittest.TestCase):
         # The section is the row's `teaches` field and nothing derived from it:
         # a heading with spaces and backticks, as `R10-D4`'s has, prints whole.
         section = "skills/sd-review/SKILL.md#The `codex-json` entry (heading)"
-        fixture = (sd_rules.Rule("R10-D6", "s", "bin/sd_lib.py::repo_root",
+        fixture = (sd_rules.Rule("R10-D6", "s", "lib/sd_pack/sd_lib.py::repo_root",
                                  "p", "code", section),)
         with mock.patch.object(sd_rules, "RULES", fixture):
             _, out, _ = run(["--for", "bin/x.py"], cwd=REPO_ROOT)
@@ -219,8 +222,8 @@ class TheBlock(unittest.TestCase):
         self.assertNotEqual(ids_in(out), sorted(ids), "text order would pass")
 
     def test_json_carries_the_same_rows_in_the_same_order(self) -> None:
-        _, text, _ = run(["--for", "bin/sd_lib.py"], cwd=REPO_ROOT)
-        code, out, _ = run(["--for", "bin/sd_lib.py", "--json"], cwd=REPO_ROOT)
+        _, text, _ = run(["--for", "lib/sd_pack/sd_lib.py"], cwd=REPO_ROOT)
+        code, out, _ = run(["--for", "lib/sd_pack/sd_lib.py", "--json"], cwd=REPO_ROOT)
         self.assertEqual(code, 0)
         rows = json.loads(out)
         self.assertEqual([r["id"] for r in rows], ids_in(text))
@@ -279,8 +282,8 @@ class TheLiveTable(unittest.TestCase):
             key=load_rules_for().rule_order)
 
     def test_a_code_path_draws_every_live_code_row(self) -> None:
-        _, out, _ = run(["--for", "bin/sd_lib.py"], cwd=REPO_ROOT)
-        self.assertEqual(ids_in(out), self.expected("bin/sd_lib.py"))
+        _, out, _ = run(["--for", "lib/sd_pack/sd_lib.py"], cwd=REPO_ROOT)
+        self.assertEqual(ids_in(out), self.expected("lib/sd_pack/sd_lib.py"))
         self.assertTrue(ids_in(out), "the live table has no code row to print")
 
     def test_a_prose_path_draws_every_live_prose_row(self) -> None:
@@ -305,10 +308,10 @@ class TheLiveTable(unittest.TestCase):
 
     def test_the_command_runs_as_a_process(self) -> None:
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--for", "bin/sd_lib.py"],
+            [sys.executable, str(SCRIPT), "--for", "lib/sd_pack/sd_lib.py"],
             cwd=REPO_ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(ids_in(result.stdout), self.expected("bin/sd_lib.py"))
+        self.assertEqual(ids_in(result.stdout), self.expected("lib/sd_pack/sd_lib.py"))
 
 
 if __name__ == "__main__":

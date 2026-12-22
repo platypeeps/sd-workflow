@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from sd_db import create_build
 from sd_db.repos import set_runner_merge
+from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.workflow import WorkflowError
 
 from tests import test_sd_ship_dispositions as disposition_fixture
@@ -32,7 +33,7 @@ class DispositionGuardTests(unittest.TestCase):
 
     def prepare_accepted(self):
         self.accept_review()
-        with patch.object(ship, "review_process", side_effect=AssertionError("unexpected review dispatch")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("unexpected review dispatch")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
     def change_policy(self):
@@ -56,8 +57,8 @@ class DispositionGuardTests(unittest.TestCase):
             return result
 
         with (patch.object(ship.Ship, "check_review", new=after_first_check),
-              patch.object(ship, "review_process", side_effect=AssertionError("unexpected review dispatch")),
-              patch.object(ship, "git", wraps=ship.git) as git_calls):
+              patch_family(ship, "review_process", side_effect=AssertionError("unexpected review dispatch")),
+              patch_family(ship, "git", wraps=ship.git) as git_calls):
             with self.assertRaisesRegex(ship.Refusal, message):
                 self.prepare()
         self.assertEqual(len(checks), 2)

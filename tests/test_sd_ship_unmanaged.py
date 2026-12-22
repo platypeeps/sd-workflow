@@ -190,7 +190,7 @@ class ARefusedMerge(Unmanaged):
         self.github(routes={f"GET repos/{SLUG}": {"json": {"full_name": SLUG}}})
         exit_code, result = self.merge()
         self.assert_refused("merge_method_undeclared", result, exit_code)
-        self.assertIn(f"sd-db repo declare {shlex.quote(self.key)} policy", result["error"])
+        self.assertIn(f"sd db repo declare {shlex.quote(self.key)} policy", result["error"])
         self.assertIn('"merge_method": "squash"', result["error"])
 
     def test_each_unready_answer_refuses_with_its_own_code(self) -> None:

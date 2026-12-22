@@ -17,6 +17,8 @@ from sd_db.workflow import StaleItem, WorkflowError, item_state
 from sd_db.writes import (
     add_note,
     create_item,
+    record_state,
+    resolve_note,
     set_item_fields,
     transition,
     upsert_shadow,
@@ -58,6 +60,8 @@ class ContributionCase(unittest.TestCase):
         value = {"id": "event:1", "at": T0, "actor_id": "2", "kind": kind,
                  "maintainer": True, "mentions_operator": False, "url": URL + "#issuecomment-1"}
         value.update(changes)
+        if kind == "comment":
+            value.setdefault("posted", value["at"])
         return value
 
     def metadata(self):
@@ -1450,6 +1454,42 @@ class ReRequestedReview(ContributionCase):
         result = self.observe(observed_at=T3, reviews=reviews, events=events)
         self.assertEqual([a["reason"] for a in result["attention"]], ["Changes requested"])
 
+    def test_a_replied_maintainer_comment_stays_on_you_with_a_hint_until_acknowledged(self):
+        # sd:13741: which comment a reply answers is never guessed, so only the operator closes one.
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reply = self.event(id="reply:1", at=T1, actor_id="1", maintainer=True)
+        result = self.observe(observed_at=T2, events=[self.event(id="ask:1"), reply])
+        row = c.projection(self.db)[0]
+        self.assertEqual((row["lane"], row["needs_you"], row["event_ids"]), ("awaiting_you", True, ["event:ask:1"]))
+        self.assertEqual(row["reasons"], ["Maintainer comment · you replied after this"])
+        self.assertEqual(row["attention_sources"][0]["reasons"], row["reasons"])
+        c.acknowledge(self.db, "github:" + URL, row["event_ids"], expected_revision=result["revision"], who="operator")
+        self.observe(observed_at=T3, events=[self.event(id="ask:1"), reply])
+        row = c.projection(self.db)[0]
+        self.assertEqual((row["lane"], row["reasons"], c.answerable_notes(self.db, item)), ("awaiting_them", [], set()))
+
+    def test_only_a_later_reply_gives_the_hint_and_an_open_request_reads_last(self):
+        # The page draws a row's last reason: a replied comment must not cover one that has no reply yet.
+        hint = "Maintainer comment · you replied after this"
+        reply = self.event(id="reply:1", at=T1, actor_id="1")
+        for name, events, reasons in (
+                ("reply first", [reply, self.event(id="ask:1", at=T2)], ["Maintainer comment"]),
+                ("same second", [reply, self.event(id="ask:1", at=T1)], ["Maintainer comment"]),
+                ("an older reply edited later", [self.event(id="reply:1", at=T2, posted=T0, actor_id="1"),
+                                                 self.event(id="ask:1", at=T1)], ["Maintainer comment"]),
+                ("another's reply", [self.event(id="ask:1"), self.event(id="chat:1", at=T1, actor_id="3", maintainer=False)],
+                 ["Maintainer comment"]),
+                ("one of two", [self.event(id="ask:2", at=T2), reply, self.event(id="ask:1")], [hint, "Maintainer comment"])):
+            with self.subTest(name):
+                self.observe(observed_at=T3, events=events)
+                self.assertEqual(c.projection(self.db)[0]["reasons"], reasons)
+
+    def test_a_replied_issue_comment_has_the_hint_too(self):
+        c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=T2, events=[
+            self.event(id="ask:1"), self.event(id="reply:1", at=T1, actor_id="1")]),
+            expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        self.assertEqual(c.projection(self.db)[0]["reasons"], ["Maintainer comment · you replied after this"])
+
     def test_the_authors_own_comment_is_never_a_maintainer_comment(self):
         result = self.observe(events=[self.event(id="comment:1", actor_id="1", maintainer=True)])
         self.assertEqual(result["attention"], [])
@@ -1557,7 +1597,7 @@ class LaneNoteTests(ContributionCase):
         """`sd-ship --deliver` closes task and followup items; an idea rides only as an associated slice."""
         import ast
 
-        script = (Path(__file__).resolve().parents[2] / "bin" / "sd-ship").read_text()
+        script = (Path(__file__).resolve().parents[2] / "lib" / "sd_pack" / "sd_ship_cli_base.py").read_text()
         delivering = next(ast.literal_eval(node.value) for node in ast.parse(script).body
                           if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "DELIVERING_KINDS")
         self.observe()
@@ -1919,3 +1959,325 @@ class LaneNoteTests(ContributionCase):
         self.observe(events=[self.event()])
         row = next(r for r in c.projection(self.db) if r["item_id"] == item)
         self.assertEqual((row["lane"], self.lanes(item)[-1][0]), ("awaiting_you", "awaiting_you"))
+
+
+class ResolvedFollowupAnswers(ContributionCase):
+    """sd:13740: the operator resolving an attention followup takes its event off them; nothing else does."""
+
+    def answer(self, note):
+        """The operator's resolve control (`workflow.resolve_item_note`): the one resolve that answers."""
+        from sd_db.workflow import resolve_item_note
+        resolve_item_note(self.db, note, who="operator")
+
+    def unanswered(self, note):
+        """The followup is closed, and its event is still on the operator: listed, not acknowledged."""
+        self.assertFalse(self.open_note(note))
+        state = c.snapshot(self.db, "github:" + URL)
+        self.assertNotIn("review:review:1", state["acknowledged"])
+        self.assertEqual([a["id"] for a in state["attention"]], ["review:review:1"])
+
+    def test_the_priority_sweep_closing_the_task_answers_no_request(self):
+        """Lead review of build/sd-13732-only at 51e301819: the sweep closed an unranked task, its close resolved
+        the followup, and that read as the operator's answer for good."""
+        from datetime import UTC, datetime
+
+        from sd_db import priority_sweep
+        item, _, _, note = self.changes_requested()
+        self.db.execute("UPDATE item SET priority = NULL, created_at = ? WHERE id = ?",
+                        ("2026-08-01T00:00:00+00:00", item))
+        self.db.commit()
+        priority_sweep.sweep(self.db, who="priority-sweep", now=datetime(2026, 9, 10, tzinfo=UTC))
+        self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
+        self.unanswered(note)
+
+    def test_a_close_that_resolves_its_followups_answers_no_request(self):
+        from sd_db.workflow import change_status
+        item, _, _, note = self.changes_requested()
+        change_status(self.db, item, "done", who="operator", resolve_actions=True, reason="done by hand")
+        self.unanswered(note)
+
+    def test_a_machine_resolve_of_the_note_answers_no_request(self):
+        """`writes.resolve_note` is what the lane, the needs sweep, the build reap and reporting call."""
+        _, _, _, note = self.changes_requested()
+        resolve_note(self.db, note)
+        self.unanswered(note)
+
+    def test_the_operators_resolve_control_answers_the_request(self):
+        item, reviews, _, note = self.changes_requested()
+        self.answer(note)
+        state = c.snapshot(self.db, "github:" + URL)
+        self.assertEqual(state["attention"], [])
+        self.assertEqual(state["notifications"]["review:review:1"]["acknowledged_by"], "operator")
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+        self.assertEqual(self.observe(observed_at=T1, reviews=reviews)["attention"], [])
+
+    """sd:13740: resolving an attention followup note takes its event off the operator."""
+
+    def test_resolving_the_followup_moves_the_lane_to_awaiting_them(self):
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        result = self.observe(events=[self.event()])
+        note = next(iter(result["notifications"].values()))["note_id"]
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
+        self.answer(note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
+        c.record_lanes(self.db)
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+        again = self.observe(observed_at=T1, events=[self.event()])
+        self.assertEqual(again["attention"], [], "the next read does not raise it again")
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_a_change_request_the_observer_closed_returns_on_reopen(self):
+        """Review of build/sd-3802: closing the pull resolves its followup, which is the observer's own close,
+        not the operator's answer; the reopened pull shows the change request on you again."""
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        first = self.observe(reviews=reviews)
+        note = first["notifications"]["review:review:1"]["note_id"]
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id=?", (note,)).fetchone()[0])
+        reopened = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id=?", (note,)).fetchone()[0])
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_you")
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
+
+    def test_an_answer_the_operator_gave_holds_through_a_close_and_reopen(self):
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        note = self.observe(reviews=reviews)["notifications"]["review:review:1"]["note_id"]
+        self.answer(note)
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_a_replaced_pull_that_reopens_leaves_the_items_followups_closed(self):
+        """Lead review of build/sd-3802: the item tracks another pull now, so the old pull's followup is not its own."""
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        note = self.observe(reviews=reviews)["notifications"]["review:review:1"]["note_id"]
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        reopened = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertFalse(self.open_note(note))
+
+    def merge_replacement(self, item):
+        """Merge the pull the item tracks now, its commit closing the item; the item's status after."""
+        url = URL + "9"
+        c.observe_pull(self.db, url, self.observation(observed_at="2026-09-10T00:05:00+00:00", state="merged",
+                                                      merge_commit="c" * 40, closes=[item], opened_at=T0),
+                       expected_revision=c.snapshot(self.db, "github:" + url)["revision"])
+        return item_state(self.db, item)["item"]["status"]
+
+    def test_a_pull_reopened_then_replaced_leaves_no_followup_open(self):
+        """Lead review of build/sd-13732-split: the reopen reopened the old pull's followup, the replacement left
+        it open, and that open followup refused the new pull's one-time merge close."""
+        item, reviews, _, note = self.changes_requested()
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.observe(observed_at=T2, reviews=reviews)
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.assertFalse(self.open_note(note))
+        self.observe(observed_at=T3, reviews=reviews)
+        self.assertFalse(self.open_note(note), "the old pull's next read reopens nothing")
+        self.assertEqual(self.merge_replacement(item), "done")
+
+    def test_a_pull_replaced_while_open_leaves_no_followup_open(self):
+        item, reviews, _, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(self.merge_replacement(item), "done")
+
+    def test_a_pull_replaced_then_closed_and_reopened_leaves_no_followup_open(self):
+        item, reviews, _, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.observe(observed_at=T1, reviews=reviews, state="closed")
+        self.observe(observed_at=T2, reviews=reviews)
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(self.merge_replacement(item), "done")
+
+    def relinked(self):
+        """A change request on pull A, the item moved to pull B, then linked back to A."""
+        item, reviews, first, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        c.configure(self.db, item, {"pull_url": URL}, who="operator")
+        return item, reviews, note
+
+    def merge_linked(self, item, reviews):
+        self.observe(observed_at="2026-09-10T00:05:00+00:00", reviews=reviews, state="merged",
+                     merge_commit="c" * 40, closes=[item], opened_at=T0)
+        return item_state(self.db, item)["item"]["status"]
+
+    def test_a_relinked_pull_reopens_the_followup_the_url_change_closed(self):
+        """Lead review of build/sd-13732-split at aab964661: the url change closed the followup and kept no
+        record of it, so linking the pull again left the unanswered request closed and its merge closed the item."""
+        item, reviews, note = self.relinked()
+        self.assertEqual([a["reason"] for a in self.observe(observed_at=T1, reviews=reviews)["attention"]],
+                         ["Changes requested"])
+        self.assertTrue(self.open_note(note))
+        self.assertEqual(self.merge_linked(item, reviews), "planning")
+
+    def test_a_relinked_pull_merged_at_its_first_read_keeps_the_item_open(self):
+        item, reviews, note = self.relinked()
+        self.assertTrue(self.open_note(note), "the link back reopens it")
+        self.assertEqual(self.merge_linked(item, reviews), "planning")
+
+    def test_a_relinked_pull_read_while_unlinked_keeps_the_record(self):
+        item, reviews, first, note = self.changes_requested()
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        self.observe(observed_at=T1, reviews=reviews)
+        c.configure(self.db, item, {"pull_url": URL}, who="operator")
+        self.observe(observed_at=T2, reviews=reviews)
+        self.assertTrue(self.open_note(note))
+
+    def test_a_hand_resolve_stays_closed_through_a_relink(self):
+        item, reviews, first, note = self.changes_requested()
+        self.answer(note)
+        c.configure(self.db, item, {"pull_url": URL + "9"}, who="operator")
+        c.configure(self.db, item, {"pull_url": URL}, who="operator")
+        self.assertEqual(self.observe(observed_at=T1, reviews=reviews)["attention"], [])
+        self.assertFalse(self.open_note(note))
+
+    def test_a_relinked_issue_reopens_the_followup_the_url_change_closed(self):
+        item = c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")["item"]["id"]
+        event = self.event(id="comment:1")
+
+        def observe(at):
+            return c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=at, events=[event]),
+                                   expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        note = next(iter(observe(T0)["notifications"].values()))["note_id"]
+        c.configure(self.db, item, {"issue_url": ISSUE.replace("56", "57")}, who="operator")
+        c.configure(self.db, item, {"issue_url": ISSUE}, who="operator")
+        observe(T1)
+        self.assertTrue(self.open_note(note))
+
+    def test_an_issue_the_item_stops_tracking_leaves_no_followup_open(self):
+        item = c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")["item"]["id"]
+        first = c.observe_issue(self.db, ISSUE, self.issue_observation(events=[self.event(id="comment:1")]),
+                                expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        note = next(iter(first["notifications"].values()))["note_id"]
+        c.configure(self.db, item, {"issue_url": ISSUE.replace("56", "57")}, who="operator")
+        self.assertFalse(self.open_note(note))
+
+    def before_upgrade(self, state, *, resolved=None):
+        """Store `state` as the version before this branch left it: no notice says its note was seen open, and
+        the checkpoint and the note's resolve at their own past times."""
+        body = {k: v for k, v in state.items() if k not in {"key", "revision", "observer_closed"}}
+        body["notifications"] = {event: {k: v for k, v in notice.items() if k != "seen_open"}
+                                 for event, notice in body["notifications"].items()}
+        record_state(self.db, "checkpoint", key="contribution:" + state["key"], body=body, timestamp=T2)
+        if resolved:
+            self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, resolved))
+            self.db.commit()
+
+    def changes_requested(self):
+        item = c.capture(self.db, title="Filed", changes={"pull_url": URL}, who="operator")["item"]["id"]
+        reviews = [{"id": "review:1", "actor_id": "2", "state": "CHANGES_REQUESTED", "at": T0}]
+        first = self.observe(reviews=reviews)
+        return item, reviews, first, first["notifications"]["review:review:1"]["note_id"]
+
+    def open_note(self, note):
+        return self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0] is None
+
+    def test_a_request_closed_before_the_upgrade_returns_on_reopen(self):
+        """Lane review of build/sd-3802: the older version closed the pull's note and did not say who did. The
+        returned request is on you; its note stays closed, as no record says the observer closed it."""
+        item, reviews, _, note = self.changes_requested()
+        self.before_upgrade(self.observe(observed_at=T1, reviews=reviews, state="closed"), resolved=note)
+        reopened = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_you")
+
+    def test_a_note_resolved_before_the_upgrade_stays_resolved_and_the_merge_closes(self):
+        """Lane review of build/sd-3802 at 6d058566a: the operator resolved the note, the older version read the
+        pull again and wrote a newer checkpoint, and the first refresh reopened the note; that open followup
+        refused the merge close. The older version also left an observer-closed note resolved on a returned
+        event, the same rows: who resolved it is unknown, so the event stays on you and the note as it is."""
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first, resolved=note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_you", "before the first read")
+        again = self.observe(observed_at=T2, reviews=reviews)
+        self.assertEqual([a["reason"] for a in again["attention"]], ["Changes requested"])
+        self.assertFalse(self.open_note(note))
+        self.observe(observed_at=T3, reviews=reviews, state="merged", merge_commit="c" * 40, closes=[item],
+                     opened_at=T0)
+        self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
+
+    def test_an_issue_note_resolved_before_the_upgrade_stays_resolved(self):
+        c.capture(self.db, title="Issue", changes={"issue_url": ISSUE}, who="operator")
+        event = self.event(id="comment:1", url=ISSUE + "#issuecomment-1")
+
+        def observe(at):
+            return c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=at, events=[event]),
+                                   expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        first = observe(T0)
+        note = next(iter(first["notifications"].values()))["note_id"]
+        self.before_upgrade(first, resolved=note)
+        observe(T2)
+        self.assertFalse(self.open_note(note))
+
+    def test_a_dependency_note_resolved_before_the_upgrade_stays_resolved(self):
+        merge = {"kind": "merge", "url": DEPENDENCY}
+        item = c.capture(self.db, title="Blocked", changes={"pull_url": URL, "depends_on": [merge]},
+                         who="operator")["item"]["id"]
+        merged = {"dependency": merge, "state": "satisfied",
+                  "proof": {"url": DEPENDENCY, "merged": True, "merge_commit_sha": "d" * 40}}
+
+        def observe(at):
+            return c.observe_dependencies(self.db, item, [merged], observed_at=at,
+                                          expected_revision=c.snapshot(self.db, f"item:{item}")["revision"])
+        first = observe(T0)
+        note = next(iter(first["notifications"].values()))["note_id"]
+        self.before_upgrade(first, resolved=note)
+        observe(T2)
+        self.assertFalse(self.open_note(note))
+
+    def test_a_note_resolved_by_hand_after_the_upgrade_stays_resolved_through_close_and_reopen(self):
+        """Lane review of build/sd-3802 at ab9a37a3d: resolved by hand after a legacy checkpoint, then a refresh,
+        a close and a reopen. The close resolved nothing, so the reopen read the note as the observer's."""
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first)
+        resolve_note(self.db, note)
+        self.observe(observed_at=T1, reviews=reviews)
+        self.observe(observed_at=T2, reviews=reviews, state="closed")
+        reopened = self.observe(observed_at=T3, reviews=reviews)
+        self.assertEqual([a["reason"] for a in reopened["attention"]], ["Changes requested"])
+        self.assertFalse(self.open_note(note))
+        self.observe(observed_at="2026-09-10T00:04:00+00:00", reviews=reviews, state="merged",
+                     merge_commit="c" * 40, closes=[item], opened_at=T0)
+        self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
+
+    def test_an_open_note_the_first_refresh_finds_is_answered_when_resolved(self):
+        """A listed event whose note was open at the first read after the upgrade: resolving it answers it."""
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first)
+        self.observe(observed_at=T2, reviews=reviews)
+        self.answer(note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
+        self.assertEqual(self.observe(observed_at=T3, reviews=reviews)["attention"], [])
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_an_answer_after_the_upgrade_holds_through_a_close_and_reopen(self):
+        """The first read after the upgrade finds the note open; a resolve after it is an answer that holds."""
+        item, reviews, first, note = self.changes_requested()
+        self.before_upgrade(first)
+        self.observe(observed_at=T1, reviews=reviews)
+        self.answer(note)
+        self.assertEqual(c.projection(self.db)[0]["lane"], "awaiting_them")
+        self.observe(observed_at=T2, reviews=reviews, state="closed")
+        self.assertEqual(self.observe(observed_at=T3, reviews=reviews)["attention"], [])
+        self.assertFalse(self.open_note(note))
+        self.assertEqual(c.lane_notes(self.db, item)[-1]["lane"], "awaiting_them")
+
+    def test_a_write_between_the_answer_and_the_next_read_keeps_the_answer(self):
+        """Any later checkpoint write stores the answer, so its time no longer has to prove it."""
+        _, reviews, first, note = self.changes_requested()
+        key, event = "github:" + URL, first["attention"][0]["id"]
+        claim = c.claim_notification(self.db, key, event, owner="notifier")
+        assert claim is not None
+        self.answer(note)
+        c.finish_notification(self.db, key, event, claim["token"], outcome="not_started")
+        self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T1, note))
+        self.db.commit()
+        self.assertEqual(self.observe(observed_at=T2, reviews=reviews)["attention"], [])
+        self.assertIsNone(c.claim_notification(self.db, key, event, owner="notifier"), "an answered event sends nothing")

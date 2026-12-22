@@ -1,4 +1,4 @@
-"""Fixtures for `bin/sd_fleet.py`: `sd fleet stamp` over throwaway repositories.
+"""Fixtures for `lib/sd_pack/sd_fleet.py`: `sd fleet stamp` over throwaway repositories.
 
 Every repository here is a temporary git checkout with a github.com origin
 URL that is never contacted: `origin/HEAD` is a local ref the fixture sets,
@@ -25,12 +25,14 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_fleet  # noqa: E402
 import sd_install  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_setup_github  # noqa: E402
 import sd_setup_guard  # noqa: E402
+import sd_workflow_files  # noqa: E402
 
 from tests.row_seed import seed_declaration  # noqa: E402
 
@@ -129,8 +131,8 @@ class Fleet(unittest.TestCase):
 
     @staticmethod
     def declare_lines(plan: dict) -> list[str]:
-        """The adapted lines that hand the operator an `sd-db repo declare` command."""
-        return [line for line in plan["adapted"] if "run: sd-db repo declare" in line]
+        """The adapted lines that hand the operator an `sd db repo declare` command."""
+        return [line for line in plan["adapted"] if "run: sd db repo declare" in line]
 
     def run_stamp(self, rows, cwd=None, ask=None, ci="github", **overrides) -> tuple[int, str]:
         out = io.StringIO()
@@ -154,7 +156,7 @@ class DryRun(Fleet):
         self.assertIn(f"review-route@{PIN}", plan["changes"][0]["diff"])
         self.assertEqual(plan["refused"], [])
         [line] = self.declare_lines(plan)
-        self.assertIn(f"sd-db repo declare {root} status", line)
+        self.assertIn(f"sd db repo declare {root} status", line)
 
     def test_ci_local_lays_no_workflow_and_says_why(self) -> None:
         """sd:1843: `repo.ci = local` gets no route, guard or check workflow;
@@ -283,9 +285,9 @@ class DryRun(Fleet):
         [plan] = self.plan([(root, remote)])
         [line] = self.declare_lines(plan)
         words = shlex.split(line.split("run: ", 1)[1])
-        self.assertEqual(words[:5], ["sd-db", "repo", "declare", str(root), "status"])
-        self.assertEqual(json.loads(words[5]), {"accepted_gaps": [*gaps, sd_fleet.UNPROTECTED_ENTRY]})
-        self.assertEqual(sd_lib.parse_acknowledgements(json.loads(words[5]))[1], [])
+        self.assertEqual(words[:6], ["sd", "db", "repo", "declare", str(root), "status"])
+        self.assertEqual(json.loads(words[6]), {"accepted_gaps": [*gaps, sd_fleet.UNPROTECTED_ENTRY]})
+        self.assertEqual(sd_workflow_files.parse_acknowledgements(json.loads(words[6]))[1], [])
 
     def test_a_row_that_already_accepts_the_gap_is_kept(self) -> None:
         root, remote = self.repo("declared")

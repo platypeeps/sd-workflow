@@ -64,9 +64,10 @@ URIs, styles are inline, and there is no script but one. The same page then
 opens identically over `file://` with no network, which is the other way these
 pages are read.
 
-`bin/sd_research_fonts.py` holds the vendored faces for the research renderer.
+The research plugin's `sd_research_fonts` holds the vendored faces for its renderer.
+That plugin ships `sd-research-kit`, the renderer and the mirror queue this contract names.
 The one script is the design foundation's theme control, inline and verbatim
-(`THEME_JS` in `bin/sd_research_tokens.py`). Where a policy blocks it, the page
+(`THEME_JS` in its `sd_research_tokens`). Where a policy blocks it, the page
 follows the reader's OS scheme and hides the control, so blocking it costs the
 choice and nothing else.
 A skill that emits its own HTML meets the same rule by itself.
@@ -226,7 +227,7 @@ blog's publishing gate.
 ### A repo's channels setting
 
 A repo may name the channels it uses, and a folder for each, on its `repo` row
-(`bin/sd-db repo channels`, `docs/sd-db-reference.md` § Channels). The setting says where,
+(`bin/sd db repo channels`, `docs/sd-db-reference.md` § Channels). The setting says where,
 never whether: an outward mirror still needs its key on the document.
 
 - **No setting, no change.** A NULL value, no row, or a machine with no
@@ -447,7 +448,7 @@ Draining is six steps per request, and the order matters:
    externally is not mirrored to a shared destination, and designating it did
    not lift that. Report it and leave the request in place. Then read the
    channels setting of the `repo` the request names, with
-   `bin/sd-db repo channels <repo>`. Read its `notion`, `drive`, `off`
+   `bin/sd db repo channels <repo>`. Read its `notion`, `drive`, `off`
    and `obsidian` keys. A setting naming none of them, such as one holding
    only a `feed`, is no setting. `off`, or `obsidian` with neither channel,
    turns every channel off. A setting that leaves out the request's

@@ -97,9 +97,9 @@ def seed(case):
                                      attention=True, attention_basis="job exited 7")["item"]["id"]
     ids["clean"] = reporting.ingest(case.connection, job="weekly-scan", run_id="r2", started="2026-09-06T13:00:00Z",
                                     ended="2026-09-06T13:01:00Z", exit_code=0, text="x" * 2000,
-                                    source_path="sd-db scan")["item"]["id"]
+                                    source_path="sd db scan")["item"]["id"]
     done = reporting.ingest(case.connection, job="weekly-scan", run_id="r0", started="2026-09-05T13:00:00Z",
-                            ended="2026-09-05T13:01:00Z", exit_code=0, text="old", source_path="sd-db scan")
+                            ended="2026-09-05T13:01:00Z", exit_code=0, text="old", source_path="sd db scan")
     ids["done"] = done["item"]["id"]
     # `ingest` stamps the real clock; backdate each report to its run, as the store would hold it (seeding, not a writer).
     for key, at in (("failed", "2026-09-08T08:16:00+00:00"), ("clean", "2026-09-06T13:01:00+00:00"), ("done", "2026-09-05T13:01:00+00:00")):
@@ -157,7 +157,7 @@ class TheDocument(ScreenCase):
         # sd:10432: 200 newer quiet reports pushed the open one out of the list, its badge and its filter.
         for n in range(200):
             reporting.ingest(self.connection, job=f"quiet-{n}", run_id="q", started="2026-09-09T00:00:00Z",
-                             ended="2026-09-09T00:01:00Z", exit_code=0, text="fine", source_path="sd-db scan",
+                             ended="2026-09-09T00:01:00Z", exit_code=0, text="fine", source_path="sd db scan",
                              attention=False)
         doc = self.doc()
         ids = [r["id"] for r in doc["reports"]]
@@ -414,6 +414,23 @@ class ThePage(BrowserSession):
         reporting.transition(self.connection, item, "done", who="fixture", reason=f"resolved action {theirs}")
         self.assertEqual(self.post(f"/api/reports/{item}/reopen", {"revision": workflow.item_state(self.connection, item)["revision"]})[0], 200)
         self.assertEqual(followups(other), {theirs: False})
+
+    def test_undo_reopens_the_followups_when_an_item_waits_on_the_report(self):
+        """Review of sd:13586: the done move cleared a task's wait on the report and wrote it into the status
+        note, so the Undo's full match failed and the followup stayed resolved. The wait goes back too."""
+        state = reporting.ingest(self.connection, job="fixture", run_id="one", started="2026-09-08T00:00:00Z",
+                                 ended="2026-09-08T00:01:00Z", exit_code=1, text="Failed",
+                                 source_path="/fixture/one", attention=True)
+        item = state["item"]["id"]
+        waiting = workflow.capture_task(self.connection, title="Waits on the report", who="operator")["item"]["id"]
+        workflow.edit_item(self.connection, waiting, {"blocked_by": [item]}, who="operator")
+        status, _, body = self.post(f"/api/reports/{item}/acknowledge",
+                                    {"revision": workflow.item_state(self.connection, item)["revision"]})
+        self.assertEqual(status, 200)
+        status, _, reopened = self.post(f"/api/reports/{item}/reopen", {"revision": body["revision"]})
+        self.assertEqual((status, reopened["item"]["status"]), (200, "planning"))
+        self.assertEqual([note["resolved_at"] for note in reopened["notes"] if note["kind"] == "action"], [None])
+        self.assertEqual(workflow.item_blocked_by(workflow.item_state(self.connection, waiting)["item"]), [item])
 
     def test_an_undo_that_fails_between_its_steps_moves_nothing(self):
         """Steps: the status moves first and the followups after, in one transaction, so a failed reopen of a
@@ -1039,7 +1056,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
     def late(self):
         """A weekly-scan report at 02:00 UTC on 9 September: 20:00 on 8 September in the cadence's zone."""
         n = reporting.ingest(self.connection, job="weekly-scan", run_id="r9", started="2026-09-09T01:59:00Z",
-                             ended="2026-09-09T02:00:00Z", exit_code=0, text="late", source_path="sd-db scan")["item"]["id"]
+                             ended="2026-09-09T02:00:00Z", exit_code=0, text="late", source_path="sd db scan")["item"]["id"]
         self.connection.execute("UPDATE item SET created_at = ? WHERE id = ?", ("2026-09-09T02:00:00+00:00", n))
         self.connection.commit()
         return n

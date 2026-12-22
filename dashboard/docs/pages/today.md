@@ -59,11 +59,13 @@ on the open repo closes it. The rows, in order:
 - ended: ended build runs, and the cancelled and landed lane entries.
 
 Each row's marker is its state glyph and its type in words; a repo's glyph is its worst row's.
-A repo row's detail holds six boxes: merging, working, next and blocked, as Queue's lane ledger drew them
-(pack sd:7272), then review (pack sd:8083) and suggested (pack sd:7314). They count all the repo's rows of those
+A repo row's detail holds nine boxes, in the flow's order (sd:12570): merging, review, next, building,
+working, blocked, advisory, suggested and parked; the tally above the table follows it, PR waits after merging.
+Each box's title is its count and the line the Detail head's label for it carries, on hover and for a screen
+reader; Help's Queue section lists the same lines. They count all the repo's rows of those
 types, so a filter hides no count. Review counts the pull requests waiting on a review, and blocked the other
 blocked rows, so no row counts twice. A box is lit only when its count is not zero; blocked lights the warning
-lamp, review the caution lamp when a PR waits on you; the cell's label says all six in words. A repo whose lane was not read says
+lamp, review the caution lamp when a PR waits on you; the cell's label says every box in words. A repo whose lane was not read says
 "lane not read" in place of the boxes, not 0.
 Suggested is on by default (pack sd:7314); All items and Ended builds are off. On, a repo that has only those rows
 shows too. `?show=` keeps the choice: no key is the default, and an empty `show=` keeps every filter off.
@@ -73,7 +75,7 @@ prefix for every filing path, sd:11244), in Suggested, All items and Parked; hid
 setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice follows the operator to every
 session and machine. A read of them that failed hides none and is named under the table.
 Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,
-right after Sug, counts that repo's open advisory items, hidden or shown.
+right before Sug (sd:12570), counts that repo's open advisory items, hidden or shown.
 Each is one advisory row, hidden until the box is pressed, as a parked row is: the box opens the rows it counts.
 Its rows come from `/api/tasks`, as the Parked box's do: a lane read that failed keeps the box,
 and a tasks read that failed shows it as not read, never 0.
@@ -105,3 +107,11 @@ and on each Read again after. The 24h and 7d tiles pick the window the axis,
 the marks and the table draw; `?range=7d` keeps the longer one. A kind whose
 read failed draws a hatched lane with the reason, even in a window with no
 mark. A tick links to its event on Activity, at 7 days when the tile says 7d. The key's Landed counts the last 24 hours.
+
+Pinned views (sd:14637) come after Timeline, one per `pin|` line of
+`documents.conf` whose page is served now, which `/ui/sections.js` writes
+as `TODAY_PINS` to a signed-in page. Each holds its label, an Open in its own
+tab link and, from its first show, the page in a frame sandboxed with
+`allow-scripts allow-downloads` and no `allow-same-origin`. Read again
+reloads a frame that has shown and reads the page's `Last-Modified` by
+`HEAD` for its Written line; a failed read says why there.

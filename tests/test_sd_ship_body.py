@@ -323,6 +323,16 @@ class CitedIdTests(unittest.TestCase):
         real = "fix: x\n\nWords.\n\nCloses: sd:42\nCo-Authored-By: a\n  b <b@example.test>\nRefs: sd:7\n"
         self.assertEqual(sd_ship_body.cited_ids("", [("a" * 40, real)]), (42,))
 
+    def test_a_closes_trailer_under_a_cherry_pick_line_cites(self) -> None:
+        """sd:14990: `git cherry-pick -x` appends its line to the trailer block, which git still reads as
+        trailers; the lane entry dropped the item that block closed."""
+        picked = f"fix: x\n\nWords.\n\nCloses: sd:42\n(cherry picked from commit {'a' * 40})\n"
+        self.assertEqual(sd_ship_body.cited_ids("", [("b" * 40, picked)]), (42,))
+        alone = f"fix: x\n\nWords.\n\nCloses: sd:42\n\n(cherry picked from commit {'a' * 40})\n"
+        self.assertEqual(sd_ship_body.cited_ids("", [("b" * 40, alone)]), ())  # git reads the last block only
+        prose = "fix: x\n\nWords.\n\nCloses: sd:42\n(cherry picked, by hand)\n"
+        self.assertEqual(sd_ship_body.cited_ids("", [("b" * 40, prose)]), ())
+
     def test_a_commit_the_branch_reverts_cites_nothing(self) -> None:
         """Lane review of sd:5999, round 2: the revert undoes the work, so its commit closes nothing."""
         done, undone, again = "a" * 40, "b" * 40, "c" * 40
@@ -1026,7 +1036,7 @@ class CitedIdTests(unittest.TestCase):
         self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
 
     def test_a_block_indented_four_spaces_ends_no_comment_paragraph(self) -> None:
-        """Review of build/sd-1653, `bin/sd_ship_body.py:217` and `:356` (pack sd:10090). A block
+        """Review of build/sd-1653, `lib/sd_pack/sd_ship_body.py:217` and `:356` (pack sd:10090). A block
         that interrupts a paragraph starts at most three spaces in; four or more make a lazy
         line. Every start `_interrupts` reads had that bound but the quote, which matched `>` at
         any indent, so `    > q` in a comment ended its paragraph, its `<!--` read as text, and
@@ -1050,7 +1060,7 @@ class CitedIdTests(unittest.TestCase):
         self.assertEqual(sd_ship_body.cited_ids("", commits), (3,))
 
     def test_a_lazy_line_is_read_with_its_indent_gone_and_starts_no_block(self) -> None:
-        """Last round, review of build/sd-1653, `bin/sd_ship_body.py:217` and `:356` (pack sd:10090).
+        """Last round, review of build/sd-1653, `lib/sd_pack/sd_ship_body.py:217` and `:356` (pack sd:10090).
         The class: `_continues` hands a lazy line on with its indent stripped, and a rule that
         counts indent then read it again. `123. Kept: <!-- example`, `    > q`: four spaces in is
         less than the item's text column, so the line is lazy; stripped, `> q` read as a quote,
@@ -1078,7 +1088,7 @@ class CitedIdTests(unittest.TestCase):
         self.assertEqual(sd_ship_body.cited_ids("", commits), (2,))
 
     def test_a_comment_on_an_html_blocks_line_is_in_that_block(self) -> None:
-        """Review of build/sd-1653, `bin/sd_ship_body.py:202` (pack sd:10090). The class: a comment on
+        """Review of build/sd-1653, `lib/sd_pack/sd_ship_body.py:202` (pack sd:10090). The class: a comment on
         a line that an HTML block's comment holds was read as inline, judged by its own place on the
         line. A line a comment leads is an HTML block to CommonMark, to the end of the line its `-->`
         is on, and every comment on that line is in the block, never in a paragraph. Read as inline,

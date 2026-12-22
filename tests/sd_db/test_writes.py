@@ -4,7 +4,9 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from sd_db import (
     active_trials,
@@ -35,7 +37,14 @@ from sd_db import (
 )
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
-from sd_db.writes import SNOOZE_FOREVER, TransitionRefused, now, stamp
+from sd_db.ship import delivery_key
+from sd_db.writes import (
+    SNOOZE_FOREVER,
+    TransitionRefused,
+    end_freeze_after_merge,
+    now,
+    stamp,
+)
 
 
 class WriteCase(unittest.TestCase):
@@ -281,6 +290,47 @@ class TheStateTable(WriteCase):
                 stored = self.connection.execute("SELECT body FROM state WHERE id=?", (row,)).fetchone()[0]
                 self.assertEqual(json.loads(stored), body)
 
+    def rows(self, kind, key):
+        return self.connection.execute("SELECT id, body, resolved_at FROM state WHERE kind=? AND key IS ?",
+                                       (kind, key)).fetchall()
+
+    def test_a_latest_only_key_holds_one_row_however_often_it_is_written(self):
+        """A heartbeat or cursor read latest-per-key is updated in place, not appended (sd:13655)."""
+        for kind, key in (("heartbeat", "service-status:example"), ("heartbeat", "usage:claude"),
+                          ("heartbeat", "contribution-observe:item:7"), ("watermark", "github"),
+                          ("watermark", None)):
+            with self.subTest(kind=kind, key=key):
+                first = record_state(self.connection, kind, key=key, body={"n": 1})
+                second = record_state(self.connection, kind, key=key, body={"n": 2})
+                rows = self.rows(kind, key)
+                self.assertEqual([(row["id"], json.loads(row["body"])) for row in rows], [(first, {"n": 2})])
+                self.assertEqual(second, first)
+
+    def test_an_upsert_drops_the_history_a_key_already_holds(self):
+        for body in ("1", "2"):
+            self.raw_state("heartbeat", "service-status:old", body)
+        record_state(self.connection, "heartbeat", key="service-status:old", body=3)
+        self.assertEqual([json.loads(row["body"]) for row in self.rows("heartbeat", "service-status:old")], [3])
+
+    def test_a_resolved_write_lands_in_one_statement(self):
+        """A cursor written then resolved in two steps lost its old value in the gap (sd:13655)."""
+        record_state(self.connection, "watermark", key="jira", body={"at": "a"}, resolved=True)
+        record_state(self.connection, "watermark", key="jira", body={"at": "b"})
+        [row] = self.rows("watermark", "jira")
+        self.assertIsNone(row["resolved_at"])
+        record_state(self.connection, "watermark", key="jira", body={"at": "c"}, resolved=True)
+        [row] = self.rows("watermark", "jira")
+        self.assertIsNotNone(row["resolved_at"])
+
+    def test_a_key_whose_readers_read_history_still_appends(self):
+        """build-dispatch and cron-report readers count past beats and real ticks (sd:13655 audit)."""
+        for kind, key in (("heartbeat", "build-dispatch@example"), ("heartbeat", "cron-report:nightly"),
+                          ("checkpoint", "contribution:item:7"), ("snooze", "today:job:1")):
+            with self.subTest(kind=kind, key=key):
+                record_state(self.connection, kind, key=key, body=1)
+                record_state(self.connection, kind, key=key, body=2)
+                self.assertEqual(len(self.rows(kind, key)), 2)
+
 
 class TheFreeze(WriteCase):
     """A repository's freeze window (sd:6879): a `freeze` state row per
@@ -291,7 +341,7 @@ class TheFreeze(WriteCase):
 
     def test_a_window_holds_until_its_end_and_a_lift_ends_it(self):
         set_freeze(self.connection, "Example/Pack", "2026-10-11T08:00:00-06:00", "release", now=self.NOW)
-        held = {"until": "2026-10-11T14:00:00+00:00", "reason": "release"}
+        held = {"until": "2026-10-11T14:00:00+00:00", "reason": "release", "except": None}
         self.assertEqual(freeze_window(self.connection, "example/pack", now=self.NOW), held)
         self.assertIsNone(freeze_window(self.connection, "example/other", now=self.NOW))
         self.assertIsNone(freeze_window(self.connection, "example/pack", now="2026-10-11T14:00:00Z"))
@@ -307,6 +357,77 @@ class TheFreeze(WriteCase):
                 set_freeze(self.connection, target, until, reason, now=self.NOW)
         record_state(self.connection, "freeze", key="example/pack", body={"until": "soon"})
         self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown")
+
+
+    UNTIL = "2026-10-11T00:00:00Z"
+
+    def set_at(self) -> datetime:
+        """When the newest `freeze` row of example/pack was stored: the row's own time, not the `now` it was checked by."""
+        row = self.connection.execute("SELECT timestamp FROM state WHERE kind = 'freeze' ORDER BY id DESC LIMIT 1").fetchone()
+        return datetime.fromisoformat(row["timestamp"])
+
+    def test_an_exception_is_one_item_id_and_one_that_does_not_read_freezes_everything(self):
+        """sd:13166: `except` names the one item a window lets run."""
+        set_freeze(self.connection, "example/pack", self.UNTIL, "paid round", now=self.NOW, except_item=7)
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 7)
+        bad: Any
+        for bad in (0, -1, "7", 7.0, True):
+            with self.subTest(bad=bad), self.assertRaises(SdDbError):
+                set_freeze(self.connection, "example/pack", self.UNTIL, "r", now=self.NOW, except_item=bad)
+        record_state(self.connection, "freeze", key="example/pack", body={"until": self.UNTIL, "reason": "r", "except": "7"})
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown",
+                         "an exception that does not read freezes everything")
+
+    def test_an_exception_past_the_largest_stored_integer_is_refused_and_reads_as_unreadable(self):
+        """Review advisory of sd:12628: an id SQLite cannot hold was saved, and every reader of the window then
+        raised `OverflowError`. The writer refuses it, and a row that already holds one freezes, unread."""
+        for bad in (2**63, 10**30):
+            with self.subTest(bad=bad):
+                with self.assertRaises(SdDbError):
+                    set_freeze(self.connection, "example/pack", self.UNTIL, "r", now=self.NOW, except_item=bad)
+                record_state(self.connection, "freeze", key="example/pack",
+                             body={"until": self.UNTIL, "reason": "r", "except": bad})
+                self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown")
+                self.assertFalse(end_freeze_after_merge(self.connection, "example/pack", bad, "a" * 40, now()))
+        set_freeze(self.connection, "example/pack", self.UNTIL, "r", now=self.NOW, except_item=2**63 - 1)
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 2**63 - 1)
+
+    def test_a_merge_done_before_the_window_and_recorded_after_it_ends_nothing(self):
+        """Review advisory of sd:12628: the delivery row dates when a merge was verified, so a merge done before
+        the window and reconciled after it lifted the window. The pull request's own merge time decides: one
+        before the window was set, or one that does not read, lifts nothing."""
+        commit = "a" * 40
+        # The lift reads the real clock, so the window is one still open on it.
+        set_freeze(self.connection, "example/pack", "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=7)
+        record_state(self.connection, "verified", key=delivery_key(7, commit), body={})
+        early = (self.set_at() - timedelta(hours=1)).isoformat()
+        unread: Any
+        for unread in (early, early.replace("+00:00", "Z"), None, "", "soon", "2099-01-01T00:00:00", 7):
+            with self.subTest(merged_at=unread):
+                self.assertFalse(end_freeze_after_merge(self.connection, "example/pack", 7, commit, unread))
+        self.assertEqual((freeze_window(self.connection, "example/pack") or {}).get("except"), 7)
+        # The second the window was set counts as inside it; another zone's spelling of that second does too.
+        same = self.set_at().astimezone(timezone(timedelta(hours=-7))).isoformat()
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7, commit, same))
+        self.assertIsNone(freeze_window(self.connection, "example/pack"))
+        self.assertFalse(end_freeze_after_merge(self.connection, "example/pack", 7, commit, same), "a replay lifts nothing")
+
+    def test_a_lane_row_ends_no_window_and_the_read_asks_no_checkpoint_row(self):
+        """Review advisories of sd:12628. A lane row dates no merge: a merged row first stored after the window
+        is a lane completion of a merge verified before it, or the newest row compaction kept of an old one, so
+        it ends nothing. The window's read is its own row alone: no scan of every repository's checkpoints."""
+        lane = "lane:v1:example/pack:{}"
+        record_state(self.connection, "checkpoint", key=lane.format("e0"), body={"item": 7, "status": "pending"})
+        set_freeze(self.connection, "example/pack", self.UNTIL, "paid round", now=self.NOW, except_item=7)
+        record_state(self.connection, "checkpoint", key=lane.format("e0"), body={"item": 7, "status": "merged"})
+        record_state(self.connection, "checkpoint", key=lane.format("e1"), body={"item": 7, "status": "merged"})
+        asked: list[str] = []
+        self.connection.set_trace_callback(asked.append)
+        self.addCleanup(self.connection.set_trace_callback, None)
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 7)
+        self.assertEqual([sql for sql in asked if "checkpoint" in sql], [])
+        self.assertEqual(len(asked), 1, asked)
 
 
 class TheSnooze(WriteCase):

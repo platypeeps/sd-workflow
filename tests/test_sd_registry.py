@@ -1,6 +1,6 @@
 """The provider registry, read two ways.
 
-`bin/sd_registry.py` answers through `sd_db.registry` when the library is
+`lib/sd_pack/sd_registry.py` answers through `sd_db.registry` when the library is
 installed and from the file alone when it is not. Criterion 32 is the reason
 both are allowed to exist and the only thing that keeps them honest: they must
 return the same reviewer order from the same `providers.yaml`.
@@ -36,10 +36,13 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_registry  # noqa: E402
 
 SHIPPED = sd_registry.shipped_path(REPO_ROOT)
+#: The hosted `url` entries the shipped file carried until sd:13595.
+URL_ENTRIES = REPO_ROOT / "tests" / "fixtures" / "providers_url_entries.yaml"
 
 #: The line `review` in `bin/sd-review` hands the chain for a bill at its
 #: cap: the month's total, so a refusal names it without a second lookup.
@@ -107,11 +110,12 @@ class TheShippedRegistry(unittest.TestCase):
     def test_only_the_local_clients_enter_the_default_reviewer_order(self) -> None:
         self.assertEqual(
             [provider.name for provider in self.registry.order("reviewer")],
-            ["codex", "agy", "claude", "opencode"],
+            ["codex", "agy", "claude"],
         )
+        fixture = sd_registry.read_file(URL_ENTRIES)
         for name in ("minimax", "baseten"):
             with self.subTest(provider=name):
-                provider = self.registry.providers[name]
+                provider = fixture.providers[name]
                 self.assertTrue(provider.enabled)
                 self.assertIn("reviewer", provider.roles)
                 self.assertNotIn("reviewer", provider.ranks)
@@ -120,7 +124,7 @@ class TheShippedRegistry(unittest.TestCase):
         """sd:1827 rulings: kimi-k3 holds its answer to the schema; MiniMax-M3
         ignores the field and Baseten is untested, so neither sends it."""
         self.assertEqual(
-            {name: provider.response_format for name, provider in self.registry.providers.items()
+            {name: provider.response_format for name, provider in sd_registry.read_file(URL_ENTRIES).providers.items()
              if provider.response_format is not None},
             {"kimi": "json_schema"},
         )
@@ -138,7 +142,8 @@ class TheShippedRegistry(unittest.TestCase):
     REASONING_FLOOR = 65536
 
     def test_every_url_reviewer_has_room_to_reason_and_answer(self) -> None:
-        reviewers = [p for p in self.registry.providers.values() if p.url and "reviewer" in p.roles]
+        reviewers = [p for p in sd_registry.read_file(URL_ENTRIES).providers.values()
+                     if p.url and "reviewer" in p.roles]
         self.assertEqual(sorted(p.model for p in reviewers), sorted(self.OUTPUT_CEILINGS))
         for provider in reviewers:
             with self.subTest(provider=provider.name):
@@ -234,10 +239,10 @@ class TheFallbackRole(unittest.TestCase):
     #: `MINIMAL` with a bill on each entry, as the library reader requires.
     BILLED = MINIMAL.replace("vendor: alpha,", "vendor: alpha, bill: free,").replace("vendor: beta,", "vendor: beta, bill: free,")
 
-    def test_the_shipped_file_seeds_minimax_as_the_fallback_order(self) -> None:
+    def test_a_url_entry_seeds_the_fallback_order(self) -> None:
         for prefer in (False, True):
             with self.subTest(library=prefer):
-                found = sd_registry.read(SHIPPED, prefer_library=prefer)
+                found = sd_registry.read(URL_ENTRIES, prefer_library=prefer)
                 self.assertEqual([p.name for p in found.order("fallback")], ["minimax"])
                 self.assertEqual(found.resolve("reviewer").name, "codex")
 
@@ -271,16 +276,16 @@ class TheTwoReadersAgree(unittest.TestCase):
         )
 
     def test_the_same_file_gives_the_same_reviewer_order(self) -> None:
-        by_file = sd_registry.read(SHIPPED, prefer_library=False)
-        by_library = sd_registry.read(SHIPPED, prefer_library=True)
+        by_file = sd_registry.read(URL_ENTRIES, prefer_library=False)
+        by_library = sd_registry.read(URL_ENTRIES, prefer_library=True)
         self.assertEqual(
             [provider.name for provider in by_file.order("reviewer")],
             [provider.name for provider in by_library.order("reviewer")],
         )
 
     def test_the_same_file_gives_the_same_entry_for_every_field(self) -> None:
-        by_file = sd_registry.read(SHIPPED, prefer_library=False)
-        by_library = sd_registry.read(SHIPPED, prefer_library=True)
+        by_file = sd_registry.read(URL_ENTRIES, prefer_library=False)
+        by_library = sd_registry.read(URL_ENTRIES, prefer_library=True)
         self.assertEqual(by_file.providers, by_library.providers)
         self.assertEqual(by_file.bills, by_library.bills)
 
@@ -290,7 +295,7 @@ class TheTwoReadersAgree(unittest.TestCase):
         """A caller holding a connection and getting file-only answers would be
         reading a registry the dashboard has already changed."""
         with self.assertRaises(sd_registry.RegistryError) as caught:
-            sd_registry.read(SHIPPED, connection=object(), prefer_library=False)
+            sd_registry.read(URL_ENTRIES, connection=object(), prefer_library=False)
         self.assertIn("sd_db is not installed", str(caught.exception))
 
     def test_database_membership_keeps_explicit_reviewers_and_supports_rollback(self) -> None:
@@ -298,9 +303,9 @@ class TheTwoReadersAgree(unittest.TestCase):
         from sd_db.migrate import initialise  # noqa: PLC0415
         from sd_db.workflow import StaleItem  # noqa: PLC0415
 
-        original = SHIPPED.read_text()
-        legacy = original.replace("reviewer: [codex, agy, claude, opencode]",
-            "reviewer: [codex, agy, claude, opencode, minimax, baseten]")
+        original = URL_ENTRIES.read_text()
+        legacy = original.replace("reviewer: [codex, agy, claude]",
+            "reviewer: [codex, agy, claude, minimax, baseten]")
         self.assertNotEqual(legacy, original)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "providers.yaml"
@@ -310,7 +315,7 @@ class TheTwoReadersAgree(unittest.TestCase):
             with closing(connect(database)) as connection:
                 baseline = provider_controls.snapshot(connection, path=path)
                 enabled = {entry["name"]: entry["enabled"] for entry in baseline["providers"]}
-                orders = {**baseline["orders"], "reviewer": ["codex", "agy", "claude", "opencode"]}
+                orders = {**baseline["orders"], "reviewer": ["codex", "agy", "claude"]}
                 changed = provider_controls.configure(connection, enabled=enabled, orders=orders,
                     expected_revision=baseline["revision"], path=path, who="fixture")
                 adapted = sd_registry.read(path, connection=connection)
@@ -320,7 +325,7 @@ class TheTwoReadersAgree(unittest.TestCase):
                 with (unittest.mock.patch.object(sd_registry._OPENER, "open", side_effect=AssertionError("no provider calls")),
                       unittest.mock.patch.object(sd_registry._DIRECT_OPENER, "open", side_effect=AssertionError("no provider calls"))):
                     self.assertEqual([entry.name for entry in sd_registry.select_reviewers(adapted, consent=consent)],
-                        ["codex", "agy", "claude", "opencode"])
+                        ["codex", "agy", "claude"])
                     for name in ("minimax", "baseten"):
                         with self.subTest(provider=name):
                             self.assertTrue(adapted.providers[name].enabled)
@@ -338,7 +343,7 @@ class TheTwoReadersAgree(unittest.TestCase):
                     expected_revision=fresh["revision"], path=path, who="fixture")
                 self.assertEqual(restored["providers"], baseline["providers"])
                 self.assertEqual([entry.name for entry in sd_registry.read(path, connection=connection).order("reviewer")],
-                    ["codex", "agy", "claude", "opencode", "minimax", "baseten"])
+                    ["codex", "agy", "claude", "minimax", "baseten"])
 
 
 class TheReasoningControls(unittest.TestCase):
@@ -911,7 +916,7 @@ class TheConsentLine(unittest.TestCase):
         )
 
     def test_a_start_entry_carries_its_executable_and_a_fingerprint(self) -> None:
-        registry = sd_registry.read_file(SHIPPED)
+        registry = sd_registry.read_file(URL_ENTRIES)
         allowance = sd_registry.recipient(registry.providers["codex"])
         self.assertEqual(allowance.recipient, "codex")
         self.assertEqual(
@@ -944,7 +949,7 @@ class TheConsentLine(unittest.TestCase):
         self.assertEqual(sd_registry.executable('"oops exec'), "")
 
     def test_a_url_entry_carries_its_host(self) -> None:
-        registry = sd_registry.read_file(SHIPPED)
+        registry = sd_registry.read_file(URL_ENTRIES)
         allowance = sd_registry.recipient(registry.providers["baseten"])
         self.assertEqual(allowance.recipient, "inference.baseten.co")
         self.assertIsNone(allowance.fingerprint)
@@ -954,7 +959,7 @@ class WhatConsentRefuses(unittest.TestCase):
     """Each refusal names both values, because the operator has to choose."""
 
     def setUp(self) -> None:
-        self.registry = sd_registry.read_file(SHIPPED)
+        self.registry = sd_registry.read_file(URL_ENTRIES)
 
     def refusal(self, name: str, line: str) -> str:
         allowed = sd_registry.parse_consent(line).get(name)
@@ -1089,7 +1094,7 @@ class TheReviewerChain(unittest.TestCase):
     """Criterion 6's fallthrough, and what it says about what it passed over."""
 
     def setUp(self) -> None:
-        self.registry = sd_registry.read_file(SHIPPED)
+        self.registry = sd_registry.read_file(URL_ENTRIES)
         self.all = sd_registry.parse_consent(
             " ".join(
                 str(sd_registry.recipient(provider))
@@ -1107,14 +1112,14 @@ class TheReviewerChain(unittest.TestCase):
         ]
 
     def test_with_everything_allowed_the_chain_is_the_registry_order(self) -> None:
-        self.assertEqual(self.names(), ["codex", "agy", "claude", "opencode"])
+        self.assertEqual(self.names(), ["codex", "agy", "claude"])
 
     def test_unranked_reviewers_never_enter_automatic_fallback(self) -> None:
         self.assertEqual(
             [candidate.provider.name for candidate in sd_registry.reviewer_chain(
                 self.registry, consent=self.all,
             )],
-            ["codex", "agy", "claude", "opencode"],
+            ["codex", "agy", "claude"],
         )
 
     def test_a_bill_at_its_cap_is_passed_over(self) -> None:
@@ -1137,7 +1142,7 @@ class TheReviewerChain(unittest.TestCase):
         )
         skipped = {c.provider.name: c.reason for c in chain if not c.eligible}
         self.assertEqual(skipped["baseten"], f"baseten is billed to baseten: {AT_CAP}")
-        self.assertEqual(len(chain), 5)
+        self.assertEqual(len(chain), 4)
 
     def test_consent_bounds_the_chain_absolutely(self) -> None:
         """Two allowed: two candidates, and the fallthrough does not reach a
@@ -1162,7 +1167,7 @@ class ThePick(unittest.TestCase):
     """`--provider <name>`: one entry for one run, refused by its own reason."""
 
     def setUp(self) -> None:
-        self.registry = sd_registry.read_file(SHIPPED)
+        self.registry = sd_registry.read_file(URL_ENTRIES)
         self.all = sd_registry.parse_consent(
             " ".join(
                 str(sd_registry.recipient(provider))
@@ -1185,7 +1190,7 @@ class ThePick(unittest.TestCase):
         self.assertIn("model not pinned", str(caught.exception))
 
     def test_an_entry_that_does_not_hold_the_role(self) -> None:
-        registry = sd_registry.read_file(SHIPPED)
+        registry = sd_registry.read_file(URL_ENTRIES)
         registry.providers["kimi"] = sd_registry.Provider(
             name="kimi", vendor="moonshot", bill="moonshot", url="http://x/v1",
             roles=("author",), ranks={"author": 9},
@@ -1613,7 +1618,7 @@ class TheSchemeIsAConsentQuestion(unittest.TestCase):
 
 class StandingReviewConsentTests(unittest.TestCase):
     def test_machine_policy_and_local_presence_resolve_without_widening_restrictions(self):
-        registry = sd_registry.read_file(SHIPPED)
+        registry = sd_registry.read_file(URL_ENTRIES)
         allowed, source = sd_registry.resolve_consent(registry, None, "configured")
         self.assertEqual(source, "machine-configured")
         self.assertEqual(allowed, {
@@ -1630,7 +1635,7 @@ class StandingReviewConsentTests(unittest.TestCase):
                 sd_registry.resolve_consent(registry, line, policy)
 
     def test_new_configured_providers_still_obey_bill_reader_and_transport_guards(self):
-        registry = sd_registry.read_file(SHIPPED)
+        registry = sd_registry.read_file(URL_ENTRIES)
         template = registry.providers["baseten"]
         entry = replace(template, name="future-reviewer", vendor="future-vendor", ranks={})
         registry.providers[entry.name] = entry
@@ -1765,7 +1770,7 @@ class TheMeterEnvField(unittest.TestCase):
     def test_the_shipped_minimax_bill_names_its_key_through_both_readers(self) -> None:
         for prefer_library in (False, True):
             with self.subTest(prefer_library=prefer_library):
-                bill = sd_registry.read(SHIPPED, prefer_library=prefer_library).bills["minimax"]
+                bill = sd_registry.read(URL_ENTRIES, prefer_library=prefer_library).bills["minimax"]
                 self.assertEqual((bill.meter, bill.meter_env), (PINNED_METER, "MINIMAX_API_KEY"))
 
     def test_a_meter_without_meter_env_reads_and_a_list_is_refused(self) -> None:
@@ -1856,6 +1861,7 @@ class LoopbackNeedsNoCredentialTests(unittest.TestCase):
             "asked = []\n"
             "urllib.request.getproxies = lambda: asked.append(1) or {}\n"
             f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+            f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
             "import sd_registry\n"
             "print(len(asked))\n"
             "opener = sd_registry._OPENER.built()\n"
@@ -1943,6 +1949,17 @@ class ShippedRegistry(unittest.TestCase):
         registry = sd_registry.read_file(REPO_ROOT / "providers.yaml")
         self.assertEqual({name: bill.cap_usd_month for name, bill in registry.bills.items()
                           if bill.cap_usd_month is not None}, {})
+
+    def test_the_shipped_file_seeds_only_the_readers_in_use(self) -> None:
+        """No disabled seed ships, and `fallback` names no entry (sd:13595).
+
+        The fallback role reaches `url` entries only, and none ships enabled;
+        an empty list offers no suggestion until a local endpoint is added.
+        """
+        registry = sd_registry.read_file(REPO_ROOT / "providers.yaml")
+        self.assertEqual(sorted(registry.providers), ["agy", "claude", "codex"])
+        self.assertEqual(sorted(registry.bills), ["anthropic", "google", "local", "openai"])
+        self.assertEqual(sd_registry.ranked(registry, "fallback"), [])
 
 
 

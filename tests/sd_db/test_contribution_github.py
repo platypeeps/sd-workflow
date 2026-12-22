@@ -76,8 +76,11 @@ class PullCollection(unittest.TestCase):
         api.rows[ROOT + "/issues/7/comments?per_page=100"] = [
             {"id": 5, "user": {"id": 3, "login": "reviewer"}, "body": "@operator please look", "updated_at": AT,
              "author_association": "NONE"},
-            {"id": 6, "user": {"id": 1, "login": "operator"}, "body": "own update", "updated_at": AT}]
+            {"id": 6, "user": {"id": 1, "login": "operator"}, "body": "own update", "updated_at": AT,
+             "created_at": "2026-09-01T00:00:00Z"}]
         result = api.observation()
+        self.assertEqual([(row["at"], row["posted"]) for row in result["events"]],
+                         [(AT, AT), (AT, None), (AT, "2026-09-01T00:00:00Z")], "an edit time is never `posted`")
         self.assertTrue(result["complete"])
         self.assertEqual([row["state"] for row in result["reviews"]], ["CHANGES_REQUESTED", "APPROVED"])
         self.assertEqual([row["actor_id"] for row in result["events"]], ["2", "3", "1"])
@@ -100,6 +103,17 @@ class PullCollection(unittest.TestCase):
         api.rows[ROOT + "/issues/7/comments?per_page=100"] = comments
         result = api.observation()
         self.assertEqual([row["maintainer"] for row in result["events"]], [False, False, True])
+
+    def test_a_malformed_thread_id_hides_no_maintainer_comment(self):
+        # sd:14406: the collector reads no thread id, so a bad one cannot fold a comment into another.
+        api = Api()
+        api.rows[ROOT + "/pulls/7/comments?per_page=100"] = [
+            {"id": number, "user": {"id": 2, "login": "maintainer", "type": "User"}, "body": "Please rename",
+             "updated_at": AT, "author_association": "MEMBER", "in_reply_to_id": reply}
+            for number, reply in ((5, "x"), (6, -1), (7, 6), (8, None))]
+        events = api.observation()["events"]
+        self.assertEqual([(row["id"], row["maintainer"]) for row in events],
+                         [(f"inline:{number}:{AT}", True) for number in (5, 6, 7, 8)])
 
     def test_a_listed_login_is_no_maintainer_on_every_comment_path(self):
         # pack sd:8148: the issue thread, the review thread and a review's own body all carry the association.

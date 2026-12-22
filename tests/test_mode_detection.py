@@ -29,6 +29,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 import sd_setup_github  # noqa: E402
@@ -402,7 +403,7 @@ esac
 
 
 class TheInstallerGate(Fixture):
-    """End to end: `bin/sd_setup_github.py`'s R10-D5 refusal, on a real fork.
+    """End to end: `lib/sd_pack/sd_setup_github.py`'s R10-D5 refusal, on a real fork.
 
     The gate reads `sd_lib.mode(root)` and refuses `guest`. Before detection
     existed, a fork with no `mode:` line read `full` and this installed the

@@ -60,11 +60,87 @@ TITLE_CHARS = 120
 SUFFIXES = (".pdf", ".md", ".markdown", ".html", ".htm", ".txt")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}")
 SHA = re.compile(r"[0-9a-f]{64}")
+#: Where a checkout keeps its source ledger, in the order the Research page shows them.
+REGISTRIES = ("SOURCES.md", "10-sources/registry.md", "10-sources/references.md")
+#: A checkout key: its path under REPO_ROOT, one group deep. The first character rules out `.` and `..`.
+KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,99})?")
+LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
+BARE = re.compile(r"<(https?://[^>\s]+)>")
 GIT_SECONDS = 60
 ENQUEUE_SECONDS = 180
 #: The lane's bounds (`sd_ship_body.LINE_LIMIT`, `TITLE_LIMIT`): `lane enqueue` refuses a longer line (sd:11631).
 LINE_LIMIT = 72
 TITLE_LIMIT = 63
+
+
+def repo_root() -> Path:
+    """The folder the research checkouts sit under, as the collectors walk it."""
+    return Path(os.environ.get("REPO_ROOT", "~/repos")).expanduser()
+
+
+def research_checkout(root: Path, key: str) -> Path | None:
+    """The research checkout a key names: `collect_research`'s walk, one group deep, so no other path is read."""
+    repo = root / key
+    if not KEY.fullmatch(key):
+        return None
+    # The walk's guard: a linked group, checkout or config is never read. REPO_ROOT itself may be a link, as the walk allows.
+    conf = repo / "research.conf.py"
+    if ("/" in key and repo.parent.is_symlink()) or repo.is_symlink() or conf.is_symlink() or not conf.is_file():
+        return None
+    return repo if repo.resolve().is_relative_to(root.resolve()) else None
+
+
+#: What a stored source opens as (sd:11630): the kinds Add source stores, and how each is served. HTML is sandboxed: a
+#: fetched page runs no script on the dashboard's origin.
+SOURCE_TYPES = {".pdf": "application/pdf", ".md": "text/plain; charset=utf-8", ".markdown": "text/plain; charset=utf-8",
+                ".txt": "text/plain; charset=utf-8", ".htm": "text/html; charset=utf-8", ".html": "text/html; charset=utf-8"}
+
+
+def source_file(root: Path, key: str, file: str, bulk: Path | None) -> Path | None:
+    """The stored source a ledger row links (sd:11630): a path under the checkout, or an absolute one under
+    `<bulk>/<checkout name>/`, where Add source keeps a large file. None for any other path, kind or a missing file."""
+    repo = research_checkout(root, key)
+    if repo is None or not file or "\0" in file or Path(file).suffix.lower() not in SOURCE_TYPES:
+        return None
+    if file.startswith("/") and bulk is None:
+        return None
+    base = bulk / repo.name if file.startswith("/") and bulk is not None else repo
+    try:
+        target = (base / file).resolve(strict=True)
+        inside = target.is_relative_to(base.resolve(strict=True))
+    except (OSError, RuntimeError):
+        return None
+    return target if inside and target.is_file() else None
+
+
+def _cell(text: str, limit: int = 200) -> str:
+    """Markdown cell text as plain text: links keep their label, emphasis and code marks go."""
+    text = LINK.sub(r"\1", text)
+    text = BARE.sub(r"\1", text)
+    text = re.sub(r"~~(.*?)~~", r"\1", text)
+    text = re.sub(r"(\*\*|__|`|\*)", "", text).replace("\\|", "|").strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _url(cells: list[str]) -> str:
+    for cell in cells:
+        match = LINK.search(cell) or BARE.search(cell) or re.search(r"https?://[^\s|)>]+", cell)
+        if match:
+            url = match.group(2) if match.re is LINK else match.group(1) if match.re is BARE else match.group(0)
+            return url if len(url) <= 400 else ""
+    return ""
+
+
+def _row(line: str) -> list[str]:
+    body = line.strip()
+    body = body[1:] if body.startswith("|") else body
+    body = body[:-1] if body.endswith("|") else body
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", body)]
+
+
+def source_key(url: str) -> str:
+    """The key a link and a ledger row share: the URL without its fragment or a trailing slash."""
+    return url.strip().split("#", 1)[0].rstrip("/")
 
 
 def _wrap(text: str) -> str:
@@ -92,9 +168,9 @@ def stage(name: str, length: str, stream, *, suffixes: tuple[str, ...] = SUFFIXE
           limit: int = STAGE_BYTES) -> tuple[int, dict]:
     """Keep one dropped file's bytes under its SHA-256 until a request names it; `(status, document)`.
 
-    HOA's Upload stages here too, with its own `suffixes` and `limit` (sd:6690)."""
+    Each page's `Upload` stages here, with its own `suffixes` and `limit` (sd:6690, sd:13737)."""
     if not length.isdigit() or not 0 < int(length) <= limit:
-        return 400, {"error": f"A dropped file is 1 byte to {limit // (1024 * 1024)} MB."}
+        return 400, {"error": f"A dropped file is 1 byte to {limit / (1024 * 1024):g} MB."}
     try:
         stored = _name(unquote(name), suffixes)  # the page sends it URI-encoded: a header carries ASCII only
     except ValueError as problem:
@@ -178,9 +254,7 @@ def _bulk_root() -> Path | None:
 
 def _table(work: Path):
     """The ledger file and table rows are added to: `(path, heads, line after its last row, all lines)`."""
-    from . import research_screen
-
-    for name in research_screen.REGISTRIES:
+    for name in REGISTRIES:
         path = work / name
         if not path.is_file():
             continue
@@ -188,13 +262,13 @@ def _table(work: Path):
         for i in range(len(lines) - 1):
             head, rule = lines[i].strip(), lines[i + 1].strip()
             if head.startswith("|") and re.fullmatch(r"\|[\s:|-]+\|?", rule):
-                heads = [research_screen._cell(h).lower() for h in research_screen._row(head)]
+                heads = [_cell(h).lower() for h in _row(head)]
                 if "grade" in heads:
                     end = i + 2
                     while end < len(lines) and lines[end].strip().startswith("|"):
                         end += 1
                     return path, heads, end, lines
-    raise ValueError(f"No ledger in {work.name} has a table with a Grade column ({', '.join(research_screen.REGISTRIES)}).")
+    raise ValueError(f"No ledger in {work.name} has a table with a Grade column ({', '.join(REGISTRIES)}).")
 
 
 def _cells(heads: list[str], *, sid: str, title: str, link: str, day: str) -> str:
@@ -236,16 +310,15 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     """Write the rows in a fresh worktree, commit, file the item and enqueue it; see the module's steps."""
     from sd_db import paths, repos, workflow, writes
 
-    from . import research_screen, server
+    from . import server
     from .queue_screen import _run, command, conventional
 
-    root = Path(os.environ.get("REPO_ROOT", "~/repos")).expanduser()
-    checkout = research_screen.checkout(root, target) if research_screen.KEY.fullmatch(target) else None
+    checkout = research_checkout(repo_root(), target)
     if checkout is None:
-        raise workflow.WorkflowError(f"{target} is not a research checkout under {research_screen._shown(root)}")
+        raise workflow.WorkflowError(f"{target} is not a research checkout under the repo root")
     home = repos.row_for(connection, checkout)
     if home is None:
-        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd-db repo list), so its ledger "
+        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd db repo list), so its ledger "
                                      f"cannot land through the lane")
     staged = _state() / "staged"
     for one in files:
@@ -270,10 +343,10 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     try:
         ledger, heads, end, lines = _table(work)
         # Every ledger of the checkout, not just the one the rows go in: the claim map reads an S-ID checkout-wide.
-        texts = {name: (work / name).read_text(encoding="utf-8") for name in research_screen.REGISTRIES
+        texts = {name: (work / name).read_text(encoding="utf-8") for name in REGISTRIES
                  if (work / name).is_file()}
-        held = {research_screen.source_key(row["url"]): row["f"] for name, text in texts.items()
-                for row in research_screen.parse_registry(text, name)[1] if row["url"]}
+        held = {source_key(url): name for name, text in texts.items() for line in text.splitlines()
+                if "|" in line and (url := _url(_row(line)[1:]))}
         files_dir = work / "10-sources" / "files"
         # ponytail: hashes every stored file on each add, and S-IDs count from origin/main, so two adds queued at once can
         # take one S-ID; keep a hash index beside the files, or allocate from the lane's queue, if either starts to bite.
@@ -285,7 +358,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
         # Each source is checked against what the checkout holds and against the sources before it in this batch.
         refused, urls_seen, shas_seen, names_seen = [], {}, {}, set()
         for url in urls:
-            key = research_screen.source_key(url)
+            key = source_key(url)
             if key in held:
                 refused.append(f"{url} (already in {held[key]})")
             elif key in urls_seen:
@@ -313,7 +386,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
         for url in urls:
             title = _title(url, titles)
             new.append(_cells(heads, sid=f"S{next_id}", title=title, link=url, day=day))
-            added.append({"kind": "url", "title": title, "key": research_screen.source_key(url), "id": f"S{next_id}"})
+            added.append({"kind": "url", "title": title, "key": source_key(url), "id": f"S{next_id}"})
             next_id += 1
         for one, name in zip(files, named, strict=False):
             source = staged / one["sha256"]

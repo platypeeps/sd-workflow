@@ -57,8 +57,8 @@ import sd_lib  # noqa: E402
 from tests.governed import GOVERNED  # noqa: E402
 
 WORKFLOW = REPO_ROOT / "WORKFLOW.md"
-#: The rules in full; WORKFLOW.md is the guide that summarizes each section (sd:11290).
-REFERENCE = REPO_ROOT / "docs" / "workflow-reference.md"
+#: The rules in full, in the dashboard's Help; WORKFLOW.md is the guide that summarizes each section (sd:11290).
+REFERENCE = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 TABLE_HEADER = "| Flow | Point | What it checks | Cap |"
@@ -92,7 +92,7 @@ BARE_VENDOR = re.compile(
 PRODUCT_NAME = re.compile(r"Claude(?:[ \t]+|[ \t]*\r?\n[ \t]*)Code\b")
 
 #: An indented `key: value` line inside a fenced-free block.
-KEY_LINE = re.compile(r"^ {4}([a-z][a-z_]*):")
+KEY_LINE = re.compile(r"^(?: {4}|- `)([a-z][a-z_]*):")
 
 
 def governed_grep(pattern: str) -> list[str]:
@@ -177,7 +177,7 @@ def section(text: str, heading: str) -> str:
 
 
 def documented_keys(text: str) -> set[str]:
-    """Every `    key:` line in an indented block."""
+    """Every `    key:` line in an indented block, or `- `key:` line in Help's code bullets."""
     return {m.group(1) for m in (KEY_LINE.match(line) for line in text.splitlines()) if m}
 
 
@@ -541,9 +541,8 @@ class BareVendorTokens(unittest.TestCase):
 #: invocation takes on these pages: a backticked reviewer with a flag; a
 #: bare backticked reviewer that a verb runs, "Run `sd-review`"; or a command
 #: line of a code block that begins with the reviewer. The reviewers are
-#: `sd-review` and `sd-research-kit review`, the front of
-#: `bin/sd_research_review.py`, and the same three shapes apply to both: a
-#: bare reviewer with no verb before it names the tool, its lane or its
+#: `sd-review` and the research plugin's `sd-research-kit review`, and the
+#: same three shapes apply to both: a bare reviewer with no verb before it names the tool, its lane or its
 #: report and is not an invocation. The reviewer's name ends at a backtick,
 #: a space or the line: `sd-review-other` stands for another tool, and `\b` reads its
 #: hyphen as the end of a word.
@@ -606,12 +605,11 @@ class SkillsThatRunAReview(unittest.TestCase):
     """
 
     def test_the_enumeration_finds_the_reviewer_and_the_skills_that_call_it(self):
-        """A floor, not the set: the three pages that run a review today must
+        """A floor, not the set: the two pages that run a review today must
         stay in, so an invocation edited into a mention shape is a failure
         here and not a page that quietly stops being checked."""
         skills = skills_that_run_a_review()
-        self.assertLessEqual({"skills/sd-research-repo/SKILL.md",
-                              "skills/sd-review/SKILL.md", "skills/sd-ship/SKILL.md"},
+        self.assertLessEqual({"skills/sd-review/SKILL.md", "skills/sd-ship/SKILL.md"},
                              set(skills), "a page that runs a review left the enumeration")
 
     def test_the_enumeration_takes_every_invocation_shape_and_no_mention(self):

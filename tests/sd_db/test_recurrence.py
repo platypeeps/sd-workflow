@@ -2,7 +2,8 @@
 
 `docs/work/2026-09-19-tasks-that-recur/` is the plan. The engine is a stdlib
 subset of RFC 5545 RRULE -- FREQ, INTERVAL, BYMONTH, BYMONTHDAY, and BYDAY on
-WEEKLY (sd:3453) -- and every other part is refused by name at write time
+WEEKLY (sd:3453) or with an ordinal on MONTHLY and YEARLY (sd:13489) -- and
+every other part is refused by name at write time
 (sd:1099, note 3728).
 """
 import importlib
@@ -69,8 +70,31 @@ class TheRuleSubset(unittest.TestCase):
             "FREQ=WEEKLY;BYDAY=XX": "BYDAY",
             "FREQ=WEEKLY;BYDAY=MO,,TU": "BYDAY",
             "FREQ=DAILY;BYDAY=MO": "WEEKLY",
-            "FREQ=MONTHLY;BYDAY=MO": "WEEKLY",
-            "FREQ=YEARLY;BYMONTH=5;BYDAY=MO": "WEEKLY",
+            "FREQ=MONTHLY;BYDAY=MO": "ordinal",
+            "FREQ=YEARLY;BYMONTH=5;BYDAY=MO": "ordinal",
+        }
+        for text, word in cases.items():
+            with self.subTest(text=text):
+                self.refused(text, word)
+
+    def test_byday_takes_an_ordinal_on_monthly_and_yearly(self):
+        # sd:13489: the second Thursday of December, the last Friday.
+        rec = engine()
+        self.assertEqual(rec.parse("freq=yearly;bymonth=12;byday=2th").text(),
+                         "FREQ=YEARLY;BYMONTH=12;BYDAY=2TH")
+        self.assertEqual(rec.parse("FREQ=MONTHLY;BYDAY=-1FR,+1MO,1MO").text(),
+                         "FREQ=MONTHLY;BYDAY=1MO,-1FR")
+        cases = {
+            "FREQ=MONTHLY;BYDAY=0TH": "BYDAY",
+            "FREQ=MONTHLY;BYDAY=6TH": "BYDAY",
+            "FREQ=MONTHLY;BYDAY=-6TH": "BYDAY",
+            "FREQ=MONTHLY;BYDAY=2XX": "BYDAY",
+            "FREQ=MONTHLY;BYDAY=2 TH": "BYDAY",
+            "FREQ=MONTHLY;BYDAY=\u0662TH": "BYDAY",
+            "FREQ=MONTHLY;BYDAY=99999999999TH": "BYDAY",
+            "FREQ=YEARLY;BYDAY=2TH": "BYMONTH",
+            "FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=1MO": "BYMONTHDAY",
+            "FREQ=DAILY;BYDAY=1MO": "WEEKLY",
         }
         for text, word in cases.items():
             with self.subTest(text=text):
@@ -136,6 +160,18 @@ class TheNextOccurrence(unittest.TestCase):
         rec = engine()
         rule = rec.parse("FREQ=WEEKLY;INTERVAL=2;BYDAY=FR")
         self.assertEqual(rec.next_after(rule, date(2026, 9, 11), date(2026, 10, 1)), date(2026, 10, 9))
+
+    def test_ordinal_weekdays_land_on_the_nth_weekday_of_the_month(self):
+        # sd:13489's check: 2026-12-10 is the second Thursday of December.
+        self.assertEqual(self.after("FREQ=YEARLY;BYMONTH=12;BYDAY=2TH", "2026-12-10"), "2027-12-09")
+        self.assertEqual(self.after("FREQ=MONTHLY;BYDAY=2TH", "2026-12-10"), "2027-01-14")
+        self.assertEqual(self.after("FREQ=MONTHLY;BYDAY=-1FR", "2026-01-01"), "2026-01-30")
+        self.assertEqual(self.after("FREQ=MONTHLY;BYDAY=-1FR", "2026-01-30"), "2026-02-27")
+        self.assertEqual(self.after("FREQ=MONTHLY;BYDAY=1MO,-1FR", "2026-02-02"), "2026-02-27")
+        self.assertEqual(self.after("FREQ=MONTHLY;INTERVAL=3;BYDAY=1MO", "2026-01-05"), "2026-04-06")
+        # A fifth Thursday skips a month without one, as BYMONTHDAY=31 does.
+        self.assertEqual(self.after("FREQ=MONTHLY;BYDAY=5TH", "2026-01-29"), "2026-04-30")
+        self.assertEqual(self.after("FREQ=YEARLY;BYMONTH=3,11;BYDAY=-1SU", "2026-03-29"), "2026-11-29")
 
     def test_month_end_skips_a_month_without_the_day(self):
         # Skip, not clamp: RFC 5545 drops an invalid date. February and April
@@ -516,6 +552,13 @@ class RecurringTasks(unittest.TestCase):
                             recurrence_anchor="completion")
         spawned = self.complete(item["id"], "2026-09-23")["next_occurrence"]
         self.assertEqual(self.row(spawned)["due"], "2026-09-28")
+
+    def test_an_ordinal_weekday_rule_is_stored_and_walked(self):
+        # sd:13489's check, through the store: done, the next is 2027-12-09.
+        item = self.capture(due="2026-12-10", recurrence="FREQ=YEARLY;BYMONTH=12;BYDAY=2TH")
+        self.assertEqual(item["recurrence"], "FREQ=YEARLY;BYMONTH=12;BYDAY=2TH")
+        spawned = self.complete(item["id"], "2026-12-10")["next_occurrence"]
+        self.assertEqual(self.row(spawned)["due"], "2027-12-09")
 
     def test_month_end_skips_through_a_completion(self):
         item = self.capture(due="2026-01-31", recurrence="FREQ=MONTHLY;BYMONTHDAY=31")

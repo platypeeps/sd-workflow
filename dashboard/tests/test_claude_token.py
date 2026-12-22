@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 import sd_dashboard
-from sd_dashboard import chat, email_draft, publish_drain, realm_sweep
+from sd_dashboard import chat, claude_env, publish_drain, realm_sweep
 
 PACKAGE = Path(sd_dashboard.__file__).resolve().parent
 
@@ -39,7 +39,7 @@ class TheToken(unittest.TestCase):
 
     def lines(self):
         """Each caller's `sh -c` argv, after the line itself."""
-        return {"email_draft": (email_draft.CLAUDE, []), "chat": (chat.line(), []),
+        return {"claude_env": (claude_env.CLAUDE, []), "chat": (chat.line(), []),
                 "publish_drain": (publish_drain.CLAUDE, ["sh", "q", "c", "r", "a", "m"]),
                 "realm_sweep": (realm_sweep.WITH_TOKEN, ["claude-run", str(self.claude)])}
 
@@ -68,7 +68,7 @@ class NoPathOutsideThePackage(unittest.TestCase):
     """The mapping is a constant inside sd_dashboard, so a copy outside the checkout still maps the token."""
 
     def test_no_claude_line_names_a_path_outside_the_package(self):
-        lines = {"email_draft": email_draft.CLAUDE, "chat": chat.line(), "publish_drain": publish_drain.CLAUDE,
+        lines = {"claude_env": claude_env.CLAUDE, "chat": chat.line(), "publish_drain": publish_drain.CLAUDE,
                  "realm_sweep": realm_sweep.WITH_TOKEN}
         for name, line in lines.items():
             with self.subTest(caller=name):

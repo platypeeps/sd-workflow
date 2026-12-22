@@ -72,6 +72,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The helper modules this hook imports lazily, beside bin/ since sd:11310.
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib", "sd_pack"))
+
 HOOK_EVENT = "SessionStart"
 
 # ---------------------------------------------------------------- git helpers
@@ -337,7 +340,7 @@ def followup_lines(root: str) -> list[str]:
 #: read said nothing would lift an org repository's ask rules for as long as the database is down.
 POLICY_UNREAD = (
     "Repository policy unavailable: the policy declaration could not be read ({reason}). "
-    "This repository may require asking first: run `sd-db repo declare . policy` and get a successful read "
+    "This repository may require asking first: run `sd db repo declare . policy` and get a successful read "
     "before you commit, push or open a pull request here."
 )
 

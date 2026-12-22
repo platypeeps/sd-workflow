@@ -3,7 +3,9 @@
 The subset is `FREQ` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`), `INTERVAL`,
 `BYMONTH` and `BYMONTHDAY` (operator decision, sd:1099 note 3728), and
 `BYDAY` with plain weekdays on `WEEKLY`, the shape the vault's tasks use
-(sd:3453). There is
+(sd:3453), or with an ordinal on `MONTHLY` and `YEARLY`, such as `2TH` for
+the second Thursday or `-1FR` for the last Friday of the month (sd:13489).
+A `YEARLY` ordinal counts within each `BYMONTH`, which it needs. There is
 no `python-dateutil`: `sd_db` stays dependency-free. Every other part, and
 every sub-day frequency, is refused with `RecurrenceError` naming it. A part
 the engine ignored would produce dates the operator did not ask for.
@@ -12,7 +14,7 @@ Two rules follow RFC 5545 rather than intuition, on purpose, so a stored rule
 means here what it means in TaskNotes:
 
 - **Month end skips.** `BYMONTHDAY=31` produces nothing in a month without a
-  31st. `BYMONTHDAY=-1` is the standard's spelling of the last day.
+  31st, nor `BYDAY=5TH` in a month without a fifth Thursday. `BYMONTHDAY=-1` is the standard's spelling of the last day.
 - **The start is `DTSTART`.** `INTERVAL` counts periods from it, and a
   `MONTHLY` or `YEARLY` rule without `BYMONTHDAY` takes its day from it; a
   `YEARLY` rule without `BYMONTH` takes its month from it, unless
@@ -51,6 +53,8 @@ HORIZON_YEARS = 100
 MAX_LEAD_DAYS = 3660
 
 _NUMBER = re.compile(r"^[+-]?[0-9]{1,9}$")
+#: One `BYDAY` entry: an optional ordinal of one digit, then a weekday code.
+_BYDAY = re.compile(r"([+-]?)([1-5]?)(MO|TU|WE|TH|FR|SA|SU)", re.ASCII)
 
 
 class RecurrenceError(SdDbError, ValueError):
@@ -63,7 +67,8 @@ class Rule:
     interval: int = 1
     bymonth: tuple[int, ...] = ()
     bymonthday: tuple[int, ...] = ()
-    byday: tuple[int, ...] = ()
+    #: `(ordinal, weekday)` pairs; ordinal 0 is a plain weekday (`WEEKLY`).
+    byday: tuple[tuple[int, int], ...] = ()
 
     def text(self) -> str:
         """The canonical spelling: parts in `PARTS` order, `INTERVAL=1` dropped."""
@@ -75,7 +80,8 @@ class Rule:
         if self.bymonthday:
             parts.append("BYMONTHDAY=" + ",".join(map(str, self.bymonthday)))
         if self.byday:
-            parts.append("BYDAY=" + ",".join(WEEKDAYS[day] for day in self.byday))
+            parts.append("BYDAY=" + ",".join(
+                (str(n) if n else "") + WEEKDAYS[day] for n, day in self.byday))
         return ";".join(parts)
 
 
@@ -93,7 +99,8 @@ _RANGES = {
     "INTERVAL": "one positive integer",
     "BYMONTH": "a comma-separated list of 1 to 12",
     "BYMONTHDAY": "a comma-separated list of 1 to 31 or -31 to -1",
-    "BYDAY": f"a comma-separated list of {', '.join(WEEKDAYS)}, without an ordinal such as 1MO",
+    "BYDAY": (f"a comma-separated list of {', '.join(WEEKDAYS)}; on FREQ=WEEKLY without an "
+              "ordinal, on FREQ=MONTHLY or YEARLY with one, 1 to 5 or -1 to -5, such as 2TH"),
 }
 
 
@@ -137,14 +144,27 @@ def parse(text: object) -> Rule:
                   if "BYMONTHDAY" in seen else ())
     if bymonthday and freq == "WEEKLY":
         raise RecurrenceError("BYMONTHDAY cannot be used with FREQ=WEEKLY; RFC 5545 forbids it")
-    byday: tuple[int, ...] = ()
+    byday: tuple[tuple[int, int], ...] = ()
     if "BYDAY" in seen:
-        if freq != "WEEKLY":
-            raise RecurrenceError(f"BYDAY is supported with FREQ=WEEKLY only, not FREQ={freq}")
-        pieces = [piece.strip() for piece in seen["BYDAY"].split(",")]
-        if not all(piece in WEEKDAYS for piece in pieces):
-            raise RecurrenceError(f"BYDAY={seen['BYDAY']} is not valid; BYDAY takes {_RANGES['BYDAY']}")
-        byday = tuple(sorted({WEEKDAYS.index(piece) for piece in pieces}))
+        if freq == "DAILY":
+            raise RecurrenceError("BYDAY is supported with FREQ=WEEKLY, MONTHLY or YEARLY, not FREQ=DAILY")
+        found = set()
+        for piece in seen["BYDAY"].split(","):
+            match = _BYDAY.fullmatch(piece.strip())
+            # WEEKLY takes plain weekdays, MONTHLY and YEARLY ordinals only:
+            # a plain weekday there is every one in the month, which
+            # FREQ=WEEKLY already spells (sd:13489).
+            if not match or bool(match.group(2)) != (freq != "WEEKLY"):
+                raise RecurrenceError(
+                    f"BYDAY={seen['BYDAY']} is not valid with FREQ={freq}; BYDAY takes {_RANGES['BYDAY']}")
+            sign, n, day = match.groups()
+            ordinal = -int(n) if sign == "-" else int(n or 0)
+            found.add((ordinal, WEEKDAYS.index(day)))
+        byday = tuple(sorted(found, key=lambda pair: (pair[1], pair[0])))
+        if freq != "WEEKLY" and bymonthday:
+            raise RecurrenceError("BYDAY with an ordinal cannot be combined with BYMONTHDAY")
+        if freq == "YEARLY" and not bymonth:
+            raise RecurrenceError("BYDAY with FREQ=YEARLY needs BYMONTH, the month its ordinal counts in")
     return Rule(freq, interval, bymonth, bymonthday, byday)
 
 
@@ -156,6 +176,19 @@ def _days(year: int, month: int, wanted: tuple[int, ...]) -> list[int]:
         actual = day if day > 0 else last + 1 + day
         if 1 <= actual <= last:
             days.add(actual)
+    return sorted(days)
+
+
+def _month_days(rule: Rule, start: date, year: int, month: int) -> list[int]:
+    """This month's days of a `MONTHLY` or `YEARLY` rule, ascending."""
+    if not rule.byday:
+        return _days(year, month, rule.bymonthday or (start.day,))
+    first, last = calendar.monthrange(year, month)
+    days = set()
+    for ordinal, weekday in rule.byday:
+        matching = list(range(1 + (weekday - first) % 7, last + 1, 7))
+        if ordinal <= len(matching) and -ordinal <= len(matching):
+            days.add(matching[ordinal - 1 if ordinal > 0 else ordinal])
     return sorted(days)
 
 
@@ -180,7 +213,7 @@ def next_after(rule: Rule, start: date, after: date | None = None) -> date:
             week = monday + k * step
             if week > date(limit, 12, 31).toordinal():
                 break
-            for day in rule.byday or (start.weekday(),):
+            for day in [day for _, day in rule.byday] or [start.weekday()]:
                 candidate = date.fromordinal(week + day)
                 if candidate > threshold and (not rule.bymonth or candidate.month in rule.bymonth):
                     return candidate
@@ -208,7 +241,7 @@ def next_after(rule: Rule, start: date, after: date | None = None) -> date:
                 break
             month = index + 1
             if not rule.bymonth or month in rule.bymonth:
-                for day in _days(year, month, rule.bymonthday or (start.day,)):
+                for day in _month_days(rule, start, year, month):
                     candidate = date(year, month, day)
                     if candidate > threshold:
                         return candidate
@@ -226,7 +259,7 @@ def next_after(rule: Rule, start: date, after: date | None = None) -> date:
             if year > limit:
                 break
             for month in months:
-                for day in _days(year, month, rule.bymonthday or (start.day,)):
+                for day in _month_days(rule, start, year, month):
                     candidate = date(year, month, day)
                     if candidate > threshold:
                         return candidate

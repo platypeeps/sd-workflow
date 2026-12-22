@@ -16,7 +16,7 @@ import stat
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import fix_session, health_collectors, home_screen, run_actions
+from sd_dashboard import fix_session, health_collectors, run_actions
 from sd_db import contributions, repos, upsert_repo
 from sd_db.workflow import WorkflowError
 from test_workflow_actions import BrowserSession
@@ -172,7 +172,7 @@ class TheReads(Run):
              patch("sd_db.credentials.describe", lambda probe: f"{probe['name']}: {'ok' if probe['ok'] else 'failed'}"):
             for ids in ({"action": "credentials.probe"}, {"action": "check.run", "row": "cred:stale"}):
                 status, _, body = self.post("/api/actions/run", ids)
-                self.assertEqual((status, body["output"], body["line"]), (200, "GitHub PAT: ok\ngh CLI: failed", "sd-db credentials"))
+                self.assertEqual((status, body["output"], body["line"]), (200, "GitHub PAT: ok\ngh CLI: failed", "sd db credentials"))
 
     def test_sign_in_starts_the_login_read_from_disk_in_herdr(self):
         """sd:6722: the probe names the login; `credentials.signin` reads it again, and an unknown one runs nothing."""
@@ -249,19 +249,6 @@ class TheReads(Run):
                 status, _, _ = self.post("/api/actions/run", {"action": "check.run", "row": row})
                 self.assertEqual(status, 200)
         self.assertEqual(seen, [{"only": "google:a@example.test"}, {}])
-
-    def test_read_state_reads_only_a_tile_in_the_tile_list(self):
-        tiles = "tile|Water|binary_sensor.water_leak|Leak\n"
-        with patch.object(home_screen, "_current", lambda connection, config: ("file", tiles)), \
-             patch.object(home_screen, "_settings", lambda environ: ("http://192.0.2.10:8123", "token")), \
-             patch.object(home_screen, "_reread", lambda base, token, entity, timeout: ({"value": "off", "changed": "x"}, "")):
-            status, body = self.run_("sensor.read", entity_id="binary_sensor.water_leak")
-            self.assertEqual((status, body["exit"]), (200, 0))
-            self.assertIn('"value": "off"', body["output"])
-            self.assertNotIn("token", body["output"])
-            status, body = self.run_("sensor.read", entity_id="lock.front_door")
-            self.assertEqual(status, 400)
-            self.assertIn("is not a tile in the tile list", body["error"])
 
 
 class TheBounds(Run):
@@ -364,7 +351,7 @@ class TheWrites(Run):
                                  value={"severity_floor": "high"}, before="")
         self.assertEqual((status, body["exit"]), (200, 0), body)
         self.assertEqual(self.declared(), {"severity_floor": "high"})
-        self.assertIn("sd-db repo declare", body["line"])
+        self.assertIn("sd db repo declare", body["line"])
         status, body = self.run_("declaration.write", path=str(self.repo_dir), kind="review", value=None,
                                  before=json.dumps({"severity_floor": "high"}))
         self.assertEqual((status, body["exit"]), (200, 0), body)
@@ -400,7 +387,7 @@ class TheWrites(Run):
 
         status, body = self.run_("skill.adopt", source="https://github.com/o/r/tree/main/skills/x")
         self.assertEqual((status, body["exit"]), (200, 0))
-        self.assertEqual(self.launched, [(pack_library().parent, "skill-adopt", "/sd-skill-adopt o/r/skills/x")])
+        self.assertEqual(self.launched, [(pack_library().parent, "skill-adopt", run_actions.ADOPT.format(source="o/r/skills/x"))])
         with patch.object(fix_session, "_launch", lambda *a: (503, {"error": "Fix failed: herdr is not running"})):
             status, body = self.run_("skill.adopt", source="o/r")
         self.assertEqual((status, body["exit"], body["output"]), (200, 1, "herdr is not running"))

@@ -14,18 +14,15 @@
   ],
   "paths": {
     "research": {
-      "summary": "sources to brief to fact-check",
+      "summary": "claims to a verdict ledger",
       "skills": [
-        "sd-fact-check",
-        "sd-research",
-        "sd-research-repo"
+        "sd-fact-check"
       ]
     },
     "development": {
       "summary": "check to review to ship",
       "skills": [
         "sd-check",
-        "sd-handoff",
         "sd-next",
         "sd-review",
         "sd-ship",

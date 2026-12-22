@@ -28,7 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def load(name: str):
     """Import a `bin/` module by path -- `bin/` is not a package."""
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "bin" / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "lib" / "sd_pack" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -226,6 +226,14 @@ class WhatDoesNot(CodexCase):
     def test_a_bare_slash_names_no_skill(self):
         self.transcript("2026-09-01", "aaa", meta("/a"),
                         typed("/", "2026-09-01T09:01:00.000Z"))
+        self.scan()
+        self.assertEqual(self.rows(), [])
+
+    def test_a_pasted_path_names_no_skill(self):
+        """sd:13583: a turn opening with a file path is no slash command."""
+        texts = ("/tmp/a/b.jpg", "/private/tmp/x.sh run it", "//bad", "/a:b:c", "/-x", "/sd-é")
+        self.transcript("2026-09-01", "aaa", meta("/a"),
+                        *(typed(text, "2026-09-01T09:01:00.000Z") for text in texts))
         self.scan()
         self.assertEqual(self.rows(), [])
 

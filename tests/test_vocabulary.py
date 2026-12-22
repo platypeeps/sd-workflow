@@ -5,6 +5,9 @@ places only: the glossary's own line that retires it, a migration file (it
 renames the old name, so it must say it), and a mypy error code.
 """
 
+# A builder runs this shape check before its report, not the lane gate first (sd:15149).
+# select-tests: always-run
+
 import re
 import subprocess
 import unittest
@@ -15,7 +18,7 @@ from tests.clean_env import clean_environment
 ROOT = Path(__file__).resolve().parent.parent
 RETIRED = r"\b(" + "assign" + r"ments?|build press(es)?)\b"
 SCOPE = ("bin", "lib", "dashboard", "skills", "WORKFLOW.md", "README.md",
-         "docs/workflow-reference.md", "docs/pack-reference.md", "docs/sd-db-reference.md")
+         "docs/sd-db-reference.md")
 #: The glossary line that retires the words, and mypy's own error code.
 ALLOWED = (re.compile(r"^Retired words: "), re.compile(r"type: ?ignore\[[a-z-]+\]"))
 
@@ -43,7 +46,7 @@ class TheVocabulary(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^Retired words: ", glossary, re.M)), 1)
 
     def test_the_cli_names_the_build_group(self):
-        source = (ROOT / "bin" / "sd_operations.py").read_text(encoding="utf-8")
+        source = (ROOT / "lib" / "sd_pack" / "sd_operations.py").read_text(encoding="utf-8")
         self.assertIn('"builds"', source)
 
 

@@ -17,16 +17,21 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from . import hub
-from .build import HEALTH, waiting_on
+from .build import HEALTH, IN_LANE, rides, waiting_on
+from .lane_rows import WAITS_ON_PR, waits_on_pr
 from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
+    LANE_TRIPPED,
+    MOVED,
     REVIEW_BATCH,
     WORK_KIND,
     _now,
     _parse,
     _unparked_clause,
     backlog_items,
+    breaker_hold,
+    done_delivered_at,
     lane_reviewers,
     open_notes,
     repo_in,
@@ -41,14 +46,13 @@ from .workflow import BUILD_FOLLOWUP, is_item_id
 #: `sd_lane.KEY_PREFIX`: a lane entry is the newest `checkpoint` row of its key.
 LANE_KEY_PREFIX = "lane:v1:"
 #: Lane states in the order `landing` lists them; the queue holds the first two.
-LANE_ORDER = ("running", "pending", "prepared", "handed_back", "failed", "skipped")
+LANE_ORDER = ("running", "pending", "prepared", WAITS_ON_PR, "tripped", "handed_back", "failed", "skipped")
 #: The section keys of `sections`, in the order every renderer prints them.
 ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered", "planned", "blocked", "unscheduled", "actions", "work")
 #: A choice line of a decision, as the dashboard's Decisions reads one (sd:3012).
 OPTION_LINE = re.compile(r"^[ \t]*Option:[ \t]*\S", re.MULTILINE)
 #: Kinds that are not work to schedule: ideas wait for promotion, reports for acknowledgement.
 _UNSCHEDULED_SKIPS = (*IDEA_KINDS, "report")
-_DELIVERED_AT = re.compile(r"\bdelivered at ([0-9a-f]{40,64})\b")
 _CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 _PULL = re.compile(r"/pull/([0-9]+)\b")
 _BLOCKED_BECAUSE = re.compile(r"-> blocked by [^:\n]*: *(.*)")
@@ -92,7 +96,7 @@ HUB_WHY = "hub request: claim it, answer in a note, close it"
 def _hub_rows(connection: sqlite3.Connection, keep: set[str | None] | None) -> list[tuple[Any, str]]:
     """Each open hub request, with its `why`, when this machine holds the hub role (pack sd:7358).
 
-    The role is `sd-db fence`'s (`hub.machine_role`), asked only when a
+    The role is `sd db fence`'s (`hub.machine_role`), asked only when a
     request is open: `holder` and `off` (one machine, no hub named) list
     them, `elsewhere` (a satellite) lists none, and `unknown` lists them
     with the reason, as a failed read is no satellite.
@@ -364,7 +368,7 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
         SELECT note.item, note.body, note.timestamp, item.title, item.repo
           FROM note JOIN item ON item.id = note.item
          WHERE substr(note.timestamp, 1, 19) >= ? AND {where}
-           AND ((note.kind = 'status_change' AND note.body LIKE '%-> done%')
+           AND ((note.kind = 'status_change' AND {_moved_to('done')})
              OR (note.kind = 'comment' AND note.body LIKE 'Code delivery %'))
          ORDER BY note.id DESC
         """,
@@ -378,8 +382,8 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
             pull = _PULL.search(merge.group(1))
             entry["pr"] = entry["pr"] or (int(pull.group(1)) if pull else None)
             entry["commit"] = entry["commit"] or merge.group(2)
-        elif done := _DELIVERED_AT.search(row["body"]):
-            entry["commit"] = entry["commit"] or done.group(1)
+        elif done := done_delivered_at(row["body"]):  # the sentence leads the close's reason (pack sd:14488)
+            entry["commit"] = entry["commit"] or done
     return list(found.values())
 
 
@@ -487,7 +491,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     and `gate`, the machine's gate slots.
 
     An entry carries `entry` (its lane id), `repository` (GitHub `owner/name`),
-    `status`, `step`, `place`, `since` and `why`: what a prepared entry's item
+    `status` (`waits on PR` for a merge its pull request holds, `lane_rows.waits_on_pr`),
+    `step`, `place`, `since` and `why`: what a prepared entry's item
     waits on (`_wait_reason`), written after the entry's enqueue, else "". Newest is by the order the hub took
     the entries in, as `sd_lane.newest_entry` reads it; an entry of a done
     item shows only while it is still queued. `place` counts the
@@ -545,8 +550,9 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         f"SELECT item.id, item.title, item.status, {_WAIT_COLUMNS} FROM item "
         f"WHERE item.id IN ({', '.join('?' for _ in live)})", [entry.get("item") for entry in live]).fetchall()}
     queued = LANE_ORDER[:2]
+    # A tripped entry shows whatever its item's status: it waits on the lead's release or cancel (pack sd:13602).
     live = [entry for entry in live
-            if entry.get("status") in queued or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
+            if entry.get("status") in (*queued, LANE_TRIPPED) or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
     live.sort(key=lambda entry: (entry.get("position") or 0, entry["id"]))
     places: dict[str, int] = {}
     found = []
@@ -556,20 +562,23 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         if entry.get("status") in queued:
             place = places[repository] = places.get(repository, 0) + 1
         found.append({"id": entry.get("item"), "repo": keys.get(repository.lower()), "entry": entry["id"],
-                      "repository": repository, "status": entry.get("status"), "step": entry.get("step"),
+                      "repository": repository, "step": entry.get("step"),
+                      # A merge held for an approval or a running check waits; it did not fail (sd:15119).
+                      "status": WAITS_ON_PR if waits_on_pr(entry) else entry.get("status"),
                       "reviewers": lane_reviewers(entry),
                       "place": place, "since": entry.get("started_at") or entry["queued_at"],
                       "title": row["title"] if row is not None else entry.get("title", ""),
                       # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
                       # row (sd:12275). A moving entry's older wait is stale.
                       "why": (_wait_reason(row, after=entry["queued_at"]) or "")
-                      if row is not None and entry.get("status") == "prepared" else ""})
+                      if row is not None and entry.get("status") == "prepared"
+                      else breaker_hold(entry) or ""})  # a tripped entry waits on the lead (pack sd:13602)
     rank = {status: index for index, status in enumerate(LANE_ORDER)}
     found.sort(key=lambda entry: rank.get(str(entry["status"]), len(rank)))
     return {"entries": found, "gate": _gate(gate), "unread": unread}
 
 
-#: The build states the Queues panel lists (pack sd:6946).
+#: The stored build states the Queues panel lists (pack sd:6946), beside the landing ones (`builds`).
 BUILD_STATES = ("queued", "running", "blocked")
 
 
@@ -580,8 +589,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
 
     Ready is each ready item in the backlog's order (priority first) that no
     build holds and a build takes (`RUNNABLE_KINDS`): a followup is the
-    operator's step, which Suggested offers instead (sd:12010). Build is each queued, running or blocked build:
-    `detail` is its newest run's step, or the reason the run ended. Lane is
+    operator's step, which Suggested offers instead (sd:12010). Build is each queued, running, blocked or
+    landing build (`builds`): `detail` is its newest run's step, or the reason the run ended. Lane is
     `landing`'s entries (`lane`, when the caller read it already), with the
     entry's `why`, else the step a stopped entry stopped at, and `place` for a queued one.
     """
@@ -609,33 +618,39 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
 
 
 def builds(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
-    """Each queued, running or blocked build, oldest first: the Queues panel's build rows, and the
+    """Each queued, running, blocked or landing build, oldest first: the Queues panel's build rows, and the
     blocked build rows Queue lists (system sd:8651), from this one read.
 
     Each is `build`, `lead` (its bundle's lead, itself when it leads), `item`, `repo`, `title`, `status`,
     `since`, `step` (its own newest run's), and `why`: for a blocked one the first line of the reason its own newest
     run ended with, else of its own result, which a member with no run of its own, or one never built, carries.
-    A blocked one whose item a live lane entry holds is no row: it is landing (sd:11085).
+    `landing` is a `done` build whose run is open at a lane step, its bundle's run and step for a member: enqueue
+    ends the build, and the run holds no builder slot (sd:8277; operator ruling, sd:13980; sd:15133).
+    A blocked or landing one whose item a live lane entry holds is no row: the lane's row shows it (sd:11085).
     """
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
         SELECT build.id AS build, COALESCE(build.parent, build.id) AS lead,
-               build.item, item.repo, item.title, build.status, build.queued_at AS since,
-               build.result, run.step, run.detail
+               build.item, item.repo, item.title, build.queued_at AS since, build.result, run.detail,
+               CASE WHEN runner_run.id IS NULL THEN build.status ELSE '{LANDING}' END AS status,
+               COALESCE(runner_run.step, run.step) AS step
           FROM build JOIN item ON item.id = build.item
           LEFT JOIN runner_run AS run ON run.id = (SELECT id FROM runner_run
                                                 WHERE runner_run.build = build.id
                                                 ORDER BY run DESC LIMIT 1)
-         WHERE build.scope = 'build' AND build.status IN ({', '.join('?' for _ in BUILD_STATES)})
+          LEFT JOIN runner_run ON build.status = 'done' AND {rides()} AND runner_run.released_at IS NULL AND {IN_LANE}
+         WHERE build.scope = 'build'
+           AND (build.status IN ({', '.join('?' for _ in BUILD_STATES)}) OR runner_run.id IS NOT NULL)
            AND {where}
          ORDER BY build.queued_at, build.id
         """, (*BUILD_STATES, *values)).fetchall()
-    laned = _laned(connection) if any(row["status"] == "blocked" for row in rows) else set()
+    held = ("blocked", LANDING)
+    laned = _laned(connection) if any(row["status"] in held for row in rows) else set()
     return [{"build": row["build"], "lead": row["lead"], "item": row["item"], "repo": row["repo"],
              "title": row["title"], "status": row["status"], "since": row["since"], "step": row["step"],
              "why": _first_line(row["detail"] or row["result"]) if row["status"] == "blocked" else ""}
-            for row in rows if not (row["status"] == "blocked" and row["item"] in laned)]
+            for row in rows if not (row["status"] in held and row["item"] in laned)]
 
 
 #: The state key prefix of a failure already pushed, one `watermark` row per entry or run (pack sd:6946).
@@ -760,11 +775,17 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     return found
 
 
+def _moved_to(status: str) -> str:
+    """SQL true for a status note `<old> -> <status> by ...`: the first ` -> ` is the move's, as `<old>` is one
+    word; a reason that names a move, `In Progress -> Done failed`, is no move (lane review of sd:13971)."""
+    return f"substr(note.body, instr(note.body, ' -> '), {len(status) + 8}) = ' -> {status} by '"
+
+
 #: An item's newest move to blocked and its newest comment, each with when, which `_wait_reason` reads.
-_WAIT_COLUMNS = """(SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS moved,
+_WAIT_COLUMNS = f"""(SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
+                      AND {_moved_to('blocked')} ORDER BY note.id DESC LIMIT 1) AS moved,
                    (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS blocked_at,
+                      AND {_moved_to('blocked')} ORDER BY note.id DESC LIMIT 1) AS blocked_at,
                    (SELECT body FROM note WHERE note.item = item.id AND note.kind = 'comment'
                      ORDER BY note.id DESC LIMIT 1) AS comment,
                    (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'comment'
@@ -791,16 +812,17 @@ def _wait_reason(row: Any, after: Any = None) -> str | None:
     return _first_line(because.group(1) if because and because.group(1).strip() else waiting)
 
 
-def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
+def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
+            landing: bool = False) -> list[dict]:
     """Open work items (`reads.WORK_KIND`) that are blocked or whose newest comment says they wait on someone:
     `status`, `why` (the reason on the newest move to blocked, else that comment), `since`. One a live lane
-    entry holds is no row: it is landing (sd:11085)."""
+    entry holds is no row: it is landing (sd:11085); with `landing`, it is one too."""
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
         SELECT item.id, item.title, item.status, item.repo, {_WAIT_COLUMNS},
                (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                 ORDER BY note.id DESC LIMIT 1) AS moved_at,
+                 AND {MOVED} ORDER BY note.id DESC LIMIT 1) AS moved_at,
                item.updated_at
           FROM item
          WHERE item.status != 'done' AND {WORK_KIND} AND {_unparked_clause(connection)} AND {where}
@@ -808,7 +830,7 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         """,
         values,
     ).fetchall()
-    laned = _laned(connection) if rows else set()
+    laned = _laned(connection) if rows and not landing else set()
     found = []
     for row in rows:
         why = None if row["id"] in laned else _wait_reason(row)
@@ -827,9 +849,12 @@ _RIDES = re.compile(r"rides (?:draft )?(?:PR )?#(\d+) \(sd:(\d+)\b")
 
 def riders(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> dict[int, list[dict]]:
     """Each lead item and the `blocked` items that ride its pull request, `{lead: [{id, title, pr}]}` (sd:12922):
-    the Queue folds the riders under the lead's row. An item that names itself rides nothing."""
+    the Queue folds the riders under the lead's row. An item that names itself rides nothing.
+
+    sd:13216: a rider a lane entry holds rides too: an old prepared entry of its own, left when its work moved
+    to the lead's draft, still holds it, and `blocked` alone leaves it out."""
     found: dict[int, list[dict]] = {}
-    for row in blocked(connection, repos=repos):
+    for row in blocked(connection, repos=repos, landing=True):
         match = _RIDES.match(row["why"] or "")
         if match and int(match.group(2)) != row["id"]:
             found.setdefault(int(match.group(2)), []).append(

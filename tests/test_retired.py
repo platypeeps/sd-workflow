@@ -36,8 +36,12 @@ SELF = "tests/test_retired.py"
 #: Every tracked file but history.
 ALL = (".", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: The governed tree, less the copies of system code that name their own
-#: flags (`lib/`, `tests/sd_db/`, `dashboard/`; sd:3278, sd:5987).
-CODE = (*GOVERNED, ":(exclude)lib", ":(exclude)tests/sd_db", ":(exclude)dashboard")
+#: flags (`lib/sd_db/`, `tests/sd_db/`, `dashboard/`; sd:3278, sd:5987).
+#: `lib/sd_pack/` stays in: the helpers moved there from bin/ (sd:11310).
+CODE = (*GOVERNED, ":(exclude)lib/sd_db", ":(exclude)lib/_build.py", ":(exclude)lib/pyproject.toml",
+        ":(exclude)lib/.gitignore", ":(exclude)tests/sd_db", ":(exclude)dashboard")
+#: The live prose: the design pages, skills and top-level documents, less history.
+PROSE = ("docs", "skills", "*.md", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: The pages that once prescribed a gate run before review (sd:5800, sd:8843).
 GATE_PAGES = ("WORKFLOW.md", "skills/sd-review/SKILL.md",
               "skills/sd-ship/SKILL.md", "skills/sd-check/SKILL.md")
@@ -82,7 +86,7 @@ DENIED = (
     ("a read of the cut `parked` item field (sd:10 31a)",
      r"""\.parked(?![\w])|\[["']parked["']\]|\.get\(["']parked["']"""
      r"""|getattr\([^,]+,\s*["']parked["']""",
-     ("bin",), 'if entry.get("parked"):'),
+     ("bin", "lib/sd_pack"), 'if entry.get("parked"):'),
     ("sd-review-ack (sd:3098)",
      r"sd-review-ack|sd_review_ack|review_findings_open|answer_review"
      r"|merged_review_count|pr-review-unacknowledged|expired_reviews|late_reviews",
@@ -107,6 +111,21 @@ DENIED = (
     ("the `authors` policy key (sd:10 31b2)",
      r'"authors"[^:]|"authors":\s*[^"\s]', CODE, '    "authors": [],'),
     ("the constant `posted` key (sd:10 31c)", r'"posted"', CODE, '"posted": False,'),
+    # sd:3015 made a row with `sd task add`; the register verb left with it (sd:13545 review).
+    ("the retired `sd work register` (sd:3015)", phrase("work register"), PROSE,
+     "$SD_PACK_ROOT/bin/sd-db work register docs/work/x/prd.md"),
+    # `sd db VERB` is the command; the shim is gone (sd:13764). Output prefixes (`sd-db: `) and the
+    # distribution name stay: system's machine-setup parses the first.
+    ("the `sd-db` command (sd:13764)", r"(?:bin/|`)sd-db(?=[ `])", (*PROSE, *CODE), "run `sd-db repo list`"),
+    # CODE leaves lib/sd_db out; the schema's comments are prose a reader runs (sd:15136).
+    ("the `sd-db` command in a schema comment (sd:15136)", r"(?:bin/|`)sd-db(?=[ `])",
+     ("lib/sd_db/schema",), "-- stopped, after `bin/sd-db backup`."),
+    # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
+    ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
+     "- **`repo.merge_policy`** is the runner's switch"),
+    # sd:13612: no code read them; `sd.fleet_owners` names the baseline owners.
+    ("a retired SD_* variable (sd:13612)", r"(?<![A-Za-z0-9_])SD_(BASELINE_OWNERS|HOME|STATE)(?![A-Za-z0-9_])",
+     ALL, 'export SD_HOME="$HOME"'),
     ("a gate run before review (sd:5800, sd:8843)",
      "|".join(phrase(text) for text in (
          "--gate-check main", "gate check --base",
@@ -120,6 +139,8 @@ GONE = (
     *(f"{folder}/{name}" for name in RETIRED_SKILLS for folder in ("skills", "contrib")),
     "bin/sd_sweep.py", "tests/test_sd_sweep.py",
     "bin/sd-review-ack", "tests/test_sd_review_ack.py",
+    # The old name of `sd db`, a shim until every caller moved (sd:11278, sd:13764).
+    "bin/sd-db",
     "tests/test_sd_review_ack_carried.py", "tests/test_sd_review_ack_hub.py",
     # The old pack dashboard (sd:719); `dashboard/` itself is back (sd:5987).
     "bin/sd-dashboard", "bin/sd-trackers", "tests/test_sd_dashboard.py",
@@ -127,6 +148,17 @@ GONE = (
     "tests/test_dashboard_sessions.py", "tests/test_dashboard_skills.py",
     "tests/test_dashboard_now.py", "tests/test_dashboard_work.py",
     "tests/test_dashboard_deliver.py", "tests/test_dashboard_actions.py",
+    # The research plugin's (sd:13594): its engine, kit, page, screens, deck fonts, skills and agents, and the docs gate
+    # that ran the kit. `research_slides.py` stays for the workspace-mcp call the hoa and home plugins make through it.
+    "bin/sd-research-kit", "bin/fonts", "actions/docs-gate",
+    *(f"lib/sd_pack/sd_research_{name}.py" for name in (
+        "checklinks", "deck", "fonts", "fonts_build", "highlight", "pins", "publish", "publish_base",
+        "publish_delivery", "publish_hook", "publish_images", "publish_queue", "publish_requests",
+        "publish_targets", "publish_text", "render", "review", "tokens")),
+    *(f"dashboard/sd_dashboard/{name}" for name in (
+        "research_deck.py", "research_experiments.py", "research_screen.py", "v2/research.html",
+        "v2/pages/research.py", "v2/static/research.css", "v2/static/research.js")),
+    "skills/sd-research", "skills/sd-research-repo", "agents/sd-claim-verifier.md", "agents/sd-source-reader.md",
 )
 
 #: Lines that may name a denied thing: decision note 1942 on sd:10.
@@ -142,7 +174,7 @@ ALLOWED = frozenset({
      "This scope exception does not authorize unrelated work or remove specific "
      "approval requirements for destructive actions or upstream Trellis PRs."),
     # git's own flag, not the retired handoff one: fork discovery reads a remote's push URLs (sd:12074).
-    ("bin/sd-ship",
+    ("lib/sd_pack/sd_ship_cli_renewal.py",
      'return git(self.root, "remote", "get-url", "--push", "--all", name).split()'),
 })
 

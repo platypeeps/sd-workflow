@@ -28,7 +28,7 @@ a. Architecture: what the system does, who uses it, which component owns each de
 b. Implementation and operations: correctness, data integrity, reliability, security, performance, tests, deployment, observability.
    Look for duplicated rules and steps operators repeat by hand.
    For new or unneeded mechanisms, read the newest item of `sd store items --grep 'KISS audit and grill' --json`, the weekly audit, and cite its rows for this repo instead of recounting them.
-c. Planned work: open sd items, decision notes, open PRs (and issues where `sd-db repo list` shows them on).
+c. Planned work: open sd items, decision notes, open PRs (and issues where `sd db repo list` shows them on).
    Check each claimed fix against shipped code.
    Group proposals by the problem they solve; mark each keep, simplify, defer or drop, with the reason.
 d. User experience: walk the same workflow through the real interface.

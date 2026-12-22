@@ -61,6 +61,7 @@ def sd_module():
         assert spec is not None
         _SD_MODULE = importlib.util.module_from_spec(spec)
         loader.exec_module(_SD_MODULE)
+        _SD_MODULE = importlib.import_module("sd_main")  # bin/sd's body (sd:11310)
     return _SD_MODULE
 
 

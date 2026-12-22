@@ -17,6 +17,7 @@ from sd_db import initialise
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_controls  # noqa: E402
 import sd_work  # noqa: E402
@@ -476,6 +477,17 @@ class Controls(unittest.TestCase):
             f"planning -> done by {getpass.getuser()}: resolved action {note}",
             [entry["body"] for entry in state["notes"] if entry["kind"] == "status_change"],
         )
+
+    def test_acknowledge_prints_one_result_line_without_json(self):
+        """sd:14040: a person gets one line naming the result, not the report's JSON."""
+        report, _, note = self.failed_run()
+        done = self.cli("reports", "acknowledge", report, "--resolve-actions")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(),
+                         [f"sd:{report} planning -> done by {getpass.getuser()}: "
+                          f"resolved action {note}"])
+        bulk = {"item": {"id": 9, "status": "done"}, "acknowledged": [3, 4]}
+        self.assertEqual(sd_controls.acknowledged_line(bulk), "acknowledged 2 reports, recorded on sd:9")
 
     def test_a_followup_a_person_wrote_blocks_without_the_flag_and_resolves_with_it(self):
         # sd:4722: the flag covers every open followup the report owns.

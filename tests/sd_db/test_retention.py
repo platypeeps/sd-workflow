@@ -19,9 +19,11 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -68,13 +70,19 @@ from sd_db.writes import (
 from . import support
 
 PACKAGE_ROOT = support.LIB
-ENTRYPOINT = support.SD_DB
+ENTRYPOINT = support.SD
 
 NOW = datetime(2026, 9, 12, 2, 10, tzinfo=UTC)
 
 
 def ago(**delta) -> str:
     return (NOW - timedelta(**delta)).isoformat(timespec="seconds")
+
+
+#: What may stand against a cited file name: nothing beside it may hide the citation (review of build/sd-3758).
+GLUED = {"ansi": "\x1b[32m{}\x1b[0m", "ansi as json": "\\u001b[32m{}\\u001b[0m", "ansi as shell": "\\033[1;31m{}\\033[0m",
+         "percent": "a%2F{}%20b", "letter before": "Z{}", "letter after": "{}Z", "digit before": "7{}",
+         "underscores": "__{}__"}
 
 
 class PruneCase(unittest.TestCase):
@@ -179,7 +187,7 @@ class TheSeededExcess(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
 
         self.assertEqual(pruned.counts, {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "lane_logs": 0, "skill_uses": 0, "rows": 0})
         self.assertFalse(old_log.exists())
         self.assertFalse(old_log.with_suffix(".receipt.json").exists())
         self.assertTrue(young_log.exists())
@@ -199,7 +207,7 @@ class TheSeededExcess(PruneCase):
         self.assertEqual(report["external_id"], f"{JOB}:{snapshot.run_id}")
         provenance = json.loads(report["fields"])["report"]
         self.assertEqual(provenance["removed"], {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "lane_logs": 0, "skill_uses": 0, "rows": 0})
         self.assertEqual(provenance["source_path"], str(snapshot.directory))
         self.assertIn(report["id"], [row["id"] for row in reporting.reports(self.db)])
         self.assertIn("1 exec output(s) expired, 6 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 0 clean report(s) settled",
@@ -213,7 +221,7 @@ class TheSeededExcess(PruneCase):
         later = run(home=self.home, when=NOW + timedelta(days=1))
         self.assertEqual(prune(self.db, later, now=NOW + timedelta(days=1)).counts,
                          {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "lane_logs": 0, "skill_uses": 0, "rows": 0})
 
 
 @hub_only
@@ -307,7 +315,7 @@ class TheRefusal(PruneCase):
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
         environment.pop("SD_NOTIFY", None)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         self.assertNotIn("pruned:", completed.stdout + completed.stderr)
@@ -320,12 +328,13 @@ class TheJob(PruneCase):
         stubs = Stubs(self.root / "stubs", names=("local-notify",))
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
         environment = stubs.environment(base=dict(os.environ))
+        environment = support.isolated_lanes(environment, self.root)
         environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("pruned: 0 exec output(s) expired, 2 stale heartbeat row(s) removed, "
-                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten (report #", completed.stdout)
+                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old lane log(s) removed, 0 old runner journal file(s) rewritten, 0 path skill use row(s) removed, 0 aged row(s) removed (report #", completed.stdout)
         self.assertEqual(stubs.calls("notify"), [])
         self.assertEqual(len(self.heartbeat_rows()), 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM item WHERE kind='report' AND source='cron-report'").fetchone()[0], 1)
@@ -476,7 +485,7 @@ class TheCleanReport(PruneCase):
 
         self.assertEqual(pruned.clean_reports, 1)
         self.assertEqual(pruned.counts, {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0,
-                         "journals": 0})
+                         "journals": 0, "lane_logs": 0, "skill_uses": 0, "rows": 0})
         self.assertEqual([self.status_of(item) for item in (old, young, flagged)], ["done", "planning", "planning"])
         report = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         self.assertEqual(json.loads(report["fields"])["report"]["removed"]["clean_reports"], 1)
@@ -485,7 +494,7 @@ class TheCleanReport(PruneCase):
         self.assertEqual(report["status"], "planning")
         self.assertEqual(str(pruned), "0 exec output(s) expired, 0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, "
                                       "0 untouched item(s) parked, 0 old build log file(s) removed, "
-                                      "0 old runner journal file(s) rewritten")
+                                      "0 old lane log(s) removed, 0 old runner journal file(s) rewritten, 0 path skill use row(s) removed, 0 aged row(s) removed")
 
     def test_the_age_is_the_table_s(self):
         self.assertEqual(CLEAN_REPORT_AGE, timedelta(days=7))
@@ -541,7 +550,7 @@ class AnUnreadableReport(PruneCase):
         self.assertEqual(len(followups), 1)
         line = f"1 report(s) in planning have unreadable fields: fleet sd:{broken}"
         self.assertIn(line + "\n", text)
-        self.assertEqual(fields["report"]["attention_basis"], line)
+        self.assertEqual(fields["report"]["attention_basis"], f"backup {fields['report']['run_id']}: {line}")
 
     @hub_only
     def test_absent_empty_and_malformed_fields_are_one_case_named_for_a_person(self):
@@ -574,8 +583,8 @@ class AnUnreadableReport(PruneCase):
         snapshot = self.backup()
         pruned = prune(self.db, snapshot, now=NOW)
         row = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
-        text = (f"sd-db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
-                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten; "
+        text = (f"sd db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
+                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old lane log(s) removed, 0 old runner journal file(s) rewritten, 0 path skill use row(s) removed, 0 aged row(s) removed; "
                 f"cost rows and exec notes are never pruned.\n")
         stamp = NOW.isoformat(timespec="seconds")
         self.assertEqual(json.loads(row["body"])["text"], text)
@@ -584,7 +593,7 @@ class AnUnreadableReport(PruneCase):
             "source_path": str(snapshot.directory), "truncated": False,
             "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "attention_basis": "explicit report",
             "removed": {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0,
-                         "journals": 0}}})
+                         "journals": 0, "lane_logs": 0, "skill_uses": 0, "rows": 0}}})
         self.assertEqual(row["title"], f"{JOB}: run report")
         self.assertEqual(self.status_of(clean), "done")
 
@@ -674,6 +683,15 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(ship.read(self.db, "ship:stale"), (0, {}))
         self.assertEqual(retention.STALE_KEY_AGE, timedelta(days=30))
 
+    def test_a_gate_failure_record_ages_out_as_a_gate_receipt_does(self):
+        """pack sd:14153: a failed gate's record stands six hours as a receipt does; idle a week it keeps its
+        newest row, idle `STALE_KEY_AGE` it goes whole."""
+        idle = self.rows("sd-gate-failure:v1:idle", days=8, count=2)
+        self.rows("sd-gate-failure:v1:stale", days=31, count=1)
+        self.assertEqual(self.compact(), 1 + 1)
+        self.assertEqual(self.ids("sd-gate-failure:v1:idle"), idle[-1:])
+        self.assertEqual(self.ids("sd-gate-failure:v1:stale"), [])
+
     def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
         """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
         request goes whole, old shapes included (a binding before manifest schema 2); a younger one stays, and a
@@ -699,7 +717,7 @@ class TheCheckpointRows(PruneCase):
         grants a fresh budget. A receipt with `passes` or `superseded_reviews` keeps its newest row; only its
         superseded rows go. One whose history is empty still ages out."""
         # The bin module the review cap reads, found as `make test` and the gate run it, with bin on the path.
-        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             history = importlib.import_module("sd_ship_history").ItemHistory()
         passes = [{"head": "a" * 40, "report": {"status": "blocking"}}, {"head": "b" * 40, "report": {}}]
         restart = {"reason": "privacy amend", "passes": [{"head": "c" * 40}]}
@@ -907,6 +925,23 @@ class TheRunnerJournal(PruneCase):
         self.assertTrue(passed(self.db, run(home=self.home, when=NOW + timedelta(hours=1))))
 
 
+@hub_only
+class ThePathSkillUse(PruneCase):
+    def test_the_prune_drops_a_skill_use_a_pasted_path_wrote(self):
+        """sd:13583: a prompt opening with a file path once wrote its path as a skill; no skill name holds
+        a slash, so the prune drops each such row, keeps every other, and a second night finds none."""
+        from sd_db.writes import record_skill_use
+
+        for skill in ("tmp/a/b.jpg", "/private/tmp/x.sh", "/", "sd-next", "plugin:skill", "sd.example"):
+            record_skill_use(self.db, skill, surface="claude", mode="direct")
+        pruned = prune(self.db, self.backup(), now=NOW)
+        self.assertEqual(pruned.counts["skill_uses"], 3)
+        self.assertEqual(sorted(row[0] for row in self.db.execute("SELECT skill FROM skill_use")),
+                         ["plugin:skill", "sd-next", "sd.example"])
+        later = run(home=self.home, when=NOW + timedelta(days=1))
+        self.assertEqual(prune(self.db, later, now=NOW + timedelta(days=1)).counts["skill_uses"], 0)
+
+
 class EveryCheckpointWriter(unittest.TestCase):
     """Every file that writes a checkpoint names its key prefixes, and retention classifies each one.
 
@@ -918,16 +953,20 @@ class EveryCheckpointWriter(unittest.TestCase):
     WRITE = re.compile(r"record_state\(\s*\w+,\s*[\"']checkpoint[\"']|VALUES\s*\(\s*'checkpoint'|\b(?:ship|store)\.save\(")
     WRITERS = {
         "bin/sd-review": ("review:",),
-        "bin/sd-ship": ("ship:",),
-        "bin/sd_check_receipts.py": ("sd-check-receipt:",),
-        "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
-        "bin/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
-        "bin/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
+        "lib/sd_pack/sd_ship_cli_close.py": ("ship:",),  # bin/sd-ship's body (sd:11310)
+        "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
+        "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
+        # A failed gate's record for a later test-only fix (pack sd:14153).
+        "lib/sd_pack/sd_gate_fix.py": ("sd-gate-failure:",),
+        "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
+        "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
-        "bin/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
+        "lib/sd_pack/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
+        # The lane's early pass of a queued entry, under `sd_lib.early_review_key` (sd:13935).
+        "lib/sd_pack/sd_lane_train.py": ("review:",),
         "lib/sd_db/backup.py": ("<backup run id>",),
         # Fix hands a failed lane entry back to its builder, in the build's own transaction (pack sd:8584).
-        "lib/sd_db/build.py": ("lane:",),
+        "lib/sd_db/build_base.py": ("lane:",),
         "lib/sd_db/contribution_sync.py": ("contribution-refresh-queue",),
         "lib/sd_db/contributions.py": ("contribution:",),
         "lib/sd_db/jira_moves.py": ("jira-moves",),
@@ -938,8 +977,9 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/ship.py": ("ship:",),
         # Closing an item cancels its stale failed lane entry (pack sd:8850).
         "lib/sd_db/writes.py": ("lane:",),
-        # The lane queue's own rows, which `bin/sd_lane.py` and a hotfix edit share (pack sd:12719).
-        "lib/sd_db/workflow.py": ("lane:",),
+        # The lane queue's own rows, which `lib/sd_pack/sd_lane.py` and a hotfix edit share (pack sd:12719),
+        # split from `workflow.py` (sd:14319).
+        "lib/sd_db/lane_rows.py": ("lane:",),
     }
 
     def sources(self):
@@ -991,6 +1031,33 @@ class TheCostRow(PruneCase):
         spent = next(row for row in ledger if row["id"] == build)
         self.assertGreaterEqual(spent["usd"], spent["budget_usd"], "the budget reads as spent")
         self.assertEqual(sum(row["usd"] for row in ledger), total_before, "the item screen's total")
+
+
+class TheCitations(unittest.TestCase):
+    """What `_words` reads from a note or a lane entry."""
+
+    def test_a_run_cited_against_other_characters_keeps_its_file(self):
+        """Lead review of build/sd-3758 at dec81844a: a terminal color code ends in a letter, so the name after
+        it read as another word and its file was deleted. Nothing beside a name may hide it."""
+        from sd_db.retention import _words
+
+        run = "0123456789abcdef" * 2
+        for label, form in GLUED.items():
+            for stem in (run, "sd-123"):
+                with self.subTest(form=label, stem=stem):
+                    self.assertIn(stem, _words(form.format(f"{stem}.jsonl")))
+        self.assertNotIn("sd-12", _words("build/sd-123.jsonl"), "a longer number is another build's")
+        self.assertNotIn(run, _words(run[:31]), "a prefix of a run id cites no run")
+
+    def test_a_long_run_of_name_characters_is_read_in_linear_time(self):
+        from sd_db.retention import _words
+
+        for text in ("a-" * 500_000, "a-" * 500_000 + "-dark-1", "prepare-" * 100_000, "-dark-1" * 20_000,
+                     "g" * 1_000_000, "1" * 1_000_000):
+            with self.subTest(text=text[:20]):
+                start = time.process_time()
+                _words(text)
+                self.assertLess(time.process_time() - start, 5)
 
 
 @hub_only
@@ -1164,6 +1231,503 @@ class TheBuildLogs(PruneCase):
         self.assertEqual(pruned.counts["build_logs"], 0)
         self.assertTrue(held.exists())
         self.assertTrue(link.is_symlink() and target.exists())
+
+
+class TheLaneLogs(PruneCase):
+    """sd:13650: a lane's logs under `<lane root>/<repo>/lane/logs/` age out after 30 days unless their item
+    is open or an open lane entry or an open item's note cites them; a name the lane does not write stays."""
+
+    def setUp(self):
+        super().setUp()
+        self.lanes = self.root / "lanes"
+        self.logs = self.lanes / self.repo.name / "lane" / "logs"
+        self.logs.mkdir(parents=True)
+        self.done = create_item(self.db, kind="task", title="Landed", repo=str(self.repo), branch="item/landed",
+                                status="ready")
+        self.db.execute("UPDATE item SET status='done' WHERE id=?", (self.done,))
+        self.db.commit()
+
+    def aged(self, path, days):
+        stamp = (NOW - timedelta(days=days)).timestamp()
+        os.utime(path, (stamp, stamp), follow_symlinks=False)
+        return path
+
+    def log(self, name, *, days):
+        path = self.logs / name
+        path.write_text("$ sd-ship prepare\n")
+        return self.aged(path, days)
+
+    def shots(self, name, *, days, files=("home-light-1.png", "home-dark-1.png")):
+        folder = self.logs / name
+        folder.mkdir()
+        for file in files:
+            (folder / file).write_bytes(b"png")
+        return self.aged(folder, days)
+
+    @hub_only
+    def test_an_old_landed_log_goes_and_an_open_cited_young_or_foreign_one_stays(self):
+        done, item = self.done, self.item
+        gone = [self.log(f"prepare-{done}-20260801T010203.log", days=40),
+                self.log(f"merge-{done}-20260801T010203.log", days=40),
+                self.log(f"train-join-{done}-20260801T010203.log", days=40),
+                self.log(f"prepare-{done}-20260801T010203-retry.log", days=40),
+                self.shots(f"shots-{done}-20260801T010203", days=40)]
+        cited = create_item(self.db, kind="task", title="Cited", repo=str(self.repo), branch="item/cited",
+                            status="ready")
+        self.db.execute("UPDATE item SET status='done' WHERE id=?", (cited,))
+        kept = [self.log(f"prepare-{item}-20260801T010203.log", days=40),
+                self.log(f"prepare-{cited}-20260801T010203.log", days=40),
+                self.log(f"merge-{done}-20260901T010203.log", days=10),
+                self.log("notes.txt", days=90),
+                self.shots(f"shots-{done}-20260802T010203", days=40, files=("home-1.png", "keep.txt"))]
+        record_state(self.db, "checkpoint", key="lane:v1:example/blocked", timestamp=ago(days=1),
+                     body={"id": "blocked", "item": cited, "status": "blocked", "prepare_log": str(kept[1])})
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertEqual([path.exists() for path in gone], [False] * 5)
+        self.assertEqual([path.exists() for path in kept], [True] * 5)
+        self.assertEqual(pruned.counts["lane_logs"], 5)
+        report = self.db.execute("SELECT body FROM item WHERE id=?", (pruned.report,)).fetchone()
+        self.assertIn("5 old lane log(s) removed", json.loads(report["body"])["text"])
+
+    def test_a_shots_folder_whose_rmdir_fails_keeps_its_pngs_and_is_reported(self):
+        """sd:14399: the PNGs went, then the folder's rmdir failed and the prune said nothing."""
+        from sd_db import retention as module
+
+        folder = self.shots(f"shots-{self.done}-20260801T010203", days=40)
+        self.logs.chmod(0o555)  # the folder's own rmdir is refused; its PNGs could still go
+        self.addCleanup(self.logs.chmod, 0o755)
+
+        removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual(removed, 0)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["home-dark-1.png", "home-light-1.png"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(f"{self.repo.name}/{folder.name}: Permission denied", problems[0])
+
+    def test_a_file_that_reaches_a_shots_folder_mid_prune_is_reported(self):
+        """sd:14399: a file written while the PNGs went failed the rmdir; the prune hid it."""
+        from sd_db import retention as module
+
+        folder = self.shots(f"shots-{self.done}-20260801T010203", days=40)
+        original = module._unlink
+
+        def unlink(path):
+            (folder / "late.png").write_bytes(b"png")
+            return original(path)
+
+        with mock.patch.object(module, "_unlink", unlink):
+            removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual(removed, 0)
+        self.assertEqual([path.name for path in folder.iterdir()], ["late.png"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(f"{self.repo.name}/{folder.name}: Directory not empty", problems[0])
+
+    @hub_only
+    def test_a_log_cited_after_an_escaped_newline_in_a_json_note_stays(self):
+        """sd:13650 lead review: a note that holds JSON writes a newline as two letters, and the `n` joined the file
+        name after it, so a cited log and a cited shot both went."""
+        log = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        shots = self.shots(f"shots-{self.done}-20260801T010203", days=40, files=("root-dark-1440.png",))
+        dashed = self.log(f"merge-{self.done}-20260801T010203.log", days=40)
+        add_note(self.db, self.item, "comment", json.dumps(
+            {"detail": f"See logs:\n{log.name}\nroot-dark-1440.png\u2014{dashed.name}"}))
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertEqual([path.exists() for path in (log, shots, dashed)], [True] * 3)
+        self.assertEqual(pruned.counts["lane_logs"], 0)
+
+    @hub_only
+    def test_a_symlink_stays_and_its_target_too(self):
+        target = self.root / "elsewhere.log"
+        target.write_text("not a lane log\n")
+        link = self.logs / f"prepare-{self.done}-20260801T010203.log"
+        link.symlink_to(target)
+        self.aged(link, 60)
+        other = self.lanes / "linked-repo"
+        other.symlink_to(self.lanes / self.repo.name)
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertEqual(pruned.counts["lane_logs"], 0)
+        self.assertTrue(link.is_symlink() and target.exists())
+
+    @hub_only
+    def test_a_lane_entry_that_does_not_read_keeps_every_lane_log(self):
+        old = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        ("lane:v1:example/cut", ago(days=1), '{"status": "pending"'))
+        self.db.commit()
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertTrue(old.exists())
+        self.assertEqual(pruned.counts["lane_logs"], 0)
+
+    @hub_only
+    def test_only_what_the_lane_writes_goes(self):
+        """Review of build/sd-3758: a loose step pattern, a folder named like a log, a PNG no shots run names,
+        and a lane folder of another repository were each removed though the lane never wrote them."""
+        done, stamp = self.done, "20260801T010203"
+        foreign = self.lanes / "other-repo" / "lane" / "logs"
+        foreign.mkdir(parents=True)
+        elsewhere = foreign / f"prepare-{done}-{stamp}.log"
+        elsewhere.write_text("x")
+        self.aged(elsewhere, 40)
+        named = self.log(f"notes-{done}-{stamp}.log", days=40)
+        folder = self.logs / f"merge-{done}-{stamp}.log"
+        folder.mkdir()
+        (folder / "home-light-1.png").write_bytes(b"png")
+        self.aged(folder, 40)
+        odd = self.shots(f"shots-{done}-{stamp}", days=40, files=("home-light-1.png", "secret.png"))
+        gone = self.log(f"prepare-{done}-{stamp}.log", days=40)
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertEqual([path.exists() for path in (elsewhere, named, folder, odd)], [True] * 4)
+        self.assertTrue((folder / "home-light-1.png").exists() and (odd / "home-light-1.png").exists())
+        self.assertFalse(gone.exists())
+        self.assertEqual(pruned.counts["lane_logs"], 1)
+
+    def test_the_backup_verb_in_a_test_never_reads_the_inherited_lane_root(self):
+        """Review of build/sd-3758: a backup verb test inherited `XDG_STATE_HOME` or `SD_LANE_ROOT` and pruned
+        that machine's lane root; `support.isolated_lanes` points it at the test's own."""
+        inherited = self.root / "machine-state"
+        logs = inherited / "sd" / "lanes" / self.repo.name / "lane" / "logs"
+        logs.mkdir(parents=True)
+        real = logs / f"prepare-{self.done}-20260801T010203.log"
+        real.write_text("x")
+        os.utime(real, (0, 0))
+        base = {**os.environ, "XDG_STATE_HOME": str(inherited), "SD_LANE_ROOT": str(inherited / "sd" / "lanes")}
+        environment = support.isolated_lanes(base, self.root)
+        environment.update({"HOME": str(self.home), "PYTHON": sys.executable, "SD_NOTIFY": "/usr/bin/true"})
+
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True,
+                                   text=True, input="", env=environment, check=False)
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertTrue(real.exists())
+
+    def test_a_png_an_open_note_cites_by_its_name_keeps_its_shots_folder(self):
+        """Lane review of build/sd-3758 at a222698ed2c4: `_cited` held the PNG name, the prune checked only the
+        folder's, and `_remove_shots` deleted the cited PNG (repro: `(1, []) ['root-dark-1440.png']`)."""
+        from sd_db.retention import expire_lane_logs
+
+        folder = self.shots(f"shots-{self.done}-20260801T010203", days=40,
+                            files=("root-dark-1440.png", "root-light-1440.png"))
+        add_note(self.db, self.item, "comment", f"See root-dark-1440.png from item {self.done}.")
+
+        removed = expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual((removed, sorted(path.name for path in folder.glob("*"))),
+                         ((0, []), ["root-dark-1440.png", "root-light-1440.png"]))
+
+    def test_every_way_a_note_names_a_lane_file_keeps_it(self):
+        """Each citation form for each file the lane prune deletes: the folder, a PNG in it and a step log, by
+        whole name, stem, nested path, odd punctuation or case; a lane entry cites the same way."""
+        from sd_db.retention import expire_lane_logs
+
+        stamp = "20260801T010203"
+        names = {"folder": f"shots-{self.done}-{stamp}", "png": "root-dark-1440.png",
+                 "log": f"prepare-{self.done}-{stamp}-retry2.log"}
+        forms = {"whole": "{}", "stem": "{stem}", "nested": "a/b/../c//{}", "url": "file:///x/{}?y=1#z",
+                 "quoted": "'{}', \"{}\"; ({}).", "markdown": "[x]({})", "upper": "{upper}",
+                 "unicode": "é—{}—é", "control": "\x00\t{}\r\n", "long": "x" * 5000 + " {}", **GLUED}
+        for source in ("note", "entry"):
+            for target, name in names.items():
+                for label, form in forms.items():
+                    with self.subTest(source=source, target=target, form=label):
+                        shutil.rmtree(self.logs)
+                        self.logs.mkdir()
+                        self.db.execute("DELETE FROM note WHERE item=?", (self.item,))
+                        self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+                        self.db.commit()
+                        folder = self.shots(names["folder"], days=40, files=("root-dark-1440.png",))
+                        log = self.log(names["log"], days=40)
+                        text = form.format(name, name, name, stem=name.split(".", 1)[0], upper=name.upper())
+                        if source == "note":
+                            add_note(self.db, self.item, "comment", text)
+                        else:
+                            record_state(self.db, "checkpoint", key="lane:v1:example/open", timestamp=ago(days=1),
+                                         body={"id": "open", "status": "pending", "detail": text})
+                            self.db.commit()
+
+                        removed, problems = expire_lane_logs(self.db, self.lanes, now=NOW)
+
+                        kept = {"folder": folder.is_dir() and (folder / names["png"]).exists(),
+                                "png": (folder / names["png"]).exists(), "log": log.exists()}
+                        self.assertEqual(problems, [])
+                        self.assertTrue(kept[target], f"a {label} citation of {name} kept nothing")
+                        self.assertEqual(removed, (not kept["folder"]) + (not kept["log"]))
+
+    def test_a_note_written_between_the_citation_read_and_the_unlink_keeps_its_file(self):
+        """Lead review of build/sd-3758 at 5bc999525: `_cited` read the notes once, an `add_note` committed
+        after that read, and the prune then removed the log the new open note cites. Whatever a writer
+        commits before a lane file goes, the prune must see: no file goes while a committed open note
+        cites it."""
+        from sd_db import retention as module
+
+        logs = [self.log(f"prepare-{self.done}-20260801T010203.log", days=40),
+                self.shots(f"shots-{self.done}-20260801T010203", days=40, files=("root-dark-1440.png",))]
+        other = connect(home=self.home, busy_timeout=0)
+        self.addCleanup(other.close)
+        tried: list[bool] = []
+        original = module._unlink
+
+        def unlink(path):
+            if not tried:
+                try:
+                    add_note(other, self.item, "comment", f"keep {logs[0]} and {logs[1].name}")
+                    tried.append(True)
+                except sqlite3.OperationalError:  # the prune holds the write lock: the writer waits
+                    tried.append(False)
+            return original(path)
+
+        with mock.patch.object(module, "_unlink", unlink):
+            module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual(len(tried), 1)
+        if tried[0]:
+            self.assertEqual([path.exists() for path in logs], [True, True],
+                             "a lane file went after an open note citing it committed")
+
+    def test_each_lock_reads_the_citations_again(self):
+        """The prune lets writers in every `LANE_LOCK_SECONDS`; a note committed between two locks keeps
+        what it cites. With no time per lock, each file takes its own lock and its own read."""
+        from sd_db import retention as module
+
+        first = self.log(f"merge-{self.done}-20260801T010203.log", days=40)
+        second = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        original, reads = module._cited, []
+
+        def cited(connection):
+            reads.append(1)
+            if len(reads) == 2:  # what a writer committed while the prune let go of the lock
+                add_note(connection, self.item, "comment", f"keep {second.name}")
+            return original(connection)
+
+        with mock.patch.object(module, "LANE_LOCK_SECONDS", 0), mock.patch.object(module, "_cited", cited):
+            removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual((removed, problems, len(reads)), (1, [], 2))
+        self.assertEqual((first.exists(), second.exists()), (False, True))
+
+    def test_a_file_that_does_not_go_is_named_and_the_rest_still_go(self):
+        """Lead review advisory at 5bc999525: a failed unlink read as `lane logs ... not read` and stopped the
+        sweep. Each failure names its file, counts nothing, and the next file still goes."""
+        from sd_db import retention as module
+
+        stuck = self.log(f"merge-{self.done}-20260801T010203.log", days=40)
+        other = self.log(f"prepare-{self.done}-20260801T010203.log", days=40)
+        original = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if Path(path) == stuck:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(module.os, "unlink", unlink):
+            removed, problems = module.expire_lane_logs(self.db, self.lanes, now=NOW)
+
+        self.assertEqual((removed, stuck.exists(), other.exists()), (1, True, False))
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(problems[0], f"1 lane log(s) not removed: {self.repo.name}/{stuck.name}: Permission denied"
+                                      f" (under {self.lanes})")
+
+    def denied(self, only=None):
+        """`os.unlink` refusing every lane log, or `only` that one, as a file the job may not remove refuses it."""
+        from sd_db import retention as module
+
+        original = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if Path(path).suffix == ".log" and "lane" in Path(path).parts and only in (None, Path(path)):
+                raise PermissionError(13, "Permission denied", str(path))
+            return original(path, *args, **kwargs)
+
+        return mock.patch.object(module.os, "unlink", unlink)
+
+    @hub_only
+    def test_twelve_denied_logs_still_file_the_prune_report(self):
+        """Lead review of build/sd-3758 at 4d207b9bc: 12 denied lane logs gave 12 problems, each cut to 200
+        characters but joined unbounded; the 2422-character basis failed `reporting.ingest` (`report
+        provenance exceeds its size limit`) after the removals committed, and the nightly job failed."""
+        logs = [self.log(f"prepare-{self.done}-202608{day:02d}T010203.log", days=40) for day in range(1, 13)]
+
+        with self.denied():
+            pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        fields = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (pruned.report,)).fetchone()[0])
+        basis = fields["report"]["attention_basis"]
+        self.assertLessEqual(len(basis), reporting.MAX_BASIS)
+        self.assertIn(logs[0].name, basis)
+        self.assertIn("and 9 more", basis)
+        self.assertTrue(all(path.exists() for path in logs))
+
+    def receipt(self, snapshot):
+        """The report row the one-backup-one-prune guard looks for, or None."""
+        return self.db.execute("SELECT id, fields FROM item WHERE source='cron-report' AND external_id=?",
+                               (f"{JOB}:{snapshot.run_id}",)).fetchone()
+
+    @hub_only
+    def test_a_file_denied_on_two_nights_leaves_each_prune_its_own_receipt(self):
+        """Lead review of build/sd-3758 at 5c703be48: one log denied on two nights gave one basis, so `ingest`
+        folded night two into night one's report. Night two's counts were lost, and its snapshot, with no
+        report of its own, admitted a second destructive prune. The lane folder's name is long because night
+        one's followup cites the denied file: a name the basis holds whole is kept, not tried, on night two,
+        and one the 200-character cut breaks is denied again."""
+        repo = self.root / ("r" * 180)
+        repo.mkdir()
+        upsert_repo(self.db, str(repo), remote="https://example.invalid/long.git")
+        done = create_item(self.db, kind="task", title="Long", repo=str(repo), branch="item/long", status="ready")
+        self.db.execute("UPDATE item SET status='done' WHERE id=?", (done,))
+        self.db.commit()
+        self.logs = self.lanes / repo.name / "lane" / "logs"
+        self.logs.mkdir(parents=True)
+        stuck = self.log(f"merge-{done}-20260801T010203.log", days=40)
+        later = NOW + timedelta(days=1)
+        with self.denied(only=stuck):
+            first = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+            expired = self.log(f"prepare-{done}-20260802T010203.log", days=40)
+            snapshot = run(home=self.home, when=later)
+            second = prune(self.db, snapshot, now=later, lane_root=self.lanes)
+            unreported = self.log(f"prepare-{done}-20260803T010203.log", days=40)
+
+            self.assertEqual((first.lane_logs, second.lane_logs, expired.exists()), (0, 1, False))
+            row = self.receipt(snapshot)
+            self.assertIsNotNone(row, "night two left no receipt of its own")
+            self.assertNotEqual(first.report, second.report)
+            self.assertEqual(json.loads(row["fields"])["report"]["removed"]["lane_logs"], 1)
+            with self.assertRaisesRegex(RetentionRefused, "already has its prune report"):
+                prune(self.db, snapshot, now=later, lane_root=self.lanes)
+        self.assertTrue(stuck.exists() and unreported.exists())
+
+    @hub_only
+    def test_every_basis_the_prune_emits_twice_leaves_two_receipts(self):
+        """Each problem the prune can ask a person about, the same on two nights: no basis folds."""
+        from sd_db import retention as module
+
+        bases = {
+            "lane files denied": ([], ["2 lane log(s) not removed: repo/a.log: Permission denied (under /lanes)"]),
+            "lane root not read": ([], ["lane logs under /lanes not read: denied"]),
+            "lane entry not read, lane logs": ([], ["no lane log removed: lane entry lane:v1:x does not read"]),
+            "lane entry not read, build logs": (["no build log removed: lane entry lane:v1:x does not read"], []),
+            "build root not read": (["build logs under /bulk not read: denied"], []),
+            "cut basis": ([f"build logs under /{'x' * 300}/{index} not read: denied" for index in range(20)], []),
+            "unreadable reports": ([], []),
+        }
+        day = 0
+        for name, (build, lane) in bases.items():
+            with self.subTest(basis=name), mock.patch.object(module, "expire_build_logs", return_value=(0, build)), \
+                    mock.patch.object(module, "expire_lane_logs", return_value=(1, lane)):
+                if name == "unreadable reports":  # last: the row stays for the nights after it
+                    broken = create_item(self.db, kind="report", title="broken", status="planning")
+                    self.db.execute("UPDATE item SET fields='{not json' WHERE id=?", (broken,))
+                    self.db.commit()
+                for _ in range(2):
+                    day += 1
+                    when = NOW + timedelta(days=day)
+                    snapshot = run(home=self.home, when=when)
+                    prune(self.db, snapshot, now=when)
+                    row = self.receipt(snapshot)
+                    self.assertIsNotNone(row, f"{name}: the report folded")
+                    fields = json.loads(row["fields"])
+                    self.assertIs(fields["attention"], True)
+                    self.assertEqual(fields["report"]["removed"]["lane_logs"], 1)
+                    self.assertLessEqual(len(fields["report"]["attention_basis"]), reporting.MAX_BASIS)
+                    with self.assertRaisesRegex(RetentionRefused, "already has its prune report"):
+                        prune(self.db, snapshot, now=when)
+
+    @hub_only
+    def test_many_problem_lines_still_fit_the_basis(self):
+        """Every problem line goes in the text whole; the basis joins 200 characters of each, so 20 lines
+        from many build roots, beside the lane's, still file the report, cut to `reporting.MAX_BASIS`."""
+        from sd_db import retention as module
+
+        lines = [f"build logs under /{'x' * 300}/{index} not read: denied" for index in range(20)]
+        with mock.patch.object(module, "expire_build_logs", return_value=(0, lines)):
+            pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        row = self.db.execute("SELECT body, fields FROM item WHERE id=?", (pruned.report,)).fetchone()
+        basis = json.loads(row["fields"])["report"]["attention_basis"]
+        self.assertLessEqual(len(basis), reporting.MAX_BASIS)
+        self.assertTrue(basis.endswith("[cut: the report text holds the rest]"))
+        self.assertTrue(all(line in json.loads(row["body"])["text"] for line in lines))
+
+    @hub_only
+    def test_any_count_of_denied_files_under_any_root_files_a_bounded_report(self):
+        """Property over extreme counts and path lengths: the report files, its basis within the limit
+        `reporting` enforces, naming the first file and how many more."""
+        deep = self.root / ("r" * 200) / ("s" * 200) / ("t" * 200) / "lanes"
+        for count in (1, 3, 4, 40, 400):
+            for lanes in (self.lanes, deep):
+                with self.subTest(count=count, root=len(str(lanes))):
+                    shutil.rmtree(self.lanes, ignore_errors=True)
+                    shutil.rmtree(deep, ignore_errors=True)
+                    self.logs = lanes / self.repo.name / "lane" / "logs"
+                    self.logs.mkdir(parents=True)
+                    self.db.execute("DELETE FROM item WHERE kind='report'")
+                    self.db.commit()
+                    logs = [self.log(f"prepare-{self.done}-2026{index // 28 % 12 + 1:02d}{index % 28 + 1:02d}"
+                                     f"T{index // 336:06d}.log", days=40) for index in range(count)]
+
+                    with self.denied():
+                        pruned = prune(self.db, self.backup(), now=NOW, lane_root=lanes)
+
+                    fields = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?",
+                                                        (pruned.report,)).fetchone()[0])
+                    basis = fields["report"]["attention_basis"]
+                    self.assertLessEqual(len(basis), reporting.MAX_BASIS)
+                    self.assertIn(sorted(logs)[0].name, basis)
+                    self.assertEqual(f"and {count - 3} more" in basis, count > 3)
+
+    def test_empty_or_odd_citations_keep_nothing_the_lane_prune_would_remove(self):
+        """Extreme notes name no lane file: an empty body, bare punctuation, or a prefix
+        or suffix of a name. Each removes the folder and the log as if no note were there."""
+        from sd_db.retention import expire_lane_logs
+
+        stamp = "20260801T010203"
+        notes = ["", ".", "/", "../..", "\x00", "root-dark", "dark-1440.png", f"shots-{self.done}", f"prepare-{self.done}-{stamp}-retry", "\u0000" * 3]
+        for text in notes:
+            with self.subTest(text=text):
+                shutil.rmtree(self.logs)
+                self.logs.mkdir()
+                self.db.execute("DELETE FROM note WHERE item=?", (self.item,))
+                self.db.commit()
+                folder = self.shots(f"shots-{self.done}-{stamp}", days=40, files=("root-dark-1440.png",))
+                log = self.log(f"prepare-{self.done}-{stamp}-retry2.log", days=40)
+                if text:
+                    add_note(self.db, self.item, "comment", text)
+
+                self.assertEqual(expire_lane_logs(self.db, self.lanes, now=NOW), (2, []))
+                self.assertFalse(folder.exists() or log.exists())
+
+    @hub_only
+    def test_a_log_of_an_item_this_database_does_not_hold_stays(self):
+        stranger = self.log("prepare-99999-20260801T010203.log", days=40)
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertTrue(stranger.exists())
+        self.assertEqual(pruned.counts["lane_logs"], 0)
+
+    def test_the_lane_root_is_the_variable_else_the_state_default(self):
+        from sd_db.retention import lane_log_root
+
+        home = str(self.root / "nohome")
+        self.assertEqual(lane_log_root({"HOME": home, "SD_LANE_ROOT": "/lanes"}), Path("/lanes"))
+        self.assertEqual(lane_log_root({"HOME": home, "XDG_STATE_HOME": "/state"}), Path("/state/sd/lanes"))
+
+    @hub_only
+    def test_a_missing_lane_root_removes_nothing(self):
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.root / "unmounted")
+
+        self.assertEqual(pruned.counts["lane_logs"], 0)
 
 
 class ParkCase(PruneCase):

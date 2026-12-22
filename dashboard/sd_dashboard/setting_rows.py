@@ -1,7 +1,7 @@
 """Dashboard lists held as workflow database setting rows, each in the pipe grammar its reader parses.
 
-`LISTS` names each list's row and what Settings says about it. The readers (`places.realms`, `reports_screen.families`,
-`hoa_screen.thresholds`, `health_collectors.storage_list`) keep their own grammar and read their text through `text`:
+`LISTS` names each core list's row and what Settings says about it; a page's own list is its `Page.settings`. The readers (`places.realms`, `reports_screen.families`,
+`health_collectors.storage_list`) keep their own grammar and read their text through `text`:
 
 - A row the database holds is the answer; a cleared or absent row is "not configured". The old
   `<config>/project-dashboard/` files are not read.
@@ -17,7 +17,7 @@ import sqlite3
 
 __all__ = ["LISTS", "current", "digest", "text"]
 
-#: Each list's row and what Settings says it holds.
+#: Each core list's row and what Settings says it holds.
 LISTS = {
     "dashboard.realms": ("A realm is one area of your work, such as a client or a group of projects. "
                          "Tasks and Writing show one view per realm. One realm|<id>|<label>|<glob> line each. A task "
@@ -28,13 +28,6 @@ LISTS = {
                                   "order; a family with a realm's id gives that realm a page. One "
                                   "family|<key>|<label>|<icon>|<job>,<job>,... line each. Families hoa and home feed the "
                                   "HOA and Home pages."),
-    "dashboard.hoa_thresholds": ("The problem lines on HOA's trend charts. One "
-                                 "<series>|below|<number> or <series>|above|<number> line each; series is tank, runtime "
-                                 "or aquifer."),
-    "dashboard.home_map": ("The street address Home's Map centres on: one line. The county's address "
-                           "locator places it; dashboard.home_map_extent sets the area around it."),
-    "dashboard.koi_water": ("The Home Assistant scripts that change the koi pond's water: one "
-                            "<entity_id>|<percent> line each, the percent of the pond one run replaces."),
     "dashboard.disk_storage": ("The storage folders the Disk area of Health > Machine sizes, "
                                "folder by folder: the place for large uncommitted data. One storage|<path> line each "
                                "(~ and $HOME expand)."),

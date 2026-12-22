@@ -3,7 +3,8 @@
 `document` is what the v2 Skills page (sd:2123) reads, `/api/skills`: the catalog `skills_catalog.catalog` reads, each
 skill's use in the last three Monday-start weeks from `skill_use`, and the use records no catalog skill explains. It
 sends no local path: the pack root and the per-file digests stay here, and a skill's source is its path inside the
-pack. `review_controls` is what the item page renders; the old screen was retired in sd:3402.
+pack. The old screen was retired in sd:3402.
+A review's open proposals are `tasks_screen._proposals`, which Details' Apply proposals posts.
 `usage` is the Usage view's read, `/api/skills/usage` (sd:5881; Metrics' Skills view until then): skill use per
 Monday-start week for four weeks and this week's most used skills, from `reads.skill_use_days`.
 `imported` names the GitHub source of a skill `sd skill intake` installed, which turns on the page's Re-import; the run
@@ -15,37 +16,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sd_db import reads, skills_catalog, workflow
-
-from .controls import form
-from .markup import join, tag
-
-
-def review_controls(connection, row, revision):
-    if not skills_catalog.is_review(row):
-        return ""
-    state = workflow.item_state(connection, row["id"])
-    proposals = [note for note in state["notes"] if note["kind"] == "proposal" and not note["resolved_at"]]
-    if not proposals:
-        return tag("p", "Review proposals will appear here. An empty completed review has no changes to apply.", class_="hint")
-    choices = []
-    import json
-
-    for note in proposals:
-        try:
-            detail = json.loads(note["body"])
-        except ValueError:
-            continue
-        if not isinstance(detail, dict) or not {"path", "line_start", "line_end", "body"} <= set(detail):
-            continue
-        identifier = f"proposal-{note['id']}"
-        choices.append(tag("label", tag("input", type="checkbox", name="notes", value=str(note["id"]), id=identifier),
-            f" {detail['path']}:{detail['line_start']}–{detail['line_end']} · {detail['body']}", for_=identifier, class_="selection-option"))
-    return tag("section", tag("h2", "Review proposals"),
-        tag("p", "Select the changes you want. Apply queues one build for the whole selection.", class_="hint"),
-        form(f"/api/skill-reviews/{row['id']}/apply", join(choices), label="Accept and apply selected",
-             command=f"sd skill apply {row['id']} NOTE_IDS", revision=revision), class_="control-panel")
-
+from sd_db import reads, skills_catalog
 
 #: The weeks a skill's use is counted over, newest last.
 WEEKS = 3
@@ -155,7 +126,7 @@ def _attention(skills, junk) -> dict:
                      {"caution": "unused path skills and use-record faults", "ok": "skill flags"})
 
 
-#: The line `sd skill intake` writes in a skill's trailing Provenance section (pack bin/sd_skill_intake.py
+#: The line `sd skill intake` writes in a skill's trailing Provenance section (pack lib/sd_pack/sd_skill_intake.py
 #: PROVENANCE_LINE_RE). The page reads it only to offer Re-import; the verb reads the source again and refuses one it did not write.
 INTAKE_LINE = re.compile(r"Adopted by `sd skill intake` on \d{4}-\d{2}-\d{2} from `(https://github\.com/[^`\s]+)` "
                          r"at revision `([0-9a-f]{40}) \(sha256:[0-9a-f]{16}\)`\.")

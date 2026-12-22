@@ -42,22 +42,17 @@ OWN = re.compile(r"platypeeps/(?:sd-workflow|sd-ai-command-pack)\b", re.IGNORECA
 
 #: Plugin kinds that still sit in core until their page moves to its plugin.
 _SDW = "leaves core when the sdw plugin serves its pages (sd:11262)"
-_HOA = "leaves core when the hoa plugin serves its pages (sd:11260)"
 
 ALLOWED = {
     ("*", SELF): "spells the patterns it searches for",
     ("*", "docs/work/"): "dated design records: history a later reader needs, not a default the pack runs",
     ("org", "AGENTS.md"): "the maintainer's own agent instructions name the companion checkouts they work in",
     ("org", "LICENSE"): "the copyright holder is the pack's publisher, a fact, not a default",
-    ("plugin", "bin/sd"): _HOA + "; CORE_SETTINGS names the settings rows plugin remove keeps",
-    ("plugin", "dashboard/sd_dashboard/hoa_attach.py"): _HOA,
-    ("plugin", "dashboard/tests/test_hoa_attach.py"): _HOA,
+    ("plugin", "lib/sd_pack/sd_main_base.py"): "CORE_SETTINGS names the settings rows plugin remove keeps",
     ("plugin", "dashboard/REFERENCE.md"): _SDW,
     ("plugin", "dashboard/RUNTIME-REFERENCE.md"): _SDW,
     ("plugin", "dashboard/docs/pages/briefs.md"): _SDW,
     ("plugin", "dashboard/docs/pages/notes.md"): _SDW,
-    ("plugin", "dashboard/docs/pages/watches.md"): _SDW,
-    ("plugin", "dashboard/docs/pages/writing.md"): _SDW,
     ("plugin", "dashboard/sd_dashboard/briefs_screen.py"): _SDW,
     ("plugin", "dashboard/sd_dashboard/learning_screen.py"): _SDW,
     ("plugin", "dashboard/sd_dashboard/notes_screen.py"): _SDW,
@@ -67,18 +62,10 @@ ALLOWED = {
     ("plugin", "dashboard/sd_dashboard/v2/static/briefs.js"): _SDW,
     ("plugin", "dashboard/sd_dashboard/v2/static/learning.js"): _SDW,
     ("plugin", "dashboard/sd_dashboard/v2/static/notes.js"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/v2/static/watches.js"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/v2/static/writing.js"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/v2/watches.html"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/v2/writing.html"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/watches_screen.py"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/writing_screen.py"): _SDW,
     ("plugin", "dashboard/tests/test_run_actions.py"): _SDW,
     ("plugin", "dashboard/tests/test_v2_briefs.py"): _SDW,
     ("plugin", "dashboard/tests/test_v2_documents.py"): _SDW,
     ("plugin", "dashboard/tests/test_v2_notes.py"): _SDW,
-    ("plugin", "dashboard/tests/test_v2_watches.py"): _SDW,
-    ("plugin", "dashboard/tests/test_v2_writing.py"): _SDW,
 }
 
 

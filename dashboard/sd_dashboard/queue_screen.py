@@ -93,7 +93,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sd_db import operations, reads, today
+from sd_db import lane_rows, operations, reads, today
 from sd_db.errors import SdDbError
 from sd_db.runner import queue_state as runner_state
 
@@ -122,8 +122,9 @@ WHO = {("prepared", None): "operator", ("skipped", None): "builder", ("failed", 
        ("failed", "merge"): "lane", ("failed", None): "lane"}
 #: The refusal codes of the verbs the page runs that wrote nothing: a stale check, or a definite answer before the write.
 #: Not `hub_unavailable` (a write may have landed) or `publish_unknown` (origin may have moved): those are unknown.
+#: `ownership_refused` is `lane retry`'s answer to a manual grant where others may push, before its push (sd:13125).
 REFUSED = ("stale_revision", "stale_head", "stale_claim", "holder_alive", "head_gone", "branch_diverged", "default_branch",
-           "head_moved", "superseded", "already_merged", "handed_back", "member_cancelled_alone")
+           "head_moved", "superseded", "already_merged", "handed_back", "member_cancelled_alone", "ownership_refused")
 #: Read again's pull-request check (sd:8375): how many items, how long, and the requests one pull read may spend
 #: (its detail twice, reviews, two comment lists, the timeline and two CI reads, with paging room).
 PR_CHECK_ITEMS = 20
@@ -223,7 +224,8 @@ def in_process(connection, path: str, remote: str | None) -> dict | None:
         entries = lane.stored(connection, repository)
         order = lane.enqueue_order(connection, repository)
         rounds = lane.item_rounds(entries, order)
-        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]} for row in entries]
+        listed = [{**lane.shown(row), "enqueue_seq": order[row["id"]], "round": rounds[row["id"]]}
+                  for row in reads.undelivered_lane(connection, entries)]
     except READ_FAILURES as error:
         return {"ok": False, "error": f"the lane was not read: {type(error).__name__}: {error}"}
     return {"ok": True, "queue": str(queue), "revision": lane.queue_revision(entries), "entries": listed}
@@ -264,7 +266,10 @@ def retry_help() -> dict:
 def lane_revision(entries: list[dict]) -> str:
     """The pending order and holds, which is everything a reorder reads: the digest `lane list` prints."""
     pending = [[row.get("item"), bool(row.get("held"))] for row in entries if row.get("status") == "pending"]
-    return hashlib.sha256(json.dumps(pending).encode()).hexdigest()[:16]
+    # `sd_lane_checks.queue_revision`'s tripped entries by id and head (pack sd:13602): the same digest.
+    tripped = [[row.get("item"), row.get("id"), row.get("expected_head")] for row in entries
+               if row.get("status") == reads.LANE_TRIPPED]
+    return hashlib.sha256(json.dumps([pending, tripped] if tripped else pending).encode()).hexdigest()[:16]
 
 
 def newest(entries: list[dict]) -> dict:
@@ -586,9 +591,31 @@ def shots(entry: dict, lane: Path) -> dict:
     return found
 
 
+def _first_line(value, cap: int) -> str | None:
+    """`value`'s first line, stripped and cut at `cap`; None when it is no text or holds none."""
+    return ((value.strip().splitlines() or [""])[0].strip()[:cap] or None) if isinstance(value, str) else None
+
+
+def _early(gate: dict) -> dict:
+    """sd:13935, sd:13979. The lane's early review of a waiting entry's predicted landing, a turn before
+    prepare, as its speculation recorded it: the verdict, and its blocker count or why it gave none.
+
+    The queue file is read as written, so each field is checked first: a review of another shape is no
+    verdict, a count that is no whole number above 0 is no count, and a reason is one bounded line.
+    """
+    found = gate.get("review")
+    review: dict = found if isinstance(found, dict) else {}
+    status = _first_line(review.get("status"), 40)
+    if status is None:
+        return {"review": None, "review_summary": None}
+    count = review.get("blockers")
+    return {"review": status, "review_summary": f"{count} blocker{'' if count == 1 else 's'}"
+            if type(count) is int and count > 0 else _first_line(review.get("reason"), 300)}
+
+
 #: The lane rows that carry the Hotfix control: an entry waiting, running or blocked, which an enqueue or a retry
 #: places, and the prepare reads.
-HOTFIX_STATES = ("next", "merging", "blocked")
+HOTFIX_STATES = ("next", "tripped", "merging", "blocked")
 
 
 def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozenset | set = frozenset(),
@@ -620,15 +647,24 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                             "lease_until": entry.get("lease_until") or None,
                             "lease_passed": (_when(entry.get("lease_until")) or now) < now,
                             "head": str(entry.get("expected_head") or "")[:12]})
-        elif status == "pending":
+        elif status in ("pending", reads.LANE_TRIPPED):
             gate = entry.get("speculation") or {}
-            following.append({**base, "state": "next", "position": len(following) + 1, "held": bool(entry.get("held")),
+            # A tripped entry shows held, with Release, which makes it pending once (pack sd:13602).
+            tripped = reads.breaker_hold(entry)
+            # A tripped entry has no place in the pending order: it takes none, and moves none (pack sd:13602);
+            # its own state, so no reader counts it as next or landing (sd:14254).
+            following.append({**base, "state": "tripped" if tripped else "next",
+                              "position": None if tripped else sum(not row["tripped"] for row in following) + 1,
+                              "held": bool(entry.get("held") or tripped), "tripped": tripped,
                               "head": str(entry.get("expected_head") or "")[:12],
-                              "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason")})
+                              "expected_head": str(entry.get("expected_head") or ""),
+                              "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
+                              **_early(gate)})
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
-                who = reads.lane_reviewers(entry) or \
+                waits = lane_rows.waits_on_pr(entry)  # held for an approval or a running check, not failed (sd:15119)
+                who = reads.lane_reviewers(entry) or ("checks" if waits else None) or \
                     WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")  # sd:12011, sd:12463
                 reason = (str(entry.get("reason") or "").strip().splitlines() or [status])[0]
                 head = str(entry.get("expected_head") or "")
@@ -638,7 +674,7 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                           "log": str(log or "") or None, **_review_fields(entry, lane, reviews)
                           } if status == "failed" else {}
                 blocked.append({**base, "state": "blocked", "status": status, "step": entry.get("step"),
-                                "reason": reason, "who": who, "finished": entry.get("finished_at"),
+                                "reason": reason, "who": who, "waits": waits, "finished": entry.get("finished_at"),
                                 "head": head[:12], "expected_head": head, **failed})
         elif status == "cancelled" and latest.get(item) is entry:
             finished = _when(entry.get("finished_at"))
@@ -678,9 +714,14 @@ def runner(connection) -> dict:
     builds and merge history are not listed (sd:5472).
 
     `blocked` is each blocked build, the rows `sd today`'s Queues lists (`today.builds`, system sd:8651):
-    the Builds panel reads runs, so a member with no run of its own, or one never built, was no row on Queue."""
+    the Builds panel reads runs, so a member with no run of its own, or one never built, was no row on Queue.
+    `closed` on a live row is the items of its closed press, which build together and with no other
+    (`build.closed_items`, sd:14119); [] for an open row."""
+    from sd_db.build import closed_items
+
     keys = ("id", "item", "title", "repo", "role", "provider", "status", "lane", "queued_at", "started", "ended")
-    return {"live": [{key: row[key] for key in keys} for row in reads.build_ledger(connection, live=True)],
+    return {"live": [{**{key: row[key] for key in keys}, "closed": closed_items(connection, row["id"])}
+                     for row in reads.build_ledger(connection, live=True)],
             "blocked": [_blocked(connection, row) for row in today.builds(connection) if row["status"] == "blocked"]}
 
 
@@ -712,10 +753,11 @@ def _blocked(connection, row: dict) -> dict:
 
 #: The lane states that keep an item's row in the lane: its pull request waits there, not on review (pack sd:7859).
 #: A `prepared` blocked entry is the exception: in a repo whose `runner_merge` is manual the lane stops there and the
-#: pull request waits on a person's review, so its row shows the wait beside its Approve. A landed row is the lane's
+#: pull request waits on a person's review, so its row shows the wait beside its Approve; so is one whose merge waits
+#: on the pull request (`waits`, sd:15119). A landed row is the lane's
 #: last word until the next sync notes the merge (sd:7863): a just-merged item read "blocked: PR". A cancelled entry
 #: left its pull request open, so its wait still shows.
-LANED = ("merging", "next", "blocked", "landed")
+LANED = ("merging", "next", "tripped", "blocked", "landed")
 #: What the page reads of each pull-request wait (`contributions.pr_waits`).
 PR_FIELDS = ("item", "title", "repo", "url", "lane", "on", "since", "waited", "approximate", "draft", "stale")
 
@@ -724,14 +766,15 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
     """Pack sd:7859: each item whose linked pull request is open in a waiting lane, `{"rows", "error"}`.
 
     An item with a lane row in `LANED` keeps its lane state and is left out; so is a `done` one. A
-    blocked row that stopped `prepared` waits on review: its item is a row here, and the page draws the two as one.
+    blocked row that stopped `prepared`, or whose merge `waits` on the pull request (sd:15119), is a row here too:
+    the page draws the two as one.
     A read that failed is its `error` and no rows, never an empty answer; an item it skipped is named in `error`
     beside the other rows (sd:7863).
     """
     from sd_db import contributions, today
 
-    laned = {row.get("item") for lane in lanes for row in lane["rows"]
-             if row.get("state") in LANED and not (row.get("state") == "blocked" and row.get("status") == "prepared")}
+    laned = {row.get("item") for lane in lanes for row in lane["rows"] if row.get("state") in LANED
+             and not (row.get("state") == "blocked" and (row.get("status") == "prepared" or row.get("waits")))}
     skipped: list[str] = []
     try:
         waits = contributions.pr_waits(connection, now=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(clock)),
@@ -746,13 +789,44 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
         approved = reads.approved_pull_urls(connection)
     except READ_FAILURES as error:
         return {"rows": [], "error": f"pull-request waits were not read: {type(error).__name__}: {error}"}
+    current = [wait for wait in waits if (wait["open"] or wait["stale"]) and wait["status"] != "done"]
+    # sd:14806: a lane row whose item, or one it closes, waits on another pull request stands on a replaced
+    # draft; its `pull` names none, so Today folds no rider by it. The wait left out here is the current one.
+    held: dict[object, set[str]] = {}
+    for wait in current:
+        held.setdefault(wait["item"], set()).add(str(wait["url"]).lower())
+    for row in (row for lane in lanes for row in lane["rows"] if row.get("pull")):
+        if any(held.get(item, set()) - {str(row["pull"]).lower()} for item in (row.get("item"), *row.get("closes", ()))):
+            row["pull"] = ""
     return {"rows": [{**{key: wait[key] for key in PR_FIELDS}, "approved": str(wait["url"]).lower() in approved}
-                     for wait in waits
-                     if (wait["open"] or wait["stale"]) and wait["status"] != "done" and wait["item"] not in laned]
+                     for wait in current if wait["item"] not in laned]
                     + [{**{key: wait[key] for key in PR_FIELDS}, "repo": keys.get(str(wait["repo"]).lower(), wait["repo"]),
                         "slug": wait["repo"], "approved": str(wait["url"]).lower() in approved} for wait in loose],
             "error": f"pull-request waits skipped {'; '.join(skipped)}" if skipped else ""}
 
+
+
+#: The lane row states whose entry is current: its pull request is the one its item's work is on.
+PULLED = ("merging", "next", "tripped", "blocked")
+
+
+def entry_pulls(connection, repo: str, entries: list[dict], shown: list[dict]) -> None:
+    """sd:13216: each current lane row's `pull`, the pull request its branch's ship receipt names, as a build
+    run's (`build.pull_url`), or "": a lead in the lane with no open run and no PR wait folds its riders by it.
+    A receipt not read is "" for that row alone, which folds nothing."""
+    from sd_db import build
+
+    latest = newest(entries)
+    for row in shown:
+        entry = latest.get(row.get("item"))
+        if row.get("state") not in PULLED or type(row.get("item")) is not int or not isinstance(entry, dict):
+            continue
+        branch = entry.get("branch")
+        try:
+            row["pull"] = build.pull_url(connection, repo, branch if isinstance(branch, str) else None,
+                                         [row["item"], *row.get("closes", ())])
+        except READ_FAILURES:
+            row["pull"] = ""
 
 
 def rider_rows(connection) -> dict:
@@ -804,8 +878,7 @@ def document(connection, *, now: str = "") -> dict:
     from sd_db import repos
 
     from .builds import lane_fix_state
-    from .hoa_screen import checkout
-    from .places import realm_of, realms
+    from .places import checkout, realm_of, realms
 
     found = realms(connection)
     rules = found["list"] if found["state"] in ("read", "partial") else None
@@ -840,6 +913,7 @@ def document(connection, *, now: str = "") -> dict:
         for row in shown:
             if row["state"] == "blocked" and row["status"] == "failed":
                 row["fix"] = lane_fix_state(connection, row["branch"])
+        entry_pulls(connection, managed[path]["path"], entries, shown)
         # The Hotfix control on a live or blocked entry: it marks the entry's item, a bundle's lead.
         from .builds import hotfix_marks  # noqa: PLC0415 -- builds reads the pack's lane modules
 

@@ -7,6 +7,7 @@
 // route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does. s Skip
 // moves past any card, writing nothing, so no idea hides the ones behind it.
 // An idea with a repository takes Promote → task instead (p too): it asks first and has no Undo, as no one edit undoes it.
+// News leads, under Ideas (sd:14362): the newsroom's inbox leads and their bulk Decline, from /api/triage/leads.
 // Followups: "I owe" by due date, overdue first; "Others owe me" (fields.owed_by `others`) by days waited, the longest
 // first, with Draft nudge (the draft-email route: a Gmail draft, never sent). Done (status done) and Snooze (due a week
 // out, the edit route) per row, each with Undo; a repeating followup's Done asks first and has none (it opens the next). Every write sends the revision the read gave; a refusal reads again.
@@ -157,6 +158,29 @@ addEventListener('DOMContentLoaded', () => {
         <td>${subKind(t)}</td><td class="act">${C.rowActions(o.id)}</td></tr>`; })}</tbody></table>` : html``);
   }
 
+  // ---------- News leads (sd:14362) ----------
+  // The newsroom's inbox rows with the shared bulk Decline (commands.js, sd:8014), from a read of its own: it lists each
+  // row's age as the Decline judges it (triage.pool), and one that failed hides no idea.
+  let LEADS = null, LEADS_FAILED = '';
+  const readLeads = () => S.getJSON('/api/triage/leads').then(doc => { LEADS = doc; LEADS_FAILED = ''; },
+    e => { LEADS = null; LEADS_FAILED = (e && e.message) || String(e); }).then(drawLeads);
+  C.register(window.commands.decline({ post: (path, body) => S.post(path, body).then(out => { load(); return out; }, e => { load(); throw e; }) }));
+  function drawLeads() {
+    const pool = LEADS ? LEADS.pool : [], gone = LEADS ? LEADS.declined : [];
+    $('leads-sec').hidden = !LEADS_FAILED && !pool.length && !gone.length;
+    put($('leads-tally'), LEADS ? html`<span>${plural(pool.length, 'lead')} waiting</span>` : html``);
+    if (!LEADS) { put($('leads-list'), LEADS_FAILED ? html`<p class="why">The leads were not read: ${LEADS_FAILED}.</p>` : html``); return; }
+    const o = { id: 'queue:lead', type: 'queue', kind: 'lead', label: 'News leads', scored: true, pool, defaults: LEADS.defaults };
+    C.put(o);
+    const item = r => html`<td class="what"><a href="${S.itemHref(r.item)}"><span class="id">#${r.item}</span> ${r.title}</a></td>`;
+    const label = window.commands.declineLabel(o);
+    put($('leads-list'), html`<p><button class="btn sm risky" type="button" data-cmd="queue.decline" data-obj="${o.id}"${!pool.length ? html` disabled title="no lead waits"` : ''}>${label}</button></p>
+      ${pool.length ? html`<details class="ruling-group"><summary class="ruling-session">Waiting ${pool.length}</summary><table class="ledger decisions" aria-label="Waiting news leads"><tbody>${pool.map(r => html`<tr>${item(r)}
+        <td>${r.score == null ? 'no score' : `score ${r.score}`}</td><td>${r.age == null ? 'age not known' : `${plural(r.age, 'day')} old`}</td></tr>`)}</tbody></table></details>` : ''}
+      ${gone.length ? html`<details class="ruling-group"><summary class="ruling-session">Declined ${gone.length}</summary><table class="ledger decisions" aria-label="Declined news leads"><tbody>${gone.map(r => html`<tr>${item(r)}
+        <td>${r.at ? `declined ${iso(new Date(r.at))}` : 'declined at a time not recorded'}${r.by ? ` by ${r.by}` : ''}</td></tr>`)}</tbody></table></details>` : ''}`);
+  }
+
   // ---------- Followups ----------
   const SNOOZE_DAYS = 7;
   const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -180,7 +204,7 @@ addEventListener('DOMContentLoaded', () => {
         return edit(o.row, { due: to }).then(() => { o.row.due = to; if (repeats(o.row)) o.row.gone = true; draw(); return load(); })
           .then(() => ({ text: `Snoozed to ${to} · ${o.label}`, was })); },
       undo: (o, v) => edit(o.row, { due: v ? v.was : null }).then(back(o.row)) },
-    // It asks first, as Tasks' Draft email does (email_draft.py): the run sends the item's title and notes to Claude and
+    // It asks first, as Tasks' Draft email does (the mail plugin): the run sends the item's title and notes to Claude and
     // writes a draft to Gmail, so a stray key or click must not (class pass of sd:11216).
     { id: 'followup.nudge', on: 'followup', label: 'Draft nudge', does: 'Has Claude draft a Gmail nudge to whoever owes it; nothing is sent.', key: 'n', risk: 'safe', icon: 'mail',
       askFirst: true, executes: true, sends: o => `POST /api/items/${o.row.id}/draft-email {revision}`,
@@ -221,7 +245,8 @@ addEventListener('DOMContentLoaded', () => {
       if (!REPOS && S.repos) S.repos().then(list => { REPOS = list; }, () => {});
     } catch (e) { FAILED = (e && e.message) || String(e); if (!ROWS) ROWS = null; }
     draw();
-    return !FAILED;
+    await readLeads();
+    return !FAILED && !LEADS_FAILED;
   }
   // Decide's views share the shell's one selection: another view takes the card off it, or p, k and d act on an idea no
   // one sees; Scoring clears only its own question (review of sd:11216).

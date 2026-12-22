@@ -38,14 +38,16 @@
     const ruled = RULED.get(d.note);
     if (ruled) return html`<p class="ruled"><span class="g-ok" aria-hidden="true">●</span> Ruled: ${ruled.option} · note #${ruled.id}</p>`;
     // sd:5064: a free-text question; a typed draft survives a redraw.
-    if (d.options.length < 2) {
-      const off = BUSY.has(d.note) ? html` disabled` : '';
-      return html`<form class="answer" data-note="${d.note}"><label class="sr" for="${`answer-${d.note}`}">${`Answer note ${d.note}`}</label><input id="${`answer-${d.note}`}" name="answer" autocomplete="off" maxlength="4000" placeholder="${d.options[0] || 'Your answer'}" value="${DRAFT.get(d.note) || ''}"${off}><button type="submit" class="btn sm"${off}>Answer</button></form>${refused(d)}`;
-    }
+    const off = BUSY.has(d.note) ? html` disabled` : '';
+    const box = hint => html`<form class="answer" data-note="${d.note}"><label class="sr" for="${`answer-${d.note}`}">${`Answer note ${d.note}`}</label><input id="${`answer-${d.note}`}" name="answer" autocomplete="off" maxlength="4000" placeholder="${hint}" value="${DRAFT.get(d.note) || ''}"${off}><button type="submit" class="btn sm"${off}>Answer</button></form>`;
+    if (d.options.length < 2) return html`${box(d.options[0] || 'Your answer')}${refused(d)}`;
     // sd:5306: the server names the recommended option; a filled button picks it, the others stay quiet in written order.
-    const off = BUSY.has(d.note) ? html` disabled` : '', rec = d.options[d.recommended];
+    // Pack sd:13858: a round-cap question (`free`) keeps its buttons and takes a ruling in a box too: one
+    // `N: fix|file|reject - reason` line per blocker (pack sd:13655), so a multi-line box, its placeholder `form`.
+    const area = hint => html`<form class="answer" data-note="${d.note}"><label class="sr" for="${`answer-${d.note}`}">${`Answer note ${d.note}, one line per blocker`}</label><textarea id="${`answer-${d.note}`}" name="answer" autocomplete="off" maxlength="4000" rows="${Math.min(8, hint.split('\n').length)}" placeholder="${hint}"${off}>${DRAFT.get(d.note) || ''}</textarea><button type="submit" class="btn sm"${off}>Answer</button></form>`;
+    const rec = d.options[d.recommended];
     return html`<div class="choices" role="group" aria-label="${`Choose for note ${d.note}`}">${rec != null ? html`<button type="button" class="btn sm" data-note="${d.note}" data-option="${d.recommended}" title="${rec}"${off}><span>Choose recommended</span></button>` : ''}${d.options.map((o, i) => html`<button type="button" class="btn quiet sm" data-note="${d.note}" data-option="${i}" title="${o}"${off}><span>${label(o)}</span></button>`)}</div>
-      ${refused(d)}`;
+      ${d.free ? area(d.form || '1: fix - reason') : ''}${refused(d)}`;
   }
 
   // A session id is long; its first block names it, as sd today prints it.
@@ -148,11 +150,11 @@
 
   function say(text) { const p = $('decisions-note'); p.textContent = text; p.hidden = !text; }
 
-  // i picks an option; words answer a free-text question.
+  // i picks an option; words answer a free-text question or a round-cap one (`free`).
   async function choose(note, i, words) {
     const d = (LIST || []).find(x => x.note === note);
     const option = words != null ? words.trim() : d && d.options.length >= 2 ? d.options[i] : undefined;
-    if (!d || BUSY.has(note) || RULED.has(note) || !option || (words != null) !== (d.options.length < 2)) return;
+    if (!d || BUSY.has(note) || RULED.has(note) || !option || (words != null ? !(d.options.length < 2 || d.free) : d.options.length < 2)) return;
     BUSY.add(note); REFUSED.delete(note); draw();
     try {
       const out = await window.shell.post('/api/decisions/answer', { item: d.item, note, revision: d.revision, option });

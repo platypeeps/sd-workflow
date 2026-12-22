@@ -14,7 +14,7 @@ stale the first time somebody added a file, which is how the nine accumulated.
 
 Three kinds of site exist, and the difference is not stylistic:
 
-* **The policy.** `bin/sd_lib.py` runs `git` for everything that can import
+* **The policy.** `lib/sd_pack/sd_lib.py` runs `git` for everything that can import
   it, with the timeout, no shell, and failure-is-None. Anything importable
   reaches `git` through `git_output` and appears nowhere below.
 * **The standalone hooks.** `bin/sd-handoff`, `bin/sd-handoff-restore` and
@@ -38,7 +38,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = REPO_ROOT / "bin"
 
 #: The one policy. Not a site to be justified -- it is what the others defer to.
-POLICY = "bin/sd_lib.py"
+POLICY = "lib/sd_pack/sd_lib.py"
 
 #: Hooks that cannot import the policy, and why. Each copies the timeout, and
 #: `test_every_copied_timeout_equals_the_policy_s` keeps the copies honest.
@@ -51,7 +51,7 @@ STANDALONE = {
 #: Call sites whose contract `git_output` cannot provide. The value is the
 #: thing it cannot provide, so a reader can check the claim rather than take it.
 #:
-#: `bin/sd_ship_remote.py` is a fourth variant -- it raises `Refusal` where
+#: `lib/sd_pack/sd_ship_remote.py` is a fourth variant -- it raises `Refusal` where
 #: `git_output` returns `None` -- and is absent here because it does not match
 #: the shape below: it builds its argv inside a generic `run()` that already
 #: carries a timeout, so nothing in it hands a `["git", ...]` literal to
@@ -59,25 +59,26 @@ STANDALONE = {
 #: still_a_git_runner`, which is the check that keeps this list from
 #: accumulating names nothing corresponds to.
 VARIANTS = {
-    "bin/sd_fleet.py": "reads `check-ignore` and `ls-files --error-unmatch`, whose exit 1 is the answer no; "
+    "lib/sd_pack/sd_fleet.py": "reads `check-ignore` and `ls-files --error-unmatch`, whose exit 1 is the answer no; "
                        "git_output folds exit 1 into a failure (sd:11964)",
-    "bin/sd_research_review.py": "reads `check-ignore -q`, whose exit 1 is the answer no, and tells a folder "
-                                 "with no repository from a failure by git's stderr (sd:11964)",
-    "bin/sd-size-report": "returns bytes, because it reads blobs",
-    "bin/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
+    "lib/sd_pack/sd_size_report_cli.py": "returns bytes, because it reads blobs",
+    "lib/sd_pack/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
                          "checkout reads no repository around it; git_output takes no env (sd:11441)",
-    "bin/sd_review_material.py": "needs NUL-delimited unstripped stdout; git_output strips",
+    "lib/sd_pack/sd_review_material.py": "needs NUL-delimited unstripped stdout; git_output strips",
     "bin/sd_install.py": "runs before any sibling is borrowed, and one call fetches",
-    "bin/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
-    "bin/sd_gate_run.py": "raises git's stderr as the gate's reason, and `worktree add` of a large tree outlasts 15 s",
-    "bin/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
-    "bin/sd_lane.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
+    "lib/sd_pack/sd_gate_run.py": "raises git's stderr as the gate's reason, and `worktree add` of a large tree outlasts 15 s",
+    "lib/sd_pack/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
+    "lib/sd_pack/sd_lane_base.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
                       "git_output folds into one None, and a fetch or push outlasts 15 s (sd:3282)",
-    "bin/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
+    "lib/sd_pack/sd_lane_checks.py": "reads diffs and blobs as bytes, pipes a patch into `apply --check` on a "
+                        "scratch index, and reads its exit 1 as the answer; moved from sd_lane.py (sd:11310)",
+    "lib/sd_pack/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
                               "fetch from GitHub outlasts 15 s (sd:3560)",
-    "bin/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
+    "lib/sd_pack/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
                              "unstripped paths, and a fetch or cherry-pick outlasts 15 s (pack sd:9709)",
-    "bin/sd_ship_hotfix.py": "reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
+    "lib/sd_pack/sd_review_lenses.py": "reads a changed document's blob as bytes and raises on a failed read; "
+                               "moved from sd_lib.py (sd:13871)",
+    "lib/sd_pack/sd_ship_hotfix.py":"reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
                              "(not an ancestor, differs), and a push outlasts 15 s (pack sd:12912)",
 }
 
@@ -85,7 +86,7 @@ VARIANTS = {
 def bin_sources() -> list[pathlib.Path]:
     """Every Python file under `bin/`, suffixed or not, from the filesystem."""
     found = []
-    for path in sorted(BIN.iterdir()):
+    for path in sorted([*BIN.iterdir(), *(BIN.parent / "lib" / "sd_pack").glob("*")]):
         if not path.is_file():
             continue
         if path.suffix == ".py":
@@ -132,7 +133,7 @@ def git_subprocess_sites() -> dict[str, list[tuple[int, bool]]]:
 def assigned_timeout(path: pathlib.Path, name: str = "GIT_TIMEOUT_SECONDS") -> int | None:
     """The timeout constant a file assigns, read from its AST.
 
-    Read rather than imported, both ends. Importing `bin/sd_lib.py` under a
+    Read rather than imported, both ends. Importing `lib/sd_pack/sd_lib.py` under a
     second name gives its frozen dataclasses a module they cannot look
     themselves up in -- the trap `tests/test_sd_handoff_rows.py` documents --
     and importing it under its own name would hand a second module object to

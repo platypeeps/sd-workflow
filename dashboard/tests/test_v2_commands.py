@@ -56,20 +56,20 @@ class OneDeclaration(unittest.TestCase):
 
     def test_a_page_that_registers_a_shared_command_loads_the_module_before_its_script(self):
         users = sorted(name for name, body in SCRIPTS.items() if re.search(r"window\.commands\b", body) and name != SHARED)
-        self.assertEqual(users, ["activity.js", "brief-details.js", "briefs.js", "contributions.js", "dependabot.js", "documents.js", "github.js", "health.js", "hoa.js", "home.js", "intake.js", "issues.js", "learning.js", "management.js", "notes.js", "report-details.js", "research.js",
-                                 "studio.js", "task-details.js", "tasks.js", "today-github.js", "today.js", "watches.js", "writing.js"])
+        self.assertEqual(users, ["activity.js", "brief-details.js", "briefs.js", "contributions.js", "decide-queue.js", "dependabot.js", "documents.js", "github.js", "health.js", "intake.js", "issues.js", "learning.js", "management.js", "notes.js", "report-details.js",
+                                 "task-details.js", "tasks.js", "today-github.js", "today.js"])
         # brief-details.js (sd:5620), report-details.js (sd:5636) and task-details.js (sd:5635, on HOA sd:5671) are modules, not pages: every
         # page that loads one loads the shared module first. today-github.js is GitHub's Pull requests view (sd:5633,
         # sd:5781), loaded by github.html. learning.js is Documents' Books and Videos (pack sd:7081), loaded by documents.html.
         # dependabot.js is GitHub's Dependabot view (pack sd:7515), loaded by github.html.
-        modules = {"brief-details.js": ["briefs.html", "hoa.html", "home.html", "place.html"], "report-details.js": ["health.html", "hoa.html", "home.html", "reports.html"],
+        modules = {"brief-details.js": ["briefs.html", "place.html"], "report-details.js": ["health.html", "reports.html"],
                    # sd:11304: Health > Jobs draws its last-7-days strip with report-details.js.
-                   "task-details.js": ["hoa.html", "home.html", "item.html", "place.html", "tasks.html", "today.html"],
+                   "task-details.js": ["item.html", "place.html", "tasks.html", "today.html"],
                    "today-github.js": ["github.html"], "learning.js": ["documents.html"], "dependabot.js": ["github.html"],
                    # pack sd:7682: the Issues page loads github.js for its read and Sync from GitHub.
                    "github.js": ["github.html", "issues.html"],
-                   # sd:11214: one watch's profile page, watch.html, loads the Watches script.
-                   "watches.js": ["watch.html", "watches.html"]}
+                   # sd:14362: Decide's Ideas takes the shared bulk Decline for the news leads.
+                   "decide-queue.js": ["decide.html"]}
         def scripts(page):
             return re.findall(r'<script src="/ui/([^"]+)"', page.read_text(encoding="utf-8"))
         for name in users:
@@ -165,7 +165,7 @@ class EveryCommandSaysWhatItDoes(unittest.TestCase):
 
     def test_the_scan_finds_the_shared_and_template_declarations(self):
         found = {i for text in SCRIPTS.values() for i, _ in declarations(text)}
-        for known in ("${on}.fix", "jobs.retry", "collector.sync", "${t}.snooze", "item.status.${s}", "piece.publish"):
+        for known in ("${on}.fix", "jobs.retry", "collector.sync", "${t}.snooze", "item.status.${s}"):
             with self.subTest(id=known):
                 self.assertIn(known, found)
 

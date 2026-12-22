@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -110,6 +111,24 @@ class TheReading(Merged):
                                        "wt-secret": "it holds ignored files that are not build output: .env",
                                        "wt-busy": f"a process works in {busy}/sub"})
         self.assertEqual(self.row()["removable"], [str(built)])
+
+    def test_a_check_virtualenv_is_build_output(self):
+        """sd:14555: a repository's check virtualenv, ignored by its own `*` file, kept a merged tree."""
+        checked = self.tree("checked")
+        (checked / ".venv-check" / "bin").mkdir(parents=True)
+        (checked / ".venv-check" / ".gitignore").write_text("*\n")
+        (checked / ".venv-check" / "bin" / "python").write_text("x")
+        self.assertEqual((self.kept(), (self.row() or {}).get("removable")), ({}, [str(checked)]))
+
+    def test_a_file_named_like_the_check_virtualenv_is_data(self):
+        """sd:14555 review: `.venv-check` is build output only as a folder; an ignored file of that name may
+        be the operator's only copy, so it keeps the tree."""
+        common = Path(git("-C", str(self.alpha), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "exclude").write_text(".venv-check\n")
+        root = self.tree("rootfile")
+        (root / ".venv-check").write_text("notes")
+        self.assertEqual(self.kept(), {"wt-rootfile": "it holds ignored files that are not build output: .venv-check"})
 
     def test_a_tree_a_live_session_holds_reads_as_kept_not_removable(self):
         """pack sd:6683: the read keeps a held tree, so Remove merged is not offered for a tree it would refuse."""
@@ -345,6 +364,40 @@ class TheWrite(Merged):
         self.assertIn("a live session holds it", answer["refused"][0]["why"])
         self.assertTrue(held.is_dir())
         self.assertNotEqual(git("ls-remote", str(self.origin), "refs/heads/feat/held"), "")
+
+    def test_a_read_only_mention_past_two_hours_keeps_nothing_and_a_newer_one_or_a_write_does(self):
+        """sd:14984: a passing mention by another live session kept a merged, clean tree for a day."""
+        trees = {name: self.tree(name) for name in ("old", "new", "wrote")}
+        for name, hours, mark in (("old", 2.1, {"mention": True}), ("new", 1.9, {"mention": True}), ("wrote", 23, {})):
+            at = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(timespec="seconds")
+            sessions.beat(self.connection, f"session-{name}", machine=this_host(), cwd=None, now=at,
+                          found=[{**entry, **mark} for entry in sessions.worktrees([str(trees[name])])])
+        row = self.row()
+        assert row is not None
+        answer = self.write(row["id"], row["revision"])
+        self.assertEqual(answer["done"], ["origin/feat/old", str(trees["old"])])
+        self.assertEqual(sorted(entry["name"] for entry in answer["refused"]), sorted([str(trees["new"]), str(trees["wrote"])]))
+        self.assertEqual([tree.is_dir() for tree in trees.values()], [False, True, True])
+
+    def test_the_pruning_sessions_own_hold_keeps_nothing(self):
+        """sd:14659: a session read a merged tree by path, then ran `sd builds prune`; its own hold kept the tree.
+        Excluded, it holds nothing; another live session's hold still keeps its tree."""
+        mine, theirs = self.tree("mine"), self.tree("theirs")
+        sessions.beat(self.connection, "session-own", machine=this_host(), cwd=None,
+                      found=sessions.worktrees([str(mine), str(theirs)]))
+        sessions.beat(self.connection, "session-other", machine=this_host(), cwd=None,
+                      found=sessions.worktrees([str(theirs)]))
+        own = ("session-own",)
+        found = health_collectors.merged_worktrees(Walk(30, "test"), [str(self.alpha)],
+                                                   health_collectors.merged_heads(self.connection, exclude=own))
+        from sd_dashboard import health_cleanup
+        answer = health_cleanup.remove_merged_worktrees(self.connection, found["revision"], [str(self.alpha)],
+                                                        exclude=own)
+        self.assertEqual(answer["done"], ["origin/feat/mine", str(mine)])
+        self.assertEqual([entry["name"] for entry in answer["refused"]], [str(theirs)])
+        self.assertIn("session-", answer["refused"][0]["why"])
+        self.assertNotIn("session-own", answer["refused"][0]["why"])
+        self.assertTrue(theirs.is_dir())
 
     def test_a_revision_from_another_row_or_a_tree_moved_since_the_read_is_stale(self):
         one = self.tree("one")

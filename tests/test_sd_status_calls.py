@@ -18,6 +18,7 @@ from tests.test_sd_pr_state import BIN, ToolFixture
 
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
+    sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 

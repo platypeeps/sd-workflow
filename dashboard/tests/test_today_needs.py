@@ -97,13 +97,23 @@ class TheBadge(ReportsCase):
         self.base_row("tip", "inbox", "A tip")
         self.base_row("market", "candidate", "Example Co")
         self.base_row("market", "active", "Watched Co")
+        self.base_row("lead", "inbox", "A lead")
         rows = [row for row in self.today()["needs"] if row["id"] == "triage"]
         self.assertEqual([(row["band"], row["what"], row["detail"]) for row in rows],
-                         [("queued", "4 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1")])
+                         [("queued", "5 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1 · News leads 1")])
         self.assertEqual(rows[0]["links"], [
-            {"label": "Blog Ideas", "n": 2, "href": "/writing#ideas"},
-            {"label": "Tips", "n": 1, "href": "/writing#tips"},
-            {"label": "Market Watch", "n": 1, "href": "/watches?stage=candidate"}])
+            {"label": "Blog Ideas", "n": 2, "href": "/sdw/writing#ideas"},
+            {"label": "Tips", "n": 1, "href": "/sdw/writing#tips"},
+            {"label": "Market Watch", "n": 1, "href": "/sdw/watches?stage=candidate"},
+            {"label": "News leads", "n": 1, "href": "/decide#view=ideas"}])
+
+    def test_today_links_no_page_the_sdw_plugin_took(self):
+        """pack sd:11262: Writing, Watches and Studio serve under /sdw from the plugin; core has no /writing."""
+        from pathlib import Path
+
+        js = (Path(now_screen.__file__).parent / "v2" / "static" / "today.js").read_text(encoding="utf-8")
+        self.assertNotRegex(js, r"['`]/(?:writing|watches|studio)\b")
+        self.assertIn("'/sdw/writing'", js)
 
     def test_no_decision_waiting_raises_no_row_and_a_failed_read_is_dark(self):
         self.assertNotIn("triage", [row["id"] for row in self.today()["needs"]])
@@ -322,14 +332,14 @@ class TheUnread(ReportsCase):
         self.assertEqual(self.dark(doc), {"dark:gate": ("broken", "gate", "gate could not be read", "sd gate status gave no answer")})
 
     def test_reports_or_mail_that_could_not_be_read_are_broken_rows(self):
-        from sd_dashboard import today_mail, today_reports
+        from sd_dashboard import now_screen, today_reports
 
         reports = {"problems": [], "problems_more": 0, "problems_capped": False, "problems_error": "database is locked",
                    "briefs": [], "briefs_more": 0, "briefs_error": "", "briefs_skipped": 0}
         mail = {"mail": [], "mail_more": 0, "mail_unread": [{"repo": "hoa", "reason": "alias board is not in aliases.conf"}],
                 "mail_error": ""}
         with mock.patch.object(today_reports, "document", return_value=reports), \
-                mock.patch.object(today_mail, "document", return_value=mail):
+                mock.patch.object(now_screen, "_mail", return_value=mail):
             doc = self.today()
         self.assertEqual(self.dark(doc), {
             "dark:reports": ("broken", "reports", "reports could not be read", "database is locked"),
@@ -353,7 +363,7 @@ class TheUnread(ReportsCase):
         """sd:5954: the dark rows a part read raised skipped the snooze, so they carried no `seen` and /api/snooze refused
         their Snooze. Each is split as Now's rows are: it carries a `seen`, a snooze holds it, and a snoozed one still
         names its lamp, so the lamp reads unknown (sd:5939)."""
-        from sd_dashboard import active_sessions, today_mail, today_reports
+        from sd_dashboard import active_sessions, now_screen, today_reports
         from sd_db import writes
         from test_now_screen import repo
 
@@ -369,7 +379,7 @@ class TheUnread(ReportsCase):
         cases = (("dark:lane", {"lanes": lane_down}), ("dark:gate", {"lanes": queue(gates={"error": "no answer"})}),
                  ("dark:repos", {"fleet": fleet}))
         with mock.patch.object(today_reports, "document", return_value=reports), \
-                mock.patch.object(today_mail, "document", return_value=mail), \
+                mock.patch.object(now_screen, "_mail", return_value=mail), \
                 mock.patch.object(active_sessions, "document", return_value=live):
             for row_id, seams in (*cases, ("dark:reports", {}), ("dark:mail", {}), ("dark:live", {})):
                 with self.subTest(row=row_id):
@@ -395,6 +405,57 @@ class TheUnread(ReportsCase):
 
         doc = self.today(lanes=odd)
         self.assertEqual(self.dark(doc), {"dark:lane": ("broken", "lane", "lane not read for pack", "pack: no reason given")})
+
+
+class ThePullAttentionGroup(ReportsCase):
+    """sd:14703: the open pr-attention reports fold into one look group row, as the flaky heads do; one stays a row."""
+
+    def pull(self, repo, number):
+        return self.report("pr-attention", f"r{repo}{number}",
+                           basis=f"review_requested https://github.com/{repo}/pull/{number}")
+
+    def test_three_pull_reports_are_one_group_and_another_report_stays_a_row(self):
+        pulls = [self.pull("example/alpha", 1), self.pull("example/beta", 2), self.pull("example/alpha", 3)]
+        other = self.report("nas-prune", "r1")
+        doc = self.today()
+        reports = [row for row in doc["needs"] if row.get("source") == "reports"]
+        self.assertEqual(sorted(row["id"] for row in reports), sorted(["group:pr-attention", f"report:{other}"]))
+        [group] = [row for row in reports if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["kind"], group["band"], group["lamp"], group["what"], group["detail"]),
+                         ("group", "look", "reports", "3 pull requests need attention",
+                          "example/alpha 2 · example/beta 1"))
+        self.assertEqual(sorted(m["id"] for m in group["members"]), sorted(f"report:{n}" for n in pulls))
+        self.assertTrue(all(m["pr_url"] and m["kind"] == "report" for m in group["members"]))
+        # The badge counts a group as one row, as the flaky group does.
+        self.assertEqual(doc["attention"], {"state": "caution", "n": 2, "what": "rows to look at"})
+
+    def test_reports_on_one_pull_count_as_one_pull_request(self):
+        """Review of sd:14703: two reports on one pull (another basis, or the URL in another case) counted as two pulls in
+        the headline and the repo totals. A report whose basis names no pull counts as one pull of no known repo."""
+        url = "https://github.com/example/alpha/pull/1"
+        self.report("pr-attention", "r1", basis=f"review_requested {url}")
+        self.report("pr-attention", "r2", basis=f"changes_requested {url}")
+        self.report("pr-attention", "r3", basis="review_requested https://github.com/Example/Alpha/pull/1")
+        self.pull("example/beta", 2)
+        [group] = [row for row in self.today()["needs"] if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["what"], group["detail"], len(group["members"])),
+                         ("2 pull requests need attention", "example/alpha 1 · example/beta 1", 4))
+        self.report("pr-attention", "r4", basis="review_requested a pull with no address")
+        [group] = [row for row in self.today()["needs"] if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["what"], group["detail"], len(group["members"])),
+                         ("3 pull requests need attention", "example/alpha 1 · example/beta 1", 5))
+
+    def test_two_reports_on_one_pull_are_one_pull_request(self):
+        url = "https://github.com/example/alpha/pull/1"
+        self.report("pr-attention", "r1", basis=f"review_requested {url}")
+        self.report("pr-attention", "r2", basis=f"changes_requested {url}")
+        [group] = [row for row in self.today()["needs"] if row["id"] == "group:pr-attention"]
+        self.assertEqual((group["what"], group["detail"]), ("1 pull request needs attention", "example/alpha 1"))
+
+    def test_one_pull_report_is_its_own_row(self):
+        item = self.pull("example/alpha", 1)
+        reports = [row["id"] for row in self.today()["needs"] if row.get("source") == "reports"]
+        self.assertEqual(reports, [f"report:{item}"])
 
 
 class TheFlakyHeads(ReportsCase):

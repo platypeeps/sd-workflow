@@ -15,8 +15,8 @@ Hand-narrowing was the wrong instrument. The repository already states what it
 runs, in three places that are maintained for other reasons:
 
 * the Makefile's public `.PHONY` targets,
-* the pack reference's `bin/sd_install.py` table (docs/pack-reference.md), one row per mode, with the mode's effect
-  written in the row,
+* Help's `bin/sd_install.py` list (dashboard/sd_dashboard/v2/help.md, Installer modes), one bullet per mode,
+  with the mode's effect written in the bullet,
 * the `mcp__github__*` tools a shipped skill's `SKILL.md` names.
 
 So the list is derived from those at run time and compared against the file. A
@@ -61,7 +61,7 @@ SETTINGS = REPO_ROOT / ".claude" / "settings.json"
 # A README row reads `| `bin/sd_install.py --flag` | What it does |`. The mode
 # is allowlisted unless the row itself says not to, so both filters below read
 # the document rather than a list of flags somebody kept in their head.
-INSTALL_ROW = re.compile(r"^\|\s*`(?:python3 )?bin/sd_install\.py ([^`]+)`\s*\|\s*([^|]+?)\s*\|$", re.M)
+INSTALL_ROW = re.compile(r"^- `(?:python3 )?bin/sd_install\.py ([^`]+)`: (.+?)\s*$", re.M)
 
 # A placeholder in the mode means it takes a path, and a path argument is the
 # thing that turns a repo-scoped grant into an arbitrary-path write:
@@ -121,9 +121,9 @@ def public_make_targets() -> list[str]:
 
 
 def readme_install_modes() -> list[tuple[str, str]]:
-    """Every `sd_install.py` mode the pack reference documents, as (mode, what it does)."""
+    """Every `sd_install.py` mode Help documents, as (mode, what it does)."""
 
-    return INSTALL_ROW.findall((REPO_ROOT / "docs" / "pack-reference.md").read_text(encoding="utf-8"))
+    return INSTALL_ROW.findall((REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8"))
 
 
 def grantable_install_modes() -> list[str]:
@@ -251,7 +251,7 @@ class PermissionAllowlistTests(unittest.TestCase):
         derived set and make the comparison above pass over anything."""
 
         self.assertNotEqual(public_make_targets(), [], "Makefile .PHONY not parsed")
-        self.assertNotEqual(readme_install_modes(), [], "pack reference install table not parsed")
+        self.assertNotEqual(readme_install_modes(), [], "Help's install list not parsed")
         self.assertNotEqual(read_only_surfaces(), [], "README surface table not parsed")
         self.assertNotEqual(list(REPO_ROOT.glob("skills/**/SKILL.md")), [],
                             "no skill entrypoints were enumerated")

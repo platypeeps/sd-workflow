@@ -1,6 +1,6 @@
 """Gate mode (sd:1918): under `SD_LOCAL_GATE=1` the Makefile provisions, never borrows.
 
-`bin/sd_local_gate.py` exports the variable; `.github/scripts/provision-gate-env.py`
+`lib/sd_pack/sd_local_gate.py` exports the variable; `.github/scripts/provision-gate-env.py`
 builds the in-tree environment, with no `sd_db`: the worktree's own `lib/` is the one copy (sd:3280). The dry runs here read what `make`
 would do and build nothing; the script is driven only down its refusals.
 """
@@ -94,10 +94,11 @@ class TheLibrary(unittest.TestCase):
 
 
 class NoLiveThirdPartyBinary(unittest.TestCase):
-    """sd:3486. The gate never depends on which opencode the machine holds: a
-    missing binary or a new major failed every pack gate through the skip check."""
+    """sd:3486. The gate never depends on which reviewer binary the machine
+    holds: a missing binary or a new major failed every pack gate through the
+    skip check."""
 
-    def test_the_gate_environment_builds_without_opencode(self) -> None:
+    def test_the_gate_environment_builds_without_a_reviewer_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             venv = pathlib.Path(tmp) / ".venv"
             venv.mkdir()
@@ -110,12 +111,11 @@ class NoLiveThirdPartyBinary(unittest.TestCase):
 
     def test_no_gate_module_skips_on_an_installed_binary(self) -> None:
         """A test that needs a third-party binary is an opt-in probe outside
-        `tests/test_*.py`, such as `tests/opencode_escape_probe.py`."""
+        `tests/test_*.py`."""
         gated = re.compile(r"^\s*@unittest\.skipUnless\(shutil\.which\(", re.MULTILINE)
         modules = [*(REPO_ROOT / "tests").glob("test_*.py"), *(REPO_ROOT / "tests" / "sd_db").glob("test_*.py")]
         found = sorted(path.name for path in modules if gated.search(path.read_text(encoding="utf-8")))
         self.assertEqual(found, [])
-        self.assertTrue(gated.search((REPO_ROOT / "tests" / "opencode_escape_probe.py").read_text(encoding="utf-8")))
 
 
 class TheRefusals(unittest.TestCase):

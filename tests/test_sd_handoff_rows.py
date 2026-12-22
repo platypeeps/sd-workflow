@@ -46,7 +46,9 @@ def load(name: str, filename: str | None = None):
     `SharedParserTests.test_docs_lint_imports_the_shared_parser` came to fail
     there while passing when its module was run alone.
     """
-    path = str(REPO_ROOT / "bin" / (filename or f"{name}.py"))
+    # A command in `bin/`, a helper module in `lib/sd_pack/` (sd:11310).
+    path = str(next(path for folder in ("bin", "lib/sd_pack")
+                    if (path := REPO_ROOT / folder / (filename or f"{name}.py")).is_file()))
     already = sys.modules.get(name)
     if already is not None and getattr(already, "__file__", None) == path:
         return already
@@ -230,7 +232,7 @@ class TheRenderedShape(RowCase):
 class TheBriefIsTheLibrarys(RowCase):
     """sd:234 PR 10: the hook injects `sd_db.note_brief`'s text and nothing else.
 
-    `bin/sd_handoff_rows.py` used to query and render the same rows itself,
+    `lib/sd_pack/sd_handoff_rows.py` used to query and render the same rows itself,
     which is the second reader the brief was written to retire. Each test here
     fails against a hook that renders its own.
     """
@@ -375,10 +377,13 @@ class TheRefusalNamesTheFault(unittest.TestCase):
         self.addCleanup(shutil.rmtree, directory, True)
         pack = Path(directory) / "pack"
         (pack / "bin").mkdir(parents=True)
+        (pack / "lib" / "sd_pack").mkdir(parents=True)
         for name in ("sd_lib.py", "sd_handoff_rows.py"):
-            (pack / "bin" / name).write_bytes((REPO_ROOT / "bin" / name).read_bytes())
+            # Where the checkout holds it: `bin/` or `lib/sd_pack/` (sd:11310).
+            source = next(path for path in (REPO_ROOT / "bin" / name, REPO_ROOT / "lib" / "sd_pack" / name)
+                          if path.is_file())
+            (pack / source.relative_to(REPO_ROOT)).write_bytes(source.read_bytes())
         site = pack / "lib"
-        site.mkdir(parents=True)
         if provisioned is not None:
             (site / "sd_db").mkdir()
             (site / "sd_db" / "__init__.py").write_text(provisioned, encoding="utf-8")
@@ -393,7 +398,7 @@ class TheRefusalNamesTheFault(unittest.TestCase):
         )
         result = subprocess.run(
             [sys.executable, "-S", "-c", script], capture_output=True, text=True,
-            env={**os.environ, "PYTHONPATH": str(pack / "bin")},
+            env={**os.environ, "PYTHONPATH": os.pathsep.join((str(pack / "bin"), str(pack / "lib" / "sd_pack")))},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -449,7 +454,7 @@ class TheHookStaysSilent(unittest.TestCase):
         self.addCleanup(setattr, sd_lib, "repo_declaration", original)
         sd_lib.repo_declaration = lambda root, kind: {"mode": "org", "issues": "read", "review": {"human": 1}}
         self.assertEqual(restore.policy_lines("/nowhere"),
-                         ["Repository policy (sd-db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
+                         ["Repository policy (sd db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
                           "merge=squash, issues=read, review=human(1)"])
         sd_lib.repo_declaration = lambda root, kind: None
         self.assertEqual(restore.policy_lines("/nowhere"), [])
@@ -470,7 +475,7 @@ class TheHookStaysSilent(unittest.TestCase):
         are not: they stay open until the work is done. Asserted on the source
         because there is no other way to prove a negative about every path.
         """
-        tree = ast.parse((REPO_ROOT / "bin" / "sd_handoff_rows.py").read_text("utf-8"))
+        tree = ast.parse((REPO_ROOT / "lib" / "sd_pack" / "sd_handoff_rows.py").read_text("utf-8"))
         for node in ast.walk(tree):
             # Docstrings say "add_note" and must keep saying it; what may not
             # appear is a call to one or a write in a SQL literal.
@@ -542,7 +547,7 @@ class TheWriter(RowCase):
         patched = mock.patch.dict(os.environ, {"HOME": str(self.home)})
         patched.start()
         self.addCleanup(patched.stop)
-        module = load("sd_note", "sd-note")
+        module = load("sd_note", "sd_note_cli.py")
         code = module.main(argv, out, err, cwd=str(self.root))
         return code, out.getvalue(), err.getvalue()
 
@@ -630,7 +635,7 @@ class TheLister(RowCase):
 
     def note(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        module = load("sd_note", "sd-note")
+        module = load("sd_note", "sd_note_cli.py")
         code = module.main(argv, out, err, cwd=str(self.root))
         return code, out.getvalue(), err.getvalue()
 
@@ -680,7 +685,7 @@ class TheLister(RowCase):
 
 def run_sd(argv: list[str]) -> tuple[int, str, str]:
     """`bin/sd`'s own `main`, with what it printed."""
-    module = load("sd_cli", "sd")
+    module = load("sd_main")  # bin/sd's body (sd:11310)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = module.main(argv)

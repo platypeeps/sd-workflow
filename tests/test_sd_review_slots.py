@@ -23,6 +23,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = REPO_ROOT / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 import sd_review_slots as slots  # noqa: E402
@@ -36,7 +37,8 @@ from tests.test_sd_review import (  # noqa: E402
 
 #: A holder: take a slot, say which, then hold it until killed.
 HOLDER = (
-    "import os, sys, time; sys.path.insert(0, sys.argv[1]); import sd_review_slots as s; "
+    "import os, sys, time; sys.path.insert(0, sys.argv[1]); "
+    "sys.path.insert(1, sys.argv[1].rpartition('/')[0] + '/lib/sd_pack'); import sd_review_slots as s; "
     "slot = s.take_review_slot(os.environ, lambda: None, stream=sys.stderr, label=sys.argv[2]); "
     "print(slot.report['slot'], flush=True); time.sleep(600)"
 )
@@ -135,7 +137,7 @@ class TheReviewHoldsASlot(ReviewFixture):
     def test_a_review_records_the_slot_it_held(self) -> None:
         report = sd_review.review(self.change(), namespace(), FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertEqual(report["review_slot"]["slots"], slots.DEFAULT_SLOTS, json.dumps(report)[:2000])
-        self.assertEqual(report["reviewed_by"], ["codex", "second"])  # two readers at once (sd:12530)
+        self.assertEqual(report["reviewed_by"], ["codex"])  # one reader below deep (sd:13592)
 
     def test_the_slot_is_free_once_the_review_returns(self) -> None:
         """`sd-review` holds the slot in a local of `review`, so returning frees it, as a `finally` did."""

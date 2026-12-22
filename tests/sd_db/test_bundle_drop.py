@@ -16,7 +16,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sd_db import build, build_run, operations, paths, runner, today, workflow, writes
+from sd_db import (
+    build,
+    build_run,
+    build_run_dispatch,
+    operations,
+    paths,
+    runner,
+    today,
+    workflow,
+    writes,
+)
+from sd_db.testing.family import patch_family, patch_family_multiple
 from sd_db.writes import add_note, create_build, record_state, upsert_repo
 
 from tests.clean_env import GIT_ISOLATION
@@ -24,7 +35,7 @@ from tests.clean_env import GIT_ISOLATION
 from .test_build import START, Case, Kill, Probe
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
-with mock.patch("sys.path", [str(BIN), *sys.path]):
+with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]):
     DROP = importlib.import_module("sd_bundle_drop")
 
 IDENTITY = {"GIT_AUTHOR_NAME": "operator", "GIT_AUTHOR_EMAIL": "operator@example.test",
@@ -77,12 +88,13 @@ class Repo(Case):
         git(work, "add", "-A")
         git(work, "commit", "-q", "-m", message)
 
-    def bundle(self, cite_second=True):
+    def bundle(self, cite_second=True, asks=False, release=True, who="operator"):
         """Three items built on one branch, ended blocked: the lead's commit, the second's, a review fix citing the
         lead, the third's. (items, build ids, run). `cite_second` False: the second's commit is an
-        uncited edit of the lead's file instead."""
+        uncited edit of the lead's file instead. `asks`: the run ends with a question of its own, on the lead.
+        `who` queues it."""
         items = [self.item(repo=str(self.repo)) for _ in range(3)]
-        build.queue(self.db, items, who="operator")
+        build.queue(self.db, items, who=who)
         run = self.claim()
         work = Path(run["work_path"])
         git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
@@ -93,11 +105,17 @@ class Repo(Case):
             self.commit(work, "a.txt", "second\n", "fix: second")
         self.commit(work, "a.txt", "lead fixed\n", f"fix: review round\n\nLane review fix, repo sd:{items[0]}")
         self.commit(work, "c.txt", "third\n", f"feat: third\n\nCloses: sd:{items[2]}")
-        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
-        build.end(self.db, run["id"], "blocked", "3 review rounds left blockers: a.txt:1 lead")
-        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, run["id"], "blocked", "3 review rounds left blockers: a.txt:1 lead",
+                  question=f"Build run {run['id']} cannot rule on: x\nOption: A (Recommended)\nOption: B" if asks else None)
+        if release:
+            self.release()
         ids = [member["id"] for member in build.run(self.db, run["id"])["members"]]
         return items, ids, run
+
+    def release(self):
+        """The reap reads the supervisor gone and releases the ended run."""
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
 
     def delivers(self, item, name="1.txt", text="1\n"):
         """origin/main lands `item`'s work in a squash whose trailer delivers it, as `sd-ship` writes one."""
@@ -194,7 +212,7 @@ class Drop(Repo):
         old = git(work, "rev-parse", "HEAD")
         for item in (items[1], items[0]):
             with self.subTest(item=item), \
-                    mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+                    patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                     self.assertRaisesRegex(build.BuildRefused, "changed"):
                 DROP.drop_item(self.db, build, item, who="operator")
             self.assertEqual((git(work, "rev-parse", "HEAD"), git(work, "branch", "--show-current")),
@@ -507,7 +525,7 @@ class DropRound7(Repo):
             real(*args, **kwargs)
             raise KeyboardInterrupt
 
-        with mock.patch.object(build, "drop_writes", side_effect=committed_then_interrupted), \
+        with patch_family(build, "drop_writes", side_effect=committed_then_interrupted), \
                 self.assertRaises(KeyboardInterrupt):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertEqual(self.files(work), ["README", "a.txt", "c.txt"])
@@ -638,7 +656,7 @@ class DropRound11(Repo):
                                (f"{build.ALONE}operator: {build.DROPPED}{plan['run']}", plan["build"]))
             raise sqlite3.OperationalError("database is locked")
 
-        with mock.patch.object(build, "drop_writes", side_effect=commit_fails), \
+        with patch_family(build, "drop_writes", side_effect=commit_fails), \
                 self.assertRaises(sqlite3.OperationalError):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertFalse(self.db.in_transaction)
@@ -670,7 +688,7 @@ class DropRound12(Repo):
         self.db.execute("UPDATE repo SET lane_host = ? WHERE path = ?", (lane, str(self.repo)))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        return mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        return patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                    hub_host=mock.Mock(return_value="hub"))
 
     def moved_lane_refuses(self, index):
@@ -751,7 +769,7 @@ class DropRound14(Repo):
     def test_a_refused_drop_releases_its_reserved_lead(self):
         items, ids, run = self.bundle()
         before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
-        with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+        with patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 self.assertRaises(build.BuildRefused):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
@@ -767,8 +785,9 @@ class DropRound14(Repo):
         again = self.claim()
         # The claim opens the new lead's first run a while after the drop: at test speed both share one second.
         self.db.execute("UPDATE runner_run SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (again["id"],))
-        # The brief carries the body lint argv (sd:11664): the fake tools name one.
-        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"]),
+        # The brief carries the body lint argv (sd:11664) and reads the build's base (sd:14564): the fake tools
+        # name a lint and a git.
+        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"], git=["git"]),
                                           log_root=self.root / "logs", cited=mock.Mock(), environ={})
         findings = supervisor.brief()["findings"]
         self.assertIn("already holds the commits of an earlier run", findings)
@@ -835,8 +854,9 @@ class DropRound16(Repo):
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         again = self.claim()
         self.assertEqual(again["build"], lead)
-        # The brief carries the body lint argv (sd:11664): the fake tools name one.
-        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"]),
+        # The brief carries the body lint argv (sd:11664) and reads the build's base (sd:14564): the fake tools
+        # name a lint and a git.
+        supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"], git=["git"]),
                                           log_root=self.root / "logs", cited=mock.Mock(), environ={})
         self.assertIn(f"sd:{items[1]} left this bundle", supervisor.brief()["findings"])
 
@@ -846,11 +866,11 @@ class DropRound16(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        with mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        with patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                  hub_host=mock.Mock(return_value="hub")):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
-        with mock.patch.object(build, "hub_host", return_value="hub"):
+        with patch_family(build, "hub_host", return_value="hub"):
             for _ in range(3):
                 claimed = self.claim(hosts=frozenset({"sat-b"}))
                 if claimed is not None:
@@ -871,7 +891,7 @@ class DropRound17(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        with mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        with patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                  hub_host=mock.Mock(return_value="hub")):
             return DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
 
@@ -886,7 +906,7 @@ class DropRound17(Repo):
                 lead = self.on_sat_a(items, run)
                 self.db.execute(sql, (lead,))
                 self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
-                with mock.patch.object(build, "hub_host", return_value="hub"):
+                with patch_family(build, "hub_host", return_value="hub"):
                     claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
                 self.assertNotIn(lead, [one["build"] for one in claimed if one])
 
@@ -906,7 +926,7 @@ class DropRound18(Repo):
                 return subprocess.CompletedProcess(["git", *argv], 1, "", "error: example failure")
             return real(*argv, cwd=cwd, check=check)
 
-        with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+        with patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 mock.patch.object(DROP, "_git", side_effect=stuck), \
                 self.assertRaisesRegex(DROP.DropRefused, f"repo-build-{lead}"):
             DROP.drop_item(self.db, build, items[1], who="operator")
@@ -919,7 +939,7 @@ class DropRound18(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        with mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        with patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                  hub_host=mock.Mock(return_value="hub")):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
             first = self.claim(hosts=frozenset({"sat-a"}))
@@ -929,7 +949,7 @@ class DropRound18(Repo):
             build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
             build.retry(self.db, lead, who="operator")
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
-        with mock.patch.object(build, "hub_host", return_value="hub"):
+        with patch_family(build, "hub_host", return_value="hub"):
             claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
         self.assertNotIn(lead, [one["build"] for one in claimed if one])
 
@@ -1047,8 +1067,8 @@ class DropRound21(Repo):
         items, (lead, member) = self.kept()
         other = self.move(items[1])
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(other),))
-        with mock.patch.object(build, "dispatcher_gone", return_value=None), \
-                mock.patch.object(build, "dispatcher_stuck", return_value=None):
+        with patch_family(build, "dispatcher_gone", return_value=None), \
+                patch_family(build, "dispatcher_stuck", return_value=None):
             self.assertNotIn(lead["id"], self.claims())
         self.blocked_naming(lead["id"], items[1])
         row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (member["id"],)).fetchone()
@@ -1109,7 +1129,7 @@ class DropRound24(Repo):
         git(self.repo, "worktree", "add", "-q", "-b", "elsewhere", str(other), "origin/main")
         admin = Path(git(other, "rev-parse", "--absolute-git-dir"))
         other.rename(self.root / "unmounted")  # its volume went away; git reads it as prunable
-        with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+        with patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 self.assertRaisesRegex(build.BuildRefused, "changed"):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.unmade(run)
@@ -1171,7 +1191,7 @@ class Advisories(Repo):
     """pack sd:9863: the review advisories on bundle drop (pack sd:9709)."""
 
     def end(self, run, detail="fixture"):
-        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
         build.end(self.db, run["id"], "blocked", detail)
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
 
@@ -1448,7 +1468,7 @@ class DropWait(Repo):
         # lands a second after the drop, as it did under a loaded gate (sd:11471).
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (items[2],))
         tick = (datetime.fromisoformat(build.clock()) + timedelta(seconds=1)).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=tick), \
+        with patch_family(build, "clock", return_value=tick), \
                 mock.patch.object(runner, "now", return_value=tick):
             queued = build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [lead])
@@ -1540,7 +1560,7 @@ class DropWait(Repo):
         self.assertIsNone(self.claim(), "B waits on A")
         # A second after the drop, as under a loaded gate (sd:11471).
         tick = (datetime.fromisoformat(build.clock()) + timedelta(seconds=1)).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=tick), \
+        with patch_family(build, "clock", return_value=tick), \
                 mock.patch.object(runner, "now", return_value=tick):
             queued = build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [lead])
@@ -1565,7 +1585,7 @@ class DropLaneMove(Repo):
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
         def on(host):
-            return mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({host})),
+            return patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({host})),
                                        hub_host=mock.Mock(return_value="hub"))
         with on("sat-a"):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
@@ -1702,6 +1722,19 @@ class LaneFailedRepo(Repo):
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             ("lane:v1:example/repo:e1", build.clock(), json.dumps(body)))
 
+    def cancelled_bundle(self):
+        items = [self.item(repo=str(self.repo)) for _ in range(3)]
+        build.queue(self.db, items, who="operator")
+        run = self.claim()
+        work = Path(run["work_path"])
+        git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
+        for item, name in zip(items, ("a.txt", "b.txt", "c.txt"), strict=True):
+            self.commit(work, name, f"{name}\n", f"feat: {name}\n\nCloses: sd:{item}")
+        build.write(self.db, run["id"], step="building", supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, run["id"], "cancelled", "operator cancelled")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        return items, run
+
     def newest(self):
         return json.loads(self.db.execute("SELECT body FROM state WHERE key = 'lane:v1:example/repo:e1' "
                                           "ORDER BY id DESC LIMIT 1").fetchone()[0])
@@ -1743,19 +1776,6 @@ class DropMemberReads(LaneFailedRepo):
     takes an item's status under its park (`_under_parks`, sd:11275), a lane-failed bundle keeps the members Fix
     sends back (`_send_back_candidates`), a done lead's own close does not hide its entry, and a member set aside
     keeps its question's hold."""
-
-    def cancelled_bundle(self):
-        items = [self.item(repo=str(self.repo)) for _ in range(3)]
-        build.queue(self.db, items, who="operator")
-        run = self.claim()
-        work = Path(run["work_path"])
-        git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
-        for item, name in zip(items, ("a.txt", "b.txt", "c.txt"), strict=True):
-            self.commit(work, name, f"{name}\n", f"feat: {name}\n\nCloses: sd:{item}")
-        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
-        build.end(self.db, run["id"], "cancelled", "operator cancelled")
-        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
-        return items, run
 
     def hand_park(self, item, status):
         self.db.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', "
@@ -1829,6 +1849,82 @@ class DropMemberReads(LaneFailedRepo):
         self.assertEqual(self.statuses(items[2:]), ["blocked"])
         self.drop(run, items[1])
         self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+
+    def test_a_drop_refuses_while_the_runs_question_waits_on_the_lead(self):
+        """sd:13852 lane review: the run's question sits on the lead alone, and the drop read it for the members
+        set aside only: it queued the dropped member and the kept ones before the operator answered. It refuses
+        before the split, whichever item is dropped, and writes nothing; once answered, one Retry on the lead
+        moves the whole bundle."""
+        for at in (0, 1):
+            with self.subTest(dropped=at):
+                self.setUp()
+                items, ids, run = self.bundle(asks=True)
+                before = self.rows()
+                with self.assertRaisesRegex(DROP.DropRefused, f"Drop refused: its lead sd:{items[0]} waits on question"):
+                    DROP.drop_item(self.db, build, items[at], who="operator")
+                self.assertEqual(self.rows(), before)
+                self.unmade(run)
+                asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+                add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
+                self.assertEqual([row["item"] for row in build.retry(self.db, ids[0], who="operator")["queued"]], items)
+
+    def test_a_drop_carries_the_bundles_ruling_to_each_side(self):
+        """Blocker 1 of the round-cap ruling #138947 on sd:13852: the run's question sat on the lead, and its
+        answer with it. A drop queues the kept items under a new build, whose window opens after the answer, and
+        the carried path left out a run's own lead: the kept lead's brief lost the ruling, and the dropped
+        member alone read it. Each item of the bundle that was asked carries it, whichever item is dropped."""
+        for at in (0, 1):
+            with self.subTest(dropped=at):
+                self.setUp()
+                items, ids, run = self.bundle(asks=True)
+                asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+                answer = add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A - fix a.txt")
+                queued = DROP.drop_item(self.db, build, items[at], who="operator")
+                self.assertEqual(queued[-1]["item"], items[at])
+                for entry in queued:
+                    bundle = queued[-1 if entry["item"] == items[at] else 0]["id"]
+                    self.assertEqual([note["id"] for note in build.carried_rulings(self.db, entry["item"], bundle)],
+                                     [answer], f"sd:{entry['item']} under build {bundle}")
+                again = self.claim()
+                self.assertEqual(again["build"], queued[0]["id"])
+                supervisor = build_run.Supervisor(self.db, again["id"], tools=mock.Mock(lint=["sd-docs-lint"], git=["git"]),
+                                                  log_root=self.root / "logs", cited=mock.Mock(), environ={})
+                findings = supervisor.brief()["findings"]
+                self.assertEqual(findings.count(f"- sd:{items[0]}, carried ruling #{answer}: Ruling on note "
+                                                f"#{asked}: A - fix a.txt"), 1, findings)
+
+    def test_a_drop_of_a_done_lead_waits_on_the_runs_question_too(self):
+        """sd:13852 class pass: a done lead drops out and queues nothing of its own, so no check of the dropped
+        item stopped the kept members."""
+        items, _, _ = self.bundle(asks=True)
+        writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand", unpark=True)
+        with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{items[0]} waits on question note"):
+            build.drop_plan(self.db, items[0])
+
+    def test_a_drop_refuses_in_a_lane_failed_bundle_while_the_runs_question_waits(self):
+        items, run = self.lane_failed_bundle(cited=2)
+        add_note(self.db, items[0], "question", f"Build run {run['id']} cannot rule on: x\nOption: A (Recommended)\nOption: B")
+        before = self.rows()
+        with self.assertRaisesRegex(DROP.DropRefused, "waits on question note"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.assertEqual(self.rows(), before)
+
+    def rows(self):
+        """Every item's status and park and every build row, to show a refusal wrote nothing."""
+        return [[tuple(row) for row in self.db.execute(read)] for read in (
+            "SELECT id, status, fields FROM item ORDER BY id", "SELECT id, item, status, result FROM build ORDER BY id")]
+
+    def test_a_member_set_aside_is_not_parked_by_a_lead_question_that_is_not_the_runs(self):
+        """sd:13852 review round 2: the drop read every question on the lead as the run's. The lead's own
+        question, another run's, or one whose body only starts like this run's id, parks no member set aside."""
+        for body in ("Which store?", "Build run other-run cannot rule on: x", "Build run {run}0 cannot rule on: x"):
+            with self.subTest(body):
+                self.setUp()
+                items, run = self.lane_failed_bundle(cited=2)
+                add_note(self.db, items[0], "question",
+                         body.format(run=run["id"]) + "\nOption: A (Recommended)\nOption: B")
+                self.drop(run, items[1])
+                self.assertEqual(self.park_from(items[2]), ("ready", None))
 
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
@@ -1907,3 +2003,257 @@ class DropHeldElsewhere(LaneFailedRepo):
         new = self.drop(run, items[1])
         self.assertEqual(self.files(new), ["README", "a.txt"])
         self.assertEqual(self.state(items[2]), held)
+
+
+class DropDeadBundle(LaneFailedRepo):
+    """sd:13934: a drop that takes the lead out, or moves it under a new one, ends the old bundle. A member it left
+    without `ALONE` (done and reopened since, or held by a lane entry elsewhere) read as that bundle's, so once
+    the lead had no newer build its Build was a Retry of the old branch, and Drop and Retry took the dead bundle."""
+
+    def dead(self):
+        """(items, run): a cancelled bundle whose done lead dropped and reopened with a question, so no newer build
+        of it stands; the second item kept, the third held by a lane entry elsewhere, cancelled since."""
+        items, run = self.cancelled_bundle()
+        # Its cancelled run left the second blocked, which is what a done lead's drop keeps.
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE item = ?", (items[1],))
+        writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand")
+        self.delivers(items[0], "a.txt", "a.txt\n")
+        self.entry_of(items[2], "failed")
+        DROP.drop_item(self.db, build, items[0], who="operator")
+        self.entry_of(items[2], "cancelled")
+        for item in (items[0], items[2]):
+            writes.transition(self.db, item, "ready", who="operator", unpark=True, reason="reopened")
+        add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        result = self.db.execute("SELECT result FROM build WHERE id = ?", (self.row(run, items[2]),)).fetchone()[0]
+        self.assertFalse((result or "").startswith(build.ALONE), "the drop left its row as it was")
+        return items, run
+
+    def entry_of(self, item, status):
+        body = {"id": "e2", "item": item, "closes": [], "status": status, "branch": "hand/sd-split"}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:e2", build.clock(), json.dumps(body)))
+
+    def row(self, run, item):
+        return self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?)",
+                               (item, run["build"], run["build"])).fetchone()[0]
+
+    def builds_fresh(self, run, item):
+        queued = build.queue_again(self.db, [item], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [item])
+        self.assertGreater(queued[0]["id"], self.row(run, item), "a new build, not the old bundle's row")
+        self.assertIsNone(self.db.execute("SELECT parent FROM build WHERE id = ?", (queued[0]["id"],)).fetchone()[0])
+        return queued[0]["id"]
+
+    def test_a_member_held_elsewhere_builds_fresh(self):
+        items, run = self.dead()
+        self.builds_fresh(run, items[2])
+
+    def test_a_member_done_and_reopened_builds_fresh(self):
+        items, ids, run = self.bundle()
+        for item, name, text in ((items[2], "c.txt", "third\n"), (items[0], "a.txt", "lead fixed\n")):
+            writes.transition(self.db, item, "done", who="operator", reason="landed by hand")
+            self.delivers(item, name, text)
+        DROP.drop_item(self.db, build, items[0], who="operator")
+        for item in (items[0], items[2]):
+            writes.transition(self.db, item, "ready", who="operator", unpark=True, reason="reopened")
+        self.builds_fresh(run, items[2])
+
+    def test_a_press_cancelled_before_it_ran_does_not_bring_the_dead_bundle_back(self):
+        items, run = self.dead()
+        pressed = self.builds_fresh(run, items[2])
+        operations.cancel_build(self.db, pressed, who="operator",
+                                expected_revision=operations.build_state(self.db, pressed)["revision"])
+        self.assertFalse(build._retry_takes(self.db, run["build"], "cancelled"))
+        self.assertGreater(self.builds_fresh(run, items[2]), pressed)
+
+    def test_the_reopened_lead_builds_fresh(self):
+        items, run = self.dead()
+        self.db.execute("DELETE FROM note WHERE item = ? AND kind = 'question'", (items[0],))
+        self.builds_fresh(run, items[0])
+
+    def test_drop_and_retry_refuse_the_dead_bundle_and_write_nothing(self):
+        items, run = self.dead()
+        before = list(self.db.iterdump())
+        for act in (lambda: build.drop_plan(self.db, items[2]),
+                    lambda: build.retry(self.db, run["build"], who="operator")):
+            with self.assertRaisesRegex(build.BuildRefused, "its lead left it in a bundle drop; Build its items"):
+                act()
+        self.assertEqual(list(self.db.iterdump()), before)
+
+    def test_a_skipped_leads_bundle_still_retries(self):
+        """A lead its run skipped reads `ALONE` too, and its bundle stands: only a drop's mark ends one."""
+        items, run = self.cancelled_bundle()
+        self.db.execute("UPDATE build SET result = ? WHERE id = ?",
+                        (f"{build.SKIPPED_ALONE}{run['id']}: no commit; the builder: sd:1 dropped from build run", run["build"]))
+        self.assertTrue(build.retry_state(self.db, {"id": run["id"], "build": run["build"]})["allowed"])
+
+
+class RoundCapSplit(Repo):
+    """sd:15113: at the round cap, the members the cap does not name leave the bundle in one drop and each
+    builds alone; the capped ones stay on a new lead, and the run's own question is resolved with the drop."""
+
+    def cap_question(self, run, lead):
+        return add_note(self.db, lead, "question", (
+            f"Build run {run['id']}: past the cap of 3 blocking review rounds per item (sd:{lead} 4), so no fix "
+            "round runs. Rule every blocker below:\n1. a.txt:1 a blocker\n"
+            "Option: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"))
+
+    def split(self, run, items, capped, asked=None):
+        """The split `FixSteps.capped_end` leaves for the dispatch tick, then the tick's split; the runs split."""
+        asked = asked or self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'question'",
+                                         (items[0],)).fetchone()[0]
+        uncapped = [item for item in items if item not in capped]
+        if uncapped:
+            record_state(self.db, "checkpoint", key=f"{build_run_dispatch.CAP_SPLIT}{run['id']}",
+                         body={"question": asked, "items": uncapped})
+        return build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db))
+
+    def open_splits(self):
+        return self.db.execute("SELECT COUNT(*) FROM state WHERE kind = 'checkpoint' AND key LIKE "
+                               "'build-cap-split:%' AND resolved_at IS NULL").fetchone()[0]
+
+    def test_a_held_run_splits_only_once_the_reap_releases_it(self):
+        """The blocker on build/sd-4589: the supervisor split its own run, whose lease it still held, so every
+        drop refused. The tick waits for the release, then splits once."""
+        items, ids, run = self.bundle(release=False)
+        asked = self.cap_question(run, items[0])
+        self.assertEqual(self.split(run, items, [items[0]], asked), [])
+        self.assertEqual(self.open_splits(), 1, "a held run keeps its split for a later tick")
+        self.assertFalse(self.resolved(asked))
+        self.release()
+        self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [run["id"]])
+        self.assertTrue(self.resolved(asked))
+        self.assertEqual(self.latest(items[1])["status"], "queued")
+        self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [], "once")
+        self.assertEqual(self.open_splits(), 0)
+
+    def latest(self, item):
+        return self.db.execute("SELECT id, status, parent FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
+                               (item,)).fetchone()
+
+    def resolved(self, note):
+        return self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0] is not None
+
+    def test_a_set_drop_takes_two_members_out_in_one_split(self):
+        items, ids, run = self.bundle()
+        lead_id = self.next_lead()
+        queued = DROP.drop_item(self.db, build, items[1], also=(items[2],), who="operator")
+        new = Path(run["work_path"]).parent / f"repo-build-{lead_id}"
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual([entry["item"] for entry in queued], [items[0], items[1], items[2]])
+        self.assertEqual(queued[0]["id"], lead_id)
+        for item in items[1:]:
+            row = self.latest(item)
+            self.assertEqual((row["status"], row["parent"]), ("queued", None), "each builds alone")
+            [left] = [body for (body,) in self.db.execute(
+                "SELECT body FROM note WHERE item = ? AND body LIKE 'Bundle drop: sd:%'", (item,))]
+            self.assertIn(f"Bundle drop: sd:{item} left build {ids[0]}", left)
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"cancelled"})
+
+    def test_a_capped_run_drops_its_uncapped_members(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        lead_id = self.next_lead()
+        self.assertEqual(self.split(run, items, [items[0]]), [run["id"]])
+        self.assertTrue(self.resolved(asked), "the drop resolves the run's own question")
+        new = Path(run["work_path"]).parent / f"repo-build-{lead_id}"
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.latest(items[0])["id"], lead_id)
+        for item in items[1:]:
+            self.assertEqual(self.latest(item)["status"], "queued")
+        notes = [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ?", (items[0],))]
+        self.assertTrue(any(body.startswith(f"Round-cap split: question note #{asked} resolved") for body in notes))
+        self.assertFalse(any(build.picked(self.db, self.latest(item)["id"]) for item in items), "pressed by hand")
+
+    def picked_split(self):
+        """An auto-pickup bundle, on since before it, split at the round cap by the tick, its lead capped:
+        (items, the new builds by item)."""
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        items, ids, run = self.bundle(who=build.PICKUP)
+        self.cap_question(run, items[0])
+        self.assertIsNone(build.stop_on_blocks(self.db), "one blocked bundle stops nothing")
+        self.assertEqual(self.split(run, items, [items[0]]), [run["id"]])
+        return items, {item: self.latest(item)["id"] for item in items}
+
+    def test_a_cap_split_between_two_blocked_auto_pickup_bundles_still_stops_it(self):
+        """sd:15139, lane review of build/sd-4600: the split cancels the first bundle's blocked rows, so when a
+        second auto-pickup bundle blocked, the stop rule read it as the first and auto-pickup stayed on."""
+        items, new = self.picked_split()
+        second = self.claim()  # the second auto-pickup bundle: one the split queued, claimed and ended blocked
+        self.assertIn(second["build"], new.values())
+        build.end(self.db, second["id"], "blocked", "1 review round left blockers: a.txt:1 lead")
+        self.assertIn("ended blocked in a row", build.stop_on_blocks(self.db) or "")
+        self.assertFalse(build.pickup_state(self.db)["on"])
+
+    def test_each_build_of_an_auto_pickup_split_merges_into_the_health_check(self):
+        """sd:15140, lane review of build/sd-4600: the new lead and each member built alone were queued in the
+        split's name, so `picked` read them as pressed and their merges skipped the health check."""
+        items, new = self.picked_split()
+        steps = []
+        for _ in items:
+            bundle = self.claim()
+            build.write(self.db, bundle["id"], step="enqueuing")
+            build.enqueued(self.db, bundle["id"])
+            self.assertTrue(build.merged(self.db, build.run(self.db, bundle["id"])))
+            steps.append((bundle["build"], build.run(self.db, bundle["id"])["step"]))
+        self.assertEqual(sorted(steps), sorted((ident, "checking") for ident in new.values()))
+
+    def test_an_uncapped_lead_builds_alone_and_a_capped_member_leads(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        lead_id = self.next_lead()
+        self.split(run, items, [items[1]])
+        self.assertTrue(self.resolved(asked))
+        self.assertEqual(self.latest(items[1])["id"], lead_id)
+        self.assertEqual(self.files(Path(run["work_path"]).parent / f"repo-build-{lead_id}"), ["README", "b.txt"])
+        for item in (items[0], items[2]):
+            self.assertEqual(self.latest(item)["status"], "queued", "the open question holds no dropped item")
+
+    def test_the_split_passes_over_only_its_own_question(self):
+        items, ids, run = self.bundle(asks=True)
+        asked = self.cap_question(run, items[0])
+        self.assertEqual(self.split(run, items, [items[0]], asked), [])
+        self.assertEqual(self.open_splits(), 0, "one try: a refused split is not tried again")
+        self.assertFalse(self.resolved(asked), "the question stands for the whole bundle")
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
+        self.unmade(run)
+        [said] = [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%refused%'", (items[0],))]
+        self.assertIn(f"Question note #{asked} holds the whole bundle", said)
+        # Named directly, a note that is no round-cap question of this run passes nothing.
+        other = add_note(self.db, items[0], "question", "a question by hand\nOption: A (Recommended)\nOption: B")
+        with self.assertRaisesRegex(DROP.DropRefused, f"note #{other} is no open round-cap question"):
+            DROP.drop_item(self.db, build, items[1], asked=other, who="operator")
+
+    def test_an_answer_before_the_writes_refuses_the_split(self):
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        real = DROP.split_branch
+
+        def answered(plan, done):
+            add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: 1: fix - an input")
+            return real(plan, done)
+
+        with mock.patch.object(DROP, "split_branch", answered):
+            self.split(run, items, [items[0]], asked)
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
+        self.assertEqual(self.statuses(items), ["blocked"] * 3)
+        self.unmade(run)
+
+    def test_a_member_with_an_open_question_is_not_split_off(self):
+        """The lane blocker on build/sd-4589, and the review's of build/sd-4600: at the cap, a member whose own
+        question waits on the operator neither builds alone nor rides the new lead, whose fresh claim would read
+        questions from its own start and deliver the member unanswered. It waits aside, parked, as Retry parks
+        one; its commit stays on the old branch."""
+        items, ids, run = self.bundle()
+        asked = self.cap_question(run, items[0])
+        own = add_note(self.db, items[1], "question", "which shape?\nOption: A (Recommended)\nOption: B")
+        lead_id = self.next_lead()
+        self.assertEqual(self.split(run, items, [items[0]], asked), [run["id"]])
+        self.assertFalse(self.resolved(own))
+        self.assertEqual(self.latest(items[1])["id"], ids[1], "no new build takes it: not alone, not on the lead")
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (items[1],)).fetchone()[0], "parked")
+        self.assertEqual(self.files(Path(run["work_path"]).parent / f"repo-build-{lead_id}"), ["README", "a.txt"])
+        self.assertEqual(self.latest(items[2])["status"], "queued")
+        self.assertIsNone(self.latest(items[2])["parent"], "the other member builds alone")

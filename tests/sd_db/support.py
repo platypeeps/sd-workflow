@@ -27,13 +27,22 @@ PACK = Path(__file__).resolve().parents[2]
 #: The folder that holds `sd_db`, `_build.py` and `pyproject.toml`: system's
 #: `local-sd-db` before the move (sd:3278).
 LIB = PACK / "lib"
-#: The entrypoint that replaced `local-sd-db/sd-db.sh` (sd:3285).
-SD_DB = PACK / "bin" / "sd-db"
+#: The entrypoint whose `db` group runs the database verbs (sd:3285, sd:11278).
+SD = PACK / "bin" / "sd"
+
+
+def isolated_lanes(environment: dict[str, str], root: Path) -> dict[str, str]:
+    """`environment` for a test that runs the backup verb: the nightly prune removes old lane logs under the
+    lane root, so the root is the test's own `root/lanes`, never an inherited `SD_LANE_ROOT` or
+    `XDG_STATE_HOME` (review of build/sd-3758)."""
+    isolated = {key: value for key, value in environment.items() if key != "XDG_STATE_HOME"}
+    isolated["SD_LANE_ROOT"] = str(Path(root) / "lanes")
+    return isolated
 
 
 def sd_db_argv(*args: str) -> list[str]:
-    """`bin/sd-db` under this interpreter: its shebang's `python3` may be too old."""
-    return [sys.executable, str(SD_DB), *args]
+    """`bin/sd db` under this interpreter: its shebang's `python3` may be too old."""
+    return [sys.executable, str(SD), "db", *args]
 
 PRD = """\
 ---
@@ -94,8 +103,8 @@ def write_item(
     return path
 
 
-#: A stand-in for the pack's `bin/sd_lib.py`; nothing reads its contents.
-PACK_LIBRARY = '''"""A stand-in for the pack's `bin/sd_lib.py`."""
+#: A stand-in for the pack's `lib/sd_pack/sd_lib.py`; nothing reads its contents.
+PACK_LIBRARY = '''"""A stand-in for the pack's `lib/sd_pack/sd_lib.py`."""
 '''
 
 
@@ -110,15 +119,16 @@ def pack(
     """An installed pack, as the pack's own installer leaves one.
 
     The receipt under the state home naming a checkout and a commit, and that
-    checkout carrying `bin/sd_lib.py`.
+    checkout carrying `lib/sd_pack/sd_lib.py`.
 
-    `library=None` leaves the checkout with no `bin/sd_lib.py`;
+    `library=None` leaves the checkout with no `lib/sd_pack/sd_lib.py`;
     `receipt=False` leaves the machine with no installed pack at all.
     """
     target = Path(checkout) if checkout else home / "pack"
     if library is not None:
         (target / "bin").mkdir(parents=True, exist_ok=True)
-        (target / "bin" / "sd_lib.py").write_text(library, encoding="utf-8")
+        (target / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (target / "lib" / "sd_pack" / "sd_lib.py").write_text(library, encoding="utf-8")
     path = home / ".local/state/sd-ai-command-pack/installed.json"
     if receipt:
         path.parent.mkdir(parents=True, exist_ok=True)

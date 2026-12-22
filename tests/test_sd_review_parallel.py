@@ -96,18 +96,19 @@ class ParallelFixture(ReviewFixture):
 
 
 class ShippedDepth(unittest.TestCase):
-    def test_every_reviewing_tier_asks_two_readers(self) -> None:
-        """Operator 2026-12-05 (sd:12530): codex and agy read at once, best effort."""
-        for tier in ("cheap", "standard", "deep"):
+    def test_deep_asks_two_readers_standard_and_cheap_one(self) -> None:
+        """Operator 2026-12-11 (sd:13592, amends sd:12530): two at once on deep only."""
+        for tier, depth in (("cheap", 1), ("standard", 1), ("deep", 2)):
             with self.subTest(tier=tier):
-                self.assertEqual(sd_review.sd_route.TIER_DEPTH[tier], 2)
+                self.assertEqual(sd_review.sd_route.TIER_DEPTH[tier], depth)
         self.assertEqual(sd_review.sd_route.DEFAULT_DEPTH, 2)
         self.assertEqual(sd_review.sd_route.TIER_DEPTH["skip"], 0)
 
 
 class TwoReadersAtOnce(ParallelFixture):
 
-    def test_a_lensed_brief_that_routes_to_skip_still_asks_two_readers(self) -> None:
+    def test_a_lensed_brief_that_routes_to_skip_still_asks_one_reader(self) -> None:
+        """The floor reads it at all; two readers are deep's alone (sd:13592)."""
         root = self.prepare()
         (root / "src.py").unlink()
         (root / "brief.md").write_text("# A brief\n", encoding="utf-8")
@@ -115,8 +116,8 @@ class TwoReadersAtOnce(ParallelFixture):
             with self.subTest(options=options):
                 planned = self.review(root, FakeRunner(), explain=True, **options)
                 self.assertEqual(planned["route"]["tier"], "skip")
-                self.assertEqual(planned["requested_reviews"], 2)
-                self.assertEqual(planned["providers"], ["codex", "second"])
+                self.assertEqual(planned["requested_reviews"], 1)
+                self.assertEqual(planned["providers"], ["codex"])
 
     def test_the_two_readers_run_at_the_same_time(self) -> None:
         root = self.prepare()

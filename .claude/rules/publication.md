@@ -1,7 +1,7 @@
 ---
 paths:
   - "skills/**"
-  - "bin/sd_research*.py"
+  - "dashboard/sd_dashboard/publish*.py"
 ---
 
 # Where a finished document goes
@@ -16,5 +16,5 @@ paths:
 - A Notion mirror goes to `sd.notion_private_folder` unless `notion=dict(team=True)` sends it to `sd.notion_team_folder`: a private brief is fixed by draining again, a leaked one is already read.
 - Both folder settings are workflow database rows holding a Notion page id, so a rename moves nothing; an unset one refuses the mirror; the document lands in the repo's own page there.
 - A published page carries its own resources: the Documents tab serves `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:`, so a link, script or remote image fails silently.
-- Embed fonts as the renderer does (`bin/sd_research_fonts.py`); the theme control is the one inline script, and blocked, the page follows the OS scheme and hides it.
+- Embed fonts as the renderer does (the research plugin's `sd_research_fonts`); the theme control is the one inline script, and blocked, the page follows the OS scheme and hides it.
 - A new document-producing skill cites `references/publication-contract.md` in its `SKILL.md`: the contract reaches an installed skill only that way, and the installer warns only about a citation it cannot resolve.

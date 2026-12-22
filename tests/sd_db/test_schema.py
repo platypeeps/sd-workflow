@@ -312,7 +312,7 @@ class TheVersionRefusals(SchemaCase):
         """sd:3415: a detached tree cannot pull, and `sd-install --pull` refuses one."""
         message = self._refusal(self._checkout(detached=True))
         self.assertNotIn("pull --ff-only", message)
-        self.assertIn("`repo-sync.sh refresh` on the hub", message)
+        self.assertIn("`repo-sync refresh` on the hub", message)
 
     def test_a_detached_tree_on_a_satellite_is_moved_by_repo_sync_follow(self):
         checkout = self._checkout(detached=True)
@@ -320,7 +320,7 @@ class TheVersionRefusals(SchemaCase):
         (self.home / ".config/sd/hub.json").write_text('{"hub": "hub.example.test"}', encoding="utf-8")
         message = self._refusal(checkout)
         self.assertNotIn("pull --ff-only", message)
-        self.assertIn("`repo-sync.sh follow` on this satellite", message)
+        self.assertIn("`repo-sync follow` on this satellite", message)
 
     def test_a_checkout_whose_head_cannot_be_read_names_both_remedies(self):
         """An unreadable HEAD is unknown, not a branch: the message names the pull and the repo-sync verb."""
@@ -328,7 +328,7 @@ class TheVersionRefusals(SchemaCase):
         (checkout / ".git").mkdir(parents=True)
         message = self._refusal(checkout)
         self.assertIn("pull --ff-only", message)
-        self.assertIn("repo-sync.sh refresh", message)
+        self.assertIn("`repo-sync refresh`", message)
 
     def test_a_newer_database_is_refused_for_reading_too(self):
         """A wrong answer read quietly is worse than a process that stops."""
@@ -341,7 +341,7 @@ class TheVersionRefusals(SchemaCase):
         with self.assertRaises(SchemaTooOld) as raised:
             connect(self.path)
         # sd:3370: the pack's entrypoint, not the retired local-sd-db.
-        self.assertIn("`bin/sd-db migrate` from the command pack", str(raised.exception))
+        self.assertIn("`bin/sd db migrate` from the command pack", str(raised.exception))
         # sd:2974: the hub's tailnet listener runs against the database too.
         self.assertIn("sd-serve", str(raised.exception))
 
@@ -1110,7 +1110,7 @@ class TheConnection(SchemaCase):
     def test_a_missing_database_is_not_created_silently(self):
         with self.assertRaises(FileNotFoundError) as raised:
             connect(self.home / ".local/share/sd/absent.db")
-        self.assertIn("`bin/sd-db init` from the command pack", str(raised.exception))
+        self.assertIn("`bin/sd db init` from the command pack", str(raised.exception))
 class TheMessageTable(SchemaCase):
     """Migration 52 (sd:11382): `message` arrives empty, one row per (source, source_id), and the hand-run reverse
     returns the file to 51."""

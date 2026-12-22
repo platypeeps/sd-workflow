@@ -14,6 +14,7 @@ from unittest import mock
 from sd_db import build, draft, recovery
 from sd_db.database import connect
 from sd_db.migrate import initialise
+from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, record_state, transition, upsert_repo
 
 from .test_build import Kill, Probe, later
@@ -54,7 +55,7 @@ class Case(unittest.TestCase):
         # The fixtures name a satellite lane `work`, which a real machine may be called too: each test runs as the
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
-        for pinned in (mock.patch.object(build, "this_host", return_value="hub"),
+        for pinned in (patch_family(build, "this_host", return_value="hub"),
                        mock.patch("sd_db.hub.configured", return_value=False)):
             pinned.start()
             self.addCleanup(pinned.stop)
@@ -175,7 +176,7 @@ class Claim(Case):
         upsert_repo(self.db, "/fixture/b", remote="/fixture/remote-b", managed=1)
         _, held = self.queued()
         other, _ = self.queued(repo="/fixture/b")
-        build.set_paused(self.db, A, True, by="operator")
+        build.set_paused(self.db, A, True, by="operator", reason="fixture")
         run = self.claim()
         self.assertEqual(self.db.execute("SELECT item FROM build WHERE id = ?", (run["build"],)).fetchone()[0], other)
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "queued")
@@ -183,10 +184,10 @@ class Claim(Case):
     def test_a_paused_repositorys_draft_waits_and_resume_claims_it(self):
         """sd:11820 review: a paused draft is neither claimed nor cancelled; Resume claims it."""
         _, held = self.queued()
-        build.set_paused(self.db, A, True, by="operator")
+        build.set_paused(self.db, A, True, by="operator", reason="fixture")
         self.assertIsNone(self.claim())
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "queued")
-        build.set_paused(self.db, A, False, by="operator")
+        build.set_paused(self.db, A, False, by="operator", reason="fixture")
         self.assertEqual(self.claim()["build"], held)
 
     def test_a_moved_item_ends_its_draft_cancelled(self):

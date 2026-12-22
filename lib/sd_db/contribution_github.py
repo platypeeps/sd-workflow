@@ -352,7 +352,9 @@ def _comment(row, kind, url, operator, *, at, automation=frozenset()):
     body = row.get("body")
     if not isinstance(body, str):
         raise Unavailable("comment body is unavailable")
+    # `at` is the last edit, which renews the event; `posted` is when it was written, or None (sd:13741).
     return {"id": f"{kind}:{row['id']}:{at}", "actor_id": actor["id"], "kind": "comment", "at": _at(at),
+            "posted": row.get("created_at") or row.get("submitted_at"),
             "maintainer": not automated and row.get("author_association") in MAINTAINERS,
             "mentions_operator": bool(re.search(r"(?<![\w@])@" + re.escape(operator["login"]) + r"(?![\w-])", body, re.I)),
             "url": row.get("html_url", url)}
@@ -388,7 +390,7 @@ def _labels(detail):
     return [label["name"] for label in labels]
 
 
-#: A trailer block line and the item a `Closes:` trailer names, as `bin/sd_lib.trailer_block` reads them.
+#: A trailer block line and the item a `Closes:` trailer names, as `lib/sd_pack/sd_lib.trailer_block` reads them.
 _TRAILER = re.compile(r"[A-Za-z0-9-]+[ \t]*:.*|[ \t]+\S.*")
 _CLOSES = re.compile(r"Closes:[ \t]*sd:([1-9][0-9]*)[ \t]*")
 

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
+from .activity_reads import delivery_notes, exec_note_count, recent_builds
 from .errors import SdDbError
 from .recurrence import MAX_LEAD_DAYS
 
@@ -109,6 +110,69 @@ BOARD_COLUMNS = ("planning", "ready", "in_progress", "ready_to_send", "blocked",
 #: Days in a status, bucketed. The last bucket is open-ended.
 AGE_EDGES = (1, 3, 7, 14, 30, 45)
 
+
+# -- delivery receipts: the one rule every reader and writer on the close and lane path uses (sd:13776) --------
+
+#: The session `sd-ship` writes its delivery receipts from.
+RECEIPT_SESSION = "sd-ship"
+#: A move to `done` whose reason leads with the delivery sentence: `transition` writes `<from> -> done by <who>:
+#: <reason>`, and every delivering writer leads the reason with `delivered at <sha>`. Text that names a commit later
+#: in the reason, such as `duplicate, never delivered at <sha>`, is no receipt (sd:14472).
+_DONE_DELIVERED_AT = re.compile(r"[a-z_]+ -> done by [^:\n]*: delivered at ([0-9a-f]{40,64})\b")
+
+
+def done_delivered_at(body: str) -> str:
+    """The commit a status note's move to `done` delivers, `""` for none."""
+    found = _DONE_DELIVERED_AT.match(body or "")
+    return found.group(1) if found else ""
+
+
+def again_receipt(commit: str, ref: str, item: int, waived: str = "") -> str:
+    """`sd-ship`'s comment, from `RECEIPT_SESSION`, on a done item's next delivery; `waived`: its waivers (sd:14522)."""
+    return f"Delivered again at {commit} on {ref}: sd:{item} was already done{waived}"
+
+
+#: `again_receipt`'s line, its commit and item read back, with or without `waived_suffix`'s text.
+_AGAIN = re.compile(r"Delivered again at ([0-9a-f]{40,64}) on \S+: sd:([1-9][0-9]*) was already done"
+                    r"(?:; waived: [1-9][0-9]* criteria \(decision #[1-9][0-9]*(?:, decision #[1-9][0-9]*)*\))?")
+
+
+def _field(note: Any, name: str) -> Any:
+    """A note row's or mapping's `name`, None where it has none (a query that read no session)."""
+    try:
+        return note[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def deliveries(notes: Iterable[Any]) -> list[str]:
+    """The commits an item's deliveries name, newest first; `notes` are one item's, oldest first (sd:13776).
+
+    Its latest move to `done` delivers when its reason leads with the sentence (`done_delivered_at`); each
+    `again_receipt` sd-ship wrote since then delivers too, a second merge of a done item. Older ones, before that
+    move, are history a later close replaced. `[]` when the latest move to done names no commit, or none was made.
+    Every reader on the close and lane path asks this one list, so none reads one delivery for the latest.
+    """
+    later: list[str] = []
+    for note in reversed(list(notes)):
+        kind, body = _field(note, "kind"), str(_field(note, "body") or "")
+        if kind == "comment" and _field(note, "session") == RECEIPT_SESSION and (found := _AGAIN.fullmatch(body)):
+            later.append(found.group(1))
+        elif kind == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
+            commit = done_delivered_at(body)
+            return [*later, commit] if commit else []
+    return []
+
+
+def is_again_receipt(kind: str, body: str, session: str | None, commit: str, item: int) -> bool:
+    """Whether a note is `sd-ship`'s own `again_receipt` for `commit` and `item`, on any ref: the exact line from
+    `RECEIPT_SESSION`. A copy from another session, or text that only starts like it, is not."""
+    if kind != "comment" or session != RECEIPT_SESSION:
+        return False
+    found = _AGAIN.fullmatch(body or "")
+    return found is not None and found.groups() == (commit, str(item))
+
+
 def _now(now: str | None) -> str:
     return now if now is not None else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -150,13 +214,10 @@ def _days_between(earlier: str | None, later: str) -> int | None:
 #: never moved, the row's own creation. Requirement 5 wants "days-since-ready"
 #: and requirement 5's age histogram wants "days in their current status";
 #: both are this column against the clock.
-_STATUS_SINCE = """
-    COALESCE(
-        (SELECT MAX(note.timestamp) FROM note
-          WHERE note.item = item.id AND note.kind = 'status_change'),
-        item.created_at
-    )
-"""
+#: SQL true for a status note that is a move: a new reason on a blocked item is none (sd:13971).
+MOVED = "note.body NOT GLOB 'blocked -> blocked by *'"
+_STATUS_SINCE = f"""COALESCE((SELECT MAX(note.timestamp) FROM note WHERE note.item = item.id
+    AND note.kind = 'status_change' AND {MOVED}), item.created_at)"""
 
 
 #: The idea kinds (pack sd:6743): they show in the Writing and Vault views, never in a work count.
@@ -356,10 +417,22 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
               f"'$.{KEPT_FOLLOWUPS}'))")
 
 
+#: SQL: a build's round-cap question on an item that build parked, not one parked by hand (`writes.park_record`'s
+#: `hand`). The block that asks parks the item, and only its answer lets Retry go on (pack sd:13655).
+# A question on an item a build parked, not a hand: its round-cap question, and every question when the park left
+# `blocked`, as a blocked run's park does (sd:14276): the operator's answer is what the item waits on.
+_CAP_PARKED = ("(note.kind = 'question' AND item.status = 'parked' "
+               "AND CASE WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
+               "AND json_type(item.fields, '$.park.hand') IS NULL "
+               "AND (note.body LIKE 'Build run %: past the cap of %' "
+               "OR json_extract(item.fields, '$.park.from') IS 'blocked') ELSE 0 END)")
+
+
 def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None = 200,
                batches: bool = True, repos: set[str | None] | None = None,
                without: Iterable[int] = ()) -> list[sqlite3.Row]:
-    """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501).
+    """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501), and the round-cap question
+    of an item its build parked, or each question of one a blocked build parked (`_CAP_PARKED`).
 
     A followup on a done item is not owed, so only an open item's lists,
     unless the delivery that closed it kept it open (sd:9869). A
@@ -390,8 +463,8 @@ def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None =
               FROM note JOIN item ON item.id = note.item
              WHERE note.kind = ? AND note.resolved_at IS NULL
                AND (item.status != 'done' OR note.kind = 'question' OR {_KEPT_OPEN})
-               AND {_unparked_clause(connection, documents=True)} AND {"1" if batches else "NOT " + REVIEW_BATCH}
-               AND {where}
+               AND ({_unparked_clause(connection, documents=True)} OR {_CAP_PARKED})
+               AND {"1" if batches else "NOT " + REVIEW_BATCH} AND {where}
              ORDER BY note.timestamp ASC, note.id ASC
              LIMIT ?
             """,
@@ -1278,6 +1351,14 @@ def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         "SELECT id, title, repo, updated_at FROM item WHERE status = 'ready_to_send' ORDER BY id DESC").fetchall())
 
 
+def issue_shadows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Every GitHub and Jira shadow row's tracker, repo, url, number, kind, author and assignee, oldest first
+    (sd:13784): a GitHub row's kind tells an issue from a pull request, whose numbers share one series."""
+    return list(connection.execute(
+        "SELECT tracker, repo, url, number, kind, author, assignee FROM shadow"
+        " WHERE tracker IN ('github', 'jira') ORDER BY id"))
+
+
 def item_shadow(
     connection: sqlite3.Connection, item: int, *, tracker: str | None = None
 ) -> sqlite3.Row | None:
@@ -1319,6 +1400,11 @@ def item_shadow(
 # Exported here and not in the list at the top: an insertion above line 740
 # moves the citation that line makes, and `tests/test_citations.py` keys it.
 __all__ += ["BillUsage", "Usage", "month_of", "usage_month"]
+
+
+#: The cost bases whose dollars are a list-price equivalent, not spend a call adds (sd:12595); Metrics
+#: draws the same two as a vendor window (`metrics.js` `windowed`).
+FIXED_BASES = frozenset({"subscription", "plan"})
 
 
 @dataclass(frozen=True)
@@ -1371,6 +1457,12 @@ class Usage:
     held: float
     unbilled: float | None = None
     areas: tuple[dict, ...] = ()
+    #: sd:12595: `spent` split in three. `subscription` is the spend on a bill whose basis is in
+    #: `FIXED_BASES`: its list-price equivalent, a fixed cost paid whatever the use. `marginal` is the
+    #: spend on every other bill, the dollars a call adds. `unbilled` is the third part: a row on no
+    #: bill has no known basis, so it is neither.
+    subscription: float = 0.0
+    marginal: float = 0.0
 
     def document(self) -> dict:
         """The plain shape both faces serialise; the JSON is the same bytes."""
@@ -1380,6 +1472,7 @@ class Usage:
             "roles": list(self.roles), "bound": list(self.bound),
             "meter": list(self.meter), "spent": self.spent, "held": self.held,
             "unbilled": self.unbilled, "areas": list(self.areas),
+            "subscription": self.subscription, "marginal": self.marginal,
         }
 
 
@@ -1399,7 +1492,7 @@ def month_of(month: str | None = None, *, now: str | None = None) -> str:
 
     `9999-12` parses and is refused anyway. `_usage_reads` measures a month's
     length by stepping into the next one, and December 9999 has no next one
-    in `datetime`: `sd-db usage --month 9999-12` raised an uncaught
+    in `datetime`: `sd db usage --month 9999-12` raised an uncaught
     `OverflowError` out of the verb and out of the API the Usage screen
     reads. Refusing it here is the one place a caller's month is checked, so
     every reader gets the refusal rather than the traceback.
@@ -1529,67 +1622,32 @@ def _usage_reads(
         total = areas.setdefault(row["area"], dict.fromkeys(("calls", "spent", "held", "tokens_in", "tokens_out"), 0))
         for key in total:
             total[key] += row[key]
+    fixed = sum(bill.spent for bill in bills if bill.cost_basis in FIXED_BASES)
     return Usage(
         month=month, days=days, today=today, bills=tuple(bills),
         roles=tuple(dict(row) for row in roles), areas=tuple({"area": name, **areas[name]} for name in sorted(areas)), bound=tuple(dict(row) for row in bound),
         meter=tuple(dict(row) for row in meter),
         spent=round(sum(bill.spent for bill in bills) + (unbilled or 0.0), 6),
         held=round(sum(bill.held for bill in bills), 6), unbilled=unbilled,
+        subscription=round(fixed, 6),
+        marginal=round(sum(bill.spent for bill in bills if bill.cost_basis not in FIXED_BASES), 6),
     )
-
-
-def delivery_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
-    """The delivery notes `ship.note_merge` wrote on or after the day of `since`, oldest first, with the item's title.
-
-    The day is a coarse bound, since note stamps carry either `Z` or `+00:00`;
-    the caller compares each stamp exactly. Behind the dashboard's Activity (sd:2111).
-    `body` is the marker line, then the evidence JSON: a note from before
-    sd:3508 carries it, and a later note's comes from its `ship.delivery_key` row.
-    """
-    return connection.execute(
-        "SELECT note.id, note.item, note.timestamp, "
-        "CASE WHEN instr(note.body, char(10)) THEN note.body ELSE note.body || coalesce(char(10) || ("
-        "  SELECT state.body FROM state WHERE state.kind = 'verified' AND state.key = "
-        "  'code-delivery:' || note.item || ':' || substr(note.body, instr(note.body, ' at ') + 4) "
-        "  ORDER BY state.id DESC LIMIT 1), '') END AS body, "
-        "item.title FROM note LEFT JOIN item ON item.id = note.item "
-        "WHERE note.kind = 'comment' AND note.body LIKE 'Code delivery %' AND substr(note.timestamp, 1, 10) >= ? "
-        "ORDER BY note.id", (since[:10],)).fetchall()
-
-
-def recent_builds(connection: sqlite3.Connection, *, since: str, exclude_roles=("exec",)) -> list[tuple[int, str | None]]:
-    """(id, item repository) of builds that started or ended on or after the day of `since`, but for `exclude_roles`.
-
-    A coarse bound, as `delivery_notes`; behind the dashboard's Activity (sd:2111), whose repository filter needs the item's repository.
-    """
-    marks = ", ".join("?" for _ in exclude_roles) or "''"
-    return [(row[0], row[1]) for row in connection.execute(
-        f"SELECT build.id, item.repo FROM build LEFT JOIN item ON item.id = build.item "
-        f"WHERE build.role NOT IN ({marks}) "
-        "AND (substr(build.started, 1, 10) >= ? OR substr(build.ended, 1, 10) >= ?) ORDER BY build.id",
-        (*exclude_roles, since[:10], since[:10]))]
-
-
-def exec_note_count(connection: sqlite3.Connection) -> int:
-    """How many `exec` notes the journal holds, from every writer; Activity says how many its capped read left out (sd:2111)."""
-    return connection.execute("SELECT count(*) FROM note WHERE kind = 'exec'").fetchone()[0]
 
 
 __all__ += ["delivery_notes", "exec_note_count", "recent_builds"]
 
 
-def meter_days(connection: sqlite3.Connection, *, window_minutes: int, since: str) -> list[sqlite3.Row]:
-    """The last `meter` reading of each day for one window length, per provider, from the day of `since` on.
+def spend_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
+    """Spent dollars per provider and day, from the day of `since` on: `provider`, `day`, `usd`.
 
-    Newest by `timestamp` then `id` within a day, the rule `meter.latest` applies; the day is the stamp's first ten
-    characters, as `delivery_notes` bounds it. Behind the dashboard's Metrics window trend (sd:2119).
+    Spent is `run` and `bound` with a `usd`, as `usage` counts it; the day is the stamp's first ten characters, as
+    `spent_since` bounds it. `total()` sums in floating point, so no group can raise `integer overflow` (sd:10307).
+    Behind the dashboard's Metrics trend (sd:14281): a usage heartbeat keeps one row per key, so no reading has days.
     """
     return connection.execute(
-        "SELECT provider, bill, day, used_percent, timestamp FROM ("
-        " SELECT provider, bill, substr(timestamp, 1, 10) AS day, used_percent, timestamp,"
-        "  row_number() OVER (PARTITION BY provider, substr(timestamp, 1, 10) ORDER BY timestamp DESC, id DESC) AS newest"
-        " FROM cost WHERE source = 'meter' AND window_minutes = ? AND substr(timestamp, 1, 10) >= ?)"
-        " WHERE newest = 1 ORDER BY provider, day", (window_minutes, since[:10])).fetchall()
+        "SELECT provider, substr(timestamp, 1, 10) AS day, total(usd) AS usd FROM cost"
+        " WHERE source IN ('run', 'bound') AND usd IS NOT NULL AND substr(timestamp, 1, 10) >= ?"
+        " GROUP BY provider, day ORDER BY provider, day", (since[:10],)).fetchall()
 
 
 def skill_use_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
@@ -1610,7 +1668,7 @@ def spent_since(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.R
         " AND substr(timestamp, 1, 10) >= ? ORDER BY timestamp, id", (since[:10],)).fetchall()
 
 
-__all__ += ["meter_days", "skill_use_days", "spent_since"]
+__all__ += ["skill_use_days", "spend_days", "spent_since"]
 
 
 def status_change_notes(connection: sqlite3.Connection, *, since: str, until: str) -> list[sqlite3.Row]:
@@ -1695,6 +1753,21 @@ def area_week_rows(connection: sqlite3.Connection, since: str,
 __all__ += ["area_week_rows"]
 
 
+def bill_area_rows(connection: sqlite3.Connection, month: str) -> list[sqlite3.Row]:
+    """sd:12604: the month's `run` and `bound` cost rows billed to a listed bill, as `cost_by_bill` sums them
+    (`bill`, `usd`, `cost_repo`), each with the `item`, `repo`, `kind` and `fields` of its build's item, NULL without
+    one. A row naming no listed bill is `usage_month`'s `unbilled`, no bill's, so it is not read here."""
+    return connection.execute(
+        "SELECT cost.bill AS bill, cost.usd AS usd, cost.repo AS cost_repo, item.id AS item, item.repo AS repo,"
+        " item.kind AS kind, item.fields AS fields FROM cost JOIN bill ON bill.name = cost.bill"
+        " LEFT JOIN build ON build.id = cost.build LEFT JOIN item ON item.id = build.item"
+        " WHERE cost.source IN ('run', 'bound') AND substr(cost.timestamp, 1, 7) = ? ORDER BY cost.id",
+        (month,)).fetchall()
+
+
+__all__ += ["bill_area_rows"]
+
+
 #: The lane's key prefix, `sd_lane.KEY_PREFIX`; `;` is the character after `:`, so the two bound one index range.
 LANE_KEYS = ("lane:v1:", "lane:v1;")
 
@@ -1702,6 +1775,26 @@ LANE_KEYS = ("lane:v1:", "lane:v1;")
 #: The lane entry states whose items a delivery still holds (`sd_lane`): queued, in its runner, or
 #: prepared and waiting for a hand merge (lead ruling on pack sd:7288).
 LANE_LIVE = ("pending", "running", "prepared")
+
+
+#: The status of an entry the lane circuit breaker tripped (pack sd:13602): no runner claims it, and a reader
+#: that does not know the word counts it live nowhere. `sd-ship lane release` makes it pending once.
+LANE_TRIPPED = "tripped"
+#: The statuses that reserve an item, a member or a branch against another build: a live entry, or a tripped one
+#: until its release or cancel, as the lane's own `refuse_live` reserves it (lead review round 7 of pack sd:13602).
+#: A reader of what will land next reads `LANE_LIVE`; a reader that lets a build start reads this.
+LANE_RESERVED = (*LANE_LIVE, LANE_TRIPPED)
+
+
+def breaker_hold(entry: object) -> str | None:
+    """The lane circuit breaker's reason while it holds `entry` (`LANE_TRIPPED`), else None (pack sd:13602):
+    such an entry runs nowhere until the lead releases it, or cancels it. A watch ends on it, and its branch
+    holds no other build; it still claims its own item and branch against a second enqueue."""
+    if not isinstance(entry, dict) or entry.get("status") != LANE_TRIPPED:
+        return None
+    breaker = entry.get("breaker")
+    return (str(breaker["held"]) if isinstance(breaker, dict) and breaker.get("held")
+            else "held by the lane circuit breaker: split the item, or release this entry once")
 
 
 def lane_entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -1751,6 +1844,15 @@ def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple
     return found
 
 
+def newest_lane_rows(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """Each lane entry's newest checkpoint row (`key`, `body`) among the rows stamped at or after `since`, UTC
+    (sd:14215)."""
+    return connection.execute(
+        "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' "
+        "AND key >= ? AND key < ? AND timestamp >= ? GROUP BY key) AS newest ON state.id = newest.id",
+        (*LANE_KEYS, since)).fetchall()
+
+
 def _lane_shaped(entry: Any) -> bool:
     """Whether a lane body has the `id`, `item` and `closes` shapes `item_lane_entries` reads."""
     def whole(value: Any) -> bool:
@@ -1769,6 +1871,30 @@ def lane_delivered(entry: dict) -> list:
     push, and `teammate.start` checks a new run's items against it.
     """
     return list(dict.fromkeys([entry.get("item"), *(entry.get("closes") or ())]))
+
+
+def undelivered_lane(connection: sqlite3.Connection, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`entries` as `sd-ship lane list` prints them: without the failed and skipped rows of delivered items (sd:13889).
+
+    An item that failed and then landed kept each failure as a row to fix. A row goes once every item it delivers
+    (`lane_delivered`) is `done`; the stored entry stays, as the metrics count it. A row whose branch an unreleased
+    build run holds stays too: the dispatch tick ends that run on the failure it reads there. So does a row whose
+    items are not the shape the lane writes, which no one can call delivered.
+    """
+    from .workflow import is_item_id  # `workflow` imports this module
+
+    ended = {index: set(lane_delivered(row)) for index, row in enumerate(entries)
+             if row.get("status") in ("failed", "skipped") and _lane_shaped(row)}
+    wanted = sorted({item for items in ended.values() for item in items if is_item_id(item)})
+    if not wanted:
+        return entries
+    done = {row[0] for row in connection.execute(
+        "SELECT item.id FROM item JOIN json_each(?) AS wanted ON item.id = wanted.value WHERE item.status = 'done'",
+        (json.dumps(wanted),))}
+    held = {row[0] for row in connection.execute(
+        "SELECT branch FROM runner_run WHERE released_at IS NULL AND branch IS NOT NULL")}
+    return [row for index, row in enumerate(entries)
+            if not (index in ended and ended[index] <= done and row.get("branch") not in held)]
 
 
 def lane_reviewers(entry: dict[str, Any]) -> str | None:
@@ -1831,8 +1957,8 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "lane_reviewers",
-            "launch_notes", "stale_lane_ended"]
+__all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
+            "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended", "undelivered_lane"]
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:
@@ -1911,10 +2037,10 @@ def items_created_since(connection: sqlite3.Connection, since: str) -> list[dict
 
 
 def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
-    """Every question and decision note of each item that has one from `since` on, older ones too, by item then id:
-    `id`, `item`, `timestamp`, `kind`, `body`, `session` (operator attention, sd:11193)."""
+    """Every question and decision of each item with a question or decision from `since` on, by item then id:
+    `id`, `item`, `timestamp`, `kind`, `body`, `session`, `harness_session` (sd:11193, sd:14378)."""
     return connection.execute(
-        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session FROM note "
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, note.session, note.harness_session FROM note "
         "JOIN (SELECT DISTINCT item FROM note WHERE kind IN ('question', 'decision') AND timestamp >= ?) AS touched "
         "ON touched.item = note.item WHERE note.kind IN ('question', 'decision') ORDER BY note.item, note.id",
         (since,)).fetchall()
@@ -2252,6 +2378,40 @@ def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | No
             else frozenset(), rows, whole, _blocking(rows))
 
 
+def _review_streams(connection: sqlite3.Connection,
+                    since: str) -> dict[str, tuple[str, tuple[Any, ...], list[_Pass]]]:
+    """Every review stream that ran at or after `since`, read whole: the lead's `review:v1:` checkpoints and each
+    `ship:` receipt's passes, each `(source, its ruling stream, its completed passes oldest first)`."""
+    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
+    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
+    for key, stamp, body in connection.execute(
+            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
+            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
+        try:
+            value = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
+            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
+    for key, body in connection.execute(
+            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
+        try:
+            receipt = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        passes = []
+        for each in _receipt_passes(receipt):
+            report = each.get("report") if isinstance(each, dict) else None
+            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
+                passes.append(one)
+        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    return streams
+
+
 def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
     """Per reviewer, what became of the blocking findings it first raised at or after `since` (sd:11190).
 
@@ -2296,40 +2456,14 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             if not isinstance(raw, dict):
                 continue
             # the newest record of a copy decides: a later other disposition voids an older ruling (sd:11352)
-            given = row.get("response_disposition")
+            given = "parked" if "filed as follow-up sd:" in str(row.get("reason")) else row.get("response_disposition")
             outcome = {"rebutted": "rejected", "parked": "filed"}.get(given) if isinstance(given, str) else None
             if outcome:
                 ruled.setdefault((stream, *_place(raw)), {})[raw.get("line")] = (
                     outcome, _parse(stamp if isinstance(stamp, str) else None))
             else:
                 ruled.get((stream, *_place(raw)), {}).pop(raw.get("line"), None)
-    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
-    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
-    streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
-    for key, stamp, body in connection.execute(
-            "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
-            "WHERE kind = 'checkpoint' AND key LIKE 'review:v1:%' AND timestamp >= ?) ORDER BY id", (since,)):
-        try:
-            value = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
-            streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
-    for key, body in connection.execute(
-            "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last WHERE state.timestamp >= ?", (since,)):
-        try:
-            receipt = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if not isinstance(receipt, dict):
-            continue
-        passes = []
-        for each in _receipt_passes(receipt):
-            report = each.get("report") if isinstance(each, dict) else None
-            if isinstance(report, dict) and (one := _completed(str(each.get("started_at") or ""), report, whole=True)):
-                passes.append(one)
-        streams[key] = ("lane", ("lane", key), sorted(passes, key=lambda p: p[0]))
+    streams = _review_streams(connection, since)
 
     counts: dict[str, dict[str, int]] = {}
     for source, stream, passes in streams.values():
@@ -2386,6 +2520,33 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
 __all__ += ["OUTCOMES", "reviewer_accuracy"]
 
 
+def repeat_blockers(connection: sqlite3.Connection, since: str) -> dict[str, Any]:
+    """sd:12591: the blocking rounds, completed passes with a blocker started at or after `since`, and how many of
+    them raised a blocker an earlier pass of the same stream raised: the same path and folded summary, whichever
+    provider raised it (`_places`). A stream is read whole, so a repeat of a blocker from before `since` counts."""
+    rounds = repeated = 0
+    for _source, _stream, passes in _review_streams(connection, since).values():
+        earlier: set[tuple[str, str]] = set()
+        for stamp, _readers, _raised, _whole, findings in passes:
+            places = {(path, summary) for row in findings for _backend, path, summary in _places(row)}
+            if findings and stamp >= since:
+                rounds += 1
+                repeated += bool(places & earlier)
+            earlier |= places
+    return {"since": since, "rounds": rounds, "repeated": repeated}
+
+
+def merged_pulls(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
+    """sd:12591: the GitHub pull requests the shadow sync saw merged at or after `since` (`repo`, `number`, `branch`,
+    `merged_at`), oldest first."""
+    return connection.execute(
+        "SELECT repo, number, branch, merged_at FROM shadow WHERE kind = 'pull' AND merged_at IS NOT NULL"
+        " AND merged_at >= ? ORDER BY merged_at, id", (since,)).fetchall()
+
+
+__all__ += ["merged_pulls", "repeat_blockers"]
+
+
 def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) -> dict[int, str]:
     """Each of `items`' newest `status_change` note stamp, by item; an item with none is absent (sd:11187)."""
     items = list(items)
@@ -2397,3 +2558,71 @@ def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) ->
 
 
 __all__ += ["last_status_changes"]
+
+
+#: sd:13613. A reader whose last `PROVIDER_STREAK` counted answers were unusable sits out `PROVIDER_COOLDOWN` after
+#: the last of them, then is tried again; `PROVIDER_DAYS` is the window Health's failure rate and the streak read.
+PROVIDER_STREAK, PROVIDER_COOLDOWN, PROVIDER_DAYS = 3, timedelta(hours=1), 14
+#: An answer that counts: usable (`clean`, `findings`) or not (`unavailable`). A rate limit, refusal or skip is no
+#: answer, so it neither breaks a streak nor adds to one.
+PROVIDER_COUNTED = {"clean": False, "findings": False, "unavailable": True}
+#: Every review pass's outcomes in each ship receipt's newest checkpoint, the lead's and the lane's (sd:13613).
+PROVIDER_QUERY = (
+    "SELECT json_extract(o.value, '$.backend'), json_extract(o.value, '$.status'), json_extract(o.value, '$.finished')"
+    " FROM state AS s JOIN (SELECT max(id) AS id FROM state WHERE kind = 'checkpoint' AND (key LIKE 'ship:%' OR key"
+    " LIKE 'ship-review-no-item:%') GROUP BY key) AS latest ON latest.id = s.id, json_each(CASE WHEN json_valid(s.body)"
+    " THEN s.body END, '$.passes') AS p, json_each(CASE WHEN p.type = 'object' THEN p.value END, '$.report.outcomes')"
+    " AS o WHERE s.timestamp >= ? AND o.type = 'object' ORDER BY s.id DESC LIMIT 20000")
+
+
+def _aware(value: Any) -> datetime | None:
+    """An ISO stamp with its zone as an aware time, else None."""
+    try:
+        found = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return found if found is not None and found.tzinfo is not None else None
+
+
+#: The newest `slots:<host>` heartbeat per host, the slot mirror `sd_slot_pool.mirror` overwrites (sd:13645).
+SLOTS_QUERY = ("SELECT key, timestamp, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'heartbeat' "
+               "AND key LIKE 'slots:%' GROUP BY key) ORDER BY key")
+
+
+def slot_heartbeats(connection: sqlite3.Connection) -> list[tuple[str, Any, Any]]:
+    """sd:13645: each host's newest slot mirror, `(key, timestamp, body)`, in key order."""
+    return [tuple(row) for row in connection.execute(SLOTS_QUERY)]
+
+
+def provider_answers(connection: sqlite3.Connection, *, since: str) -> list[tuple[str, bool, datetime]]:
+    """sd:13613: each counted answer since `since`, `(provider, unusable, finished)`, newest first; a row of another
+    shape, status or stamp is skipped."""
+    start = _aware(since)
+    rows = []
+    for name, status, finished in connection.execute(PROVIDER_QUERY, (since,)):
+        at = _aware(finished)
+        if isinstance(name, str) and name and status in PROVIDER_COUNTED and at is not None and (start is None or at >= start):
+            rows.append((name, PROVIDER_COUNTED[status], at))
+    return sorted(rows, key=lambda row: row[2], reverse=True)
+
+
+def provider_health(answers: Iterable[tuple[str, bool, datetime]], *, now: str) -> dict[str, dict[str, Any]]:
+    """Per provider: `answers`, `unusable`, `streak` (unusable answers since its last usable one) and `cooling_until`,
+    an ISO stamp while it sits out, else None. A stamp after `now` (another clock) counts as `now`, so no skew cools a
+    reader longer than one cooldown from now."""
+    moment = _aware(now) or datetime.now(timezone.utc)
+    out: dict[str, dict[str, Any]] = {}
+    for name, unusable, at in sorted(answers, key=lambda row: row[2], reverse=True):
+        row = out.setdefault(name, {"answers": 0, "unusable": 0, "streak": 0, "broken": False, "last": at})
+        row["answers"] += 1
+        row["unusable"] += unusable
+        row["broken"] = row["broken"] or not unusable
+        row["streak"] += unusable and not row["broken"]
+    for row in out.values():
+        del row["broken"]
+        until = min(row.pop("last"), moment) + PROVIDER_COOLDOWN
+        row["cooling_until"] = until.isoformat() if row["streak"] >= PROVIDER_STREAK and until > moment else None
+    return out
+
+
+__all__ += ["PROVIDER_COOLDOWN", "PROVIDER_DAYS", "PROVIDER_STREAK", "provider_answers", "provider_health"]

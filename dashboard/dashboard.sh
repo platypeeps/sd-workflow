@@ -7,7 +7,7 @@
 # Tasks run sd_tile.py for Toolbox, Research, Vault and Queues (pack sd:7527),
 # and Health's Ports calls `collectors.collect_ports` in-process.
 # `tile` runs one view from a shell.
-# Usage: dashboard.sh tile <tab> | serve | preflight | install | health | shots | koi-sync | pages | test
+# Usage: dashboard.sh tile <tab> | serve | preflight | install | health | shots | pages | test
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -220,6 +220,7 @@ st_secret() {
 # st_source_env in two steps. A failing line of the file stops this script,
 # as before sd:11642. A ref that fails is unset and named on stderr, and the
 # command still runs: only a reader of that variable fails, as in sd_db.config.
+# `serve` reads each one again in the background (secret_retry.py, sd:15442).
 _st_source_file project-dashboard
 _st_resolve_refs "$SYSTEM_TOOLS_CONFIG/project-dashboard/.env" ||
     echo "dashboard.sh: unset, its @secret did not resolve: $ST_SECRET_FAILED" >&2
@@ -362,17 +363,6 @@ cmd_shots() {
   exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" shots "$@"
 }
 
-cmd_koi_sync() {
-  # One Koi water-change sync (sd:8077): `home_koi.main`. Nothing here
-  # schedules it; a daily local-cron-jobs job on the hub does (system sd:8080).
-  runtime_python="${SD_DASHBOARD_PYTHON:-$RUNTIME_PYTHON_DEFAULT}"
-  if [ ! -x "$runtime_python" ]; then
-    echo "dashboard: missing installed runtime $runtime_python" >&2
-    exit 1
-  fi
-  exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" home_koi "$@"
-}
-
 cmd_docs() {
   # The design documents: docs/design/*.md rendered into docs/design's sibling
   # docs/dashboard/, which `documents.py` already serves for any checkout that
@@ -390,7 +380,7 @@ cmd_pages() {
     echo "usage: $(basename "$0") pages (no arguments)" >&2
     exit 2
   fi
-  PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}" exec "${PYTHON:-python3}" -m sd_dashboard.v2
+  PYTHONPATH="$DIR:$SD_DB${PYTHONPATH:+:$PYTHONPATH}" exec "${PYTHON:-python3}" -m sd_dashboard.v2
 }
 
 cmd_test() {
@@ -407,13 +397,12 @@ case "${1:-}" in
   preflight|install|health) cmd_runtime "$@" ;;
   grants) shift; cmd_grants "$@" ;;
   shots) shift; cmd_shots "$@" ;;
-  koi-sync) shift; cmd_koi_sync "$@" ;;
   docs) shift; cmd_docs "$@" ;;
   pages) shift; cmd_pages "$@" ;;
   test|check) shift; cmd_test "$@" ;;
   -h|--help|help)
     cat <<'HELPEOF'
-usage: dashboard.sh tile <tab> | serve | preflight | install | health | grants | shots | koi-sync | docs | pages | test
+usage: dashboard.sh tile <tab> | serve | preflight | install | health | grants | shots | docs | pages | test
 
   tile <tab>       one tab as JSON on stdout — toolbox, vault, research,
                    ports or queues. The machine and vault views are
@@ -440,9 +429,6 @@ usage: dashboard.sh tile <tab> | serve | preflight | install | health | grants |
                    the installed LaunchAgent's PATH no longer finds sd.
                    Exits 3 when the config does not exist: no dashboard
                    on this machine.
-  koi-sync         one Koi water-change sync from Home Assistant into the
-                   pond's log; prints {added}, exits 1 naming a refusal.
-                   Not scheduled here: run it from a daily cron job
   grants           probe the vault under DASHBOARD_PYTHON and under
                    SD_DASHBOARD_PYTHON, one line per path, naming the one
                    that lacks Full Disk Access. Takes no arguments. Exits 1
@@ -510,7 +496,7 @@ HELPEOF
     exit 0
     ;;
   *)
-    echo "usage: $(basename "$0") tile <tab> | serve | preflight | install | health | grants | shots | koi-sync | docs | pages | test" >&2
+    echo "usage: $(basename "$0") tile <tab> | serve | preflight | install | health | grants | shots | docs | pages | test" >&2
     exit 1
     ;;
 esac

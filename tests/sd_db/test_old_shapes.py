@@ -82,7 +82,7 @@ class OldShapes(unittest.TestCase):
     def test_each_rewritten_shape_reads_zero_after_56_and_no_row_moves_in_or_out(self):
         self._at_fifty_five()
         before = self._left()
-        self.assertEqual(sorted(before.values()), [1, 2, 2], before)
+        self.assertEqual(sorted(count for count in before.values() if count), [1, 2, 2], before)  # 062's read 0
         rows = self._table_rows()
         applied = self.migrate_through(VERSION).applied
         self.assertEqual(self._left(), dict.fromkeys(before, 0))
@@ -217,7 +217,7 @@ class Counts(unittest.TestCase):
 
     def test_status_prints_each_shape_for_a_store_named_by_path_and_writes_nothing(self):
         before = self.path.read_bytes()
-        result = subprocess.run([sys.executable, str(support.PACK / "bin" / "sd-db"), "status", str(self.path)],
+        result = subprocess.run([sys.executable, str(support.PACK / "bin" / "sd"), "db", "status", str(self.path)],
                                 capture_output=True, text=True, timeout=120,
                                 env={**os.environ, "HOME": str(self.home / "elsewhere")})
         self.assertEqual(result.returncode, 0, result.stderr)

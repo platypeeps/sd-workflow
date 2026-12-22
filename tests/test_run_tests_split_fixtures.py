@@ -238,8 +238,8 @@ class SplitModuleFixtures(unittest.TestCase):
     def test_local_workers_read_sd_gate_workers(self) -> None:
         """sd:9925: a set `sd.gate_workers` overrides the slot rule; a bad value warns and keeps it; CI and
         TEST_WORKERS win. Build review round 7: unset keeps the slot rule, so eight gates on 16 cores stay at 16."""
-        (self.root / "bin").mkdir()
-        shutil.copy2(REPO_ROOT / "bin/sd_gate_slots.py", self.root / "bin/sd_gate_slots.py")
+        (self.root / "lib/sd_pack").mkdir(parents=True)
+        shutil.copy2(REPO_ROOT / "lib/sd_pack/sd_gate_slots.py", self.root / "lib/sd_pack/sd_gate_slots.py")
         config = self.root / "config/sd-ai-command-pack/config.json"
         config.parent.mkdir(parents=True)
         capped = {"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "8", "SD_GATE_SLOTS": "0"}
@@ -258,8 +258,8 @@ class SplitModuleFixtures(unittest.TestCase):
 
     def test_a_failing_worker_helper_keeps_the_slot_rule(self) -> None:
         """Build review round 7: the helper failing reads the slot rule, not a fixed count."""
-        (self.root / "bin").mkdir()
-        (self.root / "bin/sd_gate_slots.py").write_text("raise SystemExit(1)\n")
+        (self.root / "lib/sd_pack").mkdir(parents=True)
+        (self.root / "lib/sd_pack/sd_gate_slots.py").write_text("raise SystemExit(1)\n")
         result = self.run_harness(workers=None, environment={"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "8",
                                                              "SD_GATE_SLOTS": "0"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

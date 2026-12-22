@@ -101,8 +101,7 @@ class TheDefault(BrowserSession):
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
         self.assertIn("const briefHref = itemHref;", shell)
         for name, needle in (("brief-details.js", "run: o => shell.openBrief(o.item)"),
-                             ("commands.js", 'href="${S.briefHref(r.brief_item)}">brief sd:'),
-                             ("research.js", 'href="${shell.briefHref(b.item)}">brief sd:')):
+                             ("commands.js", 'href="${S.briefHref(r.brief_item)}">brief sd:')):
             self.assertIn(needle, (V2 / "static" / name).read_text(encoding="utf-8"), name)
         for script in (V2 / "static").glob("*.js"):
             text = script.read_text(encoding="utf-8").replace("const briefHref = itemHref;", "")
@@ -121,7 +120,7 @@ class TheDefault(BrowserSession):
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
                          {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [],
-                          "SHELL_HERDR": v2.herdr()})
+                          "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": []})
         for script in (V2 / "static").glob("*.js"):
             self.assertNotIn("SHELL_PAGES =", script.read_text(encoding="utf-8"), script.name)
 

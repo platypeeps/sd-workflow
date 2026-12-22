@@ -33,7 +33,7 @@ from sd_db import repos as sd_repos
 from sd_db.config import label_prefix
 from sd_db.database import transaction
 from sd_db.errors import SdDbError
-from sd_db.writes import SettingStale, set_setting
+from sd_db.writes import SettingStale
 
 __all__ = ["ENDED_MAX", "JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix_flaky", "kickstart", "lane_fix_state", "panel",
            "pickup", "plan", "queue", "retry"]
@@ -48,8 +48,6 @@ ENDED_MAX = 500
 KICKSTART_SECONDS = 5
 #: The longest finding Send to builder takes, as a note line the brief quotes.
 FINDING_MAX = build.FINDING_MAX
-#: The Review rounds rule's class pass, the second line of a review-parked run's Send to builder text (pack sd:9262).
-CLASS_PASS = build.REVIEW_CLASS_PASS
 #: The steps a builder writes its log in; a quiet log elsewhere (a review, the lane) is not a stall.
 LOGGING = ("building", "fixing")
 
@@ -414,6 +412,8 @@ def _open_row(connection, run: dict, now: str) -> dict:
     return {"run": run["id"], "attempt": run["run"], "repo": run["repo"], "name": Path(run["repo"]).name, "host": host,
             "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "items": members, "model": run["model"] or "", "step": step, "state": state, "why": waiting,
+            # The items of the run's closed press, [] for an open bundle (sd:14119).
+            "closed": build.closed_items(connection, run["build"]),
             # pack sd:10306: a run at a lane step released its builder slot (`build.LANE_STEPS`).
             "builder": state in ("working", "stalled") and step not in build.LANE_STEPS,
             "outcome": run["outcome"], "started": run["created_at"], "elapsed": _seconds(run["created_at"], now),
@@ -524,9 +524,11 @@ def _pickup(connection, now: str) -> dict:
     try:
         state = build.pickup_state(connection, now=now)
         held = build.paused_repos(connection)
+        lifted = build.lifted_pauses(connection)  # who lifted a pause, and why (sd:13732)
     except (SdDbError, sqlite3.Error) as failure:
-        return {"on": None, "value": None, "paused": {}, "paused_value": None, "error": str(failure)}
-    return {"on": state["on"], "value": state["value"], "paused": held["paused"], "paused_value": held["value"],
+        return {"on": None, "value": None, "paused": {}, "paused_value": None, "lifted": [], "error": str(failure)}
+    return {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
+            "reason": state["reason"], "paused": held["paused"], "paused_value": held["value"], "lifted": lifted,
             "error": ""}
 
 
@@ -537,19 +539,24 @@ def pickup(payload: dict):
 
     With `repo` (sd:11820), off pauses that repository's builds and on resumes them; `value` is then the
     paused-repositories setting the panel read (`paused_value`), and auto-pickup's own state is left."""
-    if (set(payload) - {"repo"} != {"on", "value"} or type(payload["on"]) is not bool
+    if (set(payload) - {"repo", "reason"} != {"on", "value"} or type(payload["on"]) is not bool
             or not (payload["value"] is None or isinstance(payload["value"], str))
-            or not (payload.get("repo") is None or (isinstance(payload["repo"], str) and payload["repo"]))):
+            or not (payload.get("repo") is None or (isinstance(payload["repo"], str) and payload["repo"]))
+            or not (payload.get("reason") is None or isinstance(payload["reason"], str))):
         raise ValueError("Auto-pickup takes on (true or false), the value the panel read and, to pause one, a repo.")
+    # The row names the panel and why (sd:12628); a press with no reason of its own says which button it was.
+    reason = " ".join((payload.get("reason") or "").split()) or (
+        f"{'Resume' if payload['on'] else 'Pause'} on the Queue panel" if payload.get("repo") is not None
+        else f"Turn {'on' if payload['on'] else 'off'} on the Queue panel")
 
     def write(connection):
         try:
             if payload.get("repo") is not None:
-                held = build.set_paused(connection, payload["repo"], not payload["on"], by="dashboard",
+                held = build.set_paused(connection, payload["repo"], not payload["on"], by="dashboard", reason=reason,
                                         before=payload["value"])
                 return {"paused": held["paused"], "paused_value": held["value"],
                         "kickstart": kickstart() if payload["on"] else None}
-            set_setting(connection, build.AUTO_PICKUP, "on" if payload["on"] else None, before=payload["value"])
+            build.set_pickup(connection, payload["on"], who="dashboard", reason=reason, before=payload["value"])
         except SettingStale:
             return 409, {"error": "Auto-pickup changed since the panel read it. Read it again.", "reload": True}
         except build.BuildRefused as refused:

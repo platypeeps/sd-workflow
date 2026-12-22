@@ -1,7 +1,7 @@
 # Contributing
 
 Use Homebrew Python 3.15 for the local virtual environment on macOS.
-The `requires-python` floor stays 3.13; tests run on 3.15 only.
+The `requires-python` floor is 3.14, for the stdlib `compression.zstd`; tests run on 3.15 only.
 Use Git 2.31 or later: the pack and its tests call `git ls-files --deduplicate`.
 
 ## Setup
@@ -20,7 +20,7 @@ A symlinked environment that records nothing is used anyway, and `make` prints o
 It also removes the record before it changes anything and republishes it only after the last step, so a provision that failed leaves no record to match.
 Because a missing record would otherwise mean both "provisioned before this was recorded" and "being built right now", `make setup` writes `.venv/sd-provisioning` before its first change and removes it after the record is published.
 An environment carrying that file is refused by every path -- the borrow, the symlink and a real local `.venv` alike -- and the refusal names the checkout to run `make setup` in, which rewrites the marker and clears it on success.
-`bin/sd_lib.py` and `hooks/pre-commit` read the same file and treat such an environment as absent.
+`lib/sd_pack/sd_lib.py` and `hooks/pre-commit` read the same file and treat such an environment as absent.
 A `.venv` the checkout carries as a real directory is its own environment and is never compared against the record.
 The requirements files use `--require-hashes`, in `make setup` and in the local gate.
 To update a dependency, change its pin and run the compile command from that file's header:
@@ -49,6 +49,7 @@ make check
 Run the full command before each push.
 
 `make precheck` runs `lint` and then each always-run test module, in about a minute.
+That set holds the repository-shape tests: vocabulary, file ceilings, skill shape, hub-only marks, suite shape and help text.
 `sd-check` runs it before it waits for a gate slot, and stops there when it fails.
 The output names the failing check: make's `lint` error line, or each failing module.
 
@@ -75,7 +76,7 @@ A narrowed run does not replace the full check before a push.
 The lane gate takes the same path (sd:11313).
 `sd-check --base` exports the merge base as `SD_CHECK_FORK`; in gate mode the Makefile tests the paths changed since it.
 A narrowed gate run exits 0 and says so.
-A change to `lib/`, `bin/sd_lib.py`, `bin/sd-check`, the Makefile or `.github/` runs the full suite.
+A change to `lib/`, `lib/sd_pack/sd_lib.py`, `bin/sd-check`, the Makefile or `.github/` runs the full suite.
 `.github/scripts/nightly-full-run.py` runs the full gate at main each night; a failure names the commit range.
 The gate narrows only behind a nightly pass from the last 48 h; otherwise it runs the full suite.
 
@@ -107,7 +108,7 @@ Every change to `main` requires a pull request.
 Branch protection on `main` requires a pull request, the strict `sd/local-gate` check, and enforce_admins.
 It requires no approving review, because the sole maintainer cannot approve their own pull request.
 The pack's `status` declaration on its repo row records that accepted `reviews` gap, its reason, and the condition that ends it.
-Read it with `sd-db repo declare <checkout> status`.
+Read it with `sd db repo declare <checkout> status`.
 Run `bin/sd-status` to inspect live protection.
 
 Use the pack's ship workflow for publication, review and merge.
@@ -166,45 +167,13 @@ python3 tests/test_doc_citations.py --repoint --apply
 The repair tool matches anchored text. It refuses ambiguous or missing matches.
 Do not replace line numbers without checking their targets.
 
-#### The shadow readings: finding triage and duplicate hints
-
-Two stages ask Jev with `--shadow`: `jev` prints the answer handed to it
-and records its own judgment beside it in the ledger. Nothing reads the
-judgment back, so neither changes an output, an exit code or a status.
-
-- `JEV_SD_REVIEW_TRIAGE` (sd:2092): after a review with findings, `sd-review`
-  asks for each of the first ten whether it is correctness, robustness, style
-  or likely wrong. Sent per finding: severity, disposition, family,
-  repository-relative path and summary.
-- `JEV_SD_TASK_DEDUPE` (sd:2093): after `sd task add` files a row in a
-  checkout, it asks which open item of that repository, if any, tracks the
-  same work. Sent: the new title, and the ids and titles of up to forty open
-  items.
-
-**The local Kev by default.** Both call `jev --local-only`: a public origin does not make a review summary or
-a tracker title public. Hosted Jev needs `SD_JEV_SHADOW_HOSTED=1` in the
-machine's environment, which no commit can set. A failed local call sends
-nothing, and nothing retries it hosted.
-
-**Public repositories only**, on either path. Each asks GitHub whether
-`origin` is a public github.com repository, after `jev enabled` says a reading
-could be taken, and sends nothing unless the answer is `private: false`. No
-`gh`, a failing `gh` and a private answer all read as private.
-
-```bash
-JEV_SD_REVIEW_TRIAGE=0 JEV_SD_TASK_DEDUPE=0    # either, for a run or a shell
-```
-
 #### Subject and run in the ledger
 
 Every `jev` call names what it judged with `--subject`, so a later outcome can
 join the judgment, and inherits one `JEV_RUN` per run (sd:2954).
-`sd_lib.jev_env` keeps an inherited `JEV_RUN` or sets
-`<caller>-<UTC yyyymmddThhmmss>-<4 hex>` once per process.
 A subject holds no content: it is an existing id, or the first 16 hex of the
 SHA-256 of a stable identifier.
 
-- `sd-review` triage and `sd task add`: unchanged subjects.
 - `sd-docs-lint`: `sd-docs-lint:<16 hex>` over the batch's sorted origins
   (`<item>/<file> `<citation>``), one per line; the weak-reading note names
   each origin, so an outcome recomputes the key from it.
@@ -238,13 +207,8 @@ Edit `.gitignore` directly. No generator maintains it.
 Read the [current architecture](docs/current-architecture.md) before changing the installer or command set.
 That page links the historical design and implementation records.
 
-Some surviving `docs/spec/**` pages describe the retired installer model.
-Read each page's dated notice before using it.
-The Machine-Scope Installer section's final location remains undecided.
-Its current location is `docs/spec/backend/manifest-and-filesystem.md`.
+This repository keeps no `docs/spec/` pages: the retired installer pages
+went with sd:13587, and git history keeps them.
 
-Keep an `index.md` that links every surviving page in each spec directory.
-Spec changes remain subject to review through `never_skip`.
-Update a spec on the branch whose change alters what it documents.
 Keep `docs/fleet/README.md` as the historical link target.
 Preserve the marked historical review quotations in `docs/review-learnings.md`.

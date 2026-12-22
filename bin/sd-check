@@ -58,7 +58,7 @@ and the start hint, so a stopped database does not read as a code error.
 sd-check never starts a service. A dry run and a docs-only scope probe nothing.
 
 A repository whose `policy` declaration has a `test` recipe (sd:6882,
-`bin/sd_repo_policy.py`) gets it around the checks: each name in `env` must be
+`lib/sd_pack/sd_repo_policy.py`) gets it around the checks: each name in `env` must be
 set, or every check fails unrun naming the missing ones; a name the
 environment leaves unset takes the `CLAUDE.local.md` block key of the same
 name (sd:11125), so a lane host keeps a machine-local value there; `setup`
@@ -80,16 +80,21 @@ import signal
 import socket
 import sys
 import time
-from typing import Mapping, TextIO
+from typing import Any, Mapping, TextIO
 
 _BIN = str(pathlib.Path(__file__).resolve().parent)
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
+# The helper modules, beside bin/ since sd:11310.
+_PACK = str(pathlib.Path(_BIN).parent / "lib" / "sd_pack")
+if _PACK not in sys.path:
+    sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
 import sd_check_scope  # noqa: E402
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
+import sd_store  # noqa: E402
 import sd_tmpdisk  # noqa: E402
 
 PASS = "pass"
@@ -149,8 +154,9 @@ def failed_shards(*texts: str) -> list[str]:
 FAILED_TARGET = re.compile(r"^g?make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?([^\]\s]+)\] (?:Error \d+|Interrupt)", re.MULTILINE)
 #: A runner that lists the suites that failed: `check.sh: failed: shared macos; logs kept in <dir>`.
 FAILED_SUITES = re.compile(r"^[\w.-]+: failed:((?: [\w.-]+)+)(?:;.*)?$", re.MULTILINE)
-#: A line that says what failed: a unittest header, an exception, a summary, a make error.
-FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): |^\w*(?:Error|Exception)\b|^FAILED\b|\*\*\* \[|^[\w.-]+: failed:")
+#: A line that says what failed: a unittest header, an exception, a summary, a make error, a bandit finding
+#: (`make audit` prints those on stdout, sd:13853).
+FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): |^\w*(?:Error|Exception)\b|^FAILED\b|\*\*\* \[|^[\w.-]+: failed:|^>> Issue: ")
 FAILURE_LINES_KEPT = 12
 #: How much of one step's output the excerpt ends with, and the excerpt's whole bound.
 STEP_TAIL_CHARS = 600
@@ -485,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", metavar="REF",
                         help=f"scope the run to the change since the merge base with REF; see {sd_check_scope.DECLARATION}")
     parser.add_argument("--record-receipt", action="store_true", help="explicitly store a reusable clean full-check receipt")
-    parser.add_argument("--database", type=pathlib.Path, help="receipt database; only with --record-receipt")
+    parser.add_argument("--database", type=pathlib.Path, help="the workflow database (default: this machine's)")
     parser.add_argument(
         "--timeout",
         type=int,
@@ -737,6 +743,34 @@ def read_requirements(root: pathlib.Path, args: argparse.Namespace) -> None:
             {"test": args.recipe}, os.environ, sd_lib.local_block(root)))
 
 
+def requested_run(root: pathlib.Path, args: argparse.Namespace) -> dict[str, Any]:
+    """The run `args` ask for in `root`, over the opened store: its report, with any receipt it recorded."""
+    refuse_unmanaged_receipt(root, args)
+    detection = sd_lib.detect_entrypoints(root)
+    if args.record_receipt and (args.only or args.dry_run):
+        raise UsageError("--record-receipt requires an actual full check")
+    args.scope = run_scope(args, root, detection)
+    export_fork(args.scope)
+    read_requirements(root, args)
+    before, controlled = None, None
+    with contextlib.ExitStack() as outputs:  # a recorded run's build folders go when it ends (sd:2327)
+        if args.record_receipt:
+            try:
+                contract = sd_check_receipts.reuse_contract(root)
+                controlled = outputs.enter_context(sd_check_receipts.build_output_environment(
+                    root, contract, sd_check_receipts.receipt_environment(contract, os.environ)))
+                before = sd_check_receipts.prepare_check_receipt(root, os.environ, args.database)
+            except Exception as error:
+                raise UsageError(f"receipt unavailable: {error}") from None
+        result = gated_execute(root, detection, args, controlled)
+        if before is not None:
+            try:
+                result["receipt_revision"] = sd_check_receipts.store_check_receipt(root, os.environ, args.database, before, result)
+            except Exception as error:
+                result["receipt_error"] = str(error)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -752,31 +786,8 @@ def main(argv: list[str] | None = None) -> int:
         root = sd_lib.repo_root(None)
         if root is None:
             raise UsageError(f"{pathlib.Path.cwd()} is not inside a git repository")
-        refuse_unmanaged_receipt(root, args)
-        detection = sd_lib.detect_entrypoints(root)
-        if args.database and not args.record_receipt:
-            raise UsageError("--database requires --record-receipt")
-        if args.record_receipt and (args.only or args.dry_run):
-            raise UsageError("--record-receipt requires an actual full check")
-        args.scope = run_scope(args, root, detection)
-        export_fork(args.scope)
-        read_requirements(root, args)
-        before, controlled = None, None
-        with contextlib.ExitStack() as outputs:  # a recorded run's build folders go when it ends (sd:2327)
-            if args.record_receipt:
-                try:
-                    contract = sd_check_receipts.reuse_contract(root)
-                    controlled = outputs.enter_context(sd_check_receipts.build_output_environment(
-                        root, contract, sd_check_receipts.receipt_environment(contract, os.environ)))
-                    before = sd_check_receipts.prepare_check_receipt(root, os.environ, args.database)
-                except Exception as error:
-                    raise UsageError(f"receipt unavailable: {error}") from None
-            result = gated_execute(root, detection, args, controlled)
-            if before is not None:
-                try:
-                    result["receipt_revision"] = sd_check_receipts.store_check_receipt(root, os.environ, args.database, before, result)
-                except Exception as error:
-                    result["receipt_error"] = str(error)
+        with sd_store.opened(args.database):
+            result = requested_run(root, args)
     except sd_lib.ConfigError as error:
         print(f"sd-check: error: {error}", file=sys.stderr)
         return 2

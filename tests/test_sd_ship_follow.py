@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
+import importlib
 import os
 import pathlib
 import sys
@@ -13,9 +12,8 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
-loader = importlib.machinery.SourceFileLoader("sd_ship_follow_tested", str(ROOT / "bin/sd-ship"))
-ship = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(ship)
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
+ship = importlib.import_module("sd_ship_cli")  # bin/sd-ship's body (sd:11310)
 sd_lib = ship.sd_lib
 
 

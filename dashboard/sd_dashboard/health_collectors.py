@@ -97,6 +97,8 @@ _DU_OVERRAN: dict[str, float] = {}
 BUILD_DIRS = ("target", "node_modules", ".venv")
 #: Ignored folders and files a merged worktree may hold and still be removed: build output and tool caches.
 DISPOSABLE = (*BUILD_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
+#: Disposable only as a folder: a repository's check virtualenv (sd:14555). A file of that name is data.
+DISPOSABLE_FOLDERS = (".venv-check",)
 #: A full object name, SHA-1 or SHA-256.
 OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -245,18 +247,20 @@ def branch_scan(connection: sqlite3.Connection, *, within: float = BRANCH_SECOND
     return scan
 
 
-def merged_heads(connection: sqlite3.Connection) -> dict[tuple[str, str], dict]:
+def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = ()) -> dict[tuple[str, str], dict]:
     """(resolved worktree, merged head) to the lane entry's item and branch, for each entry the lane merged.
 
     A body that is not a lane entry, or that names no full head, names no merge and is passed over. `held` says
     which live session on this machine holds the tree (pack sd:6683): the removal refuses such a tree, so the read
-    keeps it too, on the caller's thread since the walk has no connection.
+    keeps it too, on the caller's thread since the walk has no connection. A session in `exclude` holds nothing:
+    `sd builds prune` names its own (sd:14659).
     """
     from sd_db import sessions
     from sd_db.ship import this_host
 
     host = this_host()
-    live = [session for session in sessions.live(connection) if session.get("machine") == host]
+    live = [session for session in sessions.live(connection)
+            if session.get("machine") == host and session["session"] not in exclude]
     found = {}
     for _, _, body in reads.lane_entries(connection):
         try:
@@ -276,11 +280,26 @@ def merged_heads(connection: sqlite3.Connection) -> dict[tuple[str, str], dict]:
 
 
 def _cwds(walk: Walk) -> list[str] | None:
-    """Every process's working folder `lsof` can see, or None when it gave no answer."""
-    done = walk.run(["lsof", "-a", "-d", "cwd", "-Fn"])
+    """Every other process's working folder `lsof` can see, or None when it gave no answer.
+
+    Leaves out this process and the lsof it ran (sd:12907): `sd-ship -C <tree> lane watch` works in the tree it
+    reaps, so counting its own folder kept every merged tree it watched.
+    """
+    done = walk.run(["lsof", "-a", "-d", "cwd", "-FRcn"])
     if done is None or done.returncode not in (0, 1) or not done.stdout.strip():
         return None
-    return [line[1:] for line in done.stdout.splitlines() if line.startswith("n")]
+    me, found, pid, parent, command = str(os.getpid()), [], "", "", ""
+    for line in done.stdout.splitlines():
+        field, value = line[:1], line[1:]
+        if field == "p":
+            pid, parent, command = value, "", ""
+        elif field == "R":
+            parent = value
+        elif field == "c":
+            command = value
+        elif field == "n" and pid != me and not (parent == me and command == "lsof"):
+            found.append(value)
+    return found
 
 
 #: How long the Health read reuses one working-folder listing (sd:11427): each macOS lsof walks every process.
@@ -300,7 +319,11 @@ def _recent_cwds(walk: Walk) -> list[str] | None:
 
 
 def _disposable(name: str) -> bool:
-    return any(part in DISPOSABLE or part.endswith(".egg-info") for part in name.rstrip("/").split("/"))
+    """Whether the ignored path `name`, as `git status` prints it (a folder ends in `/`), is build output or a cache."""
+    parts = name.rstrip("/").split("/")
+    folders = parts if name.endswith("/") else parts[:-1]
+    return (any(part in DISPOSABLE or part.endswith(".egg-info") for part in parts)
+            or any(part in DISPOSABLE_FOLDERS for part in folders))
 
 
 def busy(path: str, cwds: list[str] | None) -> str:
@@ -690,6 +713,27 @@ def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_IN
     body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"]}
     record_state(connection, "heartbeat", key=MACHINE_PREFIX + this_host(), body=body)
     return body
+
+
+def read_services(connection: sqlite3.Connection, backend=None):
+    """`sd services list`'s inventory in two steps; the seam a test fills, since a real read runs launchctl.
+
+    This call reads the database on the caller's thread; the call it returns runs launchctl and touches no connection,
+    so Services is a pooled area whose scan runs on its own thread (pack sd:14502).
+    """
+    from sd_db import services
+
+    try:
+        observe = services.inventory_read(connection, backend=backend)
+    except subprocess.SubprocessError as failure:
+        raise RuntimeError(f"launchctl gave no answer: {failure}") from failure
+
+    def launchctl() -> dict:
+        try:
+            return observe()
+        except subprocess.SubprocessError as failure:
+            raise RuntimeError(f"launchctl gave no answer: {failure}") from failure
+    return launchctl
 
 
 #: The doctor's deadline: it runs `brew doctor`, which takes tens of seconds on a quiet machine.

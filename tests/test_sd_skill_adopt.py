@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_cli():
-    path = REPO_ROOT / "bin" / "sd-skill-adopt"
+    path = REPO_ROOT / "lib" / "sd_pack" / "sd_skill_adopt_cli.py"
     loader = importlib.machinery.SourceFileLoader("sd_skill_adopt", str(path))
     spec = importlib.util.spec_from_file_location("sd_skill_adopt", str(path), loader=loader)
     module = importlib.util.module_from_spec(spec)
@@ -224,7 +224,7 @@ class InstalledTreeTests(unittest.TestCase):
         # `contrib/` skill on a reader's machine in one command.
         paths = adopt.skill_files(REPO_ROOT / "skills")
         paths += adopt.skill_files(REPO_ROOT / "contrib")
-        self.assertGreater(len(paths), 10, "the skills tree enumerated to almost nothing")
+        self.assertGreater(len(paths), 8, "the skills tree enumerated to almost nothing")
         offenders = []
         for path in paths:
             findings = adopt.lint(path.parent.name, path.read_text(encoding="utf-8"))

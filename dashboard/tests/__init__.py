@@ -18,6 +18,23 @@ import shutil
 import tempfile
 from pathlib import Path
 
+
+def _hold_gate_slot() -> object:
+    """A gate slot for a run no holder started, taken before `HOME` moves (sd:13991); `sd_gate_slots` by path."""
+    import importlib.util  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+    if "sd_gate_slots" not in sys.modules:
+        path = Path(__file__).resolve().parents[2] / "lib" / "sd_pack" / "sd_gate_slots.py"
+        spec = importlib.util.spec_from_file_location("sd_gate_slots", path)
+        assert spec is not None and spec.loader is not None, path
+        sys.modules["sd_gate_slots"] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return sys.modules["sd_gate_slots"].hold_for_tests(os.environ, sys.stderr,
+                                                       "dashboard tests: " + " ".join(sys.argv)[:200])
+
+
+_GATE_SLOT = _hold_gate_slot()
+
 os.environ["SYSTEM_TOOLS_ROOT"] = str(Path(__file__).resolve().parent / "fake_system")
 os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 

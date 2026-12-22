@@ -22,7 +22,7 @@ import sd_db
 from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
     cli = importlib.import_module("sd_operations")
 #: The wrapper itself, before a test patches it: a tick's outage must pass through it (pack sd:9541).
 CONNECT = cli.sd_handoff_rows.connect
@@ -86,6 +86,27 @@ class OperationsCLI(unittest.TestCase):
         self.connect.assert_called_once_with(sd_db, write=False)
         self.connection.close.assert_called_once()
 
+    def test_builds_list_names_a_members_bundle_lead(self):
+        """sd:13775: a bundle of four listed as four `running` lines read as four builders; a member names its lead."""
+        self.service.inventory.return_value = {"jobs": [], "builds": [
+            {"id": 8, "status": "running", "role": "author", "title": "Lead", "parent": None},
+            {"id": 9, "status": "running", "role": "author", "title": "Member", "parent": 8}]}
+        code, output = self.call("builds", "list")
+        self.assertEqual((code, output.splitlines()),
+                         (0, ["#8  running  author  Lead", "#9  running  author  in #8  Member"]))
+
+    def test_builds_list_shows_a_run_at_a_lane_step_as_landing(self):
+        """Sd:13980, operator ruling: a run at a lane step holds no builder slot (sd:8277), so `running` there
+        read as the dispatcher past sd.machine_cap; it lists as landing."""
+        self.service.inventory.return_value = {"jobs": [], "builds": [
+            {"id": 8, "status": "running", "role": "author", "title": "Building", "parent": None,
+             "listed": "running"},
+            {"id": 9, "status": "running", "role": "author", "title": "Cleaning", "parent": None,
+             "listed": "landing"}]}
+        code, output = self.call("builds", "list")
+        self.assertEqual((code, output.splitlines()),
+                         (0, ["#8  running  author  Building", "#9  landing  author  Cleaning"]))
+
     def test_explicit_revision_is_preserved_for_backend_stale_check(self):
         self.service.retry_job.side_effect = sd_db.SdDbError("state changed")
         with self.assertRaisesRegex(cli.WorkRefusal, "state changed"):
@@ -121,11 +142,24 @@ class OperationsCLI(unittest.TestCase):
         queue = Mock(return_value=[{"id": 31, "item": 7, "status": "queued"}, {"id": 32, "item": 9, "status": "queued"}])
         builds = types.ModuleType("sd_db.build")
         builds.queue_again = queue
-        with patch.dict(sys.modules, {"sd_db.build": builds}), patch.object(sd_db, "build", builds, create=True):
+        # sd:13404: the press settles the ended runs that hold its items first, as a tick would.
+        runs = types.ModuleType("sd_db.build_run")
+        order: list[str] = []
+        # sd:14567: and queues inside that settle's transaction, so a refused press settles nothing.
+        runs.settle_pressed = Mock(side_effect=lambda *args, press, **kwargs: (order.append("settle"), press()))
+        queue.side_effect = lambda *args, **kwargs: order.append("queue") or queue.return_value
+        with patch.dict(sys.modules, {"sd_db.build": builds, "sd_db.build_run": runs}), \
+                patch.object(sd_db, "build", builds, create=True), patch.object(sd_db, "build_run", runs, create=True):
             code, output = self.call("builds", "build", "sd:7", "9")
+            self.assertEqual((runs.settle_pressed.call_args.args[1:], order), (([7, 9],), ["settle", "queue"]))
             self.call("builds", "build", "7", "--finding", "check the parser")
             self.assertEqual(queue.call_args.kwargs, {"who": "operator", "finding": "check the parser",
-                                                      "expected_branch": None})
+                                                      "expected_branch": None, "closed": False})
+            # sd:14119: `--closed` names the press a closed bundle; `--drop` takes one item out and closes none.
+            self.call("builds", "build", "7", "9", "--closed")
+            self.assertEqual((queue.call_args.args[1:], queue.call_args.kwargs["closed"]), (([7, 9],), True))
+            with self.assertRaisesRegex(cli.WorkRefusal, "--closed"):
+                self.call("builds", "build", "7", "--drop", "--closed")
             # sd:10897: the branch the caller read reaches the press, which refuses another.
             self.call("builds", "build", "7", "--finding", "x", "--expected-branch", "build/sd-7")
             self.assertEqual(queue.call_args.kwargs["expected_branch"], "build/sd-7")
@@ -135,9 +169,10 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output.splitlines(), ["#31  queued  build  sd:7", "#32  queued  build  sd:9"])
         self.assertEqual(queue.call_args_list[0].args[1:], ([7, 9],))
-        self.assertEqual(queue.call_args_list[0].kwargs, {"who": "operator", "finding": "", "expected_branch": None})
+        self.assertEqual(queue.call_args_list[0].kwargs, {"who": "operator", "finding": "", "expected_branch": None,
+                                                          "closed": False})
         self.connect.assert_called_with(sd_db, write=True)
-        self.assertEqual(self.connection.close.call_count, 4)
+        self.assertEqual(self.connection.close.call_count, 5)
 
     def test_builds_watch_ends_with_each_state_worktree_and_report(self):
         """sd:11279: `watch` waits as `lane watch` does: a line per state change, then one JSON line with each
@@ -243,6 +278,46 @@ class OperationsCLI(unittest.TestCase):
         code, output = self.call("builds", "watch", "8", "--until", "merged")
         self.assertEqual((code, last(output)["builds"][0]["lane"]["delivery_pending"]), (1, True))
 
+    def test_builds_watch_until_merged_ends_on_a_breaker_hold(self):
+        """Lane review of pack sd:13602: an entry the lane circuit breaker holds runs only once the lead releases
+        it, so the watch polled it to the timeout. It ends at once, exit 1, and names the hold."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
+        self.service.lane_state = Mock(return_value={"id": "e1", "status": "tripped", "breaker": reason})
+        sleep = Mock(side_effect=AssertionError("the watch waited on a breaker hold"))
+        with patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "--until", "merged")
+        self.assertEqual((code, last(output)["ok"], last(output)["builds"][0]["lane"]["breaker"]), (1, False, reason))
+        self.assertIn(reason, output.splitlines()[0])
+
+    def test_a_breaker_hold_ends_a_watch_of_several_builds_while_another_still_runs(self):
+        """pack sd:13997: with a second build still running, the watch polled on, and the hold on the first stayed
+        unseen until that build ended too. A hold ends the whole watch after the read that found it, exit 1, as
+        `lane watch` ends on a failure (sd:11184): the last line names the hold and the build that still runs,
+        and carries no `code: timeout`."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        statuses = {8: "running", 9: "done"}  # the held build is not the first: every build's lane is read
+        self.service.build_state.side_effect = (
+            lambda connection, ident: {"id": ident, "item": ident + 100, "status": statuses[ident], "revision": "r"})
+        self.service.lane_state = Mock(return_value={"id": "e1", "status": "tripped", "breaker": reason})
+        sleep = Mock(side_effect=AssertionError("the watch waited on a breaker hold"))
+        with patch.object(cli.time, "sleep", sleep):
+            code, output = self.call("builds", "watch", "8", "9", "--until", "merged")
+        end = last(output)
+        self.assertEqual((code, end["ok"], "code" in end), (1, False, False))
+        self.assertEqual(output.splitlines()[:-1], ["#8  sd:108  running", f"#9  sd:109  done  lane tripped: {reason}"])
+        self.assertEqual([(build["id"], build["state"], (build.get("lane") or {}).get("breaker"))
+                          for build in end["builds"]], [(8, "running", None), (9, "done", reason)])
+        self.service.lane_state.assert_called_once_with(self.connection, 109, None)
+        # Any other lane state of a done build still waits on the build that runs: only a hold ends it early.
+        self.service.lane_state = Mock(return_value={"id": "e1", "status": "merged"})
+        clock = [0.0]
+        waited = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        with patch.object(cli.time, "monotonic", lambda: clock[0]), patch.object(cli.time, "sleep", waited):
+            code, output = self.call("builds", "watch", "8", "9", "--until", "merged", "--timeout", "1")
+        self.assertEqual((code, last(output).get("code"), waited.call_count), (1, "timeout", 2))
+
     def test_builds_watch_until_merged_waits_for_a_done_build_to_enter_the_lane(self):
         """Lead review of sd:11279: a teammate build is done before its lead enqueues it, so its first read
         has no lane entry; `--until merged` waits for the entry instead of ending 1 at once."""
@@ -347,6 +422,16 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual((beat, ended), ((0, "teammate run r1 beat\n"), (0, "teammate run r1 ended\n")))
         self.assertEqual(team.end.call_args.kwargs, {"reason": "reported"})
         self.connect.assert_called_with(sd_db, write=True)
+
+    def test_beat_help_names_the_budget_unit_and_its_cap(self):
+        """sd:13890: `--budget 21600` meant as seconds set a 15-day run; the help names minutes and the cap."""
+        help_text = io.StringIO()
+        with redirect_stdout(help_text), self.assertRaises(SystemExit):
+            self.parser.parse_args(["builds", "beat", "--help"])
+        said = " ".join(help_text.getvalue().split())
+        self.assertIn("in minutes, at most 1440", said)
+        # The item's note #135869: a start naming the lead alone left the bundle's other items without a run.
+        self.assertIn("name every item the branch builds", said)
 
     def test_the_dispatcher_is_one_verb_with_its_supervisor_and_sessions_as_flags(self):
         """pack sd:6356 (ruling #31545): `dispatch` takes `--supervise RUN` and `--sessions`; the two old verbs are
@@ -1036,16 +1121,32 @@ class OperationsCLI(unittest.TestCase):
         with patch.object(cli, "kickstart_dispatch", kick, create=True):
             code, output = self.call("builds", "pickup")
             self.assertEqual((code, output.split()[:2]), (0, ["auto-pickup", "off"]))
-            code, output = self.call("builds", "pickup", "on", "--json")
+            code, output = self.call("builds", "pickup", "on", "--reason", "back from review", "--json")
             self.assertEqual((code, json.loads(output)["on"]), (0, True))
+            self.assertEqual(json.loads(output)["reason"], "back from review")
+            self.assertTrue(json.loads(output)["who"])
             kick.assert_called_once_with()
             with contextlib.closing(connect(database)) as reader:
                 self.assertTrue(build.pickup_state(reader)["on"])
-            code, output = self.call("builds", "pickup", "off")
+            code, output = self.call("builds", "pickup", "off", "--reason", "paid round")
             self.assertEqual((code, output.split()[:2]), (0, ["auto-pickup", "off"]))
+            self.assertRegex(output, r"since \S+ by \S+: paid round")
             self.assertEqual(kick.call_count, 1)
         with contextlib.closing(connect(database)) as reader:
             self.assertFalse(build.pickup_state(reader)["on"])
+
+    def test_builds_pickup_refuses_a_write_with_no_reason(self):
+        """sd:12628: on or off without --reason writes nothing; auto-pickup once went off with no writer named."""
+        build = importlib.import_module("sd_db.build")
+        from sd_db.database import connect
+        database = self.pickup_database()
+        with patch.object(cli, "kickstart_dispatch", Mock(return_value={"ok": True, "why": ""}), create=True):
+            for words in (("on",), ("off",), ("on", "--reason", "  ")):
+                with self.subTest(words=words), self.assertRaises(cli.WorkRefusal):
+                    self.call("builds", "pickup", *words)
+        with contextlib.closing(connect(database)) as reader:
+            self.assertEqual(build.pickup_state(reader)["value"], None)
+            self.assertEqual(reader.execute("SELECT COUNT(*) FROM state WHERE kind = 'setting'").fetchone()[0], 0)
 
     def test_builds_pickup_pauses_and_resumes_one_repository(self):
         """sd:11820: `pickup off --belongs-to` pauses that repository alone, bare `pickup` lists it with since and who,
@@ -1059,18 +1160,23 @@ class OperationsCLI(unittest.TestCase):
             upsert_repo(writer, repo, remote="/fixture/remote", managed=1)
             writer.commit()
         with patch.object(cli, "kickstart_dispatch", Mock(return_value={"ok": True, "why": ""}), create=True):
-            code, output = self.call("builds", "pickup", "off", "--belongs-to", repo)
+            code, output = self.call("builds", "pickup", "off", "--belongs-to", repo, "--reason", "fixture hold")
             self.assertEqual(code, 0)
             self.assertIn(f"paused {repo} since ", output)
             code, output = self.call("builds", "pickup")
             self.assertEqual(output.split()[:2], ["auto-pickup", "off"])
-            self.assertRegex(output, rf"paused {re.escape(repo)} since \S+ by \S+")
+            self.assertRegex(output, rf"paused {re.escape(repo)} since \S+ by \S+: fixture hold")
             with self.assertRaises(cli.WorkRefusal):
-                self.call("builds", "pickup", "off", "--belongs-to", "/fixture/not-registered")
-            with self.assertRaises(cli.WorkRefusal):
+                self.call("builds", "pickup", "off", "--belongs-to", "/fixture/not-registered", "--reason", "x")
+            # Review advisory of sd:12628: the command the refusal shows is one the CLI takes.
+            with self.assertRaisesRegex(cli.WorkRefusal, r"`sd builds pickup off --belongs-to PATH --reason TEXT`"):
                 self.call("builds", "pickup", "--belongs-to", repo)
-            code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--json")
+            code, output = self.call("builds", "pickup", "on", "--belongs-to", repo, "--reason", "done", "--json")
             self.assertEqual((code, json.loads(output)["paused"], json.loads(output)["on"]), (0, {}, False))
+            # sd:13732: the lifted pause still says who lifted it and why.
+            self.assertEqual([(x["repo"], x["reason"]) for x in json.loads(output)["lifted"]], [(repo, "done")])
+            code, output = self.call("builds", "pickup")
+            self.assertRegex(output, rf"resumed {re.escape(repo)} at \S+ by \S+: done")
         with contextlib.closing(connect(database)) as reader:
             self.assertEqual(build.paused_repos(reader)["paused"], {})
 
@@ -1127,6 +1233,30 @@ class OperationsCLI(unittest.TestCase):
             self.assertIn("run it from a registered checkout", error.getvalue())
             read.assert_not_called()
 
+    def test_builds_prune_counts_no_hold_of_the_session_that_runs_it(self):
+        """sd:14659: a lead read a merged tree by path, then ran `sd builds prune`; its own hold kept the tree.
+        Prune passes its own session to the read and the removal, and nothing outside a session."""
+        alpha, = self.registered_checkouts(self.pickup_database(), "alpha")
+        collectors, cleanup = self.prune_modules()
+        found = {"trees": [{"path": "/w/one", "kept": ""}], "unread": [], "revision": "r1"}
+        heads = Mock(return_value={})
+        remove = Mock(return_value={"ok": True, "row": "wt:merged", "done": ["/w/one"], "refused": []})
+        with patch.object(collectors, "merged_heads", heads), \
+                patch.object(collectors, "merged_worktrees", return_value=found), \
+                patch.object(cleanup, "remove_merged_worktrees", remove):
+            for session, exclude in (("session-own", ("session-own",)), (None, ())):
+                with self.subTest(session=session), patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("SD_AGENT_SESSION", None)
+                    if session:
+                        os.environ["CLAUDE_CODE_SESSION_ID"] = session
+                    else:
+                        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                    code, _ = self.call("builds", "prune")
+                    self.assertEqual(code, 0)
+                    self.assertEqual(heads.call_args.kwargs, {"exclude": exclude})
+                    self.assertEqual(remove.call_args.kwargs, {"exclude": exclude})
+                    self.assertEqual(remove.call_args.args[1:], ("r1", [alpha]))
+
     def test_builds_prune_removes_what_health_offers_and_names_each_kept_tree(self):
         """sd:11318: `sd builds prune` runs Health's Remove merged at the revision it read, and prints each tree
         kept with why; with every tree kept it removes nothing and still exits 0."""
@@ -1166,12 +1296,13 @@ class OperationsCLI(unittest.TestCase):
         """pack sd:10001: a value that moved after the read is SettingStale, exit 1, and no row."""
         build = importlib.import_module("sd_db.build")  # the module the CLI imports: setUp resets sys.modules
         from sd_db.database import connect
+        from sd_db.testing.family import patch_family
         database = self.pickup_database()
         stale = {"on": True, "value": "on", "since": None}
         kick = Mock()
         with patch.object(cli, "kickstart_dispatch", kick, create=True), \
-                patch.object(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
-            code, _ = self.call("builds", "pickup", "off")
+                patch_family(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
+            code, _ = self.call("builds", "pickup", "off", "--reason", "fixture")
         self.assertEqual(code, 1)
         self.assertIn("changed since", error.getvalue())
         kick.assert_not_called()
@@ -1192,6 +1323,23 @@ class OperationsCLI(unittest.TestCase):
                     self.parser.parse_args(arguments)
                 self.assertEqual(error.exception.code, 2)
         self.connect.assert_not_called()
+
+
+class DropLoadsItsHelper(unittest.TestCase):
+    def test_drop_loads_sd_bundle_drop_for_a_caller_without_the_helpers_on_its_path(self):
+        """sd:11310: `builds build --drop` loads sd_bundle_drop by name from the folder beside sd_operations,
+        now lib/sd_pack, so a caller with neither bin/ nor lib/sd_pack on its path (the dashboard) still finds it."""
+        reached = RuntimeError("past the import")
+        args = argparse.Namespace(drop=True, items=[1], finding=None, expected_branch=None, closed=False)
+        bare = [p for p in sys.path if Path(p).resolve() not in (ROOT / "bin", ROOT / "lib" / "sd_pack")]
+        with patch.object(sys, "path", bare), patch.dict(sys.modules), \
+                patch.object(cli.sd_handoff_rows, "library", lambda: sd_db), \
+                patch.object(cli.sd_handoff_rows, "connect", Mock(side_effect=reached)):
+            sys.modules.pop("sd_bundle_drop", None)
+            with self.assertRaises(RuntimeError) as raised:
+                cli.queue_builds(args)
+            self.assertIs(raised.exception, reached)
+            self.assertIn("sd_bundle_drop", sys.modules)
 
 
 if __name__ == "__main__":

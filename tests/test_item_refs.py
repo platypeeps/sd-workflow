@@ -24,6 +24,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402
 import sd_lane  # noqa: E402
@@ -31,6 +32,7 @@ import sd_notes  # noqa: E402
 import sd_views  # noqa: E402
 import sd_work  # noqa: E402
 from sd_db import brief, today  # noqa: E402
+from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.writes import add_note, transition  # noqa: E402
 
 from tests.clean_env import clean_environment  # noqa: E402
@@ -59,7 +61,7 @@ def _load(name: str, module_name: str):
     return module
 
 
-status = _load("sd-status", "sd_status_item_refs")
+status = _load("../lib/sd_pack/sd_status_cli.py", "sd_status_item_refs")
 
 
 def _blank_columns(lines: list[str]) -> list[str]:
@@ -188,7 +190,7 @@ class ItemRefs(unittest.TestCase):
         def read(queue: object, work: object, *, write: bool = True) -> dict:
             modes.append(write)
             return ended
-        with unittest.mock.patch.object(sd_lane, "on_hub", read):
+        with patch_family(sd_lane, "on_hub", read):
             self.assertEqual(sd_lane.watch_items(queue, [stuck, planned], lines.append), 1)
         self.assertEqual(modes, [False], "the watch poll reads without the write lock (sd:8819)")
         self.assertNamed("\n".join(lines))

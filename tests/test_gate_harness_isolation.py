@@ -186,8 +186,8 @@ def _build_fixture(root, widen_publish=False, widen_assembly=False):
     scripts.mkdir(parents=True)
     harness = scripts / "run-tests.sh"
     shutil.copy2(HARNESS, harness)
-    (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "bin" / "sd_gate_slots.py", root / "bin" / "sd_gate_slots.py")
+    (root / "lib" / "sd_pack").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "lib" / "sd_pack" / "sd_gate_slots.py", root / "lib" / "sd_pack" / "sd_gate_slots.py")
     if widen_publish:
         _widen_publish_window(harness)
     if widen_assembly:
@@ -935,7 +935,7 @@ class GateSlotTests(unittest.TestCase):
 
     def test_make_test_sets_the_cap_and_a_holder_lifts_it_for_its_children(self):
         makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-        self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" bin/sd_gate_slots.py count', makefile)
+        self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count', makefile)
         self.assertIn('SD_GATE_SLOTS="$(SD_GATE_SLOTS)"', makefile)
         self.assertIn("export SD_GATE_SLOTS=0", HARNESS.read_text(encoding="utf-8"))
 

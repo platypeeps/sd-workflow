@@ -40,6 +40,9 @@ import time
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# bin/ and lib/sd_pack, where its helper modules live (sd:11310), as the executables set them; set here so
+# a clean interpreter finds them, while the gate itself still loads only for a run.
+sys.path[:0] = [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack")]
 RECORD = "sd-nightly-full-run.json"
 MAIN = "refs/remotes/origin/main"
 #: How long a nightly pass backs a narrowed gate: two nights, so one missed run does not widen every gate.
@@ -101,7 +104,6 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT, run: Any =
         if fresh(root):
             print("fresh")
         return 0
-    sys.path.insert(0, str(ROOT / "bin"))
     import sd_gate_run  # the gate loads only for a run, so `--fresh` works in any tree
 
     try:

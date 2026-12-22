@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -25,6 +26,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_gate_cache  # noqa: E402
 import sd_gate_receipts  # noqa: E402
@@ -271,6 +273,7 @@ class RunCheck(Repository):
         check.write_text(textwrap.dedent(f"""\
             import fcntl, os, pathlib, sys
             sys.path.insert(0, {str(REPO_ROOT / "bin")!r})
+            sys.path.insert(1, {str(REPO_ROOT / "lib" / "sd_pack")!r})
             import sd_lib
             held = os.open({str(slot)!r}, os.O_RDWR | os.O_CREAT)
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -280,6 +283,7 @@ class RunCheck(Repository):
         gate = textwrap.dedent(f"""\
             import pathlib, sys
             sys.path.insert(0, {str(REPO_ROOT / "bin")!r})
+            sys.path.insert(1, {str(REPO_ROOT / "lib" / "sd_pack")!r})
             import sd_gate_run
             sd_gate_run.run_child([sys.executable, {str(check)!r}], {{"PATH": "/usr/bin:/bin"}}, pathlib.Path("."), 120)
             """)
@@ -489,6 +493,22 @@ class Gate(Repository):
             sd_local_gate.local_gate(Recorder(), self.root, head)
         self.assertEqual(checked.call_args.kwargs["slot_timeout"], sd_lib.GATE_SLOT_SECONDS)
 
+    def test_a_helper_module_in_lib_sd_pack_moves_the_digest(self) -> None:
+        """sd:11310: the helper modules moved from bin/ to lib/sd_pack/; a pack upgrade that changes only one of
+        them must still rerun the check."""
+        head = self.commit("check:\n\t@echo ok\n")
+        with tempfile.TemporaryDirectory() as directory:
+            pack = pathlib.Path(directory)
+            (pack / "bin").mkdir()
+            (pack / "bin" / "sd-check").write_text("# the entrypoint\n")
+            (pack / "lib" / "sd_pack").mkdir(parents=True)
+            helper = pack / "lib" / "sd_pack" / "sd_helper.py"
+            helper.write_text("VALUE = 1\n")
+            with mock.patch.object(sd_gate_run, "BIN", pack / "bin"):
+                before = sd_local_gate.gate_inputs(self.root, head)
+                helper.write_text("VALUE = 2\n")
+                self.assertNotEqual(sd_local_gate.gate_inputs(self.root, head), before)
+
     def test_the_digest_follows_the_local_block(self) -> None:
         """The parsed block, not the file's bytes: notes outside it and comments in it move nothing (sd:2854)."""
         head = self.commit("check:\n\t@echo ok\n")
@@ -553,6 +573,21 @@ class Receipts(ReceiptFixture):
         second = self.gate(head, run=run)
         self.assertEqual((first["status"], second["status"], "reused" in second), ("success", "success", True))
         self.assertEqual((seen, self.runs()), (["1"], 1))
+
+    def test_the_gate_keys_its_slot_place_by_the_worktree_and_binds_without_it(self) -> None:
+        """sd:14043: the next runner's gate of one entry resumes the place the last one kept."""
+        head, seen = self.counted(), []
+        def run(argv, env, tree, timeout):  # type: ignore[no-untyped-def]
+            seen.append(env.get(sd_gate_slots.PLACE_VARIABLE))
+            return sd_gate_run.run_child(argv, env, tree, timeout)
+        with mock.patch.dict(os.environ, {sd_gate_slots.PLACE_VARIABLE: "/elsewhere"}):
+            first = self.gate(head, run=run)
+        second = self.gate(head, run=run, reuse=False)
+        third = self.gate(head, run=run, reuse=False, speculative=True)
+        self.assertEqual([first["status"], second["status"], third["status"]], ["success"] * 3)
+        self.assertEqual(seen, [str(self.root.resolve()), str(self.root.resolve()), None])
+        self.assertNotIn(sd_gate_slots.PLACE_VARIABLE, sd_gate_run.gate_environment(
+            self.root, {sd_gate_slots.PLACE_VARIABLE: "/elsewhere", "PATH": os.environ.get("PATH", "")}))
 
     def test_a_failure_leaves_no_receipt(self) -> None:
         head = self.counted("false")
@@ -1610,7 +1645,7 @@ class OuterTemporaryUntouched(unittest.TestCase):
         (outer / leftover).mkdir(parents=True)
         repo = pathlib.Path(tmp.name) / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        code = ("import sys, pathlib; sys.path.insert(0, 'bin'); import tests, sd_gate_cache; "
+        code = ("import sys, pathlib; sys.path.insert(0, 'bin'); sys.path.insert(1, 'lib/sd_pack'); import tests, sd_gate_cache; "
                 f"sd_gate_cache.worktree_place(pathlib.Path({str(repo)!r}), 'HEAD')")
         done = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True,
                               env={**os.environ, "TMPDIR": str(outer)}, timeout=60)
@@ -1928,7 +1963,7 @@ class RamDiskGate(Repository):
         self.assertEqual([place.is_relative_to(self.system) for place in self.places()], [True, True])
 
     def test_a_test_run_puts_its_temp_dir_on_a_ready_disk(self) -> None:
-        code = ("import os, pathlib, sys; sys.path.insert(0, 'bin'); import sd_tmpdisk; "
+        code = ("import os, pathlib, sys; sys.path.insert(0, 'bin'); sys.path.insert(1, 'lib/sd_pack'); import sd_tmpdisk; "
                 f"sd_tmpdisk.ROOT = pathlib.Path({str(self.disk)!r}); sd_tmpdisk.ismount = lambda path: True; "
                 "sd_tmpdisk.owned_inside = lambda path: False; import shutil, types; real = shutil.disk_usage; "
                 "shutil.disk_usage = lambda path: types.SimpleNamespace(free=sd_tmpdisk.FREE) "
@@ -2077,7 +2112,7 @@ class PostHead(Repository):
 class PostCommand(Repository):
     """`sd gate post` end to end, with a recording `gh` on `PATH` standing in for GitHub."""
 
-    def sd(self, *args: str) -> subprocess.CompletedProcess:
+    def sd(self, *args: str, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         bindir = self.root.parent / "fakebin"
         bindir.mkdir(exist_ok=True)
         self.log = self.root.parent / "gh.log"
@@ -2087,7 +2122,7 @@ class PostCommand(Repository):
             f"open({str(self.log)!r}, 'a').write(json.dumps([sys.argv[1:], sys.stdin.read()]) + '\\n')\n"
             "print(json.dumps({'state': 'success'}))\n", encoding="utf-8")
         fake.chmod(0o755)
-        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""), **(extra or {}))
         return subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", *args],
                               cwd=self.root, env=env, capture_output=True, text=True, timeout=600)
 
@@ -2114,6 +2149,132 @@ class PostCommand(Repository):
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("names no commit in this checkout", done.stderr)
         self.assertFalse(self.log.exists())
+
+
+class PostSlotTimeout(Repository):
+    """`sd gate post --slot-timeout SECONDS` (pack sd:13837): the wait for a gate slot has its own bound.
+
+    A caller that cannot wait for a slot as long as the gate does (vault sd:13838) bounds the wait here.
+    A subprocess timeout on its side would kill a gate that already holds a slot, mid-check.
+    """
+
+    sd = PostCommand.sd
+    QUEUE = {"SD_GATE_SLOTS": "1", "SD_GATE_SLOT_POLL": "0.2", "SD_GATE_SETTLE_SECONDS": "0", "SD_GATE_LOAD_MAX": "0"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        git(self.root, "remote", "add", "origin", "https://github.com/o/r.git")
+        self.marker = self.root.parent / "ran"
+        self.head = self.commit(f"check:\n\t@touch {self.marker}\n")
+
+    def hold_the_only_slot(self) -> sd_gate_slots.Slot:
+        with mock.patch.dict(os.environ, self.QUEUE):
+            slot = sd_gate_slots.acquire(1, os.environ, stream=io.StringIO())
+        self.assertIsNotNone(slot)
+        self.addCleanup(slot.release)
+        return slot
+
+    def test_the_flag_is_in_the_help_with_its_exit_code(self) -> None:
+        done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", "--help"],
+                              capture_output=True, text=True, timeout=600, env=clean_environment())
+        self.assertIn("--slot-timeout", done.stdout)
+        self.assertIn(str(sd_gate_slots.RUN_NO_SLOT), done.stdout)
+
+    def test_the_help_names_the_default_wait(self) -> None:
+        """sd:14014. The help said the default wait is as long as it takes; it is `GATE_SLOT_SECONDS`."""
+        done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", "--help"],
+                              capture_output=True, text=True, timeout=600, env=clean_environment())
+        told = " ".join(done.stdout.split())
+        self.assertNotIn("as long as it takes", told)
+        self.assertIn(f"default: {sd_lib.GATE_SLOT_SECONDS}", told)
+        reference = " ".join((REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("the wait is as long as it takes", reference)
+
+    def test_a_wait_that_ran_out_after_the_precheck_says_the_precheck_ran(self) -> None:
+        """sd:14014. `sd-check` runs a precheck before it waits for a slot, so exit 75 can follow one;
+        the message said the gate did not run."""
+        before = self.root.parent / "prechecked"
+        head = self.commit(f"precheck:\n\t@touch {before}\ncheck:\n\t@touch {self.marker}\n")
+        self.hold_the_only_slot()
+        done = self.sd("--head", head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual((done.returncode, done.stdout), (sd_gate_slots.RUN_NO_SLOT, ""), done.stderr)
+        self.assertEqual((before.exists(), self.marker.exists(), self.log.exists()), (True, False, False))
+        self.assertIn("the precheck passed, the checks after it did not run", done.stderr)
+        self.assertNotIn("the gate did not run", done.stderr)
+
+    def test_only_a_precheck_row_that_says_pass_is_said_to_have_passed(self) -> None:
+        """Class pass on sd:14014: the message read a precheck row's presence as a pass. It reads the row's
+        status: a row of another status or shape did not read as passed, and no row is no check."""
+        missing = object()
+
+        def said(precheck: object) -> str:
+            report: dict[str, object] = {"gate_slot": {"timed_out": True}}
+            if precheck is not missing:
+                report["precheck"] = precheck
+            with mock.patch.object(sd_local_gate, "merge_gate_run", return_value={"status": "failure", "report": report}):
+                with self.assertRaises(sd_local_gate.SlotRanOut) as raised:
+                    sd_local_gate.local_gate(Recorder(), self.root, self.head, slot_timeout=1)
+            return str(raised.exception)
+
+        self.assertIn("; the precheck passed, the checks after it did not run;", said({"name": "precheck", "status": "pass"}))
+        other: tuple[object, ...] = ({"status": "fail"}, {"status": "skipped"}, {"status": "absent"}, {"status": None},
+                                     {"status": "PASS"}, {"status": "pass "}, {"status": ["pass"]}, {"name": "precheck"},
+                                     "pass", ["pass"], 1, True)
+        for row in other:
+            with self.subTest(row=row):
+                self.assertNotIn("the precheck passed", said(row))
+                self.assertIn("; a precheck ran and did not read as passed, the checks after it did not run;", said(row))
+        for row in (missing, None, {}, "", [], 0, False):
+            with self.subTest(row=row):
+                self.assertIn("; no check ran;", said(row))
+
+    def test_every_slot_held_exits_75_in_seconds_and_runs_no_check(self) -> None:
+        self.hold_the_only_slot()
+        started = time.monotonic()
+        done = self.sd("--head", self.head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual(done.returncode, sd_gate_slots.RUN_NO_SLOT, done.stderr)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("no gate slot came free within --slot-timeout 1s; no check ran", done.stderr)
+        self.assertFalse(self.marker.exists(), "no check may run without a slot")
+        self.assertFalse(self.log.exists(), "no status is posted for a gate that did not run")
+
+    def test_a_slot_that_frees_in_time_runs_the_check_and_posts(self) -> None:
+        slot = self.hold_the_only_slot()
+        timer = threading.Timer(1.0, slot.release)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        done = self.sd("--head", self.head, "--slot-timeout", "60", extra=self.QUEUE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], "success")
+        self.assertTrue(self.marker.exists())
+        self.assertTrue(self.log.exists())
+
+    def test_the_bound_ends_with_the_wait_not_the_check(self) -> None:
+        """A check longer than the bound still finishes: the bound covers the queue only."""
+        head = self.commit(f"check:\n\t@sleep 3\n\t@touch {self.marker}\n")
+        done = self.sd("--head", head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_no_flag_waits_as_before(self) -> None:
+        done = self.sd("--head", self.head, extra=self.QUEUE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], "success")
+
+    def test_extreme_values_are_usage_errors(self) -> None:
+        import sd_main
+        parser = sd_main.build_parser()
+        for value in ("0", "-1", "-0", "abc", "", " 5", "5 ", "1.5", "1e3", "inf", "-inf", "nan", "0x10", "+5", "\u0663",
+                      "99999999999999999999999999", str(sd_lib.GATE_SLOT_SECONDS + 1), "1_0"):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    parser.parse_args(["gate", "post", "--head", "x", "--slot-timeout", value])
+                self.assertEqual(raised.exception.code, 2)
+        for value in ("1", str(sd_lib.GATE_SLOT_SECONDS)):
+            args = parser.parse_args(["gate", "post", "--head", "x", "--slot-timeout", value])
+            self.assertEqual(args.slot_timeout, int(value))
+        self.assertIsNone(parser.parse_args(["gate", "post", "--head", "x"]).slot_timeout)
 
 
 class CiMode(unittest.TestCase):

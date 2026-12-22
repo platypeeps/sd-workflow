@@ -15,11 +15,11 @@ its Dependabot guard as `setup-github` writes them,
 `.gitignore`. **Tracked**, and written only on a feature branch.
 Where the remote says nobody else may push, GitHub reports the default branch unprotected by both
 classic protection and rulesets, and the repo row's `status` declaration accepts no `unprotected` gap,
-the plan prints the `sd-db repo declare` command that adds it; the stamp writes no row.
+the plan prints the `sd db repo declare` command that adds it; the stamp writes no row.
 A protection read that fails is reported `unknown` and prints nothing.
 A repository whose `status` declaration or `CLAUDE.md` rule forbids CI gets no workflow.
 A repository whose `repo.ci` row says `local` gets no workflow either, from
-the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](workflow-reference.md#no-ci-mode).
+the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](../dashboard/sd_dashboard/v2/help.md#no-ci-mode).
 It keeps one instruction-file convention (sd:11325): the content in
 `AGENTS.md`, and `CLAUDE.md` exactly `@AGENTS.md`. A `CLAUDE.md` with
 content and no `AGENTS.md` moves whole into `AGENTS.md`; a repository with
@@ -32,7 +32,7 @@ names each exempt path and never proposes it, and a file that does not read
 refuses the repository.
 It lays the Claude Code settings baseline too: `permissions.deny`
 rules that stop Claude Code's file tools reading secret files, listed in
-`SECRET_READ_DENY` in `bin/sd_fleet.py`. An owned or co-owned repository
+`SECRET_READ_DENY` in `lib/sd_pack/sd_fleet.py`. An owned or co-owned repository
 carries them in a tracked `.claude/settings.json`. A guest repository takes
 no tracked file of ours, so its plan proposes the untracked
 `.claude/settings.local.json` instead; a guest plan carries a refusal, so a

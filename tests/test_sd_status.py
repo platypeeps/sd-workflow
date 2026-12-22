@@ -162,7 +162,13 @@ def _load(name: str, module_name: str) -> Any:
     return module
 
 
-status = _load("sd-status", "sd_status_under_test")
+status = _load("../lib/sd_pack/sd_status_cli.py", "sd_status_under_test")
+
+
+def _tool_source(name: str) -> str:
+    """A `bin/` tool's code: a command folded into `sd` keeps it in `lib/sd_pack/` (sd:13597)."""
+    folded = BIN.parent / "lib" / "sd_pack" / f"{name.replace('-', '_')}_cli.py"
+    return (folded if folded.is_file() else BIN / name).read_text(encoding="utf-8")
 
 WORKFLOW = """\
 name: Tests
@@ -659,11 +665,7 @@ class GapVocabularyTests(unittest.TestCase):
         import sd_db.protection as system  # noqa: PLC0415 - provisioned by `make setup`
         import sd_fleet  # noqa: PLC0415
 
-        with mock.patch.dict(os.environ):
-            os.environ.pop("SD_BASELINE_OWNERS", None)
-            default = importlib.reload(system).BASELINE_OWNERS
-        importlib.reload(system)
-        self.assertIsNone(default, "unset is unknown, read from the pack's owners by `sync`")
+        self.assertFalse(hasattr(system, "BASELINE_OWNERS"), "the owners are read by `sync`, never assumed")
         # The row is in the workflow database under `HOME` (sd:3989): an empty home has none.
         with (tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}),
               mock.patch.object(status.sd_lib, "machine_config", lambda path: {}),
@@ -680,10 +682,10 @@ class GapVocabularyTests(unittest.TestCase):
         for protection, classic_present, ci in [(None, False, None), (classic, True, None), (ruleset, False, None),
                                                 (ruleset, True, None), (ruleset, False, "local"),
                                                 ({"source": "combined"}, True, "local")]:
-            with (self.subTest(protection=protection, classic_present=classic_present, ci=ci),
-                  mock.patch.object(system, "BASELINE_OWNERS", frozenset({"example-org"}))):
+            with self.subTest(protection=protection, classic_present=classic_present, ci=ci):
                 self.assertEqual(status._baseline_flags(protection, True, classic_present, ci),
-                                 system.baseline_flags(protection, "example-org", classic_present, ci))
+                                 system.baseline_flags(protection, "example-org", classic_present, ci,
+                                                       owners=frozenset({"example-org"})))
 
 
 class AcknowledgementTests(unittest.TestCase):
@@ -728,7 +730,7 @@ class AcknowledgementTests(unittest.TestCase):
 
     def written(self, body: str) -> tuple[list[dict[str, Any]], list[str]]:
         """`body` as a declaration's value, through the parser both readers share."""
-        return status.sd_lib.parse_acknowledgements(json.loads(body))
+        return status.sd_workflow_files.parse_acknowledgements(json.loads(body))
 
     def test_an_enforce_admins_off_acknowledgement_still_accepts_a_known_off(self) -> None:
         """sd:2755's other half: keeping unknown apart from `False` must not
@@ -991,7 +993,7 @@ class AcknowledgementTests(unittest.TestCase):
         entries, problems = self.written(json.dumps({"accepted_gap": []}))
         self.assertEqual(entries, [])
         self.assertTrue(any("unknown key(s) accepted_gap" in problem for problem in problems))
-        # `sd-db repo declare` drops `$schema` before writing (sd:5109), so a row never carries it.
+        # `sd db repo declare` drops `$schema` before writing (sd:5109), so a row never carries it.
         self.assertTrue(any("known keys are accepted_gaps" in p for p in problems))
 
 
@@ -1657,7 +1659,7 @@ class RepoResolutionTests(StatusFixture):
     def test_no_action_accepts_a_repository_path(self) -> None:
         for module, tool in (
             (status, "sd-status"),
-            (_load("sd-pr-state", "sd_pr_state_under_test"), "sd-pr-state"),
+            (_load("../lib/sd_pack/sd_pr_state_cli.py", "sd_pr_state_under_test"), "sd-pr-state"),
         ):
             parser = module.build_parser()
             banned = {
@@ -1816,9 +1818,9 @@ class IssueSectionTests(StatusFixture):
         with `bin/`, and `lib/` beside it, the one `sd_db` (sd:3280); the copy
         reports the same gap the full checkout does.
         """
-        tools = self.base / "tools"
+        tools = self.base / "pack" / "bin"  # `lib/` finds the `bin/` beside it (sd:13597)
         shutil.copytree(BIN, tools, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(BIN.parent / "lib", self.base / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(BIN.parent / "lib", tools.parent / "lib", ignore=shutil.ignore_patterns("__pycache__"))
         self.with_github(pulls=[])
         completed = self.run_tool(tools / "sd-status")
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -2220,15 +2222,19 @@ class ReadOnlyTests(StatusFixture):
         where a tool that writes its own directory would go unnoticed. So this
         one runs a copy of bin/ and watches the copy.
         """
-        tools = self.base / "tools"
+        tools = self.base / "pack" / "bin"
         shutil.copytree(BIN, tools, ignore=shutil.ignore_patterns("__pycache__"))
+        # And the helper modules it imports, beside bin/ since sd:11310.
+        helpers = self.base / "pack" / "lib" / "sd_pack"
+        shutil.copytree(BIN.parent / "lib" / "sd_pack", helpers, ignore=shutil.ignore_patterns("__pycache__"))
         self.with_github(pulls=[])
-        before = tree_digest(tools)
+        before = tree_digest(tools), tree_digest(helpers)
         for tool in ("sd-status", "sd-pr-state"):
             completed = self.run_tool(tools / tool)
             self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(tree_digest(tools), before)
+        self.assertEqual((tree_digest(tools), tree_digest(helpers)), before)
         self.assertFalse((tools / "__pycache__").exists())
+        self.assertFalse((helpers / "__pycache__").exists())
 
 
 class InventoryFixture(StatusFixture):
@@ -2540,7 +2546,7 @@ class WorkItemInventoryTests(InventoryFixture):
         self.assertEqual(status.IDLE_DAYS, status.sd_lib.DEFAULT_DAYS)
         builds = [
             ast.unparse(node.value)
-            for node in ast.walk(ast.parse(SD_STATUS.read_text(encoding="utf-8")))
+            for node in ast.walk(ast.parse(_tool_source("sd-status")))
             if isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "IDLE_DAYS" for t in node.targets)
         ]
@@ -2874,6 +2880,19 @@ class LaneTests(InventoryFixture):
         self.assertIn("sd-ship lane retry 12", found[0]["suggest"])
         pending = self.lane({"item": 13, "branch": "task/thirteen", "status": "pending"})
         self.assertEqual([], self.by_check(self.rows(lane=pending), "lane-entry-failed"))
+
+    def test_a_tripped_lane_entry_is_an_abnormal_row_naming_the_release(self) -> None:
+        """Lead review round 8 of pack sd:13602: a tripped entry waits on the lead as a failed one does, but
+        the report raised rows for failed and skipped alone, so nothing asked for the split or release."""
+        held = "held by the lane circuit breaker at round 6: split it, or run `sd-ship lane release 14`"
+        lane = self.lane({"item": 14, "branch": "task/fourteen", "status": "tripped",
+                          "breaker": {"round": 6, "held": held}})
+        found = self.by_check(self.rows(lane=lane), "lane-entry-failed")
+        self.assertEqual([row["key"] for row in found], ["sd:14"])
+        self.assertTrue(found[0]["abnormal"])
+        self.assertIn("tripped: held by the lane circuit breaker at round 6", found[0]["detail"])
+        self.assertIn("sd-ship lane release 14", found[0]["suggest"])
+        self.assertNotIn("lane retry", found[0]["suggest"])
 
     def test_an_unreadable_lane_is_unchecked_not_clear(self) -> None:
         inventory = self.inventory(lane={"available": False, "reason": "the hub is down", "entries": []})
@@ -3290,8 +3309,8 @@ class LowYieldProducerTests(InventoryFixture):
         """`_DISCLOSED_RE` stops at the `.`, so the suffix has to be restored.
 
         This is two of the six findings the literal test produced in this
-        repository: `skills/sd-handoff` writes `bin/sd_handoff_rows.py` and
-        `skills/sd-review` writes `bin/sd_setup_github.py`, both of which are
+        repository: `contrib/sd-handoff` writes `lib/sd_pack/sd_handoff_rows.py` and
+        `skills/sd-review` writes `lib/sd_pack/sd_setup_github.py`, both of which are
         the true paths of files that are on disk.
         """
         self.disclose("Rows come from `bin/sd_rows.py`.")
@@ -3312,7 +3331,7 @@ class LowYieldProducerTests(InventoryFixture):
         """A hyphenated tool is not built by an underscored module beside it.
 
         The regression guard. An earlier revision of `_tool_candidates` also
-        tried `-` respelled `_`, on the theory that `bin/sd_suggest.py` builds
+        tried `-` respelled `_`, on the theory that `lib/sd_pack/sd_suggest.py` builds
         `bin/sd-suggest`. It does not: such a module is an implementation
         detail `bin/sd` imports, and the command is a `sd <verb>` subcommand.
         The transform therefore gave two identically-worded disclosures
@@ -3477,6 +3496,62 @@ class RowWorkItemInventoryTests(InventoryFixture):
         walks = [call.args[0] for call in git_calls.call_args_list
                  if call.args[0][0] == "log" and "--grep" in call.args[0]]
         self.assertEqual([argv[-1] for argv in walks], ["main", "origin/main"])
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
+    def test_a_closing_trailer_on_the_declared_base_contradicts_an_open_row(self) -> None:
+        """sd:13040 review, round 3: the closing scan read the default branch alone."""
+        self.git("branch", "nightly")
+        self.git("checkout", "-q", "nightly")
+        self.git("commit", "-q", "--allow-empty", "-m", "Delivered item\n\nCloses: item-0")
+        self.git("checkout", "-q", "main")
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        with mock.patch.object(status.sd_lib, "policy_base", return_value="nightly"):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
+    def test_a_branch_commit_closes_nothing_its_landing_merge_did_not(self) -> None:
+        """Advisory of the declared-base review: the closing scan walked every parent, so a branch commit's
+        trailer reported an open item as merged though its landing merge closed nothing. Delivery reads the
+        first-parent line alone (`sd_lib._closed_by`), and the scan now asks the same commits."""
+        self.git("checkout", "-q", "-b", "slice")
+        self.git("commit", "-q", "--allow-empty", "-m", "Slice work\n\nCloses: item-0")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge the slice (#1)\n\nCloses: item-1", "slice")
+        work = {"items": [{"path": f"docs/work/item-{index}", "slug": f"item-{index}", "status": "in_progress",
+                           "branch": "main", "archived": False} for index in range(2)]}
+        rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-1"])
+
+    def test_a_rebase_merge_tip_closes_its_item_in_the_scan_as_in_delivery(self) -> None:
+        """The same parity for a rebase merge: its tip names the reviewed base `~N` commits back, which only
+        the commit's own ancestor answers; without it the scan held every such tip."""
+        base = self.git("rev-parse", "HEAD").strip()
+        self.git("commit", "-q", "--allow-empty", "-m", "One of two")
+        self.git("commit", "-q", "--allow-empty", "-m", f"Two of two\n\nCloses: item-0\nReviewed-base: {base} ~2")
+        self.git("commit", "-q", "--allow-empty", "-m", f"Moved base\n\nCloses: item-1\nReviewed-base: {base} ~2")
+        work = {"items": [{"path": f"docs/work/item-{index}", "slug": f"item-{index}", "status": "in_progress",
+                           "branch": "main", "archived": False} for index in range(2)]}
+        rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
+    def test_an_unread_policy_base_does_not_abort_the_work_rows(self) -> None:
+        """sd:13040 review: `upstream` read `policy.base` and raised past `_work_rows` on an unread store."""
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        unread = status.sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(status.sd_lib, "policy_base", side_effect=unread):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertIsInstance(rows, list)
+
+    def test_an_absent_library_still_reads_closing_trailers_on_the_default_branch(self) -> None:
+        """Class pass of the f9945fe2 shard failure: with no `sd_db` the real `policy_base` raises, and the
+        closing scan keeps the default branch, as git alone answers on the revision-history path."""
+        self.git("commit", "-q", "--allow-empty", "-m", "Delivered item\n\nCloses: item-0")
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            rows = status._work_rows(self.repo, work, self.TODAY)
         self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
 
     def test_quoted_closing_line_is_not_a_default_branch_trailer(self) -> None:
@@ -5301,7 +5376,7 @@ class SkillPageClaimTests(StatusFixture):
         # wrong is a page citing a tool that is gone (sd:836 N-7).
         self.assertEqual([], sorted(name for name in tools if not (BIN / name).is_file()),
                          "the page names a bin/ tool that is not in bin/")
-        sources = {name: (BIN / name).read_text(encoding="utf-8") for name in sorted(tools)}
+        sources = {name: _tool_source(name) for name in sorted(tools)}
 
         def defines(source: str, name: str) -> bool:
             return bool(re.search(rf"^\s*(?:(?:def|class)\s+{name}\b|{name}\s*[:=])",
@@ -5561,16 +5636,17 @@ class RulesetProtectionCase(unittest.TestCase):
         the setting, not a gap. A runner-merge read that cannot tell keeps the gap.
         """
         import sd_lane  # noqa: PLC0415
+        from sd_db.testing.family import patch_family  # noqa: PLC0415
 
         rules = self.gating_rules()
         rules[1]["parameters"]["required_approving_review_count"] = 0
-        with mock.patch.object(sd_lane, "default_runner_merge", return_value="auto"):
+        with patch_family(sd_lane, "default_runner_merge", return_value="auto"):
             result = self.section(rules)
         self.assertNotIn("reviews", [gap["id"] for gap in result["gaps"]])
         self.assertIn({"id": "reviews", "value": "0 approvals; repo.runner_merge is auto, the runner merges",
                        "flagged": False, "gap": ""}, result["merge_settings"])
         for answer in ({"return_value": "manual"}, {"side_effect": sd_lane.LaneError("the hub is down")}):
-            with mock.patch.object(sd_lane, "default_runner_merge", **answer):
+            with patch_family(sd_lane, "default_runner_merge", **answer):
                 result = self.section(rules)
             self.assertIn("reviews", [gap["id"] for gap in result["gaps"]], answer)
 

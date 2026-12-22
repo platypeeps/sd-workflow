@@ -13,7 +13,7 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
    - scheduled jobs due during the reboot window (the machine's job scheduler, and any wake slot it sets);
    - services and containers that write data (the machine's service health check, `docker ps`);
    - the gate RAM disk (`sd.tmp_disk`): its contents do not outlive the reboot;
-   - on the hub (`sd-db fence` reads `holder`): satellites lose the workflow database while it is down, so check that no satellite ship is mid-write, and when the database backup job last ran.
+   - on the hub (`sd db fence` reads `holder`): satellites lose the workflow database while it is down, so check that no satellite ship is mid-write, and when the database backup job last ran.
 2. Make each thing safe:
    - Let it finish if it ends within 15 minutes.
    - A gate this session holds that will not end in time: stop it by its process group (`kill -- -<pgid>`), and note on the item which lane step it stopped.

@@ -68,7 +68,7 @@ Its merge gate reuses gate receipts instead (`sd gate check`, the repo row's `ga
 ## Record and reuse
 
 Run `sd-check --record-receipt --json` for an eligible full check.
-Use `--database PATH` only with receipt recording when selecting an explicitly provisioned database.
+Use `--database PATH` to read declarations from, and record in, an explicitly provisioned database.
 Otherwise the operator's default database applies.
 `--only` and `--dry-run` cannot record a receipt.
 

@@ -64,23 +64,23 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     if (!u.error) {
       u.bills.forEach(b => put1(`bill:${b.name}`, { type: 'bill', kind: `Bill · ${u.month}`, title: `${b.name} · ${b.cost_basis}`, label: `${b.name} bill`, bill: b.name, basis: b.cost_basis, cap: b.cap,
         revision: d.controls.revision, control: ctlBill(b.name),
-        facts: [['Spent', money(b.spent)], ['Estimated', money(b.estimated)], ['Held', money(b.held)], ['Cap', b.cap == null ? 'none' : money(b.cap)], ['Room', b.room == null ? '—' : money(b.room)], ['Source', 'usage.read: cost run + bound rows']], cli: `sd-db usage --month ${u.month}` }));
+        facts: [['Spent', money(b.spent)], ['Estimated', money(b.estimated)], ['Held', money(b.held)], ['Cap', b.cap == null ? 'none' : money(b.cap)], ['Room', b.room == null ? '—' : money(b.room)], ...(splitOf(b.name) ? [['Work', money(splitOf(b.name).work)], ['Personal', money(splitOf(b.name).personal)], ['Unassigned', money(splitOf(b.name).unassigned)]] : []), ['Source', 'usage.read: cost run + bound rows']], cli: `sd db usage --month ${u.month}` }));
       u.meter.forEach(m => put1(`win:${m.provider}:${m.window_minutes}`, { kind: 'Budget window', title: `${m.provider} · ${m.window_minutes} min`, s: pctState(m.used_percent),
-        facts: [['Used', `${m.used_percent}%`], ['Bill', m.bill], ['Read', m.timestamp], ['Source', 'cost, source meter']], cli: 'sd-db usage --json' }));
+        facts: [['Used', `${m.used_percent}%`], ['Read', m.timestamp], ['Source', `heartbeat usage:${m.provider}`]], cli: 'sd db usage --json' }));
       u.roles.forEach((r, i) => put1(`role:${i}`, { kind: `Usage · ${u.month}`, title: `${r.bill || '-'} · ${r.provider || '-'} · ${r.role || '-'}`,
-        facts: [['Calls', r.calls], ['Spent', money(r.spent)], ['Held', money(r.held)], ['Tokens in', fmt(r.tokens_in)], ['Tokens out', fmt(r.tokens_out)]], cli: `sd-db usage --month ${u.month}` }));
+        facts: [['Calls', r.calls], ['Spent', money(r.spent)], ['Held', money(r.held)], ['Tokens in', fmt(r.tokens_in)], ['Tokens out', fmt(r.tokens_out)]], cli: `sd db usage --month ${u.month}` }));
       put1('spend', { kind: `Spend · ${u.month}`, title: `${money(u.spent)} spent, ${money(u.held)} held`, facts: [...u.bills.map(b => [b.name, `${money(b.spent)}${b.cap == null ? '' : ` of ${money(b.cap)}`}`]), ...(u.unbilled == null ? [] : [['No bill', money(u.unbilled)]])],
-        note: 'Dollars only. Subscription and plan bills spend windows, shown beside the dollars.', cli: `sd-db usage --month ${u.month}` });
+        note: 'Dollars only. Subscription and plan bills spend windows, shown beside the dollars.', cli: `sd db usage --month ${u.month}` });
       put1('bound', { kind: 'Usage · bound rows', title: `${plural(u.bound.length, 'bound row')}`, s: u.bound.length ? 'caution' : 'ok',
         facts: u.bound.map(r => [`${r.bill || '—'} · ${r.provider || '—'}`, `${money(r.usd)} · ${r.timestamp}`]),
-        note: 'Money a provider may have billed for a lost response; counted at the bound until corrected against the invoice.', cli: `sd-db usage --month ${u.month}` });
+        note: 'Money a provider may have billed for a lost response; counted at the bound until corrected against the invoice.', cli: `sd db usage --month ${u.month}` });
     }
     const sm = d.ranged?.spend;
     if (sm && !sm.error) sm.months.forEach(m => put1(`mo:${m.month}`, { kind: 'Spend · month', title: m.rows ? `${m.month} · ${money(m.spent)}` : `${m.month} · no rows`, s: m.rows ? 'ok' : 'unknown',
       facts: m.rows ? [...sm.bills.map(b => [b.name, windowed(b) && !m.bills[b.name] ? 'window, not dollars' : money(m.bills[b.name])]), ['No bill', money(m.unbilled)]] : [['Ledger', 'no run or bound row this month']],
-      note: m.rows ? '' : 'No row is not a zero: the ledger holds nothing for this month.', cli: `sd-db usage --month ${m.month}` }));
-    if (!d.trend.error) d.trend.series.forEach(s => s.points.forEach(([day, p, at], i) => put1(`t:${s.provider}:${day}`, { kind: 'Window reading', title: `${s.provider} · ${day}`, s: pctState(p),
-      facts: [['Used', `${p}%`], ['Window', `${d.trend.window} min (7 days)`], ['Reading', `last meter row of the day · ${at}`], ['Source', 'reads.meter_days']], cli: 'sd-db usage --json' })));
+      note: m.rows ? '' : 'No row is not a zero: the ledger holds nothing for this month.', cli: `sd db usage --month ${m.month}` }));
+    if (!d.trend.error) d.trend.series.forEach(s => s.points.forEach(([day, v]) => put1(`t:${s.provider}:${day}`, { kind: 'Spend · day', title: `${s.provider ?? '—'} · ${day}`, s: 'ok',
+      facts: [['Spent', money(v)], ['Rows', 'run and bound, UTC day'], ['Source', 'reads.spend_days']], cli: 'sd db usage --json' })));
     if (!d.numbers.error) d.numbers.rows.forEach(n => put1(`num:${n.key}`, { kind: 'The week', title: n.label, s: n.value == null ? 'unknown' : 'ok', facts: [['Value', numText(n)], ...n.inputs, ['Source', 'reads.weekly_numbers']], cli: '—' }));
     const order = (role, name) => { const at = (d.controls.orders?.[role] || []).indexOf(name); return d.controls.error ? '— (not read)' : at < 0 ? 'not in the order' : `${at + 1} of ${d.controls.orders[role].length}`; };
     const sc = part('scorecard');
@@ -108,7 +108,6 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
           ['Slowest entry', l.times.slowest ? `sd:${l.times.slowest.item} ${l.times.slowest.title} · ${mins(l.times.slowest.total)}` : 'none ended'],
           ['Source', 'sd_lane.lane_times: each entry\'s history rows']],
         note: l.times.over ? 'Median wait past 1 h: the lane run files the parallel-lanes question.' : '', cli: `sd-ship -C ${l.path} lane list` }));
-    d.unread.forEach(x => put1(`unread:${x.id}`, { kind: 'Not read', title: x.name, s: 'unknown', facts: [['Reason', x.reason]], cli: '—' }));
   }
   const windowed = b => ['subscription', 'plan'].includes(b.cost_basis);
   const numText = n => n.value == null ? '—' : n.unit === 'usd' ? money(n.value) : n.unit === 'hours' ? `${(+n.value).toFixed(1)} h` : n.value % 1 ? (+n.value).toFixed(1) : String(n.value);
@@ -153,6 +152,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
 
   // ---------- Panels ----------
   // A bar with an href is a link to the page that holds its row (sd:5476); the rest select their reading here.
+  // sd:12604: with dashboard.metrics_bill_split on, a bill's work, personal and unassigned dollars; null while it is off.
+  // The split is read with the month's usage, in one transaction, and kept with it: never a live split beside a kept total.
+  const splitOf = name => { const sp = DOC?.usage?.split; if (!sp || sp.error) return null; return sp.bills[name] || { work: 0, personal: 0, unassigned: 0 }; };
+  const splitLine = name => { const c = splitOf(name); return c ? ` · work ${money(c.work)} · personal ${money(c.personal)} · unassigned ${money(c.unassigned)}` : ''; };
   const bar = (id, k, sub, pct, v, cls, glyph, href) => { const body = html`<span class="k">${k}${sub ? html`<small>${sub}</small>` : ''}</span>${track(pct, cls)}<span class="v">${glyph ? html`<span class="g-${glyph}" aria-hidden="true">${G[glyph]}</span>` : ''}${v}</span>`;
     return href ? html`<li><a class="hbar" href="${href}">${body}</a></li>` : html`<li><button class="hbar" type="button" data-ev="${id}" aria-pressed="${id === selected ? 'true' : 'false'}">${body}</button></li>`; };
   function spend() {
@@ -164,11 +167,15 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const max = Math.max(0.01, ...u.bills.map(b => b.spent));
     // build (hallmark audit): a bill at 75% of its cap is caution and at its cap a warning, each with its glyph, not colour alone.
     const capState = b => b.cap == null ? 'ok' : b.spent >= b.cap ? 'warning' : b.spent / b.cap >= 0.75 ? 'caution' : 'ok';
-    put($('bills'), html`${u.bills.map(b => { const st = capState(b); return bar(`bill:${b.name}`, b.name, `${b.cost_basis}${b.cap == null ? '' : ` · cap ${money(b.cap)}`}`, windowed(b) && !b.spent ? null : (b.cap ? b.spent / b.cap * 100 : b.spent / max * 100), windowed(b) && !b.spent ? '▨ window' : money(b.spent), st === 'ok' ? '' : st, st === 'ok' ? '' : st); })}`);
-    $('bills-note').textContent = `Total ${money(u.spent)} spent${u.unbilled == null ? '' : ` (${money(u.unbilled)} on no bill)`} and ${money(u.held)} held in ${u.month}. ▨ marks a bill that spends a vendor window, not a zero.`;
+    put($('bills'), html`${u.bills.map(b => { const st = capState(b); return bar(`bill:${b.name}`, b.name, `${b.cost_basis}${b.cap == null ? '' : ` · cap ${money(b.cap)}`}${splitLine(b.name)}`, windowed(b) && !b.spent ? null : (b.cap ? b.spent / b.cap * 100 : b.spent / max * 100), windowed(b) && !b.spent ? '▨ window' : money(b.spent), st === 'ok' ? '' : st, st === 'ok' ? '' : st); })}`);
+    // sd:12595: a subscription or plan bill's dollars are its list price, apart from the marginal spend a call adds.
+    // A row on no bill has no known basis, so it is a third part, not marginal spend.
+    const noBill = u.unbilled == null ? '' : `${money(u.unbilled)} on no bill`;
+    const parts = u.marginal == null ? (noBill && ` (${noBill})`) : `: ${money(u.marginal)} marginal, ${money(u.subscription)} subscription list price${noBill && `, ${noBill}`}`;
+    $('bills-note').textContent = `Total ${money(u.spent)} spent${parts} and ${money(u.held)} held in ${u.month}. ▨ marks a bill that spends a vendor window, not a zero.${u.split?.error ? ` Work and personal split not read: ${u.split.error}.` : u.split ? ` Work, personal and unassigned: ${u.split.rule}` : ''}`;
     burns(u);
     // A past month keeps this month's meter (metrics_screen._past); meter_error says that read failed.
-    put($('windows'), u.meter_error ? html`<li>${unknownBlock(u.meter_error)}</li>` : u.meter.length ? html`${u.meter.map(m => { const st = pctState(m.used_percent); return bar(`win:${m.provider}:${m.window_minutes}`, m.provider, `${m.window_minutes} min window`, m.used_percent, `${m.used_percent}%`, st === 'ok' ? 's1' : st, st === 'ok' ? '' : st); })}` : html`<li class="why">No meter reading yet.</li>`);
+    put($('windows'), u.meter_error ? html`<li>${unknownBlock(u.meter_error)}</li>` : u.meter.length ? html`${u.meter.map(m => { const st = pctState(m.used_percent); return bar(`win:${m.provider}:${m.window_minutes}`, m.provider, `${m.window_minutes} min window`, m.used_percent, `${m.used_percent}%`, st === 'ok' ? 's1' : st, st === 'ok' ? '' : st); })}` : html`<li class="why">No current meter reading.</li>`);
   }
   // pack sd:7524: Operations Usage's burn line (charts.burn_svg), drawn here. A capped bill that is not a plan bill draws
   // spend to date as cumulative points, flat from its last row to today, the cap as a dashed rule, and, in the month
@@ -201,18 +208,33 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   function trends() {
     const t = DOC?.trend;
     if (!t || t.error) { put($('trends'), unknownBlock(t ? t.error : 'the Metrics document did not arrive')); return; }
-    if (!t.series.length) { put($('trends'), html`<p class="why">No ${t.window}-minute meter reading in the last ${t.days.length} days.</p>`); return; }
-    const W = 300, H = 80, n = t.days.length, step = W / n, X = i => (i + 0.5) * step, Y = p => H - 4 - (Math.min(p, 110) / 110) * (H - 8);
-    put($('trends'), html`${t.series.map(s => { const pts = s.points.map(([day, p]) => [t.days.indexOf(day), p, day]).filter(x => x[0] >= 0), last = s.points[s.points.length - 1];
-      return html`<figure class="spark" data-series="${s.provider}"><header><span class="label">${s.provider} · 7-day window</span><span class="now">${last[1]}% <small>${String(last[2]).slice(5, 16).replace('T', ' ')}Z</small></span></header>
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${s.provider} 7-day window, percent used, last reading per day ${t.days[0]} to ${t.days[n - 1]}">
-        <line class="grid" x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}"/><line class="cap" x1="0" x2="${W}" y1="${Y(100)}" y2="${Y(100)}"/>
-        <polyline class="ln" points="${pts.map(([i, p]) => `${X(i)},${Y(p)}`).join(' ')}"/>
-        ${pts.map(([i, p, day]) => html`<circle class="${p >= 100 ? 'full' : 'mk'}${`t:${s.provider}:${day}` === selected ? ' sel' : ''}" cx="${X(i)}" cy="${Y(p)}" r="3.5" data-ev="t:${s.provider}:${day}" tabindex="0" role="button" aria-label="${s.provider} ${day}: ${p}%"/>`)}
-      </svg><div class="axis"><span>${t.days[0].slice(5)}</span><span>dashed = 100%</span><span>${t.days[n - 1].slice(5)}</span></div>
-      <table class="sr"><caption>${s.provider} 7-day window, percent used</caption><tbody>${s.points.map(([day, p]) => html`<tr><th scope="row">${day}</th><td>${p}%</td></tr>`)}</tbody></table></figure>`; })}`);
+    if (!t.series.length) { put($('trends'), html`<p class="why">No spend recorded in the last ${t.days.length} days.</p>`); return; }
+    const W = 300, H = 80, n = t.days.length, step = W / n, X = i => (i + 0.5) * step;
+    put($('trends'), html`${t.series.map(s => { const who = s.provider ?? '—', pts = s.points.map(([day, v]) => [t.days.indexOf(day), +v, day]).filter(x => x[0] >= 0),
+        top = Math.max(0.01, ...pts.map(x => x[1])), Y = v => H - 4 - (v / top) * (H - 8), total = pts.reduce((a, x) => a + x[1], 0);
+      return html`<figure class="spark" data-series="${who}"><header><span class="label">${who} · spend per day</span><span class="now">${money(total)} <small>${n} days</small></span></header>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${who} spend per day, ${t.days[0]} to ${t.days[n - 1]}, ${money(total)} in all">
+        <line class="grid" x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}"/>
+        <polyline class="ln" points="${pts.map(([i, v]) => `${X(i)},${Y(v)}`).join(' ')}"/>
+        ${pts.map(([i, v, day]) => html`<circle class="mk${`t:${s.provider}:${day}` === selected ? ' sel' : ''}" cx="${X(i)}" cy="${Y(v)}" r="3.5" data-ev="t:${s.provider}:${day}" tabindex="0" role="button" aria-label="${who} ${day}: ${money(v)}"/>`)}
+      </svg><div class="axis"><span>${t.days[0].slice(5)}</span><span>a day with no row has no mark</span><span>${t.days[n - 1].slice(5)}</span></div>
+      <table class="sr"><caption>${who} spend per day</caption><tbody>${pts.map(([, v, day]) => html`<tr><th scope="row">${day}</th><td>${money(v)}</td></tr>`)}</tbody></table></figure>`; })}`);
   }
-  function unreadBlock(id) { const x = DOC?.unread.find(u => u.id === id); return x ? unknownBlock(`${x.reason}.`) : html``; }
+  // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0. Areas and By model
+  // share it, so unknown, a measured zero and a part-priced sum read differently in both (lane review of sd:12593).
+  const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
+  // sd:12593: spend per model the run reported, in the month Usage shows; a row with none says not recorded, never a
+  // guess. It is read with the month's usage, in one transaction, and kept with it: never live rows beside a kept
+  // total (review of build/sd-3963). A month not read is the panel's reason too.
+  function models() {
+    const U = DOC?.usage, M = U && !U.error ? U.models : U;
+    if (!M || M.error) { put($('model'), unknownBlock(M ? M.error : 'the Metrics document did not arrive')); return; }
+    if (!M.rows.length) { put($('model'), html`<p class="why">No run cost recorded in ${M.month} yet.</p>`); return; }
+    put($('model'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Run spend by model, ${M.month}</caption>
+      <thead><tr><th scope="col">Model</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Spent</th></tr></thead>
+      <tbody>${M.rows.map(r => html`<tr><td class="what">${r.model || 'not recorded'}${r.mixed ? html`<small>mixed run, not split</small>` : ''}</td><td class="num">${r.runs}</td>
+        <td class="num">${costUnknown(r.usd, r.unpriced)}${r.unpriced ? html`<small>${plural(r.unpriced, 'run')} with no cost</small>` : ''}</td></tr>`)}</tbody></table></div>`);
+  }
   const row = (id, cells) => html`<tr data-ev="${id}" data-id="${id}" aria-selected="${id === selected ? 'true' : 'false'}">${cells}</tr>`;
   function tables() {
     const d = DOC, C = window.shell.commands;
@@ -289,13 +311,26 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     $('prs-note').textContent = [`${plural(P.open, 'pull request')} open now; waiting in all: ${dur(P.on_you + P.on_reviewers)}.`, unknown].filter(Boolean).join(' ');
   }
   // pack sd:7208: each of the six months by bill. A month with no ledger row says so, never $0; a window bill is not a zero.
+  // Waste (sd:12594): one line beside the three headlines (sd:11196); each kind closed under it. The rounds are the shares line's count (sd:12591); a round records no cost: its spend is unknown.
+  function waste() {
+    const W = DOC?.waste;
+    if (!W || W.error) { $('waste-line').textContent = `Waste not read: ${W ? W.error : 'the Metrics document did not arrive'}`; put($('waste-body'), html``); $('waste-note').textContent = ''; return; }
+    const T = W.total, R = W.rounds, L = W.retries, spent = s => costUnknown(s.usd, s.unknown);
+    $('waste-line').textContent = [T.runs ? `${spent(T)} spent on ${plural(T.runs, 'run')} of cancelled builds and items in ${W.days} days` : `No cancelled build or item ran in ${W.days} days`,
+      R.of ? `${R.count} of ${plural(R.of, 'blocking round')} repeated an earlier blocker` : 'no blocking round',
+      plural(L.count, 'lane retry', 'lane retries')].join('; ') + '.';
+    const row = (kind, count, runs, usd) => html`<tr><td class="what">${kind}</td><td class="num">${count}</td><td class="num">${runs}</td><td class="num">${usd}</td></tr>`;
+    put($('waste-body'), html`${[row('Cancelled builds', String(W.builds.count), String(W.builds.runs), spent(W.builds)),
+      row('Items cancelled after spend', String(W.items.count), String(W.items.runs), spent(W.items)),
+      row('Blocking rounds that repeated a blocker', `${R.count} of ${R.of}`, '—', 'unknown'),
+      row('Lane retries', String(L.count), '—', '—')]}`);
+    $('waste-note').textContent = L.unread ? `${plural(L.unread, 'lane entry', 'lane entries')} named no repository, branch or enqueue time, so ${L.unread === 1 ? 'it is' : 'they are'} in no count.` : '';
+  }
   // Areas (sd:11194): one headline line over the weeks read; per week and area, items · dollars, closed under it.
   function areas() {
     const A = DOC?.areas;
     if (!A || A.error) { $('area-line').textContent = `Areas not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('area-body'), html``); $('area-note').textContent = ''; return; }
     const sum = (area, k) => A.weeks.reduce((n, w) => n + (w.areas[area][k] || 0), 0);
-    // sd:11368: a run with no dollar figure is named as unknown, never folded into the sum as $0.
-    const costUnknown = (usd, n) => !n ? money(usd) : usd ? `${money(usd)} + ${n} unknown` : `${n} unknown`;
     $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${costUnknown(sum(a, 'usd'), sum(a, 'unknown'))}`).join(' · ')}.`;
     put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${costUnknown(w.areas[a].usd, w.areas[a].unknown)}</td>`)}</tr>`)}`);
     const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0), looseUnknown = A.weeks.reduce((n, w) => n + (w.unplaced_unknown || 0), 0);
@@ -327,6 +362,25 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const row = (name, r) => html`<tr><td class="what">${name}</td><td class="num">${String(r.landed)}</td><td class="num">${String(r.fixed)}</td><td class="num">${pct(r.share)}</td></tr>`;
     put($('fix-body'), html`${F.repos.map(r => row(r.repo, r))}${F.weeks.map(r => row(`week of ${r.week}`, r))}`);
   }
+  // sd:12591: the repeat-blocker and person-merged shares, one line under Review rounds' headline.
+  function shares() {
+    const P = DOC?.repeats, M = DOC?.merges;
+    $('share-line').textContent = [!P || P.error ? `Repeat blockers not read: ${P ? P.error : 'the Metrics document did not arrive'}.`
+      : P.rounds ? `${pct(P.share)} of ${plural(P.rounds, 'blocking round')} in ${P.days} days repeated an earlier blocker.` : `No blocking round in ${P.days} days.`,
+    !M || M.error ? `Merged by a person not read: ${M ? M.error : 'the Metrics document did not arrive'}.`
+      : M.merged ? `${pct(M.share)} of ${plural(M.merged, 'merged pull request')} in lane repositories were merged by a person, not the lane.` : `No pull request merged in a lane repository in ${M.days} days.`].join(' ');
+  }
+  // sd:12591: the shareable snapshot, saved by the browser as a local file; the server's copy names no repository.
+  async function saveSnapshot() {
+    try {
+      const out = await window.shell.getJSON('/api/metrics/snapshot');
+      const a = document.createElement('a'), name = `sd-metrics-snapshot-${String(out.read).slice(0, 10)}.json`;
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2) + '\n'], { type: 'application/json' }));
+      a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      window.shell.toast(`Saved ${name}`);
+    } catch (e) { window.shell.toast(`Not saved: ${e.message}`); }
+  }
   // Cost per delivered pull request (sd:11192): one headline line; per repo, by phase, closed under it.
   function costs() {
     const C = DOC?.costs;
@@ -342,7 +396,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   function asks() {
     const A = DOC?.asks;
     if (!A || A.error) { $('ask-line').textContent = `Operator attention not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('ask-body'), html``); return; }
-    const wait = A.answered ? `, answered in a median ${hours(A.hours)}` : ', none answered yet';
+    // sd:14378: the median per answerer, those with an answer only.
+    const who = Object.entries({ dashboard: 'on Decide', session: 'by you in a session', agent: 'by an agent' })
+      .filter(([k]) => A.by?.[k]?.answered).map(([k, label]) => `${label} ${hours(A.by[k].hours)}`).join(', ');
+    const wait = A.answered ? `, answered in a median ${hours(A.hours)}${who ? ` (${who})` : ''}` : ', none answered yet';
     const reversed = A.rulings ? `; ${pct(A.share)} of ${plural(A.rulings, 'lead ruling')} reversed` : '; no lead ruling';
     $('ask-line').textContent = `${plural(A.questions, 'question')} to you in ${A.days} days${A.questions ? wait : ''}${reversed}.`;
     put($('ask-body'), html`${A.per_day.map(d => html`<tr><td class="what">${d.day}</td><td class="num">${String(d.questions)}</td><td class="num">${hours(d.hours)}</td><td class="num hide-sm">${String(d.rulings)}</td><td class="num hide-sm">${String(d.reversed)}</td></tr>`)}`);
@@ -361,7 +418,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits by round into
   // full-gate lane rounds (the whole prepare of the claim that failed the gate; no gate-only time is on record) and review-only rounds; it is the one strong hue, the other phases muted neutrals.
   const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gated', label: 'Review and fix: full-gate lane rounds' },
-    { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'prepare', label: 'Lane prepare' },
+    { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'tripped', label: 'Lane breaker hold' }, { id: 'prepare', label: 'Lane prepare' },
     { id: 'post', label: 'Post-merge' }];
   const PH_WINDOWS = [{ id: 'today', label: 'Today' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }];
   const phm = s => s == null ? '-' : s < 5940 ? `${(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${(s / 3600).toFixed(1)} h`;
@@ -405,8 +462,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
       ${bars.map(({ r, s }) => html`<li><a class="pbar" href="${window.shell.itemHref(r.lead)}" data-lead="${String(r.lead)}" data-say="${label(title(r), s, r)}" aria-label="${label(`${title(r)} ${r.items[0].title}`, s, r)}"><span class="k">${title(r)}<small>${r.items[0].title}</small></span>${svg(s, title(r), r)}<span class="v">${phm(sum(s))}</span></a></li>`)}`);
     const cell = (v, cls = '') => html`<td class="num${cls}">${phm(v)}</td>`;
     const M = P.median;
-    put($('ph-body'), html`<tr class="total"><td class="what">Median of ${plural(P.rows.length, 'bundle')}</td>${cell(M.queue)}${cell(M.build)}${cell(M.review)}${cell(P.median_gated, ' hide-sm')}${cell(M.wait)}${cell(M.prepare)}${cell(M.post, ' hide-sm')}${cell(P.median_total)}<td class="num hide-sm"></td><td class="num hide-sm"></td></tr>
-      ${P.rows.map(r => html`<tr><td class="what"><a href="${window.shell.itemHref(r.lead)}">${title(r)}</a><small>${r.repo} · ${r.items[0].title}</small></td>${cell(r.phases.queue)}${cell(r.phases.build)}${cell(r.phases.review)}${cell(r.gated, ' hide-sm')}${cell(r.phases.wait)}${cell(r.phases.prepare)}${cell(r.phases.post, ' hide-sm')}${cell(r.total)}<td class="num hide-sm" title="${roundsText(r.rounds)}">${String(r.rounds.blocking + r.rounds.clean + r.rounds.lane)}</td><td class="num hide-sm">${String(r.prepares)}</td></tr>`)}`);
+    put($('ph-body'), html`<tr class="total"><td class="what">Median of ${plural(P.rows.length, 'bundle')}</td>${cell(M.queue)}${cell(M.build)}${cell(M.review)}${cell(P.median_gated, ' hide-sm')}${cell(M.wait)}${cell(M.tripped, ' hide-sm')}${cell(M.prepare)}${cell(M.post, ' hide-sm')}${cell(P.median_total)}<td class="num hide-sm"></td><td class="num hide-sm"></td></tr>
+      ${P.rows.map(r => html`<tr><td class="what"><a href="${window.shell.itemHref(r.lead)}">${title(r)}</a><small>${r.repo} · ${r.items[0].title}</small></td>${cell(r.phases.queue)}${cell(r.phases.build)}${cell(r.phases.review)}${cell(r.gated, ' hide-sm')}${cell(r.phases.wait)}${cell(r.phases.tripped, ' hide-sm')}${cell(r.phases.prepare)}${cell(r.phases.post, ' hide-sm')}${cell(r.total)}<td class="num hide-sm" title="${roundsText(r.rounds)}">${String(r.rounds.blocking + r.rounds.clean + r.rounds.lane)}</td><td class="num hide-sm">${String(r.prepares)}</td></tr>`)}`);
     $('ph-note').textContent = ['A bundle counts once, under its first item. - means an edge of that phase is not on record.', unbuilt, pending].filter(Boolean).join(' ');
   }
   function months() {
@@ -469,16 +526,18 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     slots(null);
     lines();
     lamps(); spend(); months(); trends(); tables(); age();
-    put($('model'), unreadBlock('model'));
+    models();
     ci();
     laneTimes();
     prWaits();
     reviews();
+    shares();
     fixes();
     costs();
     asks();
     accuracy();
     areas();
+    waste();
     phases();
     const o = DOC?.observed;
     put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
@@ -566,7 +625,8 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'phases'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases', 'waste'].map(k => [k, doc[k]]),
+        ...(doc.usage.models ? [['models', doc.usage.models]] : []),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
       FIRST = CELLS.find(c => c.state === 'warning' || c.state === 'caution')?.ev || Object.keys(EV).find(k => k.startsWith('win:')) || null;
@@ -594,7 +654,10 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
 
   document.addEventListener('DOMContentLoaded', () => {
     const S = window.shell, C = S.commands;
-    reader = S.read(spec);
+    // sd:14215: every read of the Metrics document says so, whoever asks (Read again and its r key, the palette, a
+    // write's reread, a new window, range or month), so a panel that reads its own document reads with it (lane-runs.js).
+    const reads = S.read(spec), told = how => (...a) => { document.dispatchEvent(new CustomEvent('metrics:read')); return reads[how](...a); };
+    reader = { load: told('load'), reread: told('reread') };
     // ---------- Commands (products/system/commands.md) ----------
     // Metrics' two write homes (sd:3387). Each posts its route with the revision this page
     // read, and settles itself: write() toasts what landed with its Undo, and says in Details when the outcome is unknown.
@@ -628,6 +691,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
       const el = e.target.closest?.('svg [data-ev]'); if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); show(el.dataset.ev, true); }
     });
     // Phases (sd:11155): a window reads the page again; a segment or bar under the pointer or focus says itself.
+    $('snapshot-save').addEventListener('click', saveSnapshot);
     $('ph-window').addEventListener('click', e => {
       const c = e.target.closest('button[data-phwin]'); if (!c || c.dataset.phwin === phWindow) return;
       phWindow = c.dataset.phwin; S.url(query()); load();

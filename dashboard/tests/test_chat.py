@@ -1,6 +1,6 @@
 """Chat (sd:5294): the right pane's question goes to one bounded, read-only `claude -p`, and its answer comes back.
 
-`claude` is test_email_draft's shell double, named by `CLAUDE_BIN`: it journals its argv, stdin, working directory and
+`claude` is test_claude_env's shell double, named by `CLAUDE_BIN`: it journals its argv, stdin, working directory and
 the token it saw, then prints the reply the test set. `HOME` is a disposable folder, so the operator's own
 `~/.config/shell/env.sh` is never sourced and no test reaches claude.
 """
@@ -15,10 +15,10 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import chat, email_draft
+from sd_dashboard import chat, claude_env
 from sd_db.testing import patience
 from support import bound_from
-from test_email_draft import DOUBLE
+from test_claude_env import DOUBLE
 from test_workflow_actions import BrowserSession
 
 REPLY = "The next step is the review of sd:12.\n"
@@ -63,7 +63,7 @@ class ChatCase(BrowserSession):
     def hung(self):
         """The double hangs, and a run's bound counts from its child's pid file (sd:6299)."""
         (self.double / "hang").write_text("")
-        return bound_from(email_draft, self.double / "pid")
+        return bound_from(claude_env, self.double / "pid")
 
     def ask(self, **body):
         return self.post("/api/chat", {"scope": "fleet", "page": "Today", "text": "What is next?", **body})
@@ -168,7 +168,7 @@ class OneAtATime(ChatCase):
 
     def test_a_second_question_while_one_runs_is_refused(self):
         first = {}
-        with self.hung(), patch.object(email_draft, "MODEL_TIMEOUT", HUNG_BOUND):
+        with self.hung(), patch.object(claude_env, "MODEL_TIMEOUT", HUNG_BOUND):
             thread = threading.Thread(target=lambda: first.update(answer=self.ask()))
             thread.start()
             deadline = time.monotonic() + patience(10)
@@ -182,7 +182,7 @@ class OneAtATime(ChatCase):
         self.assertEqual(first["answer"][0], 504)
 
     def test_a_timeout_kills_the_run_and_frees_the_lock(self):
-        with self.hung(), patch.object(email_draft, "MODEL_TIMEOUT", 1):
+        with self.hung(), patch.object(claude_env, "MODEL_TIMEOUT", 1):
             status, _, answer = self.ask()
         self.assertEqual(status, 504)
         self.assertEqual(answer["error"], "No answer: claude -p gave no answer in 1 s.")
@@ -202,7 +202,7 @@ class OneAtATime(ChatCase):
     def test_the_run_ends_by_its_own_alarm_when_no_dashboard_waits(self):
         # A restart leaves the run without the runner that would kill it; the line's alarm still ends it.
         (self.double / "hang").write_text("")
-        with patch.object(email_draft, "MODEL_TIMEOUT", 0), patch.object(chat, "GRACE", 1):
+        with patch.object(claude_env, "MODEL_TIMEOUT", 0), patch.object(chat, "GRACE", 1):
             run = subprocess.Popen(["sh", "-c", chat.line()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    start_new_session=True)
         try:
@@ -226,6 +226,40 @@ class TheFailures(ChatCase):
         status, _, answer = self.ask()
         self.assertEqual(status, 503)
         self.assertEqual(answer["error"], "No answer: claude -p answered nothing.")
+
+    def test_a_path_under_home_shows_as_a_tilde(self):
+        """sd:14379: an answer showed a full home log path. A path under HOME shows as ~; a longer folder name that
+        starts with the home's, a path that only holds it further in, and HOME alone in a word stay as written."""
+        home = str(self.home)
+        (self.double / "reply").write_text(f"Log: {home}/logs/run.log, cwd {home}. Not {home}x/a or /private{home}/b.\n")
+        status, _, answer = self.ask()
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["answer"], f"Log: ~/logs/run.log, cwd ~. Not {home}x/a or /private{home}/b.")
+
+    def test_a_home_path_a_shell_would_not_expand_stays(self):
+        """Review of sd:14379: a shell expands `~` only at a word's start, so a quoted path or one after `=` or `:`
+        turned into a path that does not exist when pasted. Those stay; a bare word or one in backticks shortens."""
+        home = str(self.home)
+        reply = (f'cd "{home}/my dir" && cat \'{home}/a\' && X={home}/b PATH=/bin:{home}/c\n'
+                 f"`{home}/d` ({home}/e)\n")
+        (self.double / "reply").write_text(reply)
+        status, _, answer = self.ask()
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["answer"], (f'cd "{home}/my dir" && cat \'{home}/a\' && X={home}/b PATH=/bin:{home}/c\n'
+                                            "`~/d` (~/e)"))
+
+    def test_a_sibling_folder_and_a_path_inside_a_quoted_string_stay(self):
+        """Second review of sd:14379: `<home>.old/log` drew as `~.old/log`, another folder, and a path after a space
+        inside quotes (`grep -F "cwd <home>/repos"`) took a `~` no shell expands there. Both stay. A sentence's
+        closing period and an apostrophe in prose are no folder name and no quote: those paths still shorten."""
+        home = str(self.home)
+        kept = (f"cat {home}.old/log {home},v {home}:x\n"
+                f'grep -F "cwd {home}/repos" run.log\n'
+                f"sh -c 'cat {home}/a' and \"{home}\"\n")
+        (self.double / "reply").write_text(kept + f"It's in {home}/logs, not {home}. Don't use ({home}/b).\n")
+        status, _, answer = self.ask()
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["answer"], kept + "It's in ~/logs, not ~. Don't use (~/b).")
 
     def test_a_long_answer_is_cut(self):
         (self.double / "reply").write_text("x" * (chat.ANSWER_MAX + 50))

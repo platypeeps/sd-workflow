@@ -76,12 +76,13 @@ REACHED_WITH_THE_LIBRARY = {
     # Only called from `cmd_user`, once `open_library` returned a connection.
     "sd_install.py::expire_trials": "cmd_user() calls open_library() first",
     # `Ship` is built only by `main`, after `sd_lib.import_sd_db()` answered.
-    "sd-ship::Ship.__init__": "main() calls sd_lib.import_sd_db() before building Ship",
-    "sd-ship::Ship.close_task": "a Ship exists only after main() called the helper",
-    "sd-ship::Ship.merge_branch": "a Ship exists only after main() called the helper",
-    "sd-ship::Ship.note_demotion": "a Ship exists only after main() called the helper",
-    "sd-ship::Ship.reconcile": "a Ship exists only after main() called the helper",
-    "sd-ship::Ship.row_merges": "a Ship exists only after main() called the helper",
+    # Its steps live in sd_ship_cli's mixin modules since sd:11310.
+    "sd_ship_cli.py::Ship.__init__": "main() calls sd_lib.import_sd_db() before building Ship",
+    "sd_ship_cli_close.py::CloseSteps.close_task": "a Ship exists only after main() called the helper",
+    "sd_ship_cli_renewal.py::RenewalSteps.merge_branch": "a Ship exists only after main() called the helper",
+    "sd_ship_cli_close.py::CloseSteps.note_demotion": "a Ship exists only after main() called the helper",
+    "sd_ship_cli_observe.py::ObserveSteps.reconcile": "a Ship exists only after main() called the helper",
+    "sd_ship_cli_close.py::CloseSteps.row_merges": "a Ship exists only after main() called the helper",
     # Handed that same `Ship` by `Ship.adjudicate`.
     "sd_ship_dispositions.py::record_accepted": "called with a Ship, built after the helper",
 }
@@ -97,7 +98,7 @@ def python_sources() -> list[pathlib.Path]:
     """
 
     found = []
-    for path in sorted(BIN.iterdir()):
+    for path in sorted([*BIN.iterdir(), *(BIN.parent / "lib" / "sd_pack").glob("*")]):
         if not path.is_file():
             continue
         if path.suffix == ".py":
@@ -194,6 +195,15 @@ class Corpus:
             for name, tree in self.trees.items()
             for qualified, node in scopes(tree)
         }
+        # A bare name a module imports from a sibling resolves to that sibling, as split modules
+        # call the helpers they moved apart from (sd:11310).
+        self.imported = {
+            (self.module(name), alias.asname or alias.name): statement.module
+            for name, tree in self.trees.items()
+            for statement in tree.body
+            if isinstance(statement, ast.ImportFrom) and statement.module and not statement.level
+            for alias in statement.names
+        }
         self.gateways = self._gateways()
 
     @staticmethod
@@ -205,7 +215,9 @@ class Corpus:
 
         if called == HELPER[1]:
             return HELPER
-        return (self.module(name), called) if owner == "" else (owner, called)
+        if owner == "":
+            return (self.imported.get((self.module(name), called), self.module(name)), called)
+        return (owner, called)
 
     def _gateways(self) -> set[tuple[str, str]]:
         """Functions whose own body calls something that reaches the helper."""
@@ -263,7 +275,7 @@ class SdDbImportGateway(unittest.TestCase):
         self.assertIn(("sd_handoff_rows", "library"), self.corpus.gateways)
         importing = {name for (name, _), node in self.corpus.scopes.items() if sd_db_imports(node)}
         self.assertIn("sd_lib.py", importing)
-        self.assertIn("sd-status", importing)
+        self.assertIn("sd_status_cli.py", importing)
         self.assertGreater(len(importing), 10)
 
     def test_every_allow_listed_function_still_needs_its_entry(self) -> None:

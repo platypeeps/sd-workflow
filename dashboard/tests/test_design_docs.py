@@ -15,10 +15,15 @@ fails CI in this repository.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import io
+import os
 import re
+import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,9 +31,9 @@ from unittest import mock
 import design_docs
 from sd_dashboard import documents
 
-#: foundation/theme.js, verbatim. The pack pins its copy (THEME_JS in
-#: sd_research_tokens.py) by SHA-256; this one ties the digest in documents.py
-#: to the same text without a pack checkout.
+#: foundation/theme.js, verbatim. The research plugin pins its copy (THEME_JS in
+#: its sd_research_tokens.py) by SHA-256; this one ties the digest in documents.py
+#: to the same text without the plugin.
 THEME_JS = """// Theme control for foundation UIs: dark (default), light or system.
 // Load it in <head> without defer, so the stored choice applies before first paint.
 // Any element with data-theme-choice="dark|light|system" becomes a control;
@@ -60,6 +65,38 @@ THEME_JS = """// Theme control for foundation UIs: dark (default), light or syst
   });
 })();
 """
+
+
+@contextlib.contextmanager
+def house(css: str = ":root{--color-paper:oklch(96% 0.006 250)}", fonts: str = "@font-face{}"):
+    """The research plugin's two style modules (sd:13594), as a registered plugin leaves them loaded.
+
+    Each has a file of its own name, as the plugin's do: a check that tells the
+    plugin's inputs from the page's reads that name (sd:15326).
+    """
+    tokens, embedded = types.ModuleType("sd_research_tokens"), types.ModuleType("sd_research_fonts")
+    tokens.TOKENS_CSS, tokens.THEME_JS, embedded.FONTS_CSS = css, THEME_JS, fonts
+    with tempfile.TemporaryDirectory() as lib:
+        for module in (tokens, embedded):
+            module.__file__ = str(Path(lib) / f"{module.__name__}.py")
+            Path(module.__file__).write_text("")
+        with mock.patch.dict(sys.modules, {"sd_research_tokens": tokens, "sd_research_fonts": embedded}):
+            yield
+
+
+@contextlib.contextmanager
+def no_research_plugin():
+    """A machine with no research plugin registered: none loaded, none in its config."""
+    with tempfile.TemporaryDirectory() as config, \
+            mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": config}), \
+            mock.patch.dict(sys.modules):
+        for name in design_docs.HOUSE:
+            sys.modules.pop(name, None)
+        yield
+
+
+def setUpModule():
+    unittest.enterModuleContext(house())
 
 
 class Inline(unittest.TestCase):
@@ -402,13 +439,6 @@ class FoundationPage(unittest.TestCase):
 
     TOKENS = ":root{--color-paper:oklch(96% 0.006 250)}"
 
-    def pack(self, body: str) -> Path:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        (Path(tmp.name) / "bin").mkdir()
-        (Path(tmp.name) / "bin" / "sd_research_tokens.py").write_text(body)
-        return Path(tmp.name)
-
     def page(self, theme_js: str = THEME_JS) -> str:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -427,21 +457,18 @@ class FoundationPage(unittest.TestCase):
     def test_no_stylesheet_of_its_own_stands_in_for_the_pack(self):
         self.assertFalse(hasattr(design_docs, "FALLBACK_CSS"))
 
-    def test_a_machine_without_the_pack_skips_instead_of_rendering_plain(self):
-        with mock.patch.object(design_docs, "PACK_ROOT", Path("/nonexistent/pack")):
-            with self.assertRaises(design_docs.Skip):
-                design_docs.house_css()
+    def test_a_machine_without_the_research_plugin_skips_instead_of_rendering_plain(self):
+        config = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": config}))
+        self.enterContext(mock.patch.dict(sys.modules))
+        del sys.modules["sd_research_tokens"]
+        with self.assertRaisesRegex(design_docs.Skip, "ships with the research plugin, which is not registered here"):
+            design_docs.house_css()
+        self.assertEqual(design_docs.shared_inputs(), [Path(design_docs.__file__).resolve()])
 
-    def test_a_pack_without_tokens_skips_instead_of_rendering_plain(self):
-        with mock.patch.object(design_docs, "PACK_ROOT", self.pack("X = 1\n")):
-            with self.assertRaises(design_docs.Skip):
-                design_docs.house_css()
-
-    def test_house_css_hands_over_the_pack_theme_script(self):
-        pack = self.pack(f'TOKENS_CSS = {self.TOKENS!r}\nTHEME_JS = {THEME_JS!r}\n')
-        with mock.patch.object(design_docs, "PACK_ROOT", pack):
-            css, _fonts, theme = design_docs.house_css()
-        self.assertEqual((css, theme), (self.TOKENS, THEME_JS))
+    def test_house_css_hands_over_the_plugins_style_fonts_and_theme_script(self):
+        with house(self.TOKENS, "@font-face{font-family:x}"):
+            self.assertEqual(design_docs.house_css(), (self.TOKENS, "@font-face{font-family:x}", THEME_JS))
 
     def test_the_page_carries_the_theme_script_the_policy_allows(self):
         page = self.page()
@@ -484,6 +511,31 @@ class Hashes(unittest.TestCase):
         """Stand in for `documents.DIAGRAM_SCRIPTS`, which is what `--hashes` answers to."""
         return mock.patch.object(documents, "DIAGRAM_SCRIPTS",
                                  tuple(self.digest(b) for b in bodies))
+
+    def builds(self, *builds):
+        """Stand in for `documents.DIAGRAM_BUILDS`, each build's scripts, and the pin they make."""
+        digests = tuple(tuple(self.digest(b) for b in build) for build in builds)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(documents, "DIAGRAM_BUILDS", digests, create=True))
+        stack.enter_context(mock.patch.object(documents, "DIAGRAM_SCRIPTS",
+                                              tuple(dict.fromkeys(d for build in digests for d in build))))
+        return stack
+
+    def test_pages_of_one_pinned_build_pass_beside_another_build(self):
+        """sd:14980 review: two Archify builds are pinned while served diagrams carry both. Pages of one
+        build named the other build's runtime as "pinned and on no page" and exited 1."""
+        self.page("diagram-a.html", "let x=1;", "let y=2;")
+        self.page("diagram-b.html", "let x=1;", "let y=2;")
+        with self.builds(("let x=1;", "let y=2;"), ("let x=1;", "let z=3;")), self.captured() as printed:
+            self.assertEqual(design_docs.hashes(self.root), 0, printed.text)
+
+    def test_pages_that_match_no_whole_build_still_fail(self):
+        # One script of a build is no build: archify dropped one, and the other pin matches nothing.
+        self.page("diagram-a.html", "let x=1;")
+        self.page("diagram-b.html", "let x=1;")
+        with self.builds(("let x=1;", "let y=2;"), ("let x=1;", "let z=3;")), self.captured() as printed:
+            self.assertEqual(design_docs.hashes(self.root), 1)
+        self.assertIn(self.digest("let y=2;"), printed.text)
 
     def test_the_pinned_scripts_on_every_page_exit_zero(self):
         self.page("diagram-a.html", "let x=1;", "let y=2;")
@@ -739,6 +791,21 @@ class Freshness(unittest.TestCase):
         self.assertFalse((self.root / design_docs.PUBLISHED / "two.html").exists())
         self.assertTrue((self.root / design_docs.PUBLISHED / "one.html").exists())
         self.assertEqual(design_docs.render(self.root, check=True), 0)
+
+    def test_a_page_skipped_for_want_of_the_plugin_is_still_withdrawn_later(self):
+        # A skipped page was dropped from the record, so nobody owned it and
+        # withdrawing its source left it published for good (sd:13594).
+        two = self.source("two", "prose\n")
+        self.build([self.source("one", "prose\n"), two])
+        published = self.root / design_docs.PUBLISHED
+        before = design_docs.read_manifest(published)
+        with mock.patch.object(design_docs, "house_css", side_effect=design_docs.Skip("no plugin")):
+            design_docs.render(self.root)
+            self.assertEqual(design_docs.read_manifest(published), before)
+            two.unlink()
+            design_docs.render(self.root)
+        self.assertFalse((published / "two.html").exists())
+        self.assertTrue((published / "one.html").exists())
 
     def test_only_a_page_the_manifest_named_is_ever_removed(self):
         # The folder is somebody's published tree. A build withdraws what it
@@ -1351,6 +1418,73 @@ class CheckWithoutArchifyStillJudges(unittest.TestCase):
         self.assertEqual(design_docs.render(self.root, check=True), 3)
 
 
+class WithoutTheResearchPlugin(unittest.TestCase):
+    """A tree built with the research plugin, then read or built without it.
+
+    The check called every page stale ("inputs changed: -sd_research_tokens.py")
+    and exited 1 without naming the plugin (sd:15326); the build is checked to
+    keep its ownership of the pages it cannot redraw (sd:15176).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        (self.root / design_docs.SOURCES / "diagrams").mkdir(parents=True)
+        for stem in ("one", "two"):
+            self.source(stem)
+        self.assertEqual(design_docs.render(self.root), 0)
+
+    def source(self, stem):
+        path = self.root / design_docs.SOURCES / f"{stem}.md"
+        path.write_text(f"---\ntitle: {stem}\n---\n\nprose\n")
+        return path
+
+    def check(self):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = design_docs.render(self.root, check=True)
+        return code, err.getvalue()
+
+    def test_the_check_answers_not_configured_and_names_the_plugin(self):
+        with no_research_plugin():
+            code, err = self.check()
+        self.assertEqual(code, 3)
+        self.assertIn("research plugin", err)
+
+    def test_a_real_finding_still_outranks_the_missing_plugin(self):
+        # An orphan is no plugin's doing: it stays a verdict.
+        (self.root / design_docs.SOURCES / "two.md").unlink()
+        with no_research_plugin():
+            code, _ = self.check()
+        self.assertEqual(code, 1)
+
+    def test_an_edited_source_is_still_stale(self):
+        page = self.root / design_docs.SOURCES / "one.md"
+        later = time.time() + 1000
+        os.utime(page, (later, later))
+        with no_research_plugin():
+            code, _ = self.check()
+        self.assertEqual(code, 1)
+
+    def test_with_the_plugin_the_same_tree_is_current(self):
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_build_without_the_plugin_keeps_the_pages_and_the_record(self):
+        published = self.root / design_docs.PUBLISHED
+        record = (published / design_docs.MANIFEST).read_text()
+        pages = {p.name: p.read_bytes() for p in published.glob("*.html")}
+        with no_research_plugin(), contextlib.redirect_stdout(io.StringIO()):
+            design_docs.render(self.root)
+        self.assertEqual((published / design_docs.MANIFEST).read_text(), record)
+        self.assertEqual({p.name: p.read_bytes() for p in published.glob("*.html")}, pages)
+        (self.root / design_docs.SOURCES / "two.md").unlink()
+        design_docs.render(self.root)
+        self.assertFalse((published / "two.html").exists())
+        self.assertTrue((published / "one.html").exists())
+        self.assertEqual(self.check()[0], 0)
+
+
 class ABrokenSpecKeepsBothModesRed(unittest.TestCase):
     """The rebuttal to "a malformed spec deletes an existing target".
 
@@ -1383,6 +1517,189 @@ class ABrokenSpecKeepsBothModesRed(unittest.TestCase):
         self.spec.write_text("{ not json")
         self.assertEqual(design_docs.render(self.root), 1)
         self.assertEqual(design_docs.render(self.root, check=True), 1)
+
+
+# -- the documents this repository ships (sd:13545, moved from the system checkout with its checks)
+
+def tree_sources(root):
+    return sorted((root / design_docs.SOURCES).glob("*.md"))
+
+
+def title_problems(root):
+    return [f"{path.name} has no title" for path in tree_sources(root)
+            if not design_docs.frontmatter(path.read_text())[0].get("title")]
+
+
+def status_problems(root):
+    return [f"{path.name} states nothing about what was verified" for path in tree_sources(root)
+            if "## Status" not in design_docs.frontmatter(path.read_text())[1]]
+
+
+#: A construct the converter's subset does not support, reaching a page as literal punctuation.
+LEAKS = ((r"\*\*", "bold markers"), (r"^\s*[-*] ", "a list marker"),
+         (r"^\s*\|", "a table row"), (r"^#{1,6} ", "a heading marker"))
+
+
+def leak_problems(root):
+    found = []
+    for path in tree_sources(root):
+        body = design_docs.frontmatter(path.read_text())[1]
+        # The `@jobs` table is the system checkout's; a placeholder row keeps the check off the machine.
+        body = re.sub(r"^@jobs\s*$", "| `job` | `0 2 * * *` | shell | Runs. |", body, flags=re.M)
+        body = design_docs.expand_diagrams(body, {}, [], root, [])
+        html, _ = design_docs.markdown_to_html(body)
+        outside = re.sub(r"<pre><code.*?</code></pre>", "", html, flags=re.S)
+        outside = re.sub(r"<code>.*?</code>", "", outside, flags=re.S)
+        found += [f"{path.name} leaks {what} into the rendered page"
+                  for pattern, what in LEAKS if re.search(pattern, outside, re.M)]
+    return found
+
+
+def diagram_problems(root):
+    diagrams = root / design_docs.SOURCES / "diagrams"
+    return [f"{path.name} names diagram {match.group(1)}, which has no json"
+            for path in tree_sources(root)
+            for line in design_docs.frontmatter(path.read_text())[1].split("\n")
+            if (match := design_docs.DIAGRAM.match(line))
+            and not (diagrams / f"{match.group(1)}.json").is_file()]
+
+
+def link_problems(root):
+    stems = {path.stem for path in tree_sources(root)}
+    return [f"{path.name} links {target}.html, which no source produces"
+            for path in tree_sources(root)
+            for target in re.findall(r"\]\(([A-Za-z0-9._-]+)\.html\)", path.read_text())
+            if target not in stems]
+
+
+def citation_problems(root):
+    return [f"{path.name} cites {hit}; cite an anchor instead"
+            for path in tree_sources(root)
+            for hit in re.findall(r"[\w./-]+\.(?:py|sh|js|yml):\d+", path.read_text())]
+
+
+def paragraphs(path):
+    """Each paragraph of a source with its first line number; a fenced block is one paragraph."""
+    found: list[tuple[int, str]] = []
+    lines: list[str] = []
+    start, fenced = 1, False
+    for number, line in enumerate(path.read_text().split("\n") + [""], 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if line.strip() or fenced:
+            if not lines:
+                start = number
+            lines.append(line)
+        elif lines:
+            found.append((start, "\n".join(lines)))
+            lines = []
+    return found
+
+
+#: The checkout the documents came from, whose tools they still describe (sd:13545).
+ELSEWHERE = "system checkout"
+#: A backticked repo-relative file or folder: a slash, then a name with an extension, or a trailing slash.
+PATH_SPAN = re.compile(r"`((?:\.?[\w-]+/)+(?:[\w.-]+\.[a-z]+|))[`\s]")
+
+
+def command_problems(root):
+    """A work-item filing the reader copies must run: `sd task add` refuses a task with no priority."""
+    return [f"{path.name}:{start} files a work item with no --priority"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            for line in text.split("\n")
+            if re.search(r"sd task add [\"<-]", line) and "--kind idea" not in line
+            and not re.search(r"--priority [1-4N]\b", line)]
+
+
+def path_problems(root):
+    """A path this checkout does not hold is named with the checkout that does; a research repo's numbered
+    folder (`10-sources/`) is no path of this checkout."""
+    return [f"{path.name}:{start} names {span}, which this checkout does not hold"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            for span in PATH_SPAN.findall(text)
+            if not (root / span).exists() and not span.startswith(("docs/dashboard/", "docs/work/"))
+            and not re.match(r"(\d\d|NN)-", span)
+            and ELSEWHERE not in " ".join(text.split())]
+
+
+def place_problems(root):
+    """`this repository` is this pack: a paragraph about a system tool names the system checkout."""
+    return [f"{path.name}:{start} says this repository beside a system checkout tool"
+            for path in tree_sources(root) for start, text in paragraphs(path)
+            if re.search(r"[Tt]his\s+repository", text) and re.search(r"local-[a-z]|adversarial-gate", text)]
+
+
+CHECKS = (title_problems, status_problems, leak_problems, diagram_problems, link_problems,
+          citation_problems, command_problems, path_problems, place_problems)
+
+
+class TheShippedDocuments(unittest.TestCase):
+    """What this repository ships, rendered from this checkout (sd:13545)."""
+
+    def test_the_renderer_reads_this_checkout(self):
+        self.assertEqual(design_docs.repo_root(), design_docs.PACK_ROOT)
+        names = {path.name for path in tree_sources(design_docs.PACK_ROOT)}
+        self.assertTrue({"overview.md", "jobs.md", "coding-workflow.md"} <= names, names)
+        self.assertTrue(list((design_docs.PACK_ROOT / design_docs.SOURCES / "diagrams").glob("*.json")))
+
+    def test_the_jobs_table_still_reads_the_system_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"SYSTEM_TOOLS_ROOT": tmp}):
+            self.assertEqual(design_docs.jobs_dir(design_docs.PACK_ROOT),
+                             Path(tmp) / "local-cron-jobs" / "examples")
+            self.assertEqual(design_docs.jobs_dir(Path(tmp) / "fixture"),
+                             Path(tmp) / "fixture" / "local-cron-jobs" / "examples")
+
+    def test_every_check_passes(self):
+        for check in CHECKS:
+            with self.subTest(check=check.__name__):
+                self.assertEqual(check(design_docs.PACK_ROOT), [])
+
+
+class PlantedDocumentFaults(unittest.TestCase):
+    """Each check names a fault planted in a temporary tree, so one that stopped looking fails here."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.design = self.root / design_docs.SOURCES
+        (self.design / "diagrams").mkdir(parents=True)
+
+    def doc(self, name, text):
+        (self.design / name).write_text(text)
+
+    def test_a_clean_tree_has_no_problem(self):
+        self.doc("good.md", "---\ntitle: Good\n---\n\n# Good\n\nProse.\n\n@jobs\n\n"
+                 "Run `sd task add \"<title>\" --priority 3`; `sd task add` files it.\n\n"
+                 "The system checkout runs `tests/gone.sh`.\n\n## Status\n\nChecked.\n")
+        for check in CHECKS:
+            with self.subTest(check=check.__name__):
+                self.assertEqual(check(self.root), [])
+
+    def test_each_fault_is_named(self):
+        for name, text, check, problem in (
+                ("bare.md", "---\ntitle: Bare\n---\n\nProse only.\n", status_problems,
+                 "bare.md states nothing about what was verified"),
+                ("untitled.md", "# Untitled\n\n## Status\n", title_problems, "untitled.md has no title"),
+                ("d.md", "---\ntitle: D\n---\n\n@diagram nowhere\n\n## Status\n", diagram_problems,
+                 "d.md names diagram nowhere, which has no json"),
+                ("l.md", "---\ntitle: L\n---\n\nSee [it](gone.html).\n\n## Status\n", link_problems,
+                 "l.md links gone.html, which no source produces"),
+                ("c.md", "---\ntitle: C\n---\n\nSee tool.sh:42 for it.\n\n## Status\n", citation_problems,
+                 "c.md cites tool.sh:42; cite an anchor instead"),
+                ("m.md", "---\ntitle: M\n---\n\nA **never closed.\n\n## Status\n", leak_problems,
+                 "m.md leaks bold markers into the rendered page"),
+                ("a.md", "---\ntitle: A\n---\n\n```sh\nsd task add \"<title>\"\n```\n\n## Status\n",
+                 command_problems, "a.md:5 files a work item with no --priority"),
+                ("p.md", "---\ntitle: P\n---\n\nIt runs `tests/gone.sh` first.\n\n## Status\n",
+                 path_problems, "p.md:5 names tests/gone.sh, which this checkout does not hold"),
+                ("w.md", "---\ntitle: W\n---\n\n`local-bin-links` links this\nrepository's tools.\n",
+                 place_problems, "w.md:5 says this repository beside a system checkout tool")):
+            with self.subTest(name=name):
+                for old in self.design.glob("*.md"):
+                    old.unlink()
+                self.doc(name, text)
+                self.assertEqual(check(self.root), [problem])
 
 
 if __name__ == "__main__":

@@ -2,13 +2,13 @@
 filter uses for HOA and Home.
 
 Each view reads its own document: `/api/<area>/tasks`, `/api/<area>/briefs` and `/api/<area>/reports`, built here
-from readers that already exist, with no store of its own. HOA's Tasks is the exception: its rows are
-`/api/hoa`'s items (`hoa_screen`, ranked by urgency), which the page reads anyway for its annunciator and badge; they
-are the same `tasks_screen._rows` (sd:5671).
+from readers that already exist, with no store of its own. The HOA and Home pages are the hoa and home plugins'
+(sd:11260); each declares these views with `place_views`. HOA's Tasks is the plugin's own read of the same
+`tasks_screen._rows` (sd:5671).
 
 **Which rows are an area's.**
 
-- An item is HOA when its repo is the hoa checkout (`hoa_screen.checkout`), and Home when it has no repo: the
+- An item is HOA when its repo is the hoa checkout (`checkout`), and Home when it has no repo: the
   operator files personal and home items without one. An item's own area, `fields.area` (`sd task edit N --area
   home|hoa|personal|<realm>`, pack sd:8010, sd:8062), wins: it puts the item in that area or realm alone. A report is in neither: its family's Reports view holds it.
   `area_of` is that rule, and Tasks' rows carry its answer as `area`, so Tasks' HOA and Home realms hold the place
@@ -41,15 +41,17 @@ from __future__ import annotations
 
 import fnmatch
 import importlib
+import json
 import os
 import re
 import sqlite3
+from pathlib import Path
 
-from sd_db import reads, workflow
+from sd_db import reads, repos, workflow
 
 from .documents import pipe_lines
 
-__all__ = ["AREAS", "area_of", "briefs", "parse_realms", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
+__all__ = ["AREAS", "PLUGIN_KINDS", "area_of", "briefs", "checkout", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
            "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
 
 #: The places, by family key, and their labels.
@@ -170,15 +172,51 @@ def area_of(repo: str | None, kind: str, hoa: str | None, own: str | None = None
     return "hoa" if hoa is not None and os.path.expanduser(repo) == os.path.expanduser(hoa) else None
 
 
+#: Each kind a registered plugin declares, to its plugin's checkout: `v2.plugins.install` fills it at the
+#: dashboard's start from `sd plugin list --json` (sd:13827).
+PLUGIN_KINDS: dict[str, str] = {}
+
+
+def placed_repo(repo: str | None, item) -> str | None:
+    """The repo that places a row: its own, else, for a row with no repo and no own area (`workflow.item_area`)
+    whose `fields.kind` a registered plugin declares (`PLUGIN_KINDS`), that plugin's checkout (sd:13827).
+
+    A vault idea's `area:` often holds a topic, such as Observability, which is no area id; without this it sat in
+    Home. Its plugin's checkout puts it in that checkout's realm instead (`realm_of`).
+    """
+    if repo or workflow.item_area(item):
+        return repo
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError, KeyError, IndexError):
+        return repo
+    kind = fields.get("kind") if isinstance(fields, dict) else None
+    return PLUGIN_KINDS.get(kind, repo) if isinstance(kind, str) else repo
+
+
 def series_job(series: str) -> str:
     """The job name a brief series spells: lower case, runs of spaces as one hyphen."""
     return re.sub(r"\s+", "-", series.strip().lower())
 
 
+#: The folder name that picks the hoa checkout out of the repo table.
+FOLDER = "hoa"
+
+
+def checkout(connection) -> tuple[str | None, Path | None, list[str]]:
+    """The registered repo whose folder is named `hoa`: its recorded path, its place on disk, and what stops the read.
+
+    The core's own lookup (sd:13737): Tasks, Queue, Metrics, Chat and the place views need it with no HOA page here."""
+    found = [row["path"] for row in repos.registered(connection) if Path(row["path"]).name == FOLDER]
+    if len(found) > 1:
+        return None, None, [f"two repos are named {FOLDER}: {', '.join(found)}"]
+    if not found:
+        return None, None, []
+    return found[0], Path(os.path.expanduser(found[0])), []
+
+
 def _hoa(connection) -> tuple[str | None, str]:
     """The hoa checkout's recorded path, and why there is none."""
-    from .hoa_screen import checkout
-
     recorded, _, problems = checkout(connection)
     if problems:
         return None, problems[0]
@@ -243,7 +281,7 @@ def task_rows(connection, owns, *, now: str) -> tuple[list[dict], list[dict]]:
     from .tasks_screen import _rows, is_scheduled
 
     found = [row for row in reads.backlog_items(connection, now=now)
-             if not is_scheduled(row) and owns(row["repo"], row["kind"], item_area(row))]
+             if not is_scheduled(row) and owns(placed_repo(row["repo"], row), row["kind"], item_area(row))]
     rows = _rows(connection, found, realms(connection), now=now)
     return [row for row in rows if row["status"] != "done"], [row for row in rows if row["status"] == "done"]
 

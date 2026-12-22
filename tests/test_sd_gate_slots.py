@@ -3,7 +3,7 @@
 On 2026-09-28 nine `sd-ship` gates across repositories ran at once, the load
 average reached 141 on 16 cores, and a repository's gate failed tests that
 assert nothing about time. `sd-check` is where every `repo.ci = local` gate
-passes, so it takes a slot from `bin/sd_gate_slots.py`, the one implementation
+passes, so it takes a slot from `lib/sd_pack/sd_gate_slots.py`, the one implementation
 `.github/scripts/run-tests.sh` uses too. These run the real executable.
 """
 
@@ -24,15 +24,17 @@ import tempfile
 import threading
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
 from tests.clean_env import clean_environment
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_CHECK = REPO_ROOT / "bin" / "sd-check"
-SLOTS = REPO_ROOT / "bin" / "sd_gate_slots.py"
+SLOTS = REPO_ROOT / "lib" / "sd_pack" / "sd_gate_slots.py"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
@@ -396,7 +398,7 @@ class OnePool(GateSlotFixture):
         self.assertEqual(count(CI="true"), "0")
         self.assertEqual(count(XDG_CONFIG_HOME=str(self.tmp / "none")), str(sd_gate_slots.default_slots()))
         makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-        self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" bin/sd_gate_slots.py count', makefile)
+        self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count', makefile)
 
 
 class SlotCount(unittest.TestCase):
@@ -461,6 +463,83 @@ class SlotCount(unittest.TestCase):
         state = {"low_since": 10 ** 400}
         rule = sd_gate_slots.LoadRule(limit=10.0, settle=60.0, source="test")
         self.assertIsInstance(sd_gate_slots.load_hold(state, rule, 1.0, 1.0, 1000.0), str)
+
+    def test_a_slot_record_names_the_repo_and_the_placement_and_status_shows_them(self):
+        """sd:13836: a held `sd-local-gate-<pid>-*` folder showed its placement but not its repo. The info record
+        names the repository the gate's worktree belongs to and where its folder sits, a Docker head's reason
+        too, and the status and waiting lines show both.
+
+        The placement is the test's own, not the host's (sd:13836 lead review): the RAM disk is set by
+        `sd_tmpdisk.within`, and a holder in no git checkout and no gate folder is set by a git ceiling and by
+        a plain folder, run both at a top level and inside a folder named as a gate's, as a gate's `TMPDIR` is."""
+        import sd_tmpdisk
+
+        for ram in (False, True):
+            for nested in (False, True):
+                with self.subTest(ram=ram, nested=nested):
+                    self.slot_record(ram=ram, nested=nested, within=sd_tmpdisk)
+
+    def slot_record(self, *, ram: bool, nested: bool, within) -> None:
+        docker = "ram disk" if ram else "off disk: a Docker head (sd:13435)"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(within, "within", return_value=ram), \
+                mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(pathlib.Path(tmp).resolve())}):
+            base = pathlib.Path(tmp).resolve() / ("sd-local-gate-77-outer/tmp" if nested else "top")
+            repo = base / "example-repo"
+            repo.mkdir(parents=True)
+
+            def git(*argv: str, cwd: pathlib.Path = repo) -> None:
+                subprocess.run(["git", "-c", "user.email=gate@example.test", "-c", "user.name=operator",
+                                "-c", "commit.gpgsign=false", *argv], cwd=cwd, env=clean_environment(), check=True,
+                               capture_output=True, timeout=60)
+            git("init", "-q", "-b", "main", ".")
+            (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "one")
+            tree = base / "sd-local-gate-4242-abc_1" / "tree"
+            git("worktree", "add", "-q", "--detach", str(tree), "HEAD")
+            lock = base / "slots" / "slot.1.lock"
+            lock.parent.mkdir()
+            lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            sd_gate_slots.write_info(lock, os.getpid(), "sd-check tree", str(tree))
+            record = json.loads(lock.with_suffix(".info").read_text(encoding="utf-8"))
+            self.assertEqual((record["repo"], record["placement"]), (str(repo), docker))
+            with open(lock, "r+") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                holders = sd_gate_slots.read_holders(lock.parent)
+            self.assertEqual([(h["repo"], h["placement"]) for h in holders], [(str(repo), docker)])
+            report = {"directory": str(lock.parent), "slots": 1, "holders": holders, "waiters": [], "lane_gates": [],
+                      "load": [], "load_max": 0, "settle_seconds": 0, "last_admitted": None}
+            self.assertIn(f"(repo {repo}, {docker})", sd_gate_slots.render_queue(report))
+            # A holder in a plain folder: no repo; a placement only inside a gate's folder, its outer one here,
+            # whose folder tracks nothing, so no Docker head keeps it off the disk. The top-level case is the
+            # file system root: the host's temp dir may itself lie in a gate's folder, as in a local gate.
+            plain = base / "plain" if nested else pathlib.Path(os.sep)
+            plain.mkdir(exist_ok=True)
+            sd_gate_slots.write_info(lock, os.getpid(), "plain", str(plain))
+            self.assertEqual({k: v for k, v in json.loads(lock.with_suffix(".info").read_text()).items()
+                              if k in ("repo", "placement")},
+                             {"repo": "", "placement": ("ram disk" if ram else "off disk") if nested else ""})
+        self.assertEqual(sd_gate_slots.where_text({"repo": "", "placement": ""}), "")
+
+    def test_a_lone_copy_of_the_helper_writes_a_record_inside_a_gate_folder(self):
+        """Lead review of sd:13836: the harness fixtures copy `sd_gate_slots.py` alone, and inside a gate's folder
+        the placement read imported modules that copy has not, so the run ended. The placement is only a hint."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary).resolve()
+            tree = root / "sd-local-gate-77-outer" / "tree"
+            tree.mkdir(parents=True)
+            (root / "sd_gate_slots.py").write_bytes(SLOTS.read_bytes())
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import sd_gate_slots; "
+                 "sd_gate_slots.write_info(pathlib.Path(sys.argv[1]) / 'slot.1.lock', 7, 'lone', sys.argv[2])",
+                 str(root), str(tree)], cwd=tree, capture_output=True, text=True, timeout=60, check=False,
+                env=clean_environment())
+            self.assertEqual(done.returncode, 0, done.stderr)
+            record = json.loads((root / "slot.1.info").read_text(encoding="utf-8"))
+        self.assertEqual((record["label"], record["placement"]), ("lone", ""))
+        self.assertEqual(sd_gate_slots.slot_text("a\nb"), "a b")
+        self.assertEqual(sd_gate_slots.slot_text(["x"]), "")
 
     def test_the_machine_setting_is_a_declared_core_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -570,6 +649,149 @@ class WorkerSetting(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
 
 
+#: Imports a test package, then prints what the run holds: its `SD_GATE_SLOTS` and the slots taken under the dir.
+HOLDING = ("import importlib, json, os, sys; importlib.import_module(sys.argv[1]); "
+           "sys.path.insert(0, sys.argv[2]); import sd_gate_slots, pathlib; "
+           "print(json.dumps([os.environ.get('SD_GATE_SLOTS'), "
+           "[row['pid'] for row in sd_gate_slots.read_holders(pathlib.Path(sys.argv[3]))], os.getpid()]))")
+#: `HOLDING` as a test module, so `python -m unittest` runs it: only a test runner takes a slot.
+PROBE_MODULE = ("import sys, unittest\nsys.argv[1:] = {argv!r}\n"
+                "class Probe(unittest.TestCase):\n    def test_probe(self):\n        exec({code!r})\n")
+
+
+def probe_environment(where: pathlib.Path, **extra: str) -> dict[str, str]:
+    """A probe run's environment: its own slot dir, no holder, and a load rule of its own (off, no
+    settle), so the operator's exported `SD_GATE_LOAD_MAX` or settle never holds the probe."""
+    outside = {"SD_GATE_SLOTS": None, "SD_GATE_POOL_SIZE": None, "SD_GATE_SLOTS_DIR": str(where),
+               "PYTHONPATH": str(where), sd_gate_slots.LOAD_VARIABLE: "0", sd_gate_slots.SETTLE_VARIABLE: "0", **extra}
+    return {key: value for key, value in clean_environment(**outside).items() if value is not None}
+
+
+class TestRunsHoldASlot(unittest.TestCase):
+    """sd:13991. A session's hand-made runner started 13 `python -m unittest` processes beside two full
+    gates: only `make test` and the gate took a slot. A test package started outside a holder now
+    takes one for the whole run, and its children run under it; a holder's run takes none."""
+
+    def run_package(self, package: str, *, runner: bool = True, **extra: str) -> tuple[str | None, list[int], int]:
+        where = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-slots-")))
+        argv = [package, str(SLOTS.parent), str(where)]
+        (where / "slot_probe.py").write_text(PROBE_MODULE.format(argv=argv, code=HOLDING), encoding="utf-8")
+        done = subprocess.run([sys.executable, *(["-m", "unittest", "slot_probe"] if runner else ["-c", HOLDING, *argv])],
+                              cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=True,
+                              env=probe_environment(where, **extra))
+        slots, holders, pid = json.loads(done.stdout.splitlines()[-1])
+        return slots, holders, pid
+
+    def test_the_probe_reads_no_load_rule_of_the_operator(self) -> None:
+        """Lead review of build/sd-3839: the probe inherited the operator's `SD_GATE_LOAD_MAX` and settle,
+        so on a busy machine it waited under the operator's rule. It runs under a rule of its own."""
+        with mock.patch.dict(os.environ, {sd_gate_slots.LOAD_VARIABLE: "1", sd_gate_slots.SETTLE_VARIABLE: "600"}):
+            environment = probe_environment(pathlib.Path("/nonexistent"))
+        self.assertEqual(sd_gate_slots.load_rule(environment), sd_gate_slots.LoadRule(0.0, 0.0, "SD_GATE_LOAD_MAX, SD_GATE_SETTLE_SECONDS"))
+
+    def test_an_import_that_runs_no_suite_takes_no_slot(self) -> None:
+        """Last round of build/sd-3839, the class: importing the test package is not running a suite.
+        `bin/sd-docs-lint` imports it for two prose readers, so `make docs-lint`, `make precheck` and each
+        body lint queued behind full gates. Only a test runner as the main module takes a slot."""
+        for package in ("tests", "dashboard.tests"):
+            with self.subTest(package=package):
+                slots, holders, _ = self.run_package(package, runner=False)
+                self.assertEqual((slots, holders), (None, []))
+
+    def test_a_bare_test_run_holds_a_slot_and_its_children_take_none(self) -> None:
+        for package in ("tests", "dashboard.tests"):
+            with self.subTest(package=package):
+                slots, holders, pid = self.run_package(package)
+                self.assertEqual(slots, "0", "a child of the run would queue for a slot of its own")
+                self.assertEqual(holders, [pid], "the run held no gate slot")
+
+    def test_a_run_under_a_holder_takes_no_second_slot(self) -> None:
+        slots, holders, _ = self.run_package("tests", SD_GATE_SLOTS="0")
+        self.assertEqual((slots, holders), ("0", []))
+
+
+class TestRunSlotRule(unittest.TestCase):
+    """Review of build/sd-3839: `hold_for_tests` read `sd.gate_slots` but dropped `sd.gate_load_max` and
+    `sd.gate_settle_seconds`, so a bare test run waited on the default 45 s settle whatever the machine set."""
+
+    def test_a_bare_test_run_waits_under_the_machines_load_rule(self) -> None:
+        home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-rule-")))
+        (home / "sd-ai-command-pack").mkdir()
+        (home / "sd-ai-command-pack" / "config.json").write_text(json.dumps(
+            {"config": {"sd": {"gate_slots": 1, "gate_load_max": 99, "gate_settle_seconds": 0}}}))
+        taken: list[Any] = []
+        environ = {"XDG_CONFIG_HOME": str(home)}
+        with mock.patch.object(sd_gate_slots, "acquire", lambda *args, **kwargs: taken.append(kwargs.get("rule"))
+                               or sd_gate_slots.Slot(None, None, 0.0)), \
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):  # whatever runner runs this suite
+            sd_gate_slots.hold_for_tests(environ, io.StringIO(), "tests")
+        self.assertEqual([(rule.limit, rule.settle) if rule else None for rule in taken], [(99.0, 0.0)])
+        self.assertEqual(environ["SD_GATE_SLOTS"], "0")
+
+
+class HandRunsWaitBounded(unittest.TestCase):
+    """sd:13887: a builder's foreground suite run (10 minutes at most) waited 4 x 240 s for a slot two lane
+    gates held. A hand run, `make test` or a bare test run, now waits `HAND_RUN_WAIT_SECONDS` at most, then
+    refuses with a line that says nothing ran."""
+
+    def test_the_bound_leaves_a_foreground_run_room_to_run(self) -> None:
+        self.assertLessEqual(sd_gate_slots.HAND_RUN_WAIT_SECONDS, 300)
+        self.assertGreater(sd_gate_slots.HAND_RUN_WAIT_SECONDS, 0)
+
+    def test_a_bare_test_run_waits_bounded_and_refuses_after(self) -> None:
+        asked: list[Any] = []
+        stream = io.StringIO()
+
+        def no_slot(*args: Any, **kwargs: Any) -> None:
+            asked.append(kwargs.get("timeout"))
+
+        environ: dict[str, str] = {"XDG_CONFIG_HOME": "/nonexistent"}
+        with mock.patch.object(sd_gate_slots, "acquire", no_slot), \
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):
+            with self.assertRaises(SystemExit) as stopped:
+                sd_gate_slots.hold_for_tests(environ, stream, "tests")
+        self.assertEqual(asked, [sd_gate_slots.HAND_RUN_WAIT_SECONDS])
+        self.assertEqual(stopped.exception.code, sd_gate_slots.RUN_NO_SLOT)
+        self.assertIn("no test ran", stream.getvalue())
+        self.assertNotIn("SD_GATE_SLOTS", environ, "a refused run became a holder")
+
+    def test_run_tests_waits_bounded_and_says_nothing_ran(self) -> None:
+        deadlines: list[Any] = []
+
+        def gave_up(*args: Any, **kwargs: Any) -> None:
+            deadlines.append(kwargs.get("deadline"))
+
+        with mock.patch.object(sd_gate_slots, "wait_for_slot", gave_up), \
+                mock.patch.object(sd_gate_slots, "launcher_watch", lambda *args: lambda: False):
+            code = sd_gate_slots.slot_command(["wait", "--pid", "1", "--ppid", "1", "--dir", "/nonexistent", "9"])
+        self.assertEqual(code, sd_gate_slots.TIMED_OUT)
+        [deadline] = deadlines
+        self.assertIsNotNone(deadline)
+        self.assertLessEqual(deadline - time.monotonic(), sd_gate_slots.HAND_RUN_WAIT_SECONDS)
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
+        self.assertIn('if [ "$waited" -eq 4 ]', script)
+        self.assertIn("no test ran", script)
+
+
+class StaticPassesTakeNoSlot(unittest.TestCase):
+    """Review of build/sd-3839: each entry point that imports the test package to run a static pass, not a
+    suite, queued for a gate slot and its settle: `make lint`, `make precheck`, and `run-tests.sh`'s shards
+    when the run took no slot. Each passes `SD_GATE_SLOTS=0`; only a suite run holds a slot."""
+
+    def test_make_lint_and_precheck_pass_no_slot_to_the_test_package(self) -> None:
+        done = subprocess.run(["make", "-n", "--no-print-directory", "VENV=/nonexistent", "lint", "precheck"],
+                              cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=False,
+                              env=clean_environment())
+        lines = [line for line in done.stdout.splitlines() if " -m unittest " in line or "run-precheck.py" in line]
+        self.assertTrue(lines, done.stdout[-2000:] + done.stderr[-2000:])
+        self.assertEqual([line for line in lines if "SD_GATE_SLOTS=0" not in line], [])
+
+    def test_run_tests_hands_its_shards_no_slot_when_it_took_none(self) -> None:
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
+        start = script.index("acquire_gate_slot() {")
+        early = script[start:script.index("fi", script.index('if [ "$slots" -eq 0 ]', start))]
+        self.assertIn("export SD_GATE_SLOTS=0", early, "a run that took no slot left each shard to take one")
+
+
 if __name__ == "__main__":
     unittest.main()
-

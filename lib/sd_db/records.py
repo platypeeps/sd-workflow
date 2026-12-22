@@ -13,7 +13,9 @@ the `workflow` map from each ladder word to an item status.
 A second validator here would be a copy of the pack's rules in another file.
 The pack's `db` driver enforces `human-only` and `protected-fields` for
 agents; the dashboard is the operator and may make those moves, so these
-functions leave both to their callers.
+functions leave both to their callers. `move_approved` is the one way an
+agent makes a human-only move: for the rows a question lists, once the
+operator approved it on the dashboard (pack sd:14364).
 
 **A row moves by stage.** `edit_row` sets `stage` and the status the map
 gives it, writes a `comment` note `Stage <from> -> <to> by <who>`, and calls
@@ -51,13 +53,16 @@ from typing import Any, Iterable
 
 from .database import transaction
 from .reads import DOCUMENT_TYPE, document_view
+from .repos import row_for
 from .sources import MigrationRefused
 from .sources.vault import DUE, NOT_FIELDS, SOURCE, plugin_entries
 from .workflow import MissingItem, WorkflowError, _checked_state, _text, item_state
 from .writes import (
+    MARKED,
     _transition,
     add_note,
     create_item,
+    parse,
     set_item_fields,
 )
 
@@ -193,11 +198,14 @@ def _read(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: str,
-            fields: dict[str, Any] | None = None, body: str = "", stage: str | None = None) -> dict[str, Any]:
+            fields: dict[str, Any] | None = None, body: str = "", stage: str | None = None,
+            repo: str | None = None) -> dict[str, Any]:
     """A new base row at path `<kind>/<title>.md`, at the kind's initial stage unless `stage` is given.
 
     `stage` other than the initial one must be a move the graph allows from
     it. Every floored field must be given. The body is stored as given.
+    `repo` files the row under that checkout when it is a registered repository, as `sd store` gives
+    it the plugin's (sd:15029); an unregistered one leaves the row with none, as before.
     """
     who = _text(who, "who")
     _refuse_removed_driver(rules)
@@ -219,7 +227,9 @@ def add_row(connection: sqlite3.Connection, rules: Rules, *, title: str, who: st
     with transaction(connection):
         _refuse_taken(connection, path)
         _refuse_duplicate(connection, rules, values, skip=None)
-        item = create_item(connection, kind="idea", title=title, status=rules.stages[stage],
+        owner = row_for(connection, repo) if repo else None
+        repo = str(owner["path"]) if owner is not None else None
+        item = create_item(connection, kind="idea", title=title, status=rules.stages[stage], repo=repo,
                            source=SOURCE, external_id=identity, path=path, stage=stage,
                            fields={**values, "kind": rules.kind}, body={"markdown": body}, session=who,
                            due=dates.get("due"), created_at=dates.get("created_at"))
@@ -276,6 +286,104 @@ def edit_row(connection: sqlite3.Connection, item: int, rules: Rules, *, revisio
         if target != current and rules.stages[target] != row["status"]:
             _transition(connection, item, rules.stages[target], who=who, reason=f"stage {current} -> {target}")
         return get_row(connection, item)
+
+
+#: The session the dashboard writes an answer under; no `sd` verb may write as it (`sd_work.run`).
+DASHBOARD = "dashboard"
+#: A listed row: its id and the first 16 digits of the revision it was read at, as `4591@0123456789abcdef`.
+_LISTED = r"(?:sd:)?[0-9]{1,18}@[0-9a-f]{16}"
+#: One line of an approval question: `Move to <stage>: <row>, <row>`. A line that only starts so refuses the list.
+MOVE_LINE = re.compile(rf"Move to ([^:]+): *({_LISTED}(?: *, *{_LISTED})*)", re.ASCII)
+MOVE_SHAPE = "`Move to <stage>: <id>@<first 16 digits of its revision>, ...`"
+
+
+def move_approved(connection: sqlite3.Connection, items: Iterable[int], rules: Rules, *, approval: int, stage: str,
+                  who: str, session: str) -> list[int]:
+    """Move each of `items` to `stage` under approval question `approval`; the ids that moved (pack sd:14364).
+
+    The approval is a `question` note that lists the rows and their stage (`MOVE_SHAPE`, one line per stage), and
+    that the operator answered `Approve` on the dashboard. A row moves only when the list names it for `stage`, it
+    is still at the revision the list names, and this approval has not moved it before. The revision covers the row
+    and every note on it, so no change needs a trace of its own. One transaction: one refused row, and no row moves.
+    The caller still refuses protected fields; `edit_row` keeps the stage graph.
+    """
+    with transaction(connection):
+        host, asked, ruling = _approval(connection, approval)
+        listed = _listed_moves(asked)
+        marker = f"Moved under approval note #{approval} "
+        revisions, refused = {}, []
+        for item in dict.fromkeys(items):
+            approved, read_at = listed.get(item, (None, ""))
+            if approved != stage:
+                refused.append(f"sd:{item} is approved for {approved!r}, not {stage!r}" if approved
+                               else f"sd:{item} is not in its list")
+                continue
+            state = item_state(connection, item)
+            if any(note["body"].startswith(marker) for note in state["notes"]):
+                refused.append(f"approval note #{approval} already moved it: sd:{item}")
+            elif not state["revision"].startswith(read_at):
+                refused.append(f"sd:{item} changed since the question read it")
+            revisions[item] = state["revision"]
+        if refused:
+            raise RecordRefused(f"approval note #{approval} moves nothing: {'; '.join(refused)}")
+        moved = []
+        for item, revision in revisions.items():
+            if edit_row(connection, item, rules, revision=revision, who=who, stage=stage)["revision"] == revision:
+                continue
+            add_note(connection, item, "comment", f"{marker}on sd:{host}, answered on the dashboard in note "
+                                                  f"#{ruling}; run by {session}", session=session)
+            moved.append(item)
+        return moved
+
+
+def _approval(connection: sqlite3.Connection, approval: int) -> tuple[int, str, int]:
+    """The item, the question's text and the ruling's id of an approval the operator gave, or a refusal."""
+    from .needs_sweep import UNDONE  # noqa: PLC0415 - as workflow reads it
+    asked = None
+    if 0 < approval < 2 ** 63:
+        asked = connection.execute("SELECT * FROM note WHERE id = ? AND kind = 'question'", (approval,)).fetchone()
+    if asked is None:
+        raise RecordRefused(f"note {approval} is not a question, so it approves nothing")
+    notes = connection.execute("SELECT * FROM note WHERE item = ? AND kind = 'decision' AND id > ? ORDER BY id",
+                               (asked["item"], approval)).fetchall()
+    rulings = [note for note in notes if _rules_on(note, approval)]
+    if not rulings or asked["resolved_at"] is None:
+        raise RecordRefused(f"approval note #{approval} has no answer: the operator answers it on the dashboard")
+    ruling = rulings[-1]
+    if ruling["session"] != DASHBOARD or ruling["harness_session"]:
+        raise RecordRefused(f"note #{ruling['id']} answers approval note #{approval}, and it is not the operator's "
+                            f"dashboard answer")
+    if any((undone := UNDONE.match(note["body"])) and str(ruling["id"]) in undone.groups()[:2] for note in notes):
+        raise RecordRefused(f"the answer to approval note #{approval}, note #{ruling['id']}, was reversed")
+    option = ruling["body"].split(": ", 1)[1]
+    if option not in parse(asked["body"])[1] or MARKED.sub("", option).strip().casefold() != "approve":
+        raise RecordRefused(f"the operator answered {option!r} to note #{approval}, not its option 'Approve'")
+    return asked["item"], asked["body"], ruling["id"]
+
+
+def _rules_on(note: Any, question: int) -> bool:
+    """Whether `note` is a ruling on `question`, as the dashboard and `sd task note --answers` write one."""
+    return note["kind"] == "decision" and note["body"].startswith(f"Ruling on note #{question}: ")
+
+
+def _listed_moves(body: str) -> dict[int, tuple[str, str]]:
+    """Each row an approval question lists, with its stage and revision. A line that does not read whole refuses
+    the list."""
+    listed: dict[int, tuple[str, str]] = {}
+    for line in map(str.strip, parse(body)[0].splitlines()):
+        if not line.casefold().startswith("move to "):
+            continue
+        found = MOVE_LINE.fullmatch(line)
+        if found is None:
+            raise RecordRefused(f"the approval line {line!r} does not read as {MOVE_SHAPE}")
+        for part in found[2].split(","):
+            name, read_at = part.strip().removeprefix("sd:").split("@")
+            if int(name) in listed:
+                raise RecordRefused(f"the approval lists sd:{int(name)} twice")
+            listed[int(name)] = (found[1].strip(), read_at)
+    if not listed:
+        raise RecordRefused(f"the approval lists no rows: give it one line per stage, {MOVE_SHAPE}")
+    return listed
 
 
 def _refuse_removed_driver(rules: Rules) -> None:
@@ -474,7 +582,7 @@ def move_documents(connection: sqlite3.Connection, *, books: Iterable[int], plan
             set_item_fields(connection, move.id, fields={**held, DOCUMENT_TYPE: move.view})
             add_note(connection, move.id, "comment",
                      f"Moved to Documents > {DOCUMENT_VIEWS[move.view]} by {who} (pack sd:6262): it leaves Tasks "
-                     f"and Today; `sd-db records documents --undo {move.id}` moves it back", session=who)
+                     f"and Today; `sd db records documents --undo {move.id}` moves it back", session=who)
     return found
 
 

@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from sd_db.config import system_checkout
 
-from . import PACK_MODULES, pack_bin, pack_library
+from . import PACK_MODULES, pack_folders, pack_library
 
 #: The launchd label prefix is shared by every system service, so a
 #: second install under another prefix keeps its own labels. The default is
@@ -154,7 +154,7 @@ def _check_direct_serve(config, status):
 def peer_login(peer):
     """Identify the TCP peer through the local Tailscale daemon, never headers.
 
-    The rules are `sd_db.tailnet`'s, shared with `sd-db serve`: a tagged,
+    The rules are `sd_db.tailnet`'s, shared with `sd db serve`: a tagged,
     expired or mismatched node has no login."""
     from sd_db import tailnet
 
@@ -221,9 +221,15 @@ def build_digests(*, library_root=None, dashboard_root=None, system_root=None):
         library = _build_manifest(library_root)
         # The pack `bin/` modules the Queue imports in-process (sd:4955). An installed copy has no `bin/`: absent is
         # recorded as None, as for the launcher below.
+        # They move to `lib/sd_pack/` (sd:11310): each is read where it is, and every module there is hashed,
+        # since a Queue import reaches its siblings.
+        folders = pack_folders(library_root)
         for name in PACK_MODULES:
-            path = pack_bin(library_root) / f"{name}.py"
-            library.append((f"bin/{name}.py", _file_digest(path) if path.exists() or path.is_symlink() else None))
+            path = next((path for path in (folder / f"{name}.py" for folder in folders)
+                         if path.exists() or path.is_symlink()), None)
+            library.append((f"bin/{name}.py", None if path is None else _file_digest(path)))
+        # A glob, not `_build_manifest`: a folder that a rollback left holding only `__pycache__` reads as none.
+        library.extend(("sd_pack/" + path.name, _file_digest(path)) for path in sorted(folders[1].glob("*.py")))
         dashboard = [("sd_dashboard/" + name, digest)
                      for name, digest in _build_manifest(dashboard_root / "sd_dashboard")]
         # Ports uses these fixed repository dependencies outside the package;

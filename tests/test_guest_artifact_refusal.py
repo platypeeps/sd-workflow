@@ -30,8 +30,13 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
+
+#: bin/sd-ship's body, which sd:11310 split by verb over these modules.
+SHIP_SOURCE = "".join(path.read_text(encoding="utf-8")
+                      for path in sorted((REPO_ROOT / "lib" / "sd_pack").glob("sd_ship_cli*.py")))
 
 from tests import row_seed  # noqa: E402
 
@@ -179,7 +184,7 @@ class TheRule(Fixture):
         root = self.make_repo()
         self.write_mode(root, "guest")
         ask = Asker({})
-        self.assertEqual(sd_lib.guest_artifact_refusal(root, ["bin/sd_lib.py"], ask=ask), "")
+        self.assertEqual(sd_lib.guest_artifact_refusal(root, ["lib/sd_pack/sd_lib.py"], ask=ask), "")
         self.assertEqual(ask.asked, [])
 
     def test_a_full_mode_repository_writes_where_it_always_did(self) -> None:
@@ -406,13 +411,13 @@ class TheDemotionAnswer(Fixture):
         """
 
         callers = set()
-        for path in sorted((REPO_ROOT / "bin").iterdir()):
+        for path in sorted([*(REPO_ROOT / "bin").iterdir(), *(REPO_ROOT / "lib" / "sd_pack").glob("*")]):
             if not path.is_file() or path.name == "sd_lib.py":
                 continue
             if "sd_lib.mode(" in path.read_text(encoding="utf-8", errors="replace"):
                 callers.add(path.name)
         self.assertEqual(callers, {"sd_suggest.py", "sd_setup_github.py"}, sorted(callers))
-        status = (REPO_ROOT / "bin" / "sd-status").read_text(encoding="utf-8")
+        status = (REPO_ROOT / "lib" / "sd_pack" / "sd_status_cli.py").read_text(encoding="utf-8")
         self.assertIn("sd_lib.mode_answer(", status)
         self.assertNotIn("sd_lib.mode(", status)
         doc = sd_lib.mode.__doc__ or ""
@@ -527,7 +532,7 @@ class TheDemotionAnswer(Fixture):
     def test_the_merge_time_check_reads_the_rule_and_does_not_restate_it(self) -> None:
         """sd:854 -- the call site no longer carries its own copy of the rule."""
 
-        source = (REPO_ROOT / "bin" / "sd-ship").read_text(encoding="utf-8")
+        source = SHIP_SOURCE
         start = source.index("    def merge_ownership(")
         body = source[start:source.index("    def note_demotion(", start)]
         self.assertIn("sd_lib.remote_can_lower(", body)
@@ -551,8 +556,7 @@ class ShipMergeFixture(Fixture):
 
     def setUp(self) -> None:
         super().setUp()
-        import importlib.machinery
-        import importlib.util
+        import importlib
 
         try:
             from sd_db import connect, create_item, initialise, upsert_repo
@@ -576,11 +580,7 @@ class ShipMergeFixture(Fixture):
         self.item = create_item(
             self.connection, kind="task", title="a thing", status="in_progress", repo=str(self.root), branch="topic"
         )
-        loader = importlib.machinery.SourceFileLoader("sd_ship_demotion_tested", str(REPO_ROOT / "bin" / "sd-ship"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        assert spec is not None
-        self.ship = importlib.util.module_from_spec(spec)
-        loader.exec_module(self.ship)
+        self.ship = importlib.import_module("sd_ship_cli")  # bin/sd-ship's body (sd:11310)
         self.bindir = self.tmp / "path"
         self.bindir.mkdir()
         for tool in ("git", "python3"):
@@ -794,7 +794,7 @@ class TheDemotionNote(ShipMergeFixture):
         `sd_lib.mode` or, outside the wrapper, to `GitHub.owned`.
         """
 
-        source = (REPO_ROOT / "bin" / "sd-ship").read_text(encoding="utf-8")
+        source = SHIP_SOURCE
         self.assertEqual(source.count("mode = self.resolve_mode()"), 2)
         self.assertEqual(source.count("sd_lib.mode("), 0)
         self.assertEqual(source.count("self.merge_ownership()"), 2)

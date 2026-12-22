@@ -1,7 +1,7 @@
 """Publishing (sd:5102): the published-copies read, the Publish to designation, its queue request, Publish now's drain,
 and the row icons on Briefs and Documents.
 
-Nothing here calls Notion, Drive or an MCP server: `sd-research-kit publish` is a stand-in runner, and the drain's claude
+Nothing here calls Notion, Drive or an MCP server: `research_engine` is the plugin's engine, `sd-research-kit publish` is a stand-in runner, and the drain's claude
 is a shell script that plays a drain's outcomes on the queue.
 """
 
@@ -16,11 +16,13 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import research_engine
 import test_v2_briefs as brief_tests
 import test_v2_documents as document_tests
 from sd_dashboard import documents_screen, publish_drain, publishing, research_slides
@@ -45,6 +47,43 @@ def git_checkout(path: Path, conf: str = CONF) -> Path:
     subprocess.run(["git", "init", "-q", str(path)], check=True, stdin=subprocess.DEVNULL)
     (path / "research.conf.py").write_text(conf, encoding="utf-8")
     return path
+
+
+def setUpModule():
+    unittest.enterModuleContext(research_engine.loaded())
+
+
+class NoPlugin(unittest.TestCase):
+    """The research plugin holds the engine (sd:13594): without it a POST refuses and a write says what is missing."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.dict(sys.modules))
+        sys.modules.pop("sd_research_publish", None)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")}))
+
+    def test_a_tick_is_refused_and_the_conf_keeps_its_bytes(self):
+        checkout = git_checkout(self.base / "lab")
+        with self.assertRaisesRegex(ValueError, "ships with the research plugin, which is not registered here"):
+            publishing.designate(checkout, "plan", "notion")
+        self.assertEqual((checkout / "research.conf.py").read_text(encoding="utf-8"), CONF)
+
+    def test_a_read_says_its_copies_are_unknown_and_names_the_plugin(self):
+        document_tests.fixture(self.base)
+        doc = documents_screen.document(now=NOW, config_path=self.base / "none.conf", repo_root=self.base)
+        pub = {f"{r['key']}/{r['file']}": r for r in doc["documents"]}["lab/plan.html"]["pub"]
+        self.assertIn("ships with the research plugin, which is not registered here", pub["unread"])
+
+    def test_a_piece_write_stands_and_says_why_nothing_was_queued(self):
+        self.assertIn("mirror: piece not queued: sd_research_publish ships with the research plugin",
+                      publishing.queue_piece(None, 1)[0])
+
+    def test_publish_now_is_refused_before_a_run_is_recorded(self):
+        state = self.base / "state"
+        with mock.patch.object(publish_drain, "state_dir", return_value=state), \
+                self.assertRaisesRegex(ValueError, "ships with the research plugin, which is not registered here"):
+            publish_drain.start(None, self.base / "lab", "notion")
+        self.assertFalse(state.exists())
 
 
 class AddKey(unittest.TestCase):
@@ -111,6 +150,8 @@ class Designate(unittest.TestCase):
         argv, options = self.calls[0]
         self.assertEqual((argv[-2].rsplit("/", 1)[1], argv[-1], options["cwd"]), ("sd-research-kit", "publish", str(self.checkout)))
         self.assertEqual(options["env"]["SD_RESEARCH_TRIGGER"], "dashboard")
+        # The plugin's kit finds core by SD_PACK (sd:13594).
+        self.assertEqual(options["env"]["SD_PACK"], str(Path(publish_drain_bin("sd")).parents[1]))
         self.assertNotIn("SD_PUBLISH_FROM_WORKTREE", options["env"])
         self.assertNotIn("SD_MIRROR_DRY_RUN", options["env"])
         self.assertEqual(options["timeout"], publishing.PUBLISH_SECONDS)
@@ -569,6 +610,13 @@ class BriefDesignation(brief_tests.BriefCase):
         self.assertIn("no enqueue_briefs", answer["lines"][0])
         self.assertEqual(self.fields()["publish"], {"drive": {}})
 
+    def test_a_tick_without_the_research_plugin_is_refused_and_writes_nothing(self):
+        before = self.fields()
+        missing = publishing.NoEngine("sd_research_publish ships with the research plugin")
+        with mock.patch.object(publishing, "kit", side_effect=missing), self.assertRaisesRegex(ValueError, "research plugin"):
+            publishing.brief_request({"item": self.brief, "channel": "drive"})(self.connection)
+        self.assertEqual(self.fields(), before)
+
     def test_an_enqueue_that_fails_keeps_the_designation_for_the_next_tick(self):
         answer = publishing.designate_brief(self.connection, self.brief, "drive", enqueue=mock.Mock(side_effect=OSError("disk full")))
         self.assertEqual((answer["queued"], answer["exit"]), (False, 1))
@@ -753,6 +801,16 @@ class BriefUndesignation(brief_tests.BriefCase):
                 self.assertRaisesRegex(publishing.Refused, "disk"):
             publishing.undesignate_brief(self.connection, self.brief, "notion")
         self.assertEqual(self.fields()["publish"], {"notion": {}})
+
+    def test_an_untick_without_the_research_plugin_is_refused_and_changes_nothing(self):
+        # sd:15175: the engine is read before the first write, so no trash is
+        # queued and the designation stays for an untick on a machine with it.
+        before = self.fields()
+        missing = publishing.NoEngine("sd_research_publish ships with the research plugin")
+        with mock.patch.object(publishing, "kit", side_effect=missing), self.assertRaisesRegex(ValueError, "research plugin"):
+            publishing.brief_unrequest({"item": self.brief, "channel": "notion"})(self.connection)
+        self.assertEqual(self.fields(), before)
+        self.assertFalse(self.queue.exists())
 
     def test_the_post_checks_its_values(self):
         with self.assertRaisesRegex(ValueError, "notion or drive"):
@@ -970,7 +1028,7 @@ esac
         self.assertFalse([tool for tool in allowed if not tool.startswith(("Bash(", "Edit("))
                           and any(word in tool for word in ("delete", "move", "share", "permission", "trash"))])
         self.assertEqual([tool for tool in allowed if tool.startswith("Bash(")],
-                         [f"Bash({publish_drain_bin('sd-db')} repo channels *)", f"Bash({publish_drain_kit()} delivered *)"])
+                         [f"Bash({publish_drain_bin('sd')} db repo channels *)", f"Bash({publish_drain_kit()} delivered *)"])
         prompt = (self.base / "prompt").read_text(encoding="utf-8")
         self.assertIn("publication-contract.md", prompt)
         self.assertIn(str(self.queue / "lab.plan.notion.json"), prompt)
@@ -1156,9 +1214,9 @@ def publish_drain_bin(name: str) -> str:
 
 
 def publish_drain_kit() -> str:
-    import sys
-
-    return f"{sys.executable} {publish_drain_bin('sd-research-kit')}"
+    """The stand-in engine's `bin/sd-research-kit`, named here: asking `kit_command`, the code under test, let a wrong
+    path pass (sd:15327)."""
+    return f"{sys.executable} {Path(research_engine.__file__).resolve().parent.parent / 'bin' / 'sd-research-kit'}"
 
 
 if __name__ == "__main__":

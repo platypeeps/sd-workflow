@@ -29,7 +29,7 @@
 # the gate took its slot under: SD_GATE_POOL_SIZE from a holder such as
 # `sd-check`, else this run's own SD_GATE_SLOTS. It is the cap and not the slots
 # in use, because the shards are planned once, here.
-# sd:9925. `sd.gate_workers` (read by `bin/sd_gate_slots.py workers`) sets the
+# sd:9925. `sd.gate_workers` (read by `lib/sd_pack/sd_gate_slots.py workers`) sets the
 # count by hand: at a cap of 8 the rule gives 2 each, and the pack gate went
 # from 28 to 51 minutes with the CPU half idle (2026-11-21).
 # sd:11819. The CPUs over the cap still overran: two gates at 8 workers on 16
@@ -90,8 +90,8 @@ else
     # cap reads as two gates.
     [ "$pool" -gt 0 ] || pool=2
     TEST_WORKERS=$(((cores * 5 + 8 * pool - 1) / (8 * pool)))
-    if [ -f "$REPO_ROOT/bin/sd_gate_slots.py" ]; then
-      set_workers="$("$toolchain_python" "$REPO_ROOT/bin/sd_gate_slots.py" workers)" || set_workers=
+    if [ -f "$REPO_ROOT/lib/sd_pack/sd_gate_slots.py" ]; then
+      set_workers="$("$toolchain_python" "$REPO_ROOT/lib/sd_pack/sd_gate_slots.py" workers)" || set_workers=
       case "$set_workers" in '' | *[!0-9]*) ;; *) TEST_WORKERS="$set_workers" ;; esac
     fi
   fi
@@ -145,10 +145,6 @@ export JEV_ENABLED=0
 # `sd-docs-lint` probes `jev` in every repository since sd:2762, and a probe
 # records its decline in the judgment ledger; its stage off skips the probe.
 export JEV_SD_DOCS_LINT=0
-# The shadow stages (sd:2092, sd:2093) record a `jev enabled` decline the same
-# way, so they are off too; a stray real call writes no meter, corpus or trace.
-export JEV_SD_REVIEW_TRIAGE=0
-export JEV_SD_TASK_DEDUPE=0
 export JEV_METER=0
 export JEV_CORPUS=0
 export JEV_TRACES_URL=0
@@ -234,7 +230,40 @@ fi
 # to skip `coverage combine` and the installer gate, which a partial run
 # cannot meet.
 FAST_PATH_MARK="test selection: changed files"
-if [ -n "${TEST_CHANGED_FILES+set}" ]; then
+
+# --- one suite (sd:14781) --------------------------------------------------
+#
+# Set by `make test SUITE=<name>` alone: each word is a module, dotted or as
+# its path, matched whole. A word no module matches fails the run, rather
+# than running everything past the caller's timeout. It wins over CHANGED.
+# Read once and unset: a selected module that starts its own runner must not
+# inherit it, since that runner's tree holds none of these modules.
+suite="${TEST_SUITE:-}"
+unset TEST_SUITE
+if [ -n "$suite" ]; then
+  selected=()
+  seen=" "
+  set -f
+  # shellcheck disable=SC2086 # one module per word; set -f keeps globs literal
+  for want in $suite; do
+    want="${want%.py}"
+    want="${want//\//.}"
+    found=""
+    for name in "${modules[@]}"; do
+      [ "$name" = "$want" ] && found="$name"
+    done
+    if [ -z "$found" ]; then
+      printf '%s\n' "error: no test module named '$want'" >&2
+      rm -rf "$work_dir"
+      exit 1
+    fi
+    # A string, not "${selected[*]}": bash 3.2 calls an empty array unbound under set -u.
+    case "$seen" in *" $found "*) ;; *) selected+=("$found"); seen="$seen$found " ;; esac
+  done
+  set +f
+  printf '%s\n' "test selection: suite${seen% }" > "$run_log"
+  modules=("${selected[@]}")
+elif [ -n "${TEST_CHANGED_FILES+set}" ]; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
     printf '%s\n' "warning: TEST_CHANGED_FILES is ignored under CI; running the full suite" >&2
   else
@@ -558,14 +587,14 @@ trap 'on_signal' INT TERM HUP
 # Children that outlive this shell must not inherit fd 9, so the shard and
 # watchdog launches close it.
 #
-# sd:1996. The directory, the wait and the lock are `bin/sd_gate_slots.py`, the
+# sd:1996. The directory, the wait and the lock are `lib/sd_pack/sd_gate_slots.py`, the
 # one implementation `sd-check` uses too. Bash has no flock and macOS ships no
 # flock(1), so this shell opens every slot file and the helper locks one of the
 # descriptors it inherits; the lock is on the shell's open file and outlives the
 # helper. The helper waits in the background so a signal reaches `on_signal`.
 # The descriptors are fixed numbers from 20 up, opened through `eval`: macOS
 # /bin/bash is 3.2, which has neither `{fd}` allocation nor safe empty arrays.
-slots_helper="$REPO_ROOT/bin/sd_gate_slots.py"
+slots_helper="$REPO_ROOT/lib/sd_pack/sd_gate_slots.py"
 slot_fd_base=20
 slot_fds=""
 close_slot_fds() {
@@ -604,6 +633,9 @@ acquire_gate_slot() {
       ;;
   esac
   if [ "$slots" -eq 0 ] || [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # No slot for this run means none for each shard either: unset, each imported the test package and
+    # queued for one of its own (review of build/sd-3839).
+    export SD_GATE_SLOTS=0
     return 0
   fi
   dir="$("$toolchain_python" "$slots_helper" directory)" || dir=""
@@ -636,6 +668,11 @@ acquire_gate_slot() {
   close_slot_fds
   if [ "$waited" -eq 3 ]; then
     printf '%s\n' "$launcher_exited_message" >&2
+    exit 1
+  fi
+  # sd:13887: the helper waits HAND_RUN_WAIT_SECONDS at most, so a foreground run refuses, not hangs.
+  if [ "$waited" -eq 4 ]; then
+    printf '%s\n' "error: no gate slot came free in time, so no test ran; run again when \`sd gate status --json\` shows a free slot" >&2
     exit 1
   fi
   if [ -z "$gate_slot" ]; then

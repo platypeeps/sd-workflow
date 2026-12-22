@@ -150,11 +150,10 @@ def allowed(queue: Path, checkout: Path | None, sd_db: str, kit: str, trash: boo
 
 
 def servers() -> str:
-    """The `--mcp-config` value: notion and workspace-mcp, the servers `allowed` names, as realm_sweep loads them."""
-    from . import realm_sweep
-
+    """The `--mcp-config` value: notion and workspace-mcp, the servers `allowed` names. notion finds the login claude
+    stored under its name, so no credential reaches argv (sd:5764)."""
     return json.dumps({"mcpServers": {
-        "notion": realm_sweep.WORK_MCP["notion"],
+        "notion": {"type": "http", "url": "https://mcp.notion.com/mcp"},
         "workspace-mcp": {"type": "http", "url": os.environ.get("WORKSPACE_MCP_URL", "http://127.0.0.1:8083/mcp")}}})
 
 
@@ -205,7 +204,8 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
         if record.exists():
             return 409, {"error": f"Run {run_id} started this second; press Publish now again in a moment."}
         bin_dir = pack_bin()
-        sd_db, script = str(bin_dir / "sd-db"), f"{sys.executable} {bin_dir / 'sd-research-kit'}"
+        command, pack = publishing.kit_command()
+        sd_db, script = f"{bin_dir / 'sd'} db", f"{sys.executable} {command}"
         contract = bin_dir.parent / "skills" / "_shared" / "references" / "publication-contract.md"
         prompt = runs / f"{run_id}.prompt.md"
         trash = any(r["trash"] for r in requests)
@@ -241,7 +241,7 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
             runner = spawn([sys.executable, str(Path(__file__).resolve()), "run", str(record), str(handle.fileno())],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            pass_fds=(handle.fileno(),), start_new_session=True, cwd=str(state),
-                           env=runner_environment())
+                           env={**runner_environment(), **pack})
         except OSError as problem:
             _write(record, {**document, "state": "failed", "reason": f"the runner did not start: {problem}",
                             "finished": _iso(datetime.datetime.now(datetime.timezone.utc))})

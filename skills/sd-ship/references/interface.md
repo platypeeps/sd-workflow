@@ -5,7 +5,7 @@
 The Git repository enclosing cwd determines the target; `-C <dir>` before the
 subcommand changes cwd first, as `git -C` does (R10-D6 names it).
 Use the matching installed `sd_db` library.
-`--database PATH` selects an explicitly provisioned receipt/provider database; otherwise use operator HOME.
+`--database PATH` selects an explicitly provisioned workflow database: every read in the command, the repository row included, comes from it. Otherwise use operator HOME.
 The runner uses its provisioned interpreter.
 Prepare's gate is the one gate run; it reuses a pass only at the same head and binding (R15-D1).
 
@@ -26,6 +26,7 @@ Never allocate another review ID to reset spent passes or discard history.
   Without `--title` or a stored title, a one-commit branch uses its subject; a longer branch is refused.
   Without `--body-file`, an open PR's live body is the description, found by branch when no receipt names one; reprepare preserves the delivery claim.
   Only an open PR binds: a merged or closed one that used the branch name is ignored, and prepare opens a new PR.
+  Prepare refuses `pull_base_differs` before it pushes when an open PR from the branch, a draft too, targets another base: retarget it or close it.
   The sd-workflow checkout's `WORKFLOW.md`, section **The path for a change**, lists the body lines sd-ship owns.
 - `sd-ship body --item ID [--body-file FILE] [--pr N]` prints the body prepare would publish and its body lint.
   With `--pr N` and without `--body-file`, it lints that pull request's live body.
@@ -53,6 +54,7 @@ Never allocate another review ID to reset spent passes or discard history.
   `unstable` means a check the protection does not require is pending or failed; the required ones are still read.
   Under `repo.ci = local`, merge reads GitHub's answer up to five times over 30 seconds after posting `sd/local-gate`.
   A pull request GitHub reports BEHIND refuses as `base_moved`, before the local gate runs.
+  A rebase head behind a base without strict checks is gated as merged into that base; see `recovery.md`, An approved rebase branch.
   Under `repo.ci = local`, prepare runs its check as the local gate does, and its pass leaves a gate receipt.
   The merge gate at the same head and binding, within 30 minutes, reuses it, and the status says `(reused)`.
   Inputs outside the repository (external makefiles, tool files, machine state) are not bound; that window is the accepted residual risk.
@@ -114,7 +116,7 @@ Blockers identify `code`, `boundary`, `retryable`, and `approval_required`.
 Existing result fields and exit meanings remain authoritative; the new object does not grant permission.
 
 Receipts bind repository, branch, item or review identity, exact head, tools, policy, and review history.
-The tools bound are the `verdict` class in `bin/sd_ship_bindings.py`: the code `sd-review` runs, compared without comments or docstrings.
+The tools bound are the `verdict` class in `lib/sd_pack/sd_ship_bindings.py`: the code `sd-review` runs, compared without comments or docstrings.
 Gate and check code runs again on every `prepare` and `merge`, so a change there does not void a receipt.
 When only review code moved, and none of it parses or disposes findings (`FINDING_FILES`), `sd-ship` replays `sd-review --explain` for the stored pass first.
 An unchanged `request_sha256` keeps the receipt, spends no pass, and appends to `review_binding_kept`.

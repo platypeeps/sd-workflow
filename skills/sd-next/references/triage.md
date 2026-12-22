@@ -34,7 +34,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      Each write moves the revision: take `--if-revision` from the `revision:` line the last write printed.
      In a repository step 0 holds, set nothing ready until step 4's answers: auto-pickup takes a ready item without that hold.
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
-     and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd-db repo list`).
+     and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd db repo list`).
      One that lacks only the acceptance check: draft one from its title, its notes and the code it names, a falsifiable test a builder can write fail-first,
      record it with `sd task note N $'Check: <the check>\nReason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
      The note moves the item's revision: take `--if-revision` from the `revision:` line the note write prints, not the earlier read.
@@ -43,9 +43,9 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      One whose only hold is an unfinished waits-on item is set ready too, its `waits on:` line kept: no press or auto-pickup builds it before that item is done, and auto-pickup takes it once it is; the one exception is a queued written design, which rides the item's bundle, so the two build together.
      Leave planning only an item with an open question, new spend, an operator-only step, a date or measurement hold, or no runnable kind, with a note naming which; auto-pickup takes ready items only.
    - It failed review or a build: fix it or split it, then retry it with `sd builds build N`, the dashboard's Retry; do not set it ready first, which would start a fresh build.
-     Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`,
-     name the blockers' class in a note the retried builder reads with `sd task show N`, and ask in it for a class pass: every instance of that class, enumerated from the code.
+     Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`; a fix covers the instance reported.
      A note alone does not reach the next review: for each reject, ask in that note that the builder record it with `sd-ship adjudicate` at the reviewed head.
+     A build past round 3, counted over all its runs and lane passes, files a round-cap question and Retry refuses until it is answered: record the ruling as that question's answer, as `references/decide-ask-record.md` says, one line per blocker, `N: fix|file|reject - reason`; any other form is refused.
      A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again.
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one.
@@ -121,7 +121,7 @@ For each, read why it was parked and what it waits on.
 - If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
   Bind the first write with `--if-revision <revision>`, as in step 2.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd builds build N`, the dashboard's Retry.
-  Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
+  Parked by the round cap: rule each build or review blocker as step 2 says, then retry it.
   A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --build <build>`, or the long form for a hand branch, one `--item` per member the lane still delivers, as step 2 says.
 - If it waits on a reply to a nudge: read every message since the nudge, top-level and in threads, as step 2 says, before you call it unanswered.
 - If it waits on the operator: ask, as that file says, and build it only after the answer, decided again as in step 2.

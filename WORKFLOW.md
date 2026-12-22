@@ -41,7 +41,7 @@ Do not replace required approval with a proposal that the user can veto afterwar
 
 ## Where the rules are
 
-Each heading below is one section of the [workflow reference](docs/workflow-reference.md),
+Each heading below is one section of the dashboard's [Help](dashboard/sd_dashboard/v2/help.md),
 which holds its rules in full. A skill that cites `WORKFLOW.md § <section>` finds
 the section's summary here and its text there.
 
@@ -49,81 +49,81 @@ the section's summary here and its text there.
 
 `sd task` and the dashboard edit rows directly, without a checkout.
 The policies describe the loop, not an installed autonomous runner.
-Full section: [Available controls](docs/workflow-reference.md#available-controls).
+Full section: [Available controls](dashboard/sd_dashboard/v2/help.md#available-controls).
 
 ## Defaults
 
 What runs without being asked: `sd-status` only reads, a local review runs before
 every push, the required check runs on the exact head, and branch protection
 requires pull requests with no required approvals.
-Full section: [Defaults](docs/workflow-reference.md#defaults).
+Full section: [Defaults](dashboard/sd_dashboard/v2/help.md#defaults).
 
 ## Opt-in
 
 What runs only when asked by name: a work item row, a `design.md` only for a change
 that moves state in steps, a review pass beyond the table, and `sd-handoff`.
-Full section: [Opt-in](docs/workflow-reference.md#opt-in).
+Full section: [Opt-in](dashboard/sd_dashboard/v2/help.md#opt-in).
 
 ## No-CI mode
 
 A repository whose `repo.ci` is `local` runs no GitHub Actions:
 `sd-check` runs on the machine and posts `sd/local-gate` on the head.
-Full section: [No-CI mode](docs/workflow-reference.md#no-ci-mode).
+Full section: [No-CI mode](dashboard/sd_dashboard/v2/help.md#no-ci-mode).
 
 ## Reviews
 
 Where adversarial review runs, and when a fix needs a fresh pass. The caps live in
 [.claude/rules/sd-planning-adversarial-review.md](.claude/rules/sd-planning-adversarial-review.md).
-Full section: [Reviews](docs/workflow-reference.md#reviews).
+Full section: [Reviews](dashboard/sd_dashboard/v2/help.md#reviews).
 
 ## Advisory
 
 Copilot is an optional second review after the local one.
-Full section: [Advisory](docs/workflow-reference.md#advisory).
+Full section: [Advisory](dashboard/sd_dashboard/v2/help.md#advisory).
 
 ## Never in a shared repository
 
 A shared repository resolves to `guest` mode; the section lists what the pack refuses there.
-Full section: [Never in a shared repository](docs/workflow-reference.md#never-in-a-shared-repository).
+Full section: [Never in a shared repository](dashboard/sd_dashboard/v2/help.md#never-in-a-shared-repository).
 
 ## The path for a change
 
 From branch to merge, for a small change and for a planned one.
 Take a newer default branch with a merge, never a rebase.
 A branch stacked on a squash-merged base moves with `git rebase --onto` instead.
-Full section: [The path for a change](docs/workflow-reference.md#the-path-for-a-change).
+Full section: [The path for a change](dashboard/sd_dashboard/v2/help.md#the-path-for-a-change).
 
 ## Mutation checks
 
 How to run a mutation check without Python reusing stale bytecode.
-Full section: [Mutation checks](docs/workflow-reference.md#mutation-checks).
+Full section: [Mutation checks](dashboard/sd_dashboard/v2/help.md#mutation-checks).
 
 ## Parallel work
 
 One writer per checkout, readers fan out, one serial lane lands the work.
 Builder caps, gate slots, the lane verbs and the hub's role are there.
 Exception to one bundle per repository's grouping: an item naming dashboard state or lane code builds alone, as such bundles failed 3-8 review rounds each.
-Full section: [Parallel work](docs/workflow-reference.md#parallel-work).
+Full section: [Parallel work](dashboard/sd_dashboard/v2/help.md#parallel-work).
 
 ## Modes
 
 `full`, `minimal` and `guest`: where planning artifacts go and what ships in each.
-Full section: [Modes](docs/workflow-reference.md#modes).
+Full section: [Modes](dashboard/sd_dashboard/v2/help.md#modes).
 
 ## Providers
 
 The provider registry maps roles to providers, and says how many local reviews a change asks.
-Full section: [Providers](docs/workflow-reference.md#providers).
+Full section: [Providers](dashboard/sd_dashboard/v2/help.md#providers).
 
 ## Standing authorization
 
 Every `sd.*` setting, what it does, its default and where it lives.
-Full section: [Standing authorization](docs/workflow-reference.md#standing-authorization).
+Full section: [Standing authorization](dashboard/sd_dashboard/v2/help.md#standing-authorization).
 
 ## Overrides
 
 The keys the `CLAUDE.local.md` block carries; the pack reads no others.
-Full section: [Overrides](docs/workflow-reference.md#overrides).
+Full section: [Overrides](dashboard/sd_dashboard/v2/help.md#overrides).
 
 ## This maintainer's defaults
 

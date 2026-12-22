@@ -22,7 +22,7 @@ It requests no reviewer, posts no comment, and cannot approve a merge.
 The workflow pins executable pack code by commit.
 Updating that pin changes behavior, not merely a version label.
 Run the installer; do not reproduce the guard manually.
-Its maintained template is `GUARD_LINES` in `bin/sd_setup_guard.py`.
+Its maintained template is `GUARD_LINES` in `lib/sd_pack/sd_setup_guard.py`.
 
 For eligible consumers, an absent Dependabot file gains a minimal weekly github-actions configuration.
 Its open-pull-request limit is five.

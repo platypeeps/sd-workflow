@@ -53,7 +53,7 @@ Four rules on that question:
 ## Accepted states are not silenced states
 
 A repository can record, in its repo row's `status` declaration
-(`sd-db repo declare PATH status`), a protection state it has looked at and decided to keep. Those findings print as
+(`sd db repo declare PATH status`), a protection state it has looked at and decided to keep. Those findings print as
 an `accepted` row, `<date>: <reason>`, with `<id> until: <condition>` on a line
 under the table, and move from `protection.gaps` to `protection.accepted` in `--json` —
 so a consumer counting gaps counts open ones only, and never mistakes an

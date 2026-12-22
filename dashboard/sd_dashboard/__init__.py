@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -29,11 +30,15 @@ __all__ = ["PACK_MODULES", "__version__", "pack_bin", "pack_library", "pack_modu
 __version__ = "0.1.0"
 
 #: The pack `bin/` modules this process imports: `sd_lane`, for the Queue's read, and what it imports in turn
-#: (`sd_release`, the release chain after a merge, sd:6881); `sd_research_publish`,
-#: for the mirror queue and the research.conf.py trust record (sd:5102); `sd_registry`, for the external-review
-#: consent Suggest labels checks before it sends a row (sd:12212).
+#: (`sd_release`, the release chain after a merge, sd:6881); `sd_registry`, for the external-review
+#: consent Suggest labels checks before it sends a row (sd:12212). The mirror queue's `sd_research_publish` is the
+#: research plugin's (sd:13594), so `plugin_module` finds it.
 #: `runtime.build_digests` hashes each, so a pack update to one restarts the server like a library update.
-PACK_MODULES = ("sd_lane", "sd_lib", "sd_registry", "sd_release", "sd_ship_workflow", "sd_research_publish")
+#: `sd_lane`'s verb modules ride with them since sd:11310.
+PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_lane_land", "sd_lane_owners",
+                "sd_lane_process", "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch",
+                "sd_lib",
+                "sd_registry", "sd_release", "sd_ship_workflow")
 
 
 def pack_library():
@@ -67,15 +72,43 @@ def pack_bin(library_root=None) -> Path:
     return Path(library_root).parent.parent / "bin"
 
 
+def pack_folders(library_root=None) -> tuple[Path, Path]:
+    """`pack_bin()` and the `lib/sd_pack/` beside it, where the pack's helper modules moved (sd:11310)."""
+    folder = pack_bin(library_root)
+    return folder, folder.parent / "lib" / "sd_pack"
+
+
+#: A module a plugin ships for core to call: `sd_<prefix>` or `sd_<prefix>_<rest>`, its plugin's prefix (sd:15130).
+PLUGIN_MODULE = re.compile(r"sd_([a-z]{2,8})(?:_[a-z0-9_]+)?")
+
+
 def pack_module(name: str):
-    """One of `PACK_MODULES`, imported from `pack_bin()` (sd:4955): the read a pack command makes, without its process.
+    """One of `PACK_MODULES`, imported from `pack_folders()` (sd:4955): the read a pack command makes, without its process.
 
     The folder goes last on `sys.path`, so it shadows neither this package nor `sd_db`. `ImportError` when the folder
     or the module is missing, as in an installed copy outside a checkout; the caller runs the command instead.
+    Any other name is a plugin's, looked up after core (`plugin_module`).
     """
+    for folder in map(str, pack_folders()):
+        if folder not in sys.path:
+            sys.path.append(folder)
     if name not in PACK_MODULES:
-        raise ImportError(f"{name} is not one of the pack modules the build digest covers")
-    folder = str(pack_bin())
-    if folder not in sys.path:
-        sys.path.append(folder)
+        return plugin_module(name)
     return importlib.import_module(name)
+
+
+def plugin_module(name: str):
+    """`name` from the `lib/` of the registered plugin whose prefix it spells (sd:15130): `sd_research_publish` is
+    `research`'s, found by `sd_main_plugin.module`. The build digest does not cover these: a plugin update reaches a
+    running server at its restart, as its pages do.
+    """
+    match = PLUGIN_MODULE.fullmatch(name)
+    if match is None:
+        raise ImportError(f"{name} is not one of the pack modules the build digest covers, nor a plugin's sd_<prefix>_*")
+    prefix = match.group(1)
+    try:
+        return importlib.import_module("sd_main_plugin").module(prefix, name)
+    except ImportError:
+        raise
+    except Exception as error:  # noqa: BLE001 - a plugin's module that breaks is named, never a page that fails to read
+        raise ImportError(f"{name} did not load from the {prefix} plugin: {type(error).__name__}: {error}") from error

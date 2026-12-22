@@ -26,7 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def load(name: str):
     """Import a `bin/` module by path -- `bin/` is not a package."""
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "bin" / f"{name}.py")
+    # `bin/` keeps the installer; the helper modules moved to `lib/sd_pack/` (sd:11310).
+    path = next(path for path in (REPO_ROOT / "bin" / f"{name}.py", REPO_ROOT / "lib" / "sd_pack" / f"{name}.py")
+                if path.is_file())
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -238,7 +241,7 @@ class TheExpiry(TrialCase):
         scratch.
         """
         sd_db.start_trial(self.connection, "sd-watchlist", "2099-01-01T00:00:00Z")
-        sd_db.start_trial(self.connection, "sd-effort-calibrate", "2001-01-01T00:00:00Z")
+        sd_db.start_trial(self.connection, "sd-handoff", "2001-01-01T00:00:00Z")
         self.connection.commit()
 
         out = io.StringIO()
@@ -251,12 +254,12 @@ class TheExpiry(TrialCase):
         # PATH -- and in this context it never is.
         self.assertNotIn("trials unavailable", report)
         self.assertNotIn("no database at", report)
-        self.assertIn("sd-effort-calibrate", report)
+        self.assertIn("sd-handoff", report)
         self.assertIn("no use", report)
 
         claude = self.home / ".claude" / "skills"
         self.assertTrue((claude / "sd-watchlist" / sd_install.SKILL_FILE).is_file())
-        self.assertFalse((claude / "sd-effort-calibrate").exists())
+        self.assertFalse((claude / "sd-handoff").exists())
         self.assertTrue((claude / "sd-check" / sd_install.SKILL_FILE).is_file())
 
         remaining = {row["skill"] for row in sd_db.trials(self.connection)}
@@ -395,7 +398,7 @@ class TheLibraryDoor(unittest.TestCase):
         connection, reason = sd_install.open_library(self.context())
         self.assertIsNone(connection)
         self.assertIn("no database at", reason)
-        self.assertIn("bin/sd-db init", reason)
+        self.assertIn("bin/sd db init", reason)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# The commit-msg tier of sd:1931: a trailer git will not read is refused.
+# The commit-msg tier of sd:1931: a trailer git will not read is refused, as
+# are a line over 72 characters and a title that is no Conventional Commit
+# (sd:13617).
 #
 # Git reads trailers from the final paragraph of a message and from nowhere
 # else. One blank line above `Needed-by:` or `Delivers:` puts it in a
@@ -12,7 +14,7 @@
 # The reader of record is git: the hook runs
 # `git interpret-trailers --parse --no-divider` over the message file and
 # refuses every line naming one of `sd_lib.CHECKED_TRAILERS` that git did
-# not return (`source:bin/sd_lib.py::unread_trailers`). A message with no
+# not return (`source:lib/sd_pack/sd_lib.py::unread_trailers`). A message with no
 # such line is not read further, so a commit that states no trailers keeps
 # the behaviour it had before this hook.
 #
@@ -23,7 +25,7 @@
 # Installed by `make hooks` beside the pre-commit tier, as the link
 # <common .git>/hooks/commit-msg -> ../../hooks/commit-msg: one per clone,
 # read from the main checkout, shared by every linked worktree. The hook
-# reads `sd_lib` from the `bin/` beside its own real path, never from the
+# reads `sd_lib` from the `lib/sd_pack/` beside its own real path, never from the
 # repository it runs in.
 """The commit-msg hook: every checked trailer line must be one git reads."""
 
@@ -32,6 +34,11 @@ from __future__ import annotations
 import pathlib
 import subprocess
 import sys
+
+# The pack this file belongs to, by real path, not the repository it runs in (sd:2546).
+# Its helper modules, in `lib/sd_pack/` since sd:11310; on the path at load, as the executables set it.
+HELPERS = pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"
+sys.path.insert(0, str(HELPERS))
 
 FIX = """\
 git reads trailers from the final paragraph only, and a blank line ends a paragraph.
@@ -53,14 +60,11 @@ def main(argv: list[str]) -> int:
     root = pathlib.Path(subprocess.run(
         ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True
     ).stdout.strip())
-    # The pack this file belongs to, by real path, not the repository it runs in (sd:2546).
-    pack_bin = pathlib.Path(__file__).resolve().parents[1] / "bin"
-    sys.path.insert(0, str(pack_bin))
     try:
         import sd_lib
         import sd_ship_body
     except Exception as error:  # the hook must name why it could not read, not crash
-        print(f"commit-msg: unchecked, cannot import from {pack_bin}: {error}",
+        print(f"commit-msg: unchecked, cannot import from {HELPERS}: {error}",
               file=sys.stderr)
         return 1
     message = message_file.read_text(encoding="utf-8", errors="replace")
@@ -109,6 +113,14 @@ def main(argv: list[str]) -> int:
                 print(f"commit-msg: refused, a line is {length} characters (limit {sd_ship_body.LINE_LIMIT}): "
                       f"{kept[number - 1][:40]}...", file=sys.stderr)
             print("Rewrap it; a fenced code line or a bare URL line is exempt. "
+                  f"The rejected message is kept in {message_file.resolve()}.", file=sys.stderr)
+            return 1
+        # sd:13617: the lane refuses a title semantic-release cannot count (sd:6059) at enqueue,
+        # after a full review; the title is the first kept line that is no comment.
+        title = next((line for line, whole in zip(kept, raw, strict=True) if line and not whole.startswith(prefixes)), "")
+        if not sd_lib.conventional_title(title):
+            print(f"commit-msg: refused, the title is not a Conventional Commit: {title[:72]}\n"
+                  f"Use `<type>[(scope)][!]: <subject>`, a type from {', '.join(sd_lib.CONVENTIONAL_TYPES)}. "
                   f"The rejected message is kept in {message_file.resolve()}.", file=sys.stderr)
             return 1
     if not sd_lib.unread_trailers(message, ""):  # states none of the checked trailers

@@ -13,6 +13,7 @@ from unittest import mock
 
 from sd_dashboard import now_screen
 from sd_db import reads
+from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document
 from test_today_needs import blocked, lane, queue
@@ -172,7 +173,7 @@ class TheBuilders(TodayCase):
     def test_a_build_read_that_failed_is_its_reason_never_no_builders(self):
         from sd_db import build
 
-        with mock.patch.object(build, "open_runs", side_effect=sqlite3.OperationalError("no such column: step")):
+        with patch_family(build, "open_runs", side_effect=sqlite3.OperationalError("no such column: step")):
             self.assertEqual(self.today()["builders"], {"rows": [], "error": "no such column: step"})
 
 

@@ -1,4 +1,4 @@
-"""`sd_db.review`: one review queue made of notes, and `sd-db review file|export|apply` (sd:3635).
+"""`sd_db.review`: one review queue made of notes, and `sd db review file|export|apply` (sd:3635).
 
 Each case names the failure-table row of the design it covers (system
 `docs/work/2026-10-12-review-queue/design.md`). Every case runs on a temporary
@@ -1289,7 +1289,7 @@ class TheReviewsExport(ReviewCase):
 
 
 class TheVerb(unittest.TestCase):
-    """`bin/sd-db review` through the entrypoint, on a store under a temporary home."""
+    """`bin/sd db review` through the entrypoint, on a store under a temporary home."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

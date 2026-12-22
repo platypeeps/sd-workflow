@@ -10,8 +10,9 @@ import json
 from pathlib import Path
 
 from sd_db import build
+from sd_db.testing.family import members
 from sd_db.workflow import WorkflowError, change_status, edit_item, item_state
-from sd_db.writes import set_item_fields
+from sd_db.writes import add_note, set_item_fields
 
 from .test_build import IDLE, Case
 
@@ -559,7 +560,7 @@ class TheBuild(DependencyCase):
     def test_a_done_dependency_lets_the_next_tick_pick_the_item(self):
         first, item = self.item(status="planning"), self.item()
         self.wait(item, first)
-        build.set_pickup(self.db, True, now=NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=NOW)
         available = build.room(self.db, **IDLE)
         self.assertEqual(build.pickup(self.db, available, now=NOW), [], "a waiting item is not picked")
         change_status(self.db, first, "done", who="operator")
@@ -583,7 +584,7 @@ class TheBuild(DependencyCase):
         shared, one, two = self.item(status="done"), self.item(), self.item()
         self.wait(one, shared)
         self.wait(two, shared)
-        build.set_pickup(self.db, True, now="2026-01-01T00:00:00+00:00")
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now="2026-01-01T00:00:00+00:00")
         build.queue(self.db, [one], who=build.PICKUP)
         build.queue(self.db, [two], who=build.PICKUP)
         change_status(self.db, shared, "ready", who="operator")
@@ -685,6 +686,81 @@ class TheBuild(DependencyCase):
         self.assertNotEqual(started["branch"], run["branch"])
         self.assertNotEqual(item_state(self.db, second)["item"]["status"], "parked", "B builds once C is done")
 
+    def asked_bundle(self, question):
+        """A bundle of a lead and a member, ended blocked and released, the lead waiting on the member; `question`
+        builds the run's ending question from the run, or None for none: (lead, member, run)."""
+        lead, member = self.item(), self.item()
+        build.queue(self.db, [lead, member], who="operator")
+        run = self.claim()
+        build.write(self.db, run["id"], step="building")
+        build.end(self.db, run["id"], "blocked", "the ruling round left 1 blocker(s) to the operator: a.py:2",
+                  question=question(run) if question else None)
+        self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (NOW, run["id"]))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (NOW, run["id"]))
+        self.wait(lead, member)
+        return lead, member, run
+
+    RULE = "cannot rule on: a.py:2\nOption: Fix it (Recommended)\nOption: No"
+
+    def in_bundle(self, member, run):
+        return self.db.execute("SELECT status FROM build WHERE item = ? AND parent = ?",
+                               (member, run["build"])).fetchone()[0]
+
+    def queued(self, member):
+        return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                               (member,)).fetchone()[0]
+
+    def test_the_runs_question_on_the_lead_refuses_the_retry_before_any_member_moves(self):
+        """sd:13852 lead review: the run's question sits on the lead alone, and Retry's `ahead` path read only
+        the members' own questions, so it queued the member fresh before the operator answered the lead's.
+        Round 2: holding the member as asked detached it, parked. The run's question refuses the whole Retry
+        before a write: the member stays in its bundle, as it was, by Retry and by a Build of either item."""
+        presses = {"retry": lambda lead, member, run: build.retry(self.db, run["build"], who="operator"),
+                   "build member": lambda lead, member, run: build.queue_again(self.db, [member], who="operator"),
+                   "build lead": lambda lead, member, run: build.queue_again(self.db, [lead], who="operator")}
+        for name, press in presses.items():
+            with self.subTest(name):
+                self.setUp()
+                lead, member, run = self.asked_bundle(lambda run: f"Build run {run['id']} {self.RULE}")
+                before = (self.in_bundle(member, run), item_state(self.db, member)["item"]["status"],
+                          self.fields(member))
+                with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{lead} waits on question note #"):
+                    press(lead, member, run)
+                self.assertEqual((self.in_bundle(member, run), item_state(self.db, member)["item"]["status"],
+                                  self.fields(member)), before)
+                self.assertEqual(self.queued(member), 0, "queued before the answer")
+
+    def test_the_runs_question_never_detaches_a_prerequisite_parked_by_hand(self):
+        """sd:13852 review round 2: with the run's question on the lead read as each member's, Retry took a
+        member parked by hand out of its bundle (`_leave`), past the hold `_free` refuses on (sd:11402)."""
+        lead, member, run = self.asked_bundle(lambda run: f"Build run {run['id']} {self.RULE}")
+        edit_item(self.db, member, {"parked": True}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"its lead sd:{lead} waits on question note #"):
+            build.retry(self.db, run["build"], who="operator")
+        self.assertEqual(self.in_bundle(member, run), "blocked")
+        self.assertIn("hold", self.fields(member)["park"].get("hand") or "", self.fields(member))
+
+    def test_a_question_on_the_lead_that_is_not_the_runs_holds_no_member(self):
+        """sd:13852 review round 2: every question on the lead read as run-wide. One the lead's builder or the
+        operator asked is the lead item's: the member the lead waits on builds on its own, as before. So does
+        one of another run, and one whose body only starts like this run's id."""
+        from sd_db.writes import add_note
+        bodies = {"the lead's own": lambda run: "Which store?",
+                  "another run's": lambda run: "Build run other-run cannot rule on: x",
+                  "a longer id": lambda run: f"Build run {run['id']}0 cannot rule on: x"}
+        for name, body in bodies.items():
+            for pressed in ("retry", "build member"):
+                with self.subTest(name, pressed=pressed):
+                    self.setUp()
+                    lead, member, run = self.asked_bundle(None)
+                    add_note(self.db, lead, "question", body(run) + "\nOption: A (Recommended)\nOption: B")
+                    if pressed == "retry":
+                        build.retry(self.db, run["build"], who="operator")
+                    else:
+                        build.queue_again(self.db, [member], who="operator")
+                    self.assertEqual(self.queued(member), 1, "held by a question that is not the run's")
+                    self.assertFalse(self.fields(member) and self.fields(member).get("park"))
+
     def test_a_member_parked_by_hand_after_the_run_stays_in_its_bundle(self):
         """sd:11402: the lead waits on its member, which the operator parked once the run ended. Retry and a
         Build of the lead cancelled the member out of the bundle (`_free`) and queued nothing; Unpark did not
@@ -720,6 +796,32 @@ class TheBuild(DependencyCase):
         self.assertIn(f"sd:{member} (waits on {tomorrow})", str(refused.exception))
         self.assertNotIn("unpark", str(refused.exception).lower())
 
+    def test_a_paused_member_with_a_pending_question_stays_in_its_bundle(self):
+        """Review of build/sd-3757, the sd:11402 class: the Retry's ahead path reads every pending question
+        (sd:13626), so a member with an old one went to the parked leave, which skipped `_free`'s pause
+        check: a member parked by hand, or held by its opening date, was cancelled out of its bundle. Each
+        pause refuses the Retry before any write, whichever way the member would leave."""
+        from datetime import datetime, timedelta  # noqa: PLC0415
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        for pause in ("hand", "date"):
+            with self.subTest(pause=pause):
+                lead, member = self.item(), self.item()
+                run = self.blocked_bundle(lead, member)
+                self.wait(lead, member)
+                self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE id = ?", (
+                    add_note(self.db, member, "question", "Which?\nOption: A (Recommended)\nOption: B"),))
+                if pause == "hand":
+                    edit_item(self.db, member, {"parked": True}, who="operator", park_reason="hold")
+                    why = f"sd:{member} .*is parked: Parked by operator: hold"
+                else:
+                    self.db.execute("UPDATE item SET due = ?, recurrence = 'FREQ=WEEKLY' WHERE id = ?",
+                                    (tomorrow, member))
+                    why = f"sd:{member} .waits on {tomorrow}."
+                with self.assertRaisesRegex(build.BuildRefused, why):
+                    build.retry(self.db, run["build"], who="operator")
+                self.assertEqual(self.count("SELECT status FROM build WHERE item = ? AND parent = ?",
+                                            member, run["build"]), "blocked")
+
     def test_a_retry_with_a_finding_refuses_to_build_the_members_its_lead_waits_on(self):
         """Review of build/sd-1306: a Retry with a finding freed the member the lead waits on, queued it
         fresh, reported success and dropped the finding. A fresh build has no builder to send it to."""
@@ -750,7 +852,7 @@ class TheBuild(DependencyCase):
         build.retry(self.db, run["build"], who="operator")
         change_status(self.db, first, "planning", who="operator")
         self.assertIsNone(self.claim())
-        build.set_pickup(self.db, True, now=NOW)
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=NOW)
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE), now=NOW), [], "no member built alone")
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2)
         change_status(self.db, first, "done", who="operator")
@@ -760,14 +862,15 @@ class TheBuild(DependencyCase):
     def test_every_queue_path_runs_item(self):
         """Failure table row 5: each function in `build` that writes a build or starts one reads the set,
         through `_item` or `paused` (which reads `waiting_on`, the date and a hand park, sd:11231). A new path that
-        does neither fails here."""
-        source = Path(build.__file__).read_text()
+        does neither fails here. Every module of the split family counts (pack sd:11310)."""
         writers = []
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.FunctionDef):
-                text = ast.get_source_segment(source, node) or ""
-                if "create_build(" in text or "SET status = 'running'" in text:
-                    writers.append(node.name)
-                    with self.subTest(node.name):
-                        self.assertTrue("_item(connection" in text or "paused(connection" in text)
+        for module in members(build):
+            source = Path(str(module.__file__)).read_text()
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.FunctionDef):
+                    text = ast.get_source_segment(source, node) or ""
+                    if "create_build(" in text or "SET status = 'running'" in text:
+                        writers.append(node.name)
+                        with self.subTest(node.name):
+                            self.assertTrue("_item(connection" in text or "paused(connection" in text)
         self.assertEqual(sorted(writers), ["claim", "queue_row"])

@@ -14,11 +14,12 @@ Use STE-Concise; report delivery state, decisive checks, blockers, and retained 
 
 On `/sd-ship open-prs`, or "check open PRs" routed from sd-next, read `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout and follow it: every open pull request, what holds it, and its owner's next step. It decides, asks, records and reports as `skills/_shared/references/decide-ask-record.md` in the sd-workflow checkout says.
 
+Before you pick, build, review, enqueue or merge lane work, read `skills/sd-ship/references/lane-rules.md` in the sd-workflow checkout: the rules for bundles, second PRs, blocking findings, review rounds, the merge lane and its watches.
+
 ## Standing permission
 
-Read `repo.runner_merge` on the repository row (`bin/sd-db repo list`, last field) before relying on standing permission.
+Read `repo.runner_merge` on the repository row (`bin/sd db repo list`, last field) before relying on standing permission.
 `auto` means merge active, in-scope PR work without asking, unless the operator explicitly says wait.
-Merge only through `sd-ship prepare` then `sd-ship merge`; the review lane and required CI are part of those gates.
 `auto` never permits a merge that skips the review lane, such as a raw `gh pr merge` or a web squash.
 When the value is `auto` and the gates pass, merge; do not ask the operator first.
 `manual`, no row, or an unreadable database means ask the operator first.
@@ -70,7 +71,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    The warning refuses nothing; read it before the review spends a pass.
    Use `sd-review --scope branch --challenge` for the *code, before merge* point.
    A branch of only plain prose (not `skills/`, `bin/`, `tests/`, hooks, `docs/work/`, any dot-path or agent-instruction file such as `AGENTS.md`) or only `.sd-pack-rev` gets the gate alone; prepare says `review skipped: docs-only` or `pin-bump`.
-   A code branch whose head a clean or advisory plain `sd-review --scope branch` passed, or a build's verify round after it, or reached since by clean far merges of `origin/main`, gets the gate alone; prepare says `lead review reused` or why not.
+   A code branch whose head a clean or advisory plain `sd-review --scope branch` passed, or a build's verify round after it, or the fix verification a later plain review runs, or reached since by clean far merges of `origin/main`, gets the gate alone; prepare says `lead review reused` or why not. When only clean merges of main followed that pass, the full review still runs, and a blocker on lines the merges left alone is filed as a follow-up item; a data-loss, secret-leak or trust-boundary one blocks.
    Read its cap on that row in the sd-workflow checkout's `.claude/rules/sd-planning-adversarial-review.md`.
    Run `sd-docs-lint` against the built PR body.
    With no work root, use `--body-only`; do not create planning files to satisfy tree checks.
@@ -121,7 +122,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Enqueue refuses `line_too_long` for a title over 63 characters, or a body or branch commit line over 72, outside a code fence or a bare URL.
    Another repository's history imported whole (`git subtree add`, `git merge --allow-unrelated-histories`) is not the branch's: its commits skip the line, convention and attribution checks and close nothing; the import's merge commit is checked.
    A merge subject, git's default or `--catch-up`'s, names the branch and is exempt from the 72 limit, as commit lints skip it; its other lines are not.
-   Under a `rebase` policy, rebase onto main instead; prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method.
+   Under a `rebase` policy, rebase onto main instead; a policy that names no merge method first declares the one GitHub lands on the base (settings and rulesets, squash first); prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method, and `empty_commit` for a commit that changes no file, which GitHub's rebase merge drops.
    Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type.
    Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes.
    Enqueue fetches `origin/<default>` and refuses `merge_conflict`, naming the files, for a head whose merge with it conflicts (`git merge-tree`), before it pushes. It probes the commit the runner prepares: the worktree's head or catch-up on the lane host, the `origin/<branch>` tip on another, after the fast-forward merge back of a reviewed catch-up; a rebase policy is fetched but not probed. A build run hands that refusal to its builder as a fix round that spends no review round, at most twice.
@@ -165,7 +166,6 @@ They cannot waive missing depth, incomplete transport, failed checks, or changed
 Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
-From an item's 2nd blocking review round, build and lane together, `lane enqueue` refuses `no_failure_table` for a body with no failure table (step, state moved, failure, recovery, test).
 Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated.
 `prepare` refuses `unruled_blockers`, before any catch-up or review, at a head the lead's `sd-review --scope branch` blocked, until `sd-ship adjudicate` rules each blocker or a fix moves the head.
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.

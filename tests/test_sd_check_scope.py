@@ -17,6 +17,7 @@ from unittest import mock
 from tests.test_sd_check import PY, CheckFixture
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "bin"))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 import sd_check_scope  # noqa: E402
 import sd_lib  # noqa: E402
 

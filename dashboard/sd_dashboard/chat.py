@@ -7,9 +7,9 @@ server opens a connection, and `answer` runs in three steps:
 2. The context: `PROMPT`, the page, the scope, the selected row as the page put it and, when that row has an item, the
    item as the adversarial review reads it, read here and not taken from the page. The run's directory is
    `checkout`'s: the item's repo, else the scope's checkout, else this one.
-3. `claude -p` answers on stdout. The line is `email_draft.command` with the read tools only (`TOOLS`) and its runner
-   is `email_draft._model`, so the prompt goes on stdin, the token comes from `~/.config/shell/env.sh`, and the
-   process group is killed past `email_draft.MODEL_TIMEOUT`. The line carries its own alarm (`GRACE` past that bound), so a run the
+3. `claude -p` answers on stdout. The line is `claude_env.command` with the read tools only (`TOOLS`) and its runner
+   is `claude_env.model`, so the prompt goes on stdin, the token comes from `~/.config/shell/env.sh`, and the
+   process group is killed past `claude_env.MODEL_TIMEOUT`. The line carries its own alarm (`GRACE` past that bound), so a run the
    dashboard stopped watching, after a restart, still ends.
 
 The run reads files in one checkout and does nothing else: `--restricted` drops the user, project and local settings
@@ -26,7 +26,7 @@ from pathlib import Path
 from sd_db import paths, workflow
 from sd_db.config import system_checkout
 
-from . import email_draft
+from . import claude_env
 
 __all__ = ["ANSWER_MAX", "GRACE", "PROMPT", "TEXT_MAX", "TOOLS", "answer", "checkout", "line", "request"]
 
@@ -51,7 +51,7 @@ PROMPT = ("You answer one question the operator typed in the chat pane of their 
 
 def line() -> str:
     """The run's `sh -c` line; its alarm is `GRACE` seconds past the runner's bound as it is now."""
-    return email_draft.command(TOOLS, bound=email_draft.MODEL_TIMEOUT + GRACE)
+    return claude_env.command(TOOLS, bound=claude_env.MODEL_TIMEOUT + GRACE)
 
 
 def _short(value, name: str, limit: int) -> str:
@@ -101,9 +101,9 @@ def checkout(connection, scope: str, row: dict | None) -> Path:
 
         directory = pack_library().parent
     elif scope == "hoa":
-        from . import hoa_screen
+        from . import places
 
-        directory = hoa_screen.checkout(connection)[1] or CHECKOUT
+        directory = places.checkout(connection)[1] or CHECKOUT
     else:
         directory = CHECKOUT
     if not directory.is_dir():
@@ -123,6 +123,30 @@ def _context(state: dict | None, *, scope: str, page: str, selected: dict | None
     return "\n".join(lines + ["---", "", "Question:", text, ""])
 
 
+#: A quote mark that opens or closes a string on a line; an apostrophe inside a word (`it's`) is none.
+_QUOTE = re.compile(r"""(?<!\\)"|(?<![\w\\])'|(?<!\\)'(?!\w)""")
+
+
+def _tilde(text: str) -> str:
+    """`text` with each path under HOME as `~` (sd:14379), only where a shell expands `~` to it.
+
+    HOME is rewritten when it starts a word (the text's start, or after whitespace, a backtick or `(`), ends as a
+    path part does (`/`, whitespace, the end, a closing bracket or quote, or `.,;:` that ends a sentence) and sits
+    in no quoted string on its line. So a sibling folder (`<home>.old`), a path after `=` or `:`, and a path
+    anywhere inside quotes stay as written: pasted, `~` there names another folder or none. An odd count of quote
+    marks before it on the line is a string still open; unsure, the path stays."""
+    home = str(Path.home()).rstrip("/")
+    if not home:
+        return text
+
+    def shorten(found: re.Match) -> str:
+        line = text[text.rfind("\n", 0, found.start()) + 1:found.start()]
+        marks = [mark[-1] for mark in _QUOTE.findall(line)]
+        return found[0] if marks.count('"') % 2 or marks.count("'") % 2 else "~"
+
+    return re.sub(rf"(?:(?<=\A)|(?<=[\s`(])){re.escape(home)}(?=/|\s|\Z|[)\]'\"`]|[.,;:](?:\s|\Z))", shorten, text)
+
+
 def answer(connection, text: str, *, scope: str, page: str, selected: dict | None):
     """Steps 1 to 3 above: `{answer, where}`, or `(status, {"error"})` saying why there is no answer."""
     if not ASKING.acquire(blocking=False):
@@ -136,11 +160,12 @@ def answer(connection, text: str, *, scope: str, page: str, selected: dict | Non
             return 503, {"error": f"No answer: {problem}."}
         prompt = _context(state, scope=scope, page=page, selected=selected, where=where, text=text)
         try:
-            said = email_draft._model(prompt, line(), cwd=where).strip()
+            said = claude_env.model(prompt, line(), cwd=where).strip()
         except TimeoutError as error:
             return 504, {"error": f"No answer: {error}."}
         except (OSError, RuntimeError) as error:
             return 503, {"error": f"No answer: {error}."}
+        said = _tilde(said)
         if not said:
             return 503, {"error": "No answer: claude -p answered nothing."}
         return {"answer": said if len(said) <= ANSWER_MAX else said[:ANSWER_MAX - 1].rstrip() + "…",

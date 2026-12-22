@@ -1,6 +1,6 @@
 """The rule registry and the meta-check that keeps it honest.
 
-`bin/sd_rules.py` answers "which rules exist". This module is what stops that
+`lib/sd_pack/sd_rules.py` answers "which rules exist". This module is what stops that
 answer and the repository drifting apart, and it is the deliverable: legs a, c
 and d below are worth more than any number of rules, because rules with no
 meta-check start drifting the day they land.
@@ -59,6 +59,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_rules  # noqa: E402 - the table under test, imported for its own sake
 
@@ -131,9 +132,10 @@ TESTS = "tests/"
 #: each form against a fixture, and the step-4 slice paragraph of this item's
 #: `implement.md` names the archive lines they were read off.
 #:
-#: Two inline forms, read in every tracked file, because `tests/test_loc_caps.py`
-#: defines three rules in its docstring and its comments and a suffix filter
-#: would make them dangling:
+#: Two inline forms, read in every tracked file, because a test module can
+#: define rules in its docstring and its comments (the deleted
+#: `tests/test_loc_caps.py` defined three) and a suffix filter would make
+#: them dangling:
 #:
 #: 1. a bold run that *contains* the id, anywhere in the run -- team-lead
 #:    decision 2026-09-16, reversible by the owner, taken so that the one id
@@ -171,8 +173,9 @@ DEFINITION = re.compile(
     + ")(" + sd_rules.RULE_ID.pattern + ")")
 
 #: The two block forms, and why they read Markdown only: a `#` line in any
-#: other file is a comment, and a comment cites -- `tests/test_loc_caps.py`
-#: carries `# R11-D24's clause`, which is not where `R11-D24` is defined.
+#: other file is a comment, and a comment cites -- the deleted
+#: `tests/test_loc_caps.py` carried `# R11-D24's clause`, which is not where
+#: `R11-D24` is defined.
 #: Measured on `2eafa78b`, reading `#` lines in every file moved six stranded
 #: ids out of their baseline on the strength of code comments.
 #:
@@ -232,10 +235,11 @@ DANGLING_RULE_IDS: frozenset[str] = frozenset()
 #: Each id moved into a registry row takes one entry out; `git log -L` holds the history.
 #: A set, not a count: a count passes when one id is resolved and another stranded.
 #: A live document that newly cites an archived ruling fails by name.
-#: R11-D31, D32, D34 and D38 are the 2026-09-06 `BIN_CAP` re-derivations; their
-#: prd moved to the archive with its finished work (sd:11731), and a test fixture,
-#: a test comment and `docs/workflow-control-capacity.md` still cite them.
-STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34", "R11-D38"})
+#: R11-D31, D32 and D34 are 2026-09-06 `BIN_CAP` re-derivations; their prd moved
+#: to the archive with its finished work (sd:11731), and a test fixture and a test
+#: comment still cite them. D38 and D41 left when sd:13612 deleted the capacity
+#: record that was their last live citation.
+STRANDED_RULE_IDS: frozenset[str] = frozenset({"R11-D31", "R11-D32", "R11-D34"})
 
 # --------------------------------------------------------------------------
 # Enumeration
@@ -395,8 +399,9 @@ def consumer_sources() -> list[tuple[str, str]]:
     that taught it went, and after step 7 deleted the tree it was in.
     """
 
-    return [(relative, text) for relative, text in read_corpus("bin")
-            if relative != "bin/sd_rules.py"]
+    # bin/ and lib/sd_pack, where the helper modules moved (sd:11310); the registry module itself is not a consumer.
+    return [(relative, text) for relative, text in read_corpus("bin", "lib/sd_pack")
+            if relative != "lib/sd_pack/sd_rules.py"]
 
 
 def second_list_entries() -> list[tuple[str, int, str]]:
@@ -546,9 +551,10 @@ def teaching_section_errors() -> list[str]:
 
 
 def skill_documents() -> list[tuple[str, str]]:
-    """Every authored markdown file under `skills/`, walked from the index."""
+    """Every authored markdown file under `skills/` and `contrib/` (sd:13598 demoted
+    sd-handoff, which teaches two rows), walked from the index."""
 
-    return read_corpus(f"{SKILLS}*.md", f"{SKILLS}**/*.md")
+    return read_corpus(f"{SKILLS}*.md", f"{SKILLS}**/*.md", "contrib/**/*.md")
 
 
 def checker_location_errors(rule: sd_rules.Rule) -> list[str]:
@@ -814,7 +820,7 @@ A registry row is missing a field a consumer reads.
 
         def row(**fields) -> sd_rules.Rule:
             return sd_rules.Rule(
-                id="R0-D0", subject="a fixture", checker="bin/sd::store_list",
+                id="R0-D0", subject="a fixture", checker="lib/sd_pack/sd_main_store.py::store_list",
                 proof="a proof", scope="code",
                 teaches="skills/sd-check/SKILL.md#Never")._replace(**fields)
 
@@ -839,7 +845,7 @@ A registry row is missing a field a consumer reads.
         A code-health row names its ceiling twice: by the constant's name,
         which a reader can follow, and by its value, which the reader needs
         beside the row and which nothing resolves for them. Two copies of one
-        number is the drift this item exists to end, and `bin/sd_rules.py`
+        number is the drift this item exists to end, and `lib/sd_pack/sd_rules.py`
         cannot import the test module the constant lives in. So the value is
         read back off `tests/test_code_health.py` here: every `` `NAME`, N ``
         pair in the subject of a row whose checker is in that file states
@@ -913,7 +919,7 @@ with its baseline.""")
 
         offenders = second_list_entries()
         self.assertEqual(offenders, [], f"""
-A registry rule id appears as data outside `bin/sd_rules.py`.
+A registry rule id appears as data outside `lib/sd_pack/sd_rules.py`.
 
 {_lines(f"{path}:{line} carries {identifier}" for path, line, identifier in offenders)}
 
@@ -1168,7 +1174,7 @@ The rule ids cited in live prose that resolve to nothing changed.
 
 Above: measured first, baseline second. A new id means live prose cites a rule
 no document defines and the registry does not carry -- register it in
-`bin/sd_rules.py`, or repoint the prose. One fewer is the good case: drop it
+`lib/sd_pack/sd_rules.py`, or repoint the prose. One fewer is the good case: drop it
 from `DANGLING_RULE_IDS` in the same change.""")
 
     def test_live_citations_resolving_only_into_the_archive_match_their_baseline(self):
@@ -1384,7 +1390,7 @@ def enforcement_error(mutation: Mutation, outcome: Outcome) -> str | None:
 #: The mutation per checker, keyed by the location a registry row names.
 #:
 #: **Keyed by the checker location, not by the rule id.** A rule id written as
-#: data outside `bin/sd_rules.py` is the second list
+#: data outside `lib/sd_pack/sd_rules.py` is the second list
 #: `test_no_consumer_carries_a_second_list` refuses, and that check reads `bin/`
 #: -- it would not see a dictionary here, so the discipline has
 #: to be kept rather than relied on. A checker location is the row's own value,
@@ -1392,7 +1398,7 @@ def enforcement_error(mutation: Mutation, outcome: Outcome) -> str | None:
 #: equality: a row added with no mutation fails, and a mutation outliving the row
 #: that needed it fails too.
 #: Where the four code-health mutations write their violation: the first
-#: `def` line of `bin/sd_review_request.py`, one of the smallest modules in the corpus
+#: `def` line of `lib/sd_pack/sd_review_request.py`, one of the smallest modules in the corpus
 #: `tests/test_code_health.py` governs, replaced by the violation and then the
 #: same line again. The anchor stays, so the file still parses and
 #: `review_argv` is still measured under its own name; the violation is a
@@ -1454,30 +1460,30 @@ TWO_OF_A_KIND = (a_function("_leg_d_clone_a", CLONE_BODY),
                  a_function("_leg_d_clone_b", CLONE_BODY))
 
 MUTATIONS: dict[str, Mutation] = {
-    "bin/sd_setup_github.py::setup_github": Mutation(
-        path="bin/sd_setup_github.py",
+    "lib/sd_pack/sd_setup_github.py::setup_github": Mutation(
+        path="lib/sd_pack/sd_setup_github.py",
         old='    if repo_mode not in sd_setup_guard.LANE_MODES:',
         new="    if False:  # leg d: the mode guard, defeated",
         test="tests.test_mode_detection.TheInstallerGate"
              ".test_a_fork_with_no_mode_line_is_refused",
     ),
-    "bin/sd_ship_remote.py::validate_protection": Mutation(
-        path="bin/sd_ship_remote.py",
+    "lib/sd_pack/sd_ship_remote.py::validate_protection": Mutation(
+        path="lib/sd_pack/sd_ship_remote.py",
         old="            entry = sd_protection.matching_acceptance(acceptances or [], gap, observed)",
         new="            entry = next((entry for entry in acceptances or [] if entry.get(\"id\") == gap), None)"
             "  # leg d: the exact-state match, defeated",
         test="tests.test_sd_ship_remote.RulesetCase"
              ".test_a_declared_bypass_list_must_equal_the_live_one",
     ),
-    "bin/sd-ship::refuse_unresolved_threads": Mutation(
-        path="bin/sd-ship",
+    "lib/sd_pack/sd_ship_cli_copilot.py::refuse_unresolved_threads": Mutation(
+        path="lib/sd_pack/sd_ship_cli_copilot.py",
         old="        threads = self.api.unresolved_threads(number)",
         new="        threads = []  # leg d: the unresolved-thread gate, defeated",
         test="tests.test_sd_ship.ShipCase"
              ".test_an_unresolved_review_thread_refuses_the_merge_by_name",
     ),
-    "bin/sd_gate_receipts.py::from_receipts": Mutation(
-        path="bin/sd_gate_receipts.py",
+    "lib/sd_pack/sd_gate_receipts.py::from_receipts": Mutation(
+        path="lib/sd_pack/sd_gate_receipts.py",
         old="    found, miss = examine(database, key, identity) if reuse and database else (None, None)",
         new="    found, miss = (None, None)  # leg d: receipt reuse, defeated",
         test="tests.test_sd_review_gate_check.BuilderReceipt"
@@ -1485,7 +1491,7 @@ MUTATIONS: dict[str, Mutation] = {
     ),
     "tests/test_verb_inventory.py::test_no_command_accepts_a_repository_path":
         Mutation(
-            path="bin/sd_work.py",
+            path="lib/sd_pack/sd_work.py",
             old='belongs.add_argument("--belongs-to", metavar="PATH",',
             new='belongs.add_argument("--repo", metavar="PATH",',
             test="tests.test_verb_inventory.InventoryTests"
@@ -1513,8 +1519,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_sd_install.IdempotencyTests"
              ".test_the_hook_table_is_exactly_these_registrations",
     ),
-    "bin/sd-status::_age_rows": Mutation(
-        path="bin/sd-status",
+    "lib/sd_pack/sd_status_cli.py::_age_rows": Mutation(
+        path="lib/sd_pack/sd_status_cli.py",
         old="    if age <= IDLE_DAYS:",
         new="    if False:  # leg d: the idle threshold, defeated",
         test="tests.test_sd_status.WorkItemInventoryTests"
@@ -1522,7 +1528,7 @@ MUTATIONS: dict[str, Mutation] = {
     ),
     "tests/test_code_health.py::test_no_function_is_branchier_than_the_ceiling":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(TOO_BRANCHY),
             test="tests.test_code_health.CodeHealth"
@@ -1530,7 +1536,7 @@ MUTATIONS: dict[str, Mutation] = {
         ),
     "tests/test_code_health.py::test_no_function_is_longer_than_the_ceiling":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(TOO_LONG),
             test="tests.test_code_health.CodeHealth"
@@ -1538,7 +1544,7 @@ MUTATIONS: dict[str, Mutation] = {
         ),
     "tests/test_code_health.py::test_no_function_nests_deeper_than_the_ceiling":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(TOO_DEEP),
             test="tests.test_code_health.CodeHealth"
@@ -1546,7 +1552,7 @@ MUTATIONS: dict[str, Mutation] = {
         ),
     "tests/test_code_health.py::test_no_two_functions_are_the_same_function":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(*TWO_OF_A_KIND),
             test="tests.test_code_health.CodeHealth"
@@ -1555,13 +1561,13 @@ MUTATIONS: dict[str, Mutation] = {
     "tests/test_no_shipped_shell.py::"
     "test_shell_lives_only_in_this_repository_s_own_tooling": Mutation(
         path="bin/sd-rules",
-        old='#!/usr/bin/env python3\n"""Print the live registry rows',
-        new='#!/usr/bin/env bash\n"""Print the live registry rows',
+        old='#!/usr/bin/env python3\n"""`sd rules` under its old name',
+        new='#!/usr/bin/env bash\n"""`sd rules` under its old name',
         test="tests.test_no_shipped_shell.NoShippedShellTests"
              ".test_shell_lives_only_in_this_repository_s_own_tooling",
     ),
-    "bin/sd::validate_kind": Mutation(
-        path="bin/sd",
+    "lib/sd_pack/sd_main_manifest.py::validate_kind": Mutation(
+        path="lib/sd_pack/sd_main_manifest.py",
         old="    unknown = sorted(set(kind) - KIND_KEYS)\n    if unknown:",
         new="    unknown = sorted(set(kind) - KIND_KEYS)\n"
             "    if False:  # leg d: the closed-vocabulary guard, defeated",
@@ -1717,7 +1723,7 @@ def exercise(mutation: Mutation, tree: pathlib.Path,
 
     **In a copy rather than in place, and the runner is the reason.**
     `.github/scripts/run-tests.sh` shards the suite across parallel workers, so
-    a leg that edited `bin/sd_work.py` in the live tree would be editing it
+    a leg that edited `lib/sd_pack/sd_work.py` in the live tree would be editing it
     while another shard imports it -- a flake that costs a week to find and is
     caused by the check meant to prevent defects. The copy is the *save a copy*
     half of the mutation protocol made structural: the pristine bytes stay where
@@ -1752,7 +1758,7 @@ def exercise(mutation: Mutation, tree: pathlib.Path,
 #: The first control's edit: a docstring phrase in the file `R10-D6` mutates,
 #: run through that row's test. It violates no rule, so the test stays green.
 DOCSTRING_SENTINEL = Mutation(
-    path="bin/sd_work.py",
+    path="lib/sd_pack/sd_work.py",
     old="Which checkout `--belongs-to` names",
     new="Which checkout the misfiling flag names",
     test="tests.test_verb_inventory.InventoryTests"
@@ -1991,7 +1997,7 @@ until this passes.
         *is* non-zero, and the predicate still refuses it.
         """
 
-        guard = MUTATIONS["bin/sd_setup_github.py::setup_github"]
+        guard = MUTATIONS["lib/sd_pack/sd_setup_github.py::setup_github"]
         sentinel = guard._replace(new=f"{guard.old} ((((")
         outcome = exercise(sentinel, self.tree)
         self.assertEqual(outcome.applied, 1, "the sentinel edit did not land")
@@ -2055,7 +2061,7 @@ this proof runs after every row.""")
         with tempfile.TemporaryDirectory() as scratch:
             tree = pathlib.Path(scratch) / "tree"
             tree.mkdir()
-            for path in ("../escaped.py", str(REPO_ROOT / "bin/sd_work.py")):
+            for path in ("../escaped.py", str(REPO_ROOT / "lib/sd_pack/sd_work.py")):
                 escape = Mutation(path=path, old="a", new="b", test="none")
                 with self.subTest(path=path):
                     with self.assertRaises(ValueError) as caught:
@@ -2133,7 +2139,7 @@ class TheRepealedRowStillTeaches(unittest.TestCase):
     """`R10-D2` teaches from the `sd-handoff` section that says why it went."""
 
     def test_r10_d2_teaches_from_a_section_that_cites_it(self) -> None:
-        rule_id, path, heading = ("R10-D2", "skills/sd-handoff/SKILL.md",
+        rule_id, path, heading = ("R10-D2", "contrib/sd-handoff/SKILL.md",
                                   "Lane B is not implemented")
         rows = [rule for rule in sd_rules.RULES if rule.id == rule_id]
         self.assertEqual(len(rows), 1, f"{rule_id} is not one row")

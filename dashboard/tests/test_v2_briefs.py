@@ -23,7 +23,6 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -36,8 +35,17 @@ from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
-from test_v2_watches import plugin
 from test_workflow_actions import BrowserSession
+
+
+def plugin(kind, status, transitions, human):
+    """One `sd plugin list --json` entry declaring `kind` on the `db` driver, so a stage move never reads the real pack."""
+    rules = {"fields": ["status", "slug", "dateCreated", "content-type", "area", "description", "tags"],
+             "initial-status": "candidate", "transitions": transitions, "human-only": human}
+    return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
+            "store": {"driver": "db"},
+            "workflow": {kind: {"status": status}}, "rules": {kind: rules}}
+
 
 TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
                {"active": ["parked", "retired"], "candidate": ["active", "parked", "retired"], "parked": ["active", "retired"],
@@ -298,7 +306,7 @@ class TheTopicActions(Run):
         same = mock.patch("sd_db.database.default_path", return_value=Path(self.path))
         same.start()
         self.addCleanup(same.stop)
-        self.stub("sd-db", 'case "$*" in *--apply*) echo "sd-db: removed 1 item";; *) echo "sd-db: fingerprint: ff00";; esac')
+        self.stub("sd", 'case "$*" in *--apply*) echo "sd-db: removed 1 item";; *) echo "sd-db: fingerprint: ff00";; esac')
         status, body = self.run_("topic.delete", item=self.topics["Climate"])
         self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Delete topic"), body)
         self.assertTrue(self.ran()[-1].endswith("sdw.topic Climate --apply --if-fingerprint ff00"), self.ran())
@@ -308,7 +316,7 @@ class TheTopicActions(Run):
 
     def test_delete_refuses_when_sd_db_would_open_another_database(self):
         """Review of build/sd-206: Delete is bound to the database the dashboard read the row from."""
-        self.stub("sd-db", 'echo "sd-db: fingerprint: ff00"')
+        self.stub("sd", 'echo "sd-db: fingerprint: ff00"')
         other = Path(self.tmp.name).resolve() / "other" / "workflow.sqlite3"
         with mock.patch("sd_db.database.default_path", return_value=other):
             status, body = self.run_("topic.delete", item=self.topics["Climate"])
@@ -318,36 +326,7 @@ class TheTopicActions(Run):
 
 
 class TheItemPage(BriefCase):
-    """Read's target: `/item/<id>` renders the brief's Markdown, and offers no report control and no Fix."""
-
-    def test_the_item_page_renders_the_markdown_and_no_report_source(self):
-        page = self.render(f"/item/{self.ids[NO_COPY]}")
-        self.assertIn("<p>First lines of the brief.</p>", page)
-        # Its frontmatter is not text: stripped as a piece's draft's is.
-        self.assertNotIn("series: x", page)
-        self.assertNotIn("Report source", page)
-        self.assertNotIn("acknowledge", page.lower())
-
-    def test_an_obsidian_link_in_a_brief_is_a_link_and_javascript_stays_text(self):
-        # REGRESSION (sd:5000). The page showed a brief's vault links as
-        # source text; Today's and Briefs' Read both open this page.
-        url = "obsidian://open?vault=Vault&file=" + urllib.parse.quote(f"{FOLDER}/2026-09-06 - Intel Brief")
-        item = routine_briefs.add(self.connection, "2026-09-07 - Intel Brief",
-                                  f"---\nseries: x\n---\n\nSee [yesterday]({url}) and [this](javascript:alert(1)).\n",
-                                  repo=REPO, who="test", at="2026-09-07T09:00:00+00:00")["item"]
-        self.connection.commit()
-        page = self.render(f"/item/{item}")
-        hrefs = re.findall(r'<a href="([^"]*)"', page)
-        self.assertIn(url.replace("&", "&amp;"), hrefs)
-        self.assertFalse([h for h in hrefs if h.lower().startswith("javascript")], hrefs)
-        self.assertIn("[this](javascript:alert(1))", page)
-
-    def test_report_controls_draw_nothing_for_a_brief(self):
-        from sd_dashboard import reports_screen
-        from sd_db import workflow
-
-        state = workflow.item_state(self.connection, self.ids[NO_COPY])
-        self.assertEqual(reports_screen.report_controls(self.connection, state["item"], state["revision"]), "")
+    """Read's target, the v2 item page, draws the brief's Markdown in item-view.js (test_v2_brief_markdown); no Fix."""
 
     def test_fix_starts_no_session_for_a_brief_even_when_open(self):
         # A brief stays done; were one moved, Fix still runs no herdr launch and writes nothing.

@@ -53,6 +53,9 @@ import os
 import subprocess  # nosec B404 - fixed argv git reads, never a shell
 import sys
 
+# The helper modules this hook imports lazily, beside bin/ since sd:11310.
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib", "sd_pack"))
+
 HOOK_EVENTS = ("PreToolUse", "UserPromptSubmit")
 
 # The platform this hook runs on. `platform_homes` in `bin/sd_install.py` names the three;
@@ -162,10 +165,14 @@ def skill_and_mode(payload: dict) -> tuple[str, str] | None:
         prompt = payload.get("prompt")
         if not isinstance(prompt, str):
             return None
-        first = prompt.strip().split(maxsplit=1)[:1]
-        if not first or not first[0].startswith("/") or len(first[0]) < 2:
+        if not prompt.lstrip().startswith("/"):
             return None
-        return first[0][1:], "direct"
+        try:  # the one reading of a slash token, shared with the Codex scan (sd:13583)
+            from sd_codex import slash_skill  # noqa: PLC0415 - only a slash prompt pays the import
+        except Exception:  # noqa: BLE001 - a hook never breaks a prompt
+            return None
+        named = slash_skill(prompt)
+        return (named, "direct") if named else None
     if event != "PreToolUse":
         return None
     tool = payload.get("tool_name")
@@ -187,7 +194,7 @@ def skill_and_mode(payload: dict) -> tuple[str, str] | None:
 def library():
     """`sd_db`, or None when this checkout has none.
 
-    The `return None` form and not `bin/sd_restore.py:54-67`'s, which raises a
+    The `return None` form and not `lib/sd_pack/sd_restore.py:54-67`'s, which raises a
     refusal carrying remedy prose. A hook has nobody to say it to.
 
     Through `sd_lib.import_sd_db` (sd:746): the hook runs under the PATH

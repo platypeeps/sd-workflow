@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sd_db import connect, initialise, read_registry, record_cost, seed
+from sd_db.testing.family import patch_family  # noqa: E402
 
 from tests import test_sd_ship as fixture
 from tests import test_sd_ship_no_item_publication as publication
@@ -181,7 +182,8 @@ class ProviderSelection(unittest.TestCase):
         reviewed.review(HEAD)
         fixed_head = "c" * 40
         state = dict(reviewed.state, superseded_reviews=[
-            {"reason": "earlier", "passes": [{"head": "d" * 40}] * (sd_ship_review.AUTOMATIC_CODE_REVIEW_PASSES - 1)}])
+            {"reason": "earlier", "passes": [{"head": "d" * 40, "automatic_cap": sd_ship_review.AUTOMATIC_CODE_REVIEW_PASSES}]
+             * (sd_ship_review.AUTOMATIC_CODE_REVIEW_PASSES - 1)}])
         self.assertEqual(ship.ItemHistory().spent(state), sd_ship_review.AUTOMATIC_CODE_REVIEW_PASSES)
         review, _process = self.context("minimax", state=state, head=fixed_head)
         review.args.restart_review = "privacy amend"
@@ -192,6 +194,43 @@ class ProviderSelection(unittest.TestCase):
         review.store.save.assert_not_called()
         self.assertEqual(len(review.state["superseded_reviews"]), 1)
         self.assertEqual([entry["head"] for entry in review.state["passes"]], [HEAD])
+
+    def test_a_restart_on_a_receipt_from_the_cap_of_15_still_runs(self):
+        """Lead review of pack sd:13602: the cap went from 15 to 8, so an item mid-review with 8 to 14 passes
+        lost `--restart-review`, the documented way out of a privacy amend. A receipt whose passes predate the
+        new cap (no `automatic_cap`) keeps the cap it began under: the restart sets them aside, its pass is
+        dispatched and records that cap. One that began under 8 still refuses at 8."""
+        reviewed, _process = self.context("minimax")
+        reviewed.review(HEAD)
+        fixed_head = "c" * 40
+        older = [{key: value for key, value in reviewed.state["passes"][0].items() if key != "automatic_cap"}
+                 for _ in range(10)]
+        review, _process = self.context("minimax", state=dict(reviewed.state, passes=older), head=fixed_head)
+        review.args.restart_review = "privacy amend"
+        orphaned = subprocess.CompletedProcess([], 1, "", "")
+        with patch("sd_ship_remote.subprocess.run", return_value=orphaned):
+            review.restart_review(fixed_head)
+        self.assertEqual((review.state["passes"], review.history.spent(review.state)), ([], 10))
+        self.assertEqual(review.history.cap(review.state), 15)
+        review.validate_dispatch(fixed_head, {}, False, False)
+        newer = [dict(entry, automatic_cap=8) for entry in older[:8]]
+        review, _process = self.context("minimax", state=dict(reviewed.state, passes=newer), head=fixed_head)
+        review.args.restart_review = "privacy amend"
+        with patch("sd_ship_remote.subprocess.run", return_value=orphaned), \
+                self.assertRaisesRegex(ship.Refusal, "all 8 automatic code review passes are spent"):
+            review.restart_review(fixed_head)
+
+    def test_a_pass_records_the_cap_its_receipt_runs_under(self):
+        """The cap a pass records is its receipt's: a pass added to a receipt from the cap of 15 records 15, so
+        its own unrequested place past 8 still validates (`unrequested_below`)."""
+        fresh, _process = self.context("minimax")
+        fresh.review(HEAD)
+        self.assertEqual(fresh.state["passes"][-1]["automatic_cap"], 8)
+        first = {key: value for key, value in fresh.state["passes"][0].items() if key != "automatic_cap"}
+        self.assertEqual(ship.ItemHistory().cap({"passes": [first]}), 15)
+        self.assertEqual(ship.ItemHistory().cap({"passes": [], "superseded_reviews": [{"passes": [first]}]}), 15)
+        self.assertEqual(ship.ItemHistory().cap({"passes": [fresh.state["passes"][0]]}), 8)
+        self.assertEqual(ship.ItemHistory().cap({}), 8)
 
     def test_a_restart_sets_aside_only_a_head_the_store_lacks_when_ancestry_cannot_answer(self):
         """sd:3167: after exit 128, only a commit absent from a full clone is orphaned; else the failure stands."""
@@ -585,7 +624,7 @@ class ProviderEligibility(unittest.TestCase):
             self.assertIn("--explain", argv, "an ineligible selection must not reach execution")
             return original_process(root, argv, **kwargs)
 
-        with patch.object(ship, "review_process", side_effect=explain_only) as process:
+        with patch_family(ship, "review_process", side_effect=explain_only) as process:
             with self.assertRaises(ship.Refusal):
                 review.review(fixture._git(self.root, "rev-parse", "HEAD"))
         self.assertEqual(process.call_count, 1)
@@ -648,7 +687,7 @@ class ProviderItemless(unittest.TestCase):
     def assert_selected_dispatch(self, command):
         args = ship.parser().parse_args([command, "--no-item", "--review-id", self.review_id,
                                          "--provider", "reviewer2", "--database", str(self.database)])
-        with patch.object(ship, "review_process", wraps=ship.review_process) as process:
+        with patch_family(ship, "review_process", wraps=ship.review_process) as process:
             result = ship.dispatch(self.root, self.connection, self.database, args, fixture.receipts, False)
         self.assertEqual(process.call_count, 2)
         self.assertEqual(result["review_selection"], {"requested_provider": "reviewer2", "reviewed_by": ["reviewer2"]})
@@ -672,7 +711,7 @@ class ProviderAdjudicated(unittest.TestCase):
         args = ship.parser().parse_args(["prepare", "--no-item", "--review-id", self.review_id, "--provider", "other"])
         review = publication.no_item.open_review(self.root, self.connection, self.database, args,
                                                  fixture.receipts, ship.review_runtime())
-        with patch.object(ship, "review_process", side_effect=AssertionError("no dispatch")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("no dispatch")):
             with self.assertRaisesRegex(ship.Refusal, "requested reviewer"):
                 review.review(self.head)
         self.assertEqual(list(self.connection.iterdump()), before)

@@ -27,6 +27,8 @@ from .writes import (
 )
 
 MAX_REPORT = 200_000
+#: The longest `attention_basis` a report takes, in characters.
+MAX_BASIS = 2000
 #: The line prefix a job declares a finding with (`ingest_log`).
 MARK = b"SD_REPORT_ATTENTION: "
 #: The finding a failed job declares once it proved its data safe, then the
@@ -315,7 +317,7 @@ def ingest(connection, *, job, run_id, started, ended, exit_code, text, source_p
         raise workflow.WorkflowError("report exit code and attention must be explicit typed values")
     if not isinstance(text, str) or len(text.encode()) > MAX_REPORT or not isinstance(source_path, str):
         raise workflow.WorkflowError("report text exceeds the bounded report size")
-    if not isinstance(attention_basis, str) or len(attention_basis) > 2000 or len(source_path) > 4000:
+    if not isinstance(attention_basis, str) or len(attention_basis) > MAX_BASIS or len(source_path) > 4000:
         raise workflow.WorkflowError("report provenance exceeds its size limit")
     if removed is not None and (not isinstance(removed, dict) or len(removed) > 20
                                 or any(not isinstance(key, str) or type(count) is not int or count < 0
@@ -411,7 +413,31 @@ def ingest(connection, *, job, run_id, started, ended, exit_code, text, source_p
                            fields=fields, body={"text": text}, session=INGEST_SESSION)
         if attention:
             add_note(connection, item, "action", _ingest_followup(job, ended, attention_basis), session=INGEST_SESSION)
+        elif record is None:
+            _supersede_clean(connection, job=job, host=host, ended=ended, by=item)
         return workflow.item_state(connection, item)
+
+
+def _supersede_clean(connection, *, job, host, ended, by):
+    """Close the open clean run reports of `job` on `host` that ended no later than report `by` (sd:13586).
+
+    A clean report (`attention` false) is a run's counts, and the next one
+    holds the job's current counts: seven nightly prune reports stacked open
+    until retention settled each a week later. A late run supersedes nothing
+    newer. A report with any open note stays: somebody owes work on it, or
+    a question waits. A finding or failure report is never one of these.
+    """
+    for row in connection.execute(
+            "SELECT id FROM item WHERE kind='report' AND source='cron-report' AND status != 'done' AND id != ?"
+            " AND CASE WHEN json_valid(fields) THEN json_extract(fields, '$.report.job') = ?"
+            "      AND json_extract(fields, '$.report.host') IS ?"
+            "      AND json_type(fields, '$.attention') = 'false'"
+            "      AND json_type(fields, '$.record') IS NULL"
+            "      AND json_extract(fields, '$.report.ended') <= ? END"
+            " AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id AND note.resolved_at IS NULL"
+            "      AND note.kind IN ('action', 'question'))"
+            " ORDER BY id", (by, job, host, ended)).fetchall():
+        transition(connection, row["id"], "done", who=INGEST_SESSION, reason=f"{SUPERSEDED}{by}")
 
 
 def _current_basis(item):
@@ -764,7 +790,7 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
     graded = f" ({grade})" if exit_code and any(mark.startswith(SAFE) for mark in marks) else ""
     basis, ungraded = ((f"job exited {exit_code} on {host or ''}{suffix}" + (f": {declared}" if declared else "")
                         if exit_code else declared or "not supplied by the job") for suffix in (graded, ""))
-    basis, ungraded = (value if len(value) <= 2000 else f"{value[:1900]} [sha256 {hashlib.sha256(value.encode()).hexdigest()[:16]}]"
+    basis, ungraded = (value if len(value) <= MAX_BASIS else f"{value[:1900]} [sha256 {hashlib.sha256(value.encode()).hexdigest()[:16]}]"
                        for value in (basis, ungraded))
     # Each invalid byte decodes to a three-byte replacement character, so
     # this second cut can drop text the first kept: that body is cut too.
