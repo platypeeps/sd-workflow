@@ -928,7 +928,8 @@ BUILD_FILINGS = (
 
 def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int, str]]:
     """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: its item and that
-    head. A filing another branch of the same name recorded, or one git cannot place, cites nothing."""
+    head. A filing another branch of the same name recorded, one git cannot place, or one a file of which
+    differs at `head` (`same_blob`), cites nothing."""
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
 
     places: dict[tuple[str, int], tuple[int, str]] = {}
@@ -945,10 +946,19 @@ def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int,
         except Refusal:
             continue
         for row in proposal["findings"] if isinstance(proposal.get("findings"), list) else []:
-            match = FILED.match(row["reason"]) if isinstance(row, dict) and isinstance(row.get("reason"), str) else None
-            cited = cited_places(row["raw_finding"]) if match and isinstance(row.get("raw_finding"), dict) else None
-            places.update({(path, line): (int(match[1]), filed_at) for path, line in cited or [] if match and line is not None})
+            filed, cited = filing_places(row)
+            # It judged the code at its head: once a file it names changes, the same line may hold another defect.
+            if cited and all(same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}):
+                places.update({(path, line): (filed, filed_at) for path, line in cited if line is not None})
     return places
+
+
+def filing_places(row: Any) -> tuple[int, list[tuple[str, int | None]]]:
+    """One filing row's item (`FILED`, its reason's start) and the places it cites (`cited_places`); no
+    places for a row of another shape or one that is no filing."""
+    match = FILED.match(row["reason"]) if isinstance(row, dict) and isinstance(row.get("reason"), str) else None
+    cited = cited_places(row["raw_finding"]) if match and isinstance(row.get("raw_finding"), dict) else None
+    return (int(match[1]), cited or []) if match else (0, [])
 
 
 def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:

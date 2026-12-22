@@ -10214,6 +10214,15 @@ roles:
     def test_a_build_filing_of_another_branch_holds_nothing(self):
         self.assert_build_filing_blocks(branch="other")
 
+    def test_a_build_filing_holds_nothing_once_its_cited_file_changed(self):
+        """Review of build/sd-4667: the filing judged the code at its head. A later commit rewrites the cited
+        line, and the lane's blocker there is another defect at the same `path:line`."""
+        self.build_filed_branch()
+        self.commit_files({"shared.py": self.SHARED.replace("top = 1", "top = undefined_name")})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}
