@@ -4811,6 +4811,15 @@ class CancelParks(Case):
         workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
         self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
 
+    def test_a_park_it_answer_on_an_active_writing_piece_is_recorded(self):
+        """`edit_item` refuses to park a piece, whose own control moves its file: the answer must not go with it."""
+        item = self.item()
+        with self.db:
+            self.db.execute("UPDATE item SET piece = 'a-piece' WHERE id = ?", (item,))
+        state = workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
+        self.assertIsNotNone(state["note"]["resolved_at"])
+        self.assertEqual(self.parked([item]), [False])
+
     def test_a_park_it_answer_on_a_set_aside_writing_piece_is_recorded(self):
         """A piece's own control parks it with no hand line, and `edit_item` refuses to move that park: the answer
         has nothing to do, so it records and resolves the question."""

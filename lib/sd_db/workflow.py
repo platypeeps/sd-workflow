@@ -1837,7 +1837,7 @@ def rule_question(
                                  f"to question #{note}")
             state = item_state(connection, item)
         elif (held["status"] != "done" and picks(PARK_IT, ruling) and not hand_park(connection, item)
-              and not (held["piece"] and held["status"] == PARKED)):  # a set-aside piece keeps its own park
+              and not held["piece"]):  # a writing piece parks only through its own control, which moves its file
             # By hand, so only Unpark ends it. It replaces a park the build left, which Retry lifts (sd:15493).
             state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"])
             state = edit_item(connection, item, {"parked": True}, who=who, expected_revision=state["revision"],
