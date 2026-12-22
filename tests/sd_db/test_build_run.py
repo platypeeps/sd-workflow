@@ -193,6 +193,14 @@ FAKE = textwrap.dedent('''
             closes = (plans / "close.txt").read_text().strip()
             git("-c", "commit.gpgsign=false", "commit", "-qm", f"fix: the rest\\n\\nCloses: sd:{closes}")
             mode = "unchanged"
+        if mode == "unread":  # sd:15482: checkout_guard could not read one command; the builder split it, no commit
+            line({"type": "user", "session_id": session, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+                 "content": "PreToolUse:Bash hook error: checkout_guard cannot read this command: it nests"}]}})
+            line({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
+                  "session_id": session, "result": "nothing to change", "permission_denials": [
+                      {"tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "f() { :; }"}}]})
+            sys.exit(0)
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -848,6 +856,45 @@ class Judge(unittest.TestCase):
         missing = self.lines()
         missing[-1] = json.dumps({k: v for k, v in json.loads(missing[-1]).items() if k != "permission_denials"})
         self.assertEqual(build_run.judge(missing)["state"], "unknown")
+
+    def test_a_run_past_the_guards_unread_command_passes(self):
+        """sd:15482: `checkout_guard` refuses a Bash command it cannot read, and the builder splits it and goes on.
+        A run that then ended success and end_turn passes and names the call; any other denial is a denial."""
+        unread = ("PreToolUse:Bash hook error: checkout_guard cannot read this command: it defines a function, and "
+                  "the reader does not follow functions, so it cannot tell whether it writes in a lane checkout")
+        lane = "PreToolUse:Bash hook error: /repos/x is a lane checkout: the lane and repo-sync own it"
+
+        def said(content, ident="toolu_1", error=True):
+            return json.dumps({"type": "user", "session_id": "s1", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": ident, "is_error": error, "content": content}]}})
+
+        def judged(*between, denials=("toolu_1",), tool="Bash", **final):
+            rows = [{"tool_name": tool, "tool_use_id": one, "tool_input": {"command": "f() { :; }"}}
+                    for one in denials]
+            init, result = self.lines(**{"stop_reason": "end_turn", "permission_denials": rows, **final})
+            return build_run.judge([init, *between, result])
+
+        passed = judged(said(unread))
+        self.assertEqual((passed["state"], passed.get("calls")), ("pass", "Bash `f() { :; }`"))
+        both = [said(unread), said(unread, "toolu_2")]
+        self.assertEqual(judged(*both, denials=("toolu_1", "toolu_2"))["state"], "pass")
+        for name, verdict in {
+            "a write in a lane checkout": judged(said(lane)),
+            "no refusal in the stream": judged(),
+            "one other denial beside it": judged(said(unread), said(lane, "toolu_2"), denials=("toolu_1", "toolu_2")),
+            "another call's refusal": judged(said(unread, "toolu_2")),
+            "a command that printed the words": judged(said(unread, error=False)),
+            "the words further in": judged(said(f"Exit code 1\n{unread}")),
+            "content of another shape": judged(said([{"text": unread}])),
+            "a message of another shape": judged(json.dumps({"type": "user", "message": "x"}), "[]", "not json"),
+            "another tool": judged(said(unread), tool="Write"),
+            "a denial with no id": judged(said(unread), denials=(None,)),
+            "a turn limit": judged(said(unread), subtype="error_max_turns", is_error=True),
+            "an error": judged(said(unread), is_error=True),
+            "another stop": judged(said(unread), stop_reason="max_tokens"),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(verdict["state"], "denied")
 
     def test_judge_skips_a_trailing_lifecycle_line(self):
         """Claude Code writes a command_lifecycle line after the result (build 168 read as unknown)."""
@@ -1734,6 +1781,17 @@ class Supervise(Case):
         self.plan(claude=["pass", "deny"], sd_review=["blocking", "clean"])
         ended = self.supervisor().run()
         self.assertEqual((ended.get("outcome"), len(self.calls("sd-review"))), ("denied", 1))
+
+    def test_a_fix_round_past_an_unread_command_is_no_denial(self):
+        """sd:15482: a fix round with nothing to commit lost its run to one command the guard could not read."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "unread"], sd_review=["blocking", "clean"])
+        ended = self.supervisor().run()
+        self.assertNotEqual(ended.get("outcome"), "denied")
+        self.assertTrue(self.db.execute("SELECT 1 FROM note WHERE item = ? AND body LIKE 'Build run % report:%' "
+                                        "AND body LIKE '%Denied on the way: Bash `f() { :; }`%'",
+                                        (self.items[0],)).fetchone())
 
     def test_a_line_of_another_session_blocks(self):
         self.press()
