@@ -1921,8 +1921,10 @@ class DropMemberReads(LaneFailedRepo):
             with self.subTest(body):
                 self.setUp()
                 items, run = self.lane_failed_bundle(cited=2)
-                add_note(self.db, items[0], "question",
-                         body.format(run=run["id"]) + "\nOption: A (Recommended)\nOption: B")
+                asked = add_note(self.db, items[0], "question",
+                                 body.format(run=run["id"]) + "\nOption: A (Recommended)\nOption: B")
+                # Asked before the claim: one since would set the lead itself aside (sd:13170).
+                self.db.execute("UPDATE note SET timestamp = '2000-01-01T00:00:00+00:00' WHERE id = ?", (asked,))
                 self.drop(run, items[1])
                 self.assertEqual(self.park_from(items[2]), ("ready", None))
 
@@ -1937,6 +1939,99 @@ class DropMemberReads(LaneFailedRepo):
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ? AND parent = ?",
                                          (items[2], run["build"])).fetchone()[0], "cancelled")
 
+    def queued(self, item):
+        return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                               (item,)).fetchone()[0]
+
+    def test_a_kept_member_whose_question_waits_is_set_aside_parked(self):
+        """sd:13170: a member asked a question while its bundle waited on Fix stayed in_progress, so the drop
+        kept it and queued it under the new lead, past its open question. It is set aside parked, as Retry."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[2], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertNotIn(f"sd:{items[2]}", self.closes(new))
+        self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+        self.assertEqual(self.queued(items[2]), 0)
+
+    def test_a_lead_whose_question_waits_is_set_aside_and_builds_fresh_once_answered(self):
+        """sd:13170, the lead too: set aside on its own question, it parks, and once answered its Build is a
+        fresh build alone, not a Retry of the old branch that holds the kept items' commits."""
+        items, run = self.lane_failed_bundle()
+        asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertEqual(self.park_from(items[0]), ("parked", "ready"))
+        add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
+        writes.transition(self.db, items[0], "ready", who="operator", unpark=True, reason="answered")
+        queued = build.queue_again(self.db, [items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [items[0]])
+        self.assertGreater(queued[0]["id"], run["build"])
+        self.assertIsNone(self.db.execute("SELECT parent FROM build WHERE id = ?", (queued[0]["id"],)).fetchone()[0])
+
+    def test_a_lead_set_aside_on_its_question_in_a_cancelled_bundle_builds_fresh(self):
+        """sd:13170 class pass: the lead of a cancelled bundle, set aside on its question, builds fresh once
+        answered, not as a Retry of the old branch that holds the kept items' commits."""
+        items, run = self.cancelled_bundle()
+        asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertEqual(self.park_from(items[0]), ("parked", "ready"))
+        add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
+        writes.transition(self.db, items[0], "ready", who="operator", unpark=True, reason="answered")
+        queued = build.queue_again(self.db, [items[0]], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [items[0]])
+        self.assertGreater(queued[0]["id"], run["build"])
+
+    def test_a_member_set_aside_on_its_question_parks_whatever_its_branch_field(self):
+        """Ruling #128377 on sd:13170: the set-aside loop took only an item still on the bundle's branch, so a
+        member whose branch field the operator cleared stayed blocked in the old bundle, never parked. Each is
+        taken by id; its run's block lifts, so the answer and Build take it alone (blocker of ruling #135522)."""
+        items, run = self.lane_failed_bundle(cited=2, asked=True)
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[2],))
+        self.drop(run, items[1])
+        self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+        self.assertTrue(self.db.execute("SELECT result FROM build WHERE item = ? AND parent = ?",
+                                        (items[2], run["build"])).fetchone()[0].startswith(build.ALONE))
+        asked = self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'question'", (items[2],)).fetchone()[0]
+        add_note(self.db, items[2], "decision", f"Ruling on note #{asked}: A")
+        writes.transition(self.db, items[2], "ready", who="operator", unpark=True, reason="answered")
+        self.assertEqual([entry["item"] for entry in build.queue_again(self.db, [items[2]], who="operator")],
+                         [items[2]])
+
+    def test_a_member_blocked_by_hand_off_the_bundle_branch_stays_blocked(self):
+        """Blocker of ruling #135522 on sd:13170: taken by id, a member the operator blocked by hand, its branch
+        field cleared, must not move to ready, open to auto-pickup: only its run's block lifts."""
+        items, run = self.lane_failed_bundle()
+        writes.transition(self.db, items[2], "blocked", who="operator", reason="waits on a vendor")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[2],))
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.park_from(items[2]), ("blocked", None))
+
+    def test_a_dropped_item_whose_question_waits_parks_and_does_not_queue(self):
+        """sd:13170: the dropped item queued alone past its own open question. It parks with the question's note,
+        and the kept items still split off."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
+        self.assertEqual(self.park_from(items[1]), ("parked", "ready"))
+        self.assertEqual(self.queued(items[1]), 0)
+
+    def test_dropping_an_item_a_teammate_holds_refuses_though_its_question_waits(self):
+        """sd:13170: a dropped item parked on its question skips the queue that refused a held item, so a
+        teammate's item (an `in_session` build) would move and park under them. The drop refuses first."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.db:
+            self.db.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'in_session')", (items[1],))
+        with self.assertRaisesRegex(DROP.DropRefused, "in_session build"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.unmade(run)
+        self.assertEqual(self.statuses(items), ["in_progress"] * 3)
 
     def test_a_kept_member_under_a_run_park_queues_again(self):
         """The kept members' move to ready read the raw status: one under a build's own park read `parked`,
