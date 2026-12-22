@@ -7579,9 +7579,10 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
-    def lead_capped(self, drop_item):
+    def lead_capped(self, drop_item, end=build.end):
         """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
-        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
+        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113).
+        `end` stands in for `build.end`, the run's last write."""
         self.runs_before(1, members=2)
         record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
             "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
@@ -7589,7 +7590,8 @@ class ItemCap(Case):
         drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
         drop.drop_item.side_effect = drop_item(drop)
         hosts = build.lane_hosts(self.db)
-        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop), \
+                mock.patch.object(build, "end", end):
             ended = self.supervisor().run()
             self.assertEqual(ended["outcome"], "blocked", ended)
             self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
@@ -7614,6 +7616,37 @@ class ItemCap(Case):
                                (self.items[0],)).fetchone()["body"]
         self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
         self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
+
+    def test_a_tick_before_the_run_ends_leaves_its_split_for_later(self):
+        """sd:15193, advisory 1: `capped_end` records the split before `finish` ends the run, so a tick in that
+        window read a run with no outcome, resolved the record and dropped nothing, ever."""
+        hosts = build.lane_hosts(self.db)
+        real = build.end
+
+        def end(*args, **kwargs):
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "a live run splits nothing")
+            return real(*args, **kwargs)
+
+        drop = self.lead_capped(lambda drop: None, end)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_split_refused_by_an_answer_says_the_answer_rules_the_bundle(self):
+        """sd:15193, advisory 2: an answer given before the tick refuses the split, and the note said the
+        answered question still held the bundle."""
+        def answered(drop):
+            def refuse(*args, asked, **kwargs):
+                add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: 1: fix - an input")
+                raise drop.DropRefused(f"Drop refused: note #{asked} is no open round-cap question")
+            return refuse
+
+        self.lead_capped(answered)
+        [question] = self.questions()
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertNotIn("holds the whole bundle", said)
+        self.assertIn(f"Question note #{question['id']} is answered: its ruling covers the whole bundle", said)
 
     def test_all_capped_drops_nothing(self):
         """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for

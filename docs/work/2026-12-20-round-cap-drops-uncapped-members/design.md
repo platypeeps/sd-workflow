@@ -35,8 +35,10 @@ its old commits named in a note. The capped members stay on a new lead.
 2. A blocked run keeps its lease until the reap reads its supervisor gone
    (`_release`), and a drop refuses a held run. So the dispatch tick runs
    the split, after its reap: `split_capped` takes each open record of a
-   released run of this host. It resolves the record first, then calls
-   `drop_item(..., also=..., asked=N)` once. `N` is the run's question.
+   released run of this host, and leaves a live run's record alone: the
+   record lands before `finish` ends the run. It resolves the record
+   first, then calls `drop_item(..., also=..., asked=N)` once. `N` is the
+   run's question.
 3. `drop_plan` takes a set: `item` plus `also`. Each one must be a member of
    the same ended bundle. The kept members are the rest, under the new lead.
    `asked` names the one question the waits checks pass over. It must be the
@@ -46,7 +48,8 @@ its old commits named in a note. The capped members stay on a new lead.
    resolves question `N`, cancels each dropped row, queues the kept rows under
    the new lead and queues each dropped item alone, with its own note.
 5. A refused split writes one comment on the lead and leaves the question
-   open: the bundle waits whole, as before.
+   open: the bundle waits whole, as before. If an answer refused it, the
+   comment says the ruling covers the whole bundle.
 
 The new lead's first run checks the kept work without the dropped members
 (the drop's finding), then reviews. Past the cap it asks the round-cap
@@ -69,6 +72,7 @@ the wrong lines. The cost is one builder run and one review on the new lead.
 | Step | State moved | Failure | Recovery | Test |
 |---|---|---|---|---|
 | ask | question on lead | supervisor stops | `once` asks no twice; question stands, bundle whole | existing cap tests |
+| ask | record, run live | tick before `finish` ends the run | record waits for a later tick | test_a_tick_before_the_run_ends_leaves_its_split_for_later |
 | end | run blocked, lease held | tick before the release | record waits for a later tick | test_a_held_run_splits_only_once_the_reap_releases_it |
 | tick | record resolved | stop before the drop | no split; question stands, bundle whole | test_a_held_run_splits_only_once_the_reap_releases_it |
 | tick | nothing | a member waits on its own question | asked since the claim: set aside, parked; older: kept | test_a_member_with_an_open_question_is_not_split_off |
@@ -77,6 +81,7 @@ the wrong lines. The cost is one builder run and one review on the new lead.
 | reserve | reserved build row | stop after | existing: drop_release on refusal | existing drop tests |
 | split | new branch, worktree | cherry-pick fails | undo_split removes both, row released | existing drop tests |
 | writes | rows, question | plan changed or question answered meanwhile | refused in the transaction; split undone; question stands | test_an_answer_before_the_writes_refuses_the_split |
+| plan | nothing | question answered before the tick | refused; comment says the ruling covers the bundle | test_a_split_refused_by_an_answer_says_the_answer_rules_the_bundle |
 | writes | rows, question | commit lands | dropped items queued alone, kept on new lead, question resolved | test_a_capped_run_drops_its_uncapped_members |
 | replay | none | a second tick | the record is resolved; no second split | test_a_held_run_splits_only_once_the_reap_releases_it |
 ```
