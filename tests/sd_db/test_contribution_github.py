@@ -104,6 +104,17 @@ class PullCollection(unittest.TestCase):
         result = api.observation()
         self.assertEqual([row["maintainer"] for row in result["events"]], [False, False, True])
 
+    def test_a_malformed_thread_id_hides_no_maintainer_comment(self):
+        # sd:14406: the collector reads no thread id, so a bad one cannot fold a comment into another.
+        api = Api()
+        api.rows[ROOT + "/pulls/7/comments?per_page=100"] = [
+            {"id": number, "user": {"id": 2, "login": "maintainer", "type": "User"}, "body": "Please rename",
+             "updated_at": AT, "author_association": "MEMBER", "in_reply_to_id": reply}
+            for number, reply in ((5, "x"), (6, -1), (7, 6), (8, None))]
+        events = api.observation()["events"]
+        self.assertEqual([(row["id"], row["maintainer"]) for row in events],
+                         [(f"inline:{number}:{AT}", True) for number in (5, 6, 7, 8)])
+
     def test_a_listed_login_is_no_maintainer_on_every_comment_path(self):
         # pack sd:8148: the issue thread, the review thread and a review's own body all carry the association.
         api = Api()

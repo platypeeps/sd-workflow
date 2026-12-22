@@ -12,7 +12,8 @@ dashboard, the runner.
 
 **`platypeeps/sd-workflow`** is public and holds the commands that work
 gets done with: `sd`, `sd-review`, `sd-check`, `sd-ship`, `sd-status`,
-`sd-docs-lint`, `sd-research-kit`, and the skills and standards they enforce.
+`sd-docs-lint`, and the skills and standards they enforce. A plugin adds its own:
+the research plugin holds `sd-research-kit` and the research-repo standard.
 
 Neither is copied into the other. `local-bin-links` symlinks the system checkout's
 tools onto `PATH`; the pack's installer links the pack's commands, and

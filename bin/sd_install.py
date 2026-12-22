@@ -1086,7 +1086,7 @@ def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = N
     copy; it is kept as it is, inode and all. "Recorded" is a symlink still at
     the target `recorded`, the receipt's link rows, names for that path: an
     earlier install made it, `prune_links` could remove it, so this run may
-    retarget it. Only the serving tree passes `recorded` (sd:3141). Anything
+    retarget it. Other checkouts than the serving tree pass only their own (sd:3141, sd:13594). Anything
     else at the path -- a regular file, a dangling link, a link into another
     checkout no row names -- is foreign, and one foreign entry refuses the
     whole run. The plan runs first thing in `cmd_user`, before the library is
@@ -1846,7 +1846,7 @@ def cmd_user(ctx: Context, out) -> int:
     plans = link_plan(ctx.checkout, bin_dir, {
         row["path"]: row["target"] for row in owned_entries(recorded)
         if row.get("kind") == "link" and isinstance(row.get("path"), str) and isinstance(row.get("target"), str)
-    } if serving else None, plugins.bins)
+        and (serving or Path(row["target"]).resolve().is_relative_to(ctx.checkout.resolve()))}, plugins.bins)
     for plan in plans:
         if plan.state == "foreign":
             print(

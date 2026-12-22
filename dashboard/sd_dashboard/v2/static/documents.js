@@ -268,7 +268,7 @@ function registerCommands() {
   C.register(
     { id: 'document.render', on: 'document', label: 'Render', does: 'Renders this research page again in its checkout.', key: 'r', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: o => o.stale && rootOf(o).research,
       when: o => !rootOf(o).research ? 'not a research repo: no source renders this page'
-        : !rootOf(o).render ? `${checkoutOf(o)} is not a research checkout under the repo root, so the dashboard cannot run its render`
+        : !rootOf(o).render ? `${checkoutOf(o)} is not a research checkout under the repo root, or the research plugin is not registered, so the dashboard cannot run its render`
         : RENDERING ? `a render is running now (run ${RENDERING})` : true,
       cli: o => `cd ${shq(checkoutOf(o))} && sd-research-kit render`, sends: o => `POST /api/research/render {"repo": "${rootOf(o).render}"}`,
       run: o => window.shell.post('/api/research/render', { repo: rootOf(o).render }).then(run => { RENDERING = run.id; followRender(run, o); return `Rendering ${o.title} · run ${run.id}`; }, refused) },
