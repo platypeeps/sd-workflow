@@ -3048,12 +3048,12 @@ def _makefile_entrypoints(root: pathlib.Path) -> Detection | None:
     commands = {name: ["make", name] for name in CHECK_NAMES if name in targets}
     if not commands:
         return None
-    # One that hands every check and its precheck to ci-buildtools yields to scripts that run each (sd:15245).
-    if all(sd_makefile.hands_off(path, name) for name in {*commands, *({PRECHECK_NAME} & targets)}):
+    # With no precheck, one that hands every check to ci-buildtools yields to scripts that run each (sd:15245).
+    if PRECHECK_NAME not in targets and all(sd_makefile.hands_off(path, name) for name in commands):
         with contextlib.suppress(ConfigError):  # a package.json that does not read keeps make
             npm = _package_json_entrypoints(root)
-            if npm is not None and ("check" in npm.commands or set(_runs(commands)) <= set(npm.commands)):
-                return None
+            if npm and set(commands) <= set(npm.commands) and set(_runs(commands)) <= set(_runs(npm.commands)):
+                return npm
     return Detection(
         source="makefile",
         origin=path,

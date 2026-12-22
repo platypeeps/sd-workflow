@@ -724,19 +724,34 @@ class EntrypointTests(Fixture):
             "a real recipe": ({"Makefile": "test:\n\tnpx jest\n", "package.json": scripts}, "makefile"),
             "one real of two": ({"Makefile": delegating + "lint:\n\tnpx eslint .\n", "package.json": scripts},
                                 "makefile"),
-            # Review of build/sd-4670: npm must run every check make would, and no precheck of make's own is lost.
+            # Review of build/sd-4670: npm must run every check make would, and a precheck has no npm script.
             "a check with no script": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
                                         "package.json": json.dumps({"scripts": {"test": "jest"}})}, "makefile"),
+            "a script for each check": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                         "package.json": scripts}, "package.json"),
+            # sd:15398: `sd-check` runs an aggregate `check` alone, and this one runs no lint.
             "an aggregate script": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
-                                     "package.json": json.dumps({"scripts": {"check": "npm t"}})}, "package.json"),
+                                     "package.json": json.dumps({"scripts": {"check": "npm t"}})}, "makefile"),
+            "an aggregate beside each script": (
+                {"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                 "package.json": json.dumps({"scripts": {"check": "npm t", "test": "jest", "lint": "eslint ."}})},
+                "makefile"),
+            "an aggregate make has too": (
+                {"Makefile": delegating + "check:\n\tmake -f ci-buildtools/Makefile check\n",
+                 "package.json": json.dumps({"scripts": {"check": "npm t", "test": "jest"}})}, "package.json"),
             "a precheck of its own": ({"Makefile": delegating + "precheck:\n\tnpx eslint .\n",
                                        "package.json": scripts}, "makefile"),
             "a precheck handed off": ({"Makefile": delegating + "precheck:\n\tmake -f ci-buildtools/Makefile lint\n",
-                                       "package.json": scripts}, "package.json"),
+                                       "package.json": scripts}, "makefile"),  # sd:15399
+            "a Taskfile of its own": ({"Makefile": delegating, "package.json": scripts,
+                                       "Taskfile.yml": "tasks:\n  lint:\n    cmds:\n      - echo l\n"},
+                                      "package.json"),  # sd:15494
         }
         for label, (files, source) in cases.items():
             with self.subTest(label):
-                self.assertEqual(sd_lib.detect_entrypoints(self.repo_with(files)).source, source)
+                found = sd_lib.detect_entrypoints(self.repo_with(files))
+                self.assertEqual(found.source, source)
+                self.assertEqual(found.precheck, ["make", "precheck"] if "\nprecheck:" in files["Makefile"] else None)
 
     def test_the_local_block_wins(self) -> None:
         root = self.make_repo()
