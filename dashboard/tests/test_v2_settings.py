@@ -1086,6 +1086,20 @@ class ThePluginControls(unittest.TestCase):
         self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "update", "name": "/example/alpha"}, 64]])
         self.assertEqual(out["out"], "Not updated: sd plugin update aa refused: not in a git checkout")
 
+    def test_a_plugin_action_redraws_the_plugin_sections_only_so_an_unsaved_list_edit_stays(self):
+        """Review of build/sd-4700: a plugin action read the page again and redrew every section, so a Dashboard list
+        typed and not saved was lost, even when the action failed. It redraws the plugin parts alone now."""
+        doc = {**PLUGINS_DOC, "dashboard": [{"key": "dashboard.realms", "value": "", "lines": True, "source": "unset",
+                                             "description": "Realms.", "digest": "d"}], "dashboard_reason": ""}
+        body = ("ELS.dashboard.html = 'UNSAVED EDIT'; ELS.fleet.html = 'FLEET AS SHOWN'; ELS.plugins.html = 'OLD KEYS';"
+                + self.click("plugin-list", {"update": "/example/alpha", "label": "aa"})
+                + " R.dashboard = ELS.dashboard.html; R.fleet = ELS.fleet.html; R.keys = ELS.plugins.html;")
+        out = self.run_page(body, self.answer("[400, { error: 'sd plugin update aa refused: not in a git checkout' }]", doc))
+        self.assertEqual(out["out"], "Not updated: sd plugin update aa refused: not in a git checkout")
+        self.assertEqual((out["R"]["dashboard"], out["R"]["fleet"]), ("UNSAVED EDIT", "FLEET AS SHOWN"))
+        self.assertNotEqual(out["R"]["keys"], "OLD KEYS")
+        self.assertEqual(out["gets"], ["/api/settings"] * 2)
+
     def test_remove_asks_first_and_a_no_posts_nothing(self):
         out = self.run_page(self.click("plugin-list", {"remove": "/example/beta", "label": "bb"}), self.answer("[200, {}]"), confirm="false")
         self.assertEqual(out["confirms"], ["Remove bb?"])
