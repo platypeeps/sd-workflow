@@ -49,9 +49,9 @@ from .writes import (
     unpark,
 )
 
-#: The question the dashboard's realm sweep asks about an answered wait (sd:13023), and its two options. Here, with
+#: The question the mail plugin's realm sweep asks about an answered wait (sd:13023), and its two options. Here, with
 #: the one function that records an answer, so every way of answering it (the dashboard's Answer, `sd task note
-#: --answers`) closes the wait the same way; `realm_sweep` writes the question from this template.
+#: --answers`) closes the wait the same way; `sd_mail_realm_sweep` writes the question from this template.
 SWEEP_CLOSE, SWEEP_KEEP = "Close it", "Keep waiting"
 SWEEP_WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
                        "asked answered what you asked.\nOption: " + SWEEP_CLOSE + " (Recommended)\nOption: " + SWEEP_KEEP)

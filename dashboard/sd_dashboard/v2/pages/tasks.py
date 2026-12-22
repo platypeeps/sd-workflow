@@ -1,7 +1,7 @@
 """Tasks (sd:2124): the page's rows and one item's Details, read as v1 /backlog and /item/<id> read them. The page
 takes v1's status, age, active, q and page filters, which Operations > Progress linked until sd:3402 (sd:2589). The old /backlog
 address is a 404 since sd:11307. The Personal and Work views' Run sweep posts /api/tasks/sweep (sd:5096,
-sd:5097), which starts that realm's sweep in the background; GET /api/tasks/sweep/status reads both realms' last runs.
+sd:5097), which has the mail plugin start that realm's sweep in the background; GET /api/tasks/sweep/status reads both realms' last runs.
 Start next (sd:5107) reads its plan at `/api/tasks/start-next` and posts the items it showed to
 `/api/tasks/start-next/run` (`start_next`). The palette's why search (pack sd:6019) reads `/api/why?q=`: a path or a
 rule's text, to the items whose pages say why (`why_search`). Build (pack sd:6095) reads its dialog's plan at
@@ -73,15 +73,15 @@ def _why(read):
 
 
 def _sweeps(read):
-    from ... import sweep
+    from ... import tasks_screen
 
-    return {realm: sweep.status(realm) for realm in sweep.REALMS}
+    return tasks_screen.sweeps()
 
 
 def _run_sweep(payload, principal):
-    from ... import sweep
+    from ... import tasks_screen
 
-    return sweep.request_realm(dict(payload))
+    return tasks_screen.mail_module("sd_mail_sweep").request(dict(payload))
 
 
 PAGE = Page(

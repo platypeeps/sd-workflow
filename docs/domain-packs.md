@@ -78,6 +78,8 @@ run — `sd config get <prefix>.<key>`.
 
 All validators are in `lib/sd_pack/sd_main_manifest.py`. An empty block is refused rather than treated as
 absent — `"kinds": {}` is a block somebody meant to fill.
+A `null` under `skills`, `agents` or `bin` refuses too. `sd_install.py --user` then refuses and
+keeps what the plugin installed; it removes those files only when the key is left out.
 
 ### `kinds`
 

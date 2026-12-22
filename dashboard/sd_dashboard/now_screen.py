@@ -85,15 +85,15 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from sd_db import operations, progress, reads
+from sd_db import operations, progress, reads, repos
 from sd_db.errors import SdDbError
 from sd_db.lane_rows import WAITS_ON_PR
 
 from . import (
     active_sessions,
     job_failures,
+    pack_module,
     snooze,
-    today_mail,
     today_reports,
 )
 from . import fleet as fleet_module
@@ -1168,6 +1168,20 @@ def _teammate(connection: sqlite3.Connection, run: dict, clock: datetime) -> dic
             "worktree": run["work_path"], "branch": run["branch"]}
 
 
+def _mail(connection: sqlite3.Connection, now: str) -> dict:
+    """Your mail, from the mail plugin (sd:13652). Without it, a repo that names a mail alias makes the mail unread,
+    never none; with no such repo there is nothing to say."""
+    try:
+        return pack_module("sd_mail_today_mail").document(connection, now=now)
+    except ImportError as error:
+        why = str(error)
+    try:
+        wanted = any(repos.mail_aliases(connection, row["path"]) for row in repos.registered(connection))
+    except (SdDbError, sqlite3.Error):
+        wanted = True
+    return {"mail": [], "mail_more": 0, "mail_unread": [], "mail_error": why if wanted else ""}
+
+
 def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None, jev=None, herdr=None,
              lanes=None) -> dict:
     """The merged, ranked, banded rows, and what each source said if it said nothing.
@@ -1188,7 +1202,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `herdr` is its seam for the live agents.
     `observed` holds, for each fleet area the read came from the server's snapshot, when that area was read (`at`)
     and why its newest read failed (`stale`, else None); the page says both (sd:4955).
-    `mail` is Your mail (sd:4191), `today_mail.document`: the mail threads waiting on the operator under each repo's aliases,
+    `mail` is Your mail (sd:4191), the mail plugin's `sd_mail_today_mail.document` (`_mail`): the mail threads waiting on the operator under each repo's aliases,
     with `mail_more`, `mail_unread` and `mail_error` saying what is left out and why.
     `problems` and `briefs` are `today_reports.document`: the open reports that ask for a person, and the briefs of the
     last week not marked seen (a Today snooze), each with its `_more` and `_error`.
@@ -1239,7 +1253,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     observed = {area: {"at": found.get("observed"), "stale": found.get("stale")} for area, found in kept.items()
                 if isinstance(found, dict) and found.get("observed")}
     reported = today_reports.document(connection, now=now, snoozes=snoozes)
-    mail = today_mail.document(connection, now=now)
+    mail = _mail(connection, now)
     try:
         queue, sources["lane"] = (lanes or _lanes)(connection, now), ""
     except (OSError, ValueError, TypeError, KeyError, SdDbError, sqlite3.Error) as failure:

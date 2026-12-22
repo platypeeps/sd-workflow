@@ -332,14 +332,14 @@ class TheUnread(ReportsCase):
         self.assertEqual(self.dark(doc), {"dark:gate": ("broken", "gate", "gate could not be read", "sd gate status gave no answer")})
 
     def test_reports_or_mail_that_could_not_be_read_are_broken_rows(self):
-        from sd_dashboard import today_mail, today_reports
+        from sd_dashboard import now_screen, today_reports
 
         reports = {"problems": [], "problems_more": 0, "problems_capped": False, "problems_error": "database is locked",
                    "briefs": [], "briefs_more": 0, "briefs_error": "", "briefs_skipped": 0}
         mail = {"mail": [], "mail_more": 0, "mail_unread": [{"repo": "hoa", "reason": "alias board is not in aliases.conf"}],
                 "mail_error": ""}
         with mock.patch.object(today_reports, "document", return_value=reports), \
-                mock.patch.object(today_mail, "document", return_value=mail):
+                mock.patch.object(now_screen, "_mail", return_value=mail):
             doc = self.today()
         self.assertEqual(self.dark(doc), {
             "dark:reports": ("broken", "reports", "reports could not be read", "database is locked"),
@@ -363,7 +363,7 @@ class TheUnread(ReportsCase):
         """sd:5954: the dark rows a part read raised skipped the snooze, so they carried no `seen` and /api/snooze refused
         their Snooze. Each is split as Now's rows are: it carries a `seen`, a snooze holds it, and a snoozed one still
         names its lamp, so the lamp reads unknown (sd:5939)."""
-        from sd_dashboard import active_sessions, today_mail, today_reports
+        from sd_dashboard import active_sessions, now_screen, today_reports
         from sd_db import writes
         from test_now_screen import repo
 
@@ -379,7 +379,7 @@ class TheUnread(ReportsCase):
         cases = (("dark:lane", {"lanes": lane_down}), ("dark:gate", {"lanes": queue(gates={"error": "no answer"})}),
                  ("dark:repos", {"fleet": fleet}))
         with mock.patch.object(today_reports, "document", return_value=reports), \
-                mock.patch.object(today_mail, "document", return_value=mail), \
+                mock.patch.object(now_screen, "_mail", return_value=mail), \
                 mock.patch.object(active_sessions, "document", return_value=live):
             for row_id, seams in (*cases, ("dark:reports", {}), ("dark:mail", {}), ("dark:live", {})):
                 with self.subTest(row=row_id):

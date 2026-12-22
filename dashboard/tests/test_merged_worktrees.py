@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -363,6 +364,20 @@ class TheWrite(Merged):
         self.assertIn("a live session holds it", answer["refused"][0]["why"])
         self.assertTrue(held.is_dir())
         self.assertNotEqual(git("ls-remote", str(self.origin), "refs/heads/feat/held"), "")
+
+    def test_a_read_only_mention_past_two_hours_keeps_nothing_and_a_newer_one_or_a_write_does(self):
+        """sd:14984: a passing mention by another live session kept a merged, clean tree for a day."""
+        trees = {name: self.tree(name) for name in ("old", "new", "wrote")}
+        for name, hours, mark in (("old", 2.1, {"mention": True}), ("new", 1.9, {"mention": True}), ("wrote", 23, {})):
+            at = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(timespec="seconds")
+            sessions.beat(self.connection, f"session-{name}", machine=this_host(), cwd=None, now=at,
+                          found=[{**entry, **mark} for entry in sessions.worktrees([str(trees[name])])])
+        row = self.row()
+        assert row is not None
+        answer = self.write(row["id"], row["revision"])
+        self.assertEqual(answer["done"], ["origin/feat/old", str(trees["old"])])
+        self.assertEqual(sorted(entry["name"] for entry in answer["refused"]), sorted([str(trees["new"]), str(trees["wrote"])]))
+        self.assertEqual([tree.is_dir() for tree in trees.values()], [False, True, True])
 
     def test_the_pruning_sessions_own_hold_keeps_nothing(self):
         """sd:14659: a session read a merged tree by path, then ran `sd builds prune`; its own hold kept the tree.

@@ -398,7 +398,7 @@ window.TODAY_PINNED = [];
   const LISTED = ['open', 'suggested', 'parked', 'advisory'];
   const extOff = items => !qShow.has('external') && items.some(i => i != null && !!(TASKS.get(String(i)) || {}).external);
   // sd:12211 (operator 2026-12-04): Suggested, Advisories and Parked each show their rows and light their box; off, the box
-  // counts nothing. Parked is a ?show= key, off by default; Advisories is the setting row's toggle (sd:10915).
+  // counts nothing, and Parked's is not drawn (sd:15299). Parked is a ?show= key, off by default; Advisories is the setting row's toggle (sd:10915).
   const qOn = t => t === 'advisory' ? !advOff() : qShow.has(t);
   // sd:12211 (operator note #108870): a press on a Show filter's count shows that type's rows alone and turns the other
   // Show filters off; any other filter press ends it. qOnly is that type, '' when none.
@@ -868,7 +868,8 @@ window.TODAY_PINNED = [];
     // sd:12211: a box whose filter is off counts nothing and cannot be pressed; its title names the filter.
     const off = (box, label) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="false" aria-label="${`${label} off`}" disabled><span class="pip" title="${`${box}: Show ${label} is off`}">–</span></button>`;
     const said = (box, n) => qOn(box) ? `${n} ${box}` : `${box} off`;
-    const parkedPip = () => !qOn('parked') ? off('parked', 'Parked') : unread ? notRead('parked', 'Parked tasks') : pip('parked', g.n.parked, ' on');
+    // sd:15299 (operator 2026-12-21): Parked off draws no box; today.css then hides its head label.
+    const parkedPip = () => !qOn('parked') ? '' : unread ? notRead('parked', 'Parked tasks') : pip('parked', g.n.parked, ' on');
     const advPip = () => !qOn('advisory') ? off('advisory', 'Advisories') : unread ? notRead('advisory', 'Advisory items') : pip('advisory', g.n.advisory, ' on');
     const sugPip = s => !qOn('suggested') ? off('suggested', 'Suggested') : pip('suggested', s, ' on');
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
