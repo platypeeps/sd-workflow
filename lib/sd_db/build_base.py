@@ -112,9 +112,8 @@ def _in_group(alias: str = "build") -> str:
     its run skipped leaves the same way (`SKIPPED_ALONE`, lead review round 2 of sd:11248)."""
     return f"({alias}.parent IS NULL OR COALESCE({alias}.result, '') NOT LIKE '{ALONE}%')"
 def rides(member: str = "build", run: str = "runner_run") -> str:
-    """An SQL test that run `run` ran the build row `member`: its own, or its lead's while the row is in the
-    bundle (`_in_group`); a member that left it, on its own or skipped, only the lead's runs up to its
-    `run_count`, as `run` reads history (lead review round 5 of sd:11248)."""
+    """An SQL test that run `run` ran on row `member`'s branch: its own, or its lead's while in the bundle (a Fix
+    resumes a left-out member's branch), else up to its `run_count`, the last run that built it (sd:14930)."""
     return (f"({run}.build = {member}.id OR ({run}.build = {member}.parent "
             f"AND ({_in_group(member)} OR {run}.run <= {member}.run_count)))")
 
@@ -1181,13 +1180,14 @@ def _in_work_repo(connection, lead: int, status: str, *, retry: int | None = Non
 
 
 def _open_run(connection, lead: int, *, repo: str, owner: str, step: str, model: str, work: Path, stamp: str,
-              session_id: str | None = None, review_round: int | None = None) -> str:
-    """The lead's next run and its lease, numbered after every run the lead has, and each member's count moved to it."""
+              builds: Collection[int], session_id: str | None = None, review_round: int | None = None) -> str:
+    """The lead's next run and its lease, numbered after every run the lead has, and the count of the lead and
+    each row of `builds` moved to it; a row left out keeps its last run's, which `rides` reads (sd:14930)."""
     number = connection.execute("SELECT MAX(COALESCE((SELECT MAX(run) FROM runner_run WHERE build = ?), 0), "
                                 "run_count) + 1 FROM build WHERE id = ?", (lead, lead)).fetchone()[0]
-    # A member cancelled on its own keeps the count of the last run it was in, which `run` reads (sd:9222).
-    connection.execute(f"UPDATE build SET run_count = ? WHERE (id = ? OR parent = ?) AND scope = ? "
-                       f"AND {_in_group()}", (number, lead, lead, SCOPE))
+    ids = sorted({lead, *builds})
+    connection.execute(f"UPDATE build SET run_count = ? WHERE id IN ({', '.join('?' for _ in ids)}) AND scope = ? "
+                       f"AND {_in_group()}", (number, *ids, SCOPE))
     ident = uuid.uuid4().hex
     connection.execute(
         "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, start_step, "
