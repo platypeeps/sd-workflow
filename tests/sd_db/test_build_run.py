@@ -188,6 +188,11 @@ FAKE = textwrap.dedent('''
         if mode == "tidy":  # sd:15443: the tidy round removes its stray files and commits nothing
             git("clean", "-fdq")
             mode = "unchanged"
+        if mode == "tidy-close":  # sd:15443 review: a tidy round that commits the skipped item's work as delivered
+            git("add", "-A")
+            closes = (plans / "close.txt").read_text().strip()
+            git("-c", "commit.gpgsign=false", "commit", "-qm", f"fix: the rest\\n\\nCloses: sd:{closes}")
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -1928,6 +1933,53 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertIn("dirty", self.latest()["detail"])
         self.assertEqual(len(self.calls("claude")), 2)
+
+    def test_a_tidy_round_closes_no_item_the_builder_left_open(self):
+        """sd:15443 review: the tidy round committed the skipped member's unfinished edits with its trailer, so
+        enqueue would deliver it. A tidy commit closing an item no earlier commit closed blocks the run."""
+        self.press(2)
+        self.write_pr()
+        (self.plans / "close.txt").write_text(str(self.items[1]))
+        self.plan(claude=["skip-dirty", "tidy-close"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn(f"tidy round closed sd:{self.items[1]}", self.latest()["detail"])
+
+    def test_a_tidy_round_names_only_what_the_builder_left(self):
+        """sd:15443 review: a file in the worktree before the builder ran is not its leftover: the tidy brief
+        lists only the builder's, and a worktree dirty with older files alone gets no tidy round."""
+        self.press()
+        self.plan(claude=["dirty", "unchanged", "pass"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        real = supervisor.claude
+
+        def older_first(*args, **kwargs):
+            old = Path(self.bundle["work_path"]) / "older.txt"
+            if not old.exists():
+                old.write_text("before the builder\n")
+            return real(*args, **kwargs)
+
+        supervisor.claude = older_first
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        tidy = self.calls("claude")[1]["argv"]
+        brief = tidy[tidy.index("-p") + 1]
+        self.assertIn("partial.txt", brief)
+        self.assertNotIn("older.txt", brief)
+
+    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
+        self.press()
+        self.plan(claude=["pass", "unchanged"], sd_review=["clean"])
+        supervisor = self.supervisor()
+        real = supervisor.claude
+
+        def older_first(*args, **kwargs):
+            (Path(self.bundle["work_path"]) / "older.txt").write_text("before the builder\n")
+            return real(*args, **kwargs)
+
+        supervisor.claude = older_first
+        self.assertEqual(supervisor.run()["outcome"], "blocked")
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 1)
 
     def test_timeout_kills_group(self):
         """Failure table, Building: a hung builder's group is ended at the timeout; a fresh row retries once."""
