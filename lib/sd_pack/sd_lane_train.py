@@ -709,7 +709,7 @@ def train_members(entry: dict[str, Any], queue: Queue, size: int) -> list[dict[s
     members = [entry]
     for row in (row for row in rows if runnable(row) and row["id"] != entry["id"]):
         if len(members) >= size or merge_refusal(members[-1]) is not None or not tree_here(row, host) \
-                or TRAIN_SENT in row:  # its own claim settles that train first (`sent_train_settled`)
+                or TRAIN_SENT in row or row.get("resume"):  # `sent_train_settled` or `resumed_merge` at its own claim
             break
         members.append(row)
     return members if len(members) > 1 else []

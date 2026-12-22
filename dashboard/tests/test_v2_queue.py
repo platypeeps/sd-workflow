@@ -744,6 +744,25 @@ class TheRows(Lane, ScreenCase):
         who = {row["item"]: row["who"] for row in self.doc()["lanes"][0]["rows"] if row.get("item") in (5, 6)}
         self.assertEqual(who, {5: "reviewers @reviewer-a, @reviewer-b", 6: "reviewers: none requested"})
 
+    def waiting(self, item, code, **fields):
+        """A lane entry that stopped at the merge with `code`."""
+        return {"item": item, "title": f"Held {item}", "status": "failed", "step": "merge", "code": code,
+                "expected_head": "f" * 40, "reason": f"refused: {code}", "finished_at": "2026-09-06T11:00:00Z", **fields}
+
+    def test_a_merge_its_pull_request_holds_waits_on_the_pr(self):
+        """sd:15119: a running check and a missing approval read as a failed merge in Queue and Needs you."""
+        self.list(self.entries() + [self.waiting(5, "approval_required", reviewers=["@reviewer-a"]),
+                                    self.waiting(6, "ci_pending"), self.waiting(7, "ci_not_passing")])
+        doc = self.doc()
+        rows = {row["item"]: (row["waits"], row["who"]) for row in doc["lanes"][0]["rows"]
+                if row.get("item") in (5, 6, 7) and row["state"] == "blocked"}
+        self.assertEqual({item: waits for item, (waits, _) in rows.items()}, {5: True, 6: True, 7: False})
+        self.assertEqual((rows[5][1], rows[6][1]), ("reviewers @reviewer-a", "checks"))
+        needs = {row["item"]: (row["rank"], row["what"].split(" ", 2)[2]) for row in now_screen.lane_rows(doc["lanes"])}
+        self.assertEqual({item: needs[item] for item in (5, 6, 7)},
+                         {5: (now_screen.ATTENTION, "waits on PR"), 6: (now_screen.ATTENTION, "waits on PR"),
+                          7: (now_screen.FAILED, "blocked at merge")})
+
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the
         # revision must read each blocked entry's head too, or Approve would grant a head the page never showed.
@@ -4797,6 +4816,25 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         tally = self.run_view("R.tally = ELS['queue-tally'].html;")["R"]["tally"]
         self.assertIn("<span>1 blocked</span>", tally, "in review, it is not blocked in the headline either")
         self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", tally)
+
+    def test_a_merge_its_pull_request_holds_draws_a_wait_not_a_failure(self):
+        """sd:15119: the row said `failed at merge` in the failure tone; a real failure beside it still does."""
+        def held(item, code):
+            return {"item": item, "title": f"Held {item}", "status": "failed", "step": "merge", "code": code,
+                    "expected_head": "f" * 40, "reason": f"refused: {code}", "finished_at": NOW}
+        self.list(self.entries() + [held(5, "approval_required"), held(6, "ci_pending"), held(7, "ci_not_passing")])
+        html = self.run_view("open('system'); R.html = ELS.queue.html;")["R"]["html"]
+        rows = {}
+        for item in (5, 6, 7):
+            [rows[item]] = re.findall(rf'<tr class="child" data-type="blocked" data-id="entry:[^"]*:{item}".*?</tr>', html, re.S)
+        for item in (5, 6):
+            self.assertIn(" · waits on PR · ", rows[item])
+            self.assertNotIn("failed at merge", rows[item])
+            self.assertNotIn("g-warning", rows[item])
+        self.assertIn("<b>awaiting review</b> · ", rows[5])
+        self.assertNotIn("awaiting review", rows[6], "a running check waits on no person")
+        self.assertIn(" · failed at merge · ", rows[7])
+        self.assertIn("g-warning", rows[7])
 
     def observe(self, number, *, author, why, requested=(), repo="example/anvil", state="open", reviews=(),
                 draft=False):

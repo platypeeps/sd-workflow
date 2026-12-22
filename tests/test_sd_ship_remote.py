@@ -339,6 +339,35 @@ class ReadyCase(unittest.TestCase):
             f"repos/fixture/repo/commits/{HEAD}/check-runs?filter=latest")
         self.assertEqual(requested[0], f"repos/fixture/repo/compare/main...{HEAD}")
 
+    def test_a_blocked_pull_request_with_a_malformed_check_record_is_refused_not_a_traceback(self) -> None:
+        """sd:15119: `blocked` reads the check records, and GitHub documents a run's `app` as nullable. A null `app`
+        and a record that is no object raised `AttributeError`; `blocked` keeps its own refusal instead."""
+        run = {"name": "check", "head_sha": HEAD, "status": "in_progress", "conclusion": None}
+        bound = protection_document(required_status_checks={"strict": True, "checks": [{"context": "check", "app_id": 7}]})
+        for label, protection, runs, statuses, code in (
+            ("null app", bound, [{**run, "app": None}], [], "merge_rules_unconfirmed"),
+            ("null app beside the bound one", bound, [{**run, "app": None}, {**run, "app": {"id": 7}}], [], "ci_pending"),
+            ("null app, any app", protection_document(), [{**run, "app": None}], [], "ci_pending"),
+            ("null run", protection_document(), [None], [], "merge_rules_unconfirmed"),
+            ("null status", protection_document(), [], [None], "merge_rules_unconfirmed"),
+            ("text status", protection_document(), [], ["pending"], "merge_rules_unconfirmed"),
+        ):
+            with self.subTest(shape=label):
+                remote = StubbedGitHub(None)
+                answers = {"check-runs": {"check_runs": runs}, "statuses": statuses}
+                remote.api = lambda path, _answers=answers, **_: _answers[  # type: ignore[method-assign]
+                    re.split(r"[/?]", path)[5]]
+                with self.assertRaises(sd_ship_remote.Refusal) as caught:
+                    remote.ready(pull_document(mergeable_state="blocked"), HEAD, "main", protection)
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
+
+    def test_a_page_with_a_record_that_is_no_object_is_not_enumerated(self) -> None:
+        """sd:15119: every reader of a page calls `.get` on its records, so the page refuses as a non-list does."""
+        for rows in ([None], [{"name": "check"}, "check"], [[]]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(
+                    sd_ship_remote.Refusal, "^GitHub did not enumerate repos/fixture/repo/pulls$"):
+                StubbedGitHub(rows).pages("repos/fixture/repo/pulls")
+
 
 # --------------------------------------------------------------------------
 # Rulesets: the second mechanism the gate reads (sd:1327, sd:1323)

@@ -166,6 +166,7 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
     train runs at `step: prepare` and writes `step: train` just before its
     merge, so a kill in it puts the entry back for its next prepare, which
     reconciles a landed train (sd:9923); only a lone merge takes `merge`.
+    An entry a retry resumes at the merge starts there (`resumed_merge`).
     """
     worktree, item, logs = pathlib.Path(entry["worktree"]), entry["item"], queue.lane / "logs"
     if not at_head(worktree, entry["expected_head"]):
@@ -174,6 +175,10 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
     if left is not None:
         return left
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    if entry.get("resume") == "merge":
+        resumed = resumed_merge(entry, worktree, ship, advance, logs / f"merge-{item}-{stamp}.log", renewed, deadline)
+        if resumed is not None:
+            return resumed
     shot = draw_shots(worktree, logs / f"shots-{item}-{stamp}")
     if shot.get("shots"):
         entry = {**entry, "body": with_shots(str(entry.get("body") or ""), shot["shots"])}
@@ -199,6 +204,34 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
         return {**fields, **refused}
     return {**fields, **merge_step(entry, worktree, ship, str(prepared.get("head")), landing,
                                    logs / f"merge-{item}-{stamp}.log", renewed, deadline)}
+
+
+#: The merge refusals that no retry of the same head passes: only a prepare catches it up or reviews it again.
+#: `prerequisite_failed` is a refusal with no code of its own, a review receipt that no longer stands among them, so
+#: it prepares as every retry did before sd:15119; an approval, a check and a GitHub fault each have a code.
+NEEDS_PREPARE = ("base_moved", "merge_conflict", "prepare_required", "gate_not_run", "review_binding_moved",
+                 "closing_set_stale", "rebase_tip_stale", "prerequisite_failed")
+
+
+def resumed_merge(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, advance: Callable[..., None],
+                  merge_log: pathlib.Path, renewed: Callable[[], None], deadline: float) -> dict[str, Any] | None:
+    """The merge alone, at the head the pull request holds, for a retry of an entry that stopped there (sd:15119).
+
+    No prepare runs, so no amend or catch-up moves the head an approval is
+    for, and no train takes it. None when the merge answers that this head
+    cannot land without a prepare (`NEEDS_PREPARE`): the entry goes back to
+    `step: prepare`, and the ordinary run follows.
+    """
+    refused = merge_refusal(entry)
+    if refused is not None:
+        return {"status": "prepared", "head": entry["expected_head"], **refused}
+    advance()
+    merged = merge_step(entry, worktree, ship, entry["expected_head"], None, merge_log, renewed, deadline)
+    if merged.get("code") in NEEDS_PREPARE:
+        advance("prepare")
+        renewed()
+        return None
+    return {"log_host": this_host(), "head": entry["expected_head"], **merged}
 
 
 #: Whether `sd-ship merge` failed on a GitHub fault a retry in place may pass; `sd-ship` owns the test (sd:12215).

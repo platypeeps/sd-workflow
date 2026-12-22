@@ -1115,7 +1115,8 @@ def advance(queue: Queue, entry: dict[str, Any], token: str, step: str = "merge"
             members: list[dict[str, Any]] | None = None, train: dict[str, str] | None = None) -> str:
     """The before-merge write: `step` and the merge lease, while `token` holds the entry on the lane host.
 
-    `step` is `merge` before a lone merge and `train` before a train's
+    `step` is `merge` before a lone merge, `prepare` after a resumed merge
+    that needs one (`resumed_merge`, sd:15119), and `train` before a train's
     merge, which reclaim puts back to pending (sd:9923). Each of the
     train's `members` must still be runnable at its queued head in the
     same transaction, or `TRAIN_LEFT` refuses and nothing is written.
@@ -1164,6 +1165,8 @@ def advance(queue: Queue, entry: dict[str, Any], token: str, step: str = "merge"
             back_to_pending(row, expected, moved_off={"host": this_host(), "at": stamp_now()})
         else:
             row.update(step=step, lease_until=stamp_at(time.time() + MERGE_SECONDS + LANDING_SECONDS))
+            if step == "prepare":  # the resumed merge needs a prepare: a put-back after it runs one too (sd:15119)
+                row.pop("resume", None)
             if train:
                 row.update(expected_head=expected, **{TRAIN_SENT: train["branch"]})
                 row.pop("head_unknown", None)
