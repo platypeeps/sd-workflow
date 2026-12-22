@@ -1424,8 +1424,8 @@ class NoItemContracts(unittest.TestCase):
     def test_an_identity_read_asks_the_store_publication_asks_for_the_base(self):
         """Review of the declared-base advisories: a no-item command read `policy.base` from its `--database`
         store while publication read the machine's, so a record and its pull request could name two bases.
-        Only the opened store declares one here, `nightly` at the head; each identity read still measures
-        against main, where publication opens the pull request."""
+        Read outside a command here, so the machine's store answers (`sd_store`), not `self.connection`, which
+        alone declares `nightly`: each identity read measures against main, as publication would."""
         review_id = self.create()
         _git(self.remote.path, "update-ref", "refs/heads/nightly", self.head)
         upsert_repo(self.connection, str(self.root), remote=self.remote_url, managed=1)

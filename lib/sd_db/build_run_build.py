@@ -343,7 +343,17 @@ class BuildSteps:
                 "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules()}
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint()), "rules": self.rules(),
+                "jira": self.jira_line(items)}
+
+    def jira_line(self, items: list[int]) -> str:
+        """The brief's rule for the body's first line when one of `items` has a Jira key; "" for none (sd:14911)."""
+        keys = self.jira_keys(items)
+        if not keys:
+            return ""
+        named = ", ".join(f"{key} (sd:{item})" for item, key in keys.items())
+        return (f"  The body opens with one line that names the Jira key of each item you deliver, {named},\n"
+                "  with its epic and its plan step, as `Removal half of KEY-1 (step 7a)` does (sd:14911).\n")
 
     def rules(self) -> str:
         """The brief's line naming the test modules the worktree marks always-run; "" for none (sd:13937).
