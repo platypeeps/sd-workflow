@@ -140,6 +140,15 @@ def _id_list(fields: dict, key: str) -> list[int] | None:
     return None
 
 
+def cleared_waits(row) -> list[int]:
+    """The done ids an item row's `fields.cleared_waits` lists; `[]` when its fields or the key do not read."""
+    try:
+        fields = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return []
+    return (_id_list(fields, CLEARED_WAITS) or []) if isinstance(fields, dict) else []
+
+
 def restore_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str:
     """Put back each wait a done move cleared that holds again now `item` is reopened; a comment line, "" for
     none (review of sd:13586).
