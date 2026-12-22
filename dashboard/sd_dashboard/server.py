@@ -154,8 +154,9 @@ def _usage_kept(database):
 def _warm(database, kept, served_commit) -> None:
     """Start the slow reads in the background so the first page after a start finds them (sd:5064): each kept read, and
     Health's walkers and doctor, with the served commit each request passes: without it Services kept a stale row."""
-    from . import health_screen
+    from . import health_screen, secret_retry
 
+    secret_retry.start()  # sd:15442: an @secret dashboard.sh unset at start is read again a few times
     for one in kept:
         one.warm()
 
@@ -1695,8 +1696,7 @@ class DashboardServer(Listener):
             return
         # The probe takes a second or, with a slow git or Tailscale, up to its bound: on the accept loop every
         # request waited that long (sd:3530). A thread runs it; the next tick after it ends acts on its answer.
-        self.probing = threading.Thread(target=self._probe, args=(current,), daemon=True,
-                                        name="sd-dashboard-restart-probe")
+        self.probing = threading.Thread(target=self._probe, args=(current,), daemon=True, name="sd-dashboard-restart-probe")
         self.probing.start()
 
     def _probe(self, build):

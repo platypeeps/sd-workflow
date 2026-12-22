@@ -220,6 +220,7 @@ st_secret() {
 # st_source_env in two steps. A failing line of the file stops this script,
 # as before sd:11642. A ref that fails is unset and named on stderr, and the
 # command still runs: only a reader of that variable fails, as in sd_db.config.
+# `serve` reads each one again in the background (secret_retry.py, sd:15442).
 _st_source_file project-dashboard
 _st_resolve_refs "$SYSTEM_TOOLS_CONFIG/project-dashboard/.env" ||
     echo "dashboard.sh: unset, its @secret did not resolve: $ST_SECRET_FAILED" >&2
