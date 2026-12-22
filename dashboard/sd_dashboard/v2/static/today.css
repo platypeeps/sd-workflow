@@ -184,6 +184,8 @@
 @media (pointer: coarse) { .queue { --q-tile: var(--row-touch); } }
 .queue .keys { display: block; margin-top: var(--space-3xs); white-space: nowrap; }
 .queue .keys > abbr { display: inline-block; width: var(--q-tile); margin-right: var(--space-3xs); text-align: center; text-decoration: none; cursor: help; }
+/* sd:15299: with the Parked filter off no row draws the parked box, the last one, so its label goes too. */
+.queue:not(:has([data-tile="parked"])) .keys > abbr:last-child { display: none; }
 .queue .pip { display: inline-block; box-sizing: border-box; width: var(--q-tile); margin-right: var(--space-3xs); padding: 2px 0; text-align: center; border: var(--rule-hair) solid var(--color-rule-2); border-radius: var(--radius-sm); font: 400 var(--text-xs)/1.2 var(--font-data); font-variant-numeric: tabular-nums; color: var(--color-muted); }
 .queue .pip.on { border-color: var(--color-accent); color: var(--color-ink); }
 .queue .pip.warn { background: var(--color-warning-lamp); border-color: transparent; color: var(--color-warning-ink); }
