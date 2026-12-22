@@ -87,7 +87,7 @@ def _suggest(payload, principal):
 def _piece(payload, principal):
     import re
 
-    from sd_db import writing
+    from sd_db import reads, writing
 
     from ... import review_screen
 
@@ -100,7 +100,7 @@ def _piece(payload, principal):
     def write(connection):
         # The piece lands in the idea's own repository, the plugin's that filed it; a row with none takes the one
         # repository that registers pieces. The revision check in `promote` refuses a row that moved since this read.
-        found = connection.execute("SELECT repo FROM item WHERE id = ?", (payload["item"],)).fetchone()
+        found = reads.item_by_id(connection, payload["item"])
         # A blank slug is the title's (`writing._slug`); the library refuses one that is not YEAR/SLUG-safe.
         return writing.promote(connection, payload["item"], slug=(slug or "").strip() or None,
                                repo=found["repo"] if found else None, who=principal,
