@@ -74,6 +74,9 @@ from .build_run_base import (
     MAX_TURNS,
     PRECEDES,
     PROVIDER,
+    TIDIED,
+    TIDY,
+    TIDY_LINES,
     TIMEOUT_SECONDS,
     Adopted,
     Cancelled,
@@ -158,6 +161,8 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
 MODELS_MAX = 8
 #: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
 MIXED = " + "
+#: How `unfinished` names a worktree the builder left dirty, its path and ` dirty` next.
+DIRTY = "the builder left worktree "
 
 
 def reported_model(final: dict) -> str | None:
@@ -621,6 +626,12 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                                                      f"Build run {self.ident} report:\n{final['result'][:8000]}"
                                                      f"{denied}"))
             problem = self.unfinished()
+            if problem.startswith(DIRTY) and TIDIED not in self.marks:
+                # sd:15443: one round on the builder's own session commits or cleans what it left, rather
+                # than blocking the bundle; marked first, so a replay of that round runs no third.
+                self.marks.add(TIDIED)
+                return self.claude(self.tidy_brief(), session=session or self.fresh()["session_id"], then=then,
+                                   role=role, model=model, fallback=fallback)
             # A builder that skipped every item with a question left no
             # commit on purpose: the run waits on the answers (sd:9219).
             items = [self.lead, *self.others]
@@ -699,7 +710,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         """Why a passing builder's worktree is not done: dirty, or no commit ahead of the base; empty when done."""
         try:
             if _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip():
-                return f"the builder left worktree {self.work} dirty"
+                return f"{DIRTY}{self.work} dirty"
             try:
                 base = self.base()
             except Unlisted:  # a wrong yes on a stacked branch ends at the review, which reads the base again
@@ -708,6 +719,15 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         except Unread as unread:
             return f"the worktree was not read: {unread}"
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
+
+    def tidy_brief(self) -> str:
+        """The tidy round's brief (sd:15443): the worktree's status lines, the first `TIDY_LINES` of them."""
+        try:
+            lines = _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).splitlines()
+        except Unread as unread:
+            lines = [f"(not read: {unread})"]
+        more = [f"... and {len(lines) - TIDY_LINES} more"] if len(lines) > TIDY_LINES else []
+        return TIDY.format(worktree=self.work, status="\n".join(lines[:TIDY_LINES] + more))
 
     def base(self) -> str:
         """`origin/<branch>` the review, checks and brief measure the branch from: a stacked pull request's base

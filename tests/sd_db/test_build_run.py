@@ -185,6 +185,9 @@ FAKE = textwrap.dedent('''
             named = re.search(r"JSON list to `([^`]+)`", sys.argv[sys.argv.index("-p") + 1])
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
             mode = "unchanged"
+        if mode == "tidy":  # sd:15443: the tidy round removes its stray files and commits nothing
+            git("clean", "-fdq")
+            mode = "unchanged"
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
@@ -267,7 +270,7 @@ FAKE = textwrap.dedent('''
         trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
-        if mode == "skip-dirty":  # the last item's edits, left unstaged after the lead's commit
+        if mode in ("skip-dirty", "dirty"):  # the last item's edits, left unstaged after the lead's commit
             Path("partial.txt").write_text("half done\\n")
         if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
@@ -1903,6 +1906,28 @@ class Supervise(Case):
         supervisor.unfinished = dirty
         self.assertEqual(supervisor.run()["outcome"], "blocked")
         self.assertIn("dirty", self.latest()["detail"])
+
+    def test_a_dirty_worktree_gets_one_tidy_round_on_the_builder_session(self):
+        """sd:15443: a passing builder that left a stray file is resumed once to commit or clean it, and the run
+        goes on to its review and enqueue instead of blocking the bundle for a hand Retry."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["dirty", "tidy"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        builders = self.calls("claude")
+        self.assertEqual(len(builders), 2)
+        tidy = builders[1]["argv"]
+        self.assertIn("--resume", tidy)
+        self.assertIn("partial.txt", tidy[tidy.index("-p") + 1])
+
+    def test_a_worktree_still_dirty_after_its_tidy_round_blocks(self):
+        """sd:15443: the tidy round runs once; a worktree it left dirty blocks the run as before."""
+        self.press()
+        self.plan(claude=["dirty", "unchanged", "unchanged"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 2)
 
     def test_timeout_kills_group(self):
         """Failure table, Building: a hung builder's group is ended at the timeout; a fresh row retries once."""

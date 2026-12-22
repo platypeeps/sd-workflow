@@ -354,6 +354,18 @@ no word of it but its headings and what a ruling changes.
 {designs}
 """
 
+#: sd:15443: the one round a passing builder gets when it left its worktree dirty, on its own session, before the
+#: run blocks the whole bundle for a hand Retry. The `TIDIED` mark lasts the run, so a replay runs no second one.
+TIDY = """Your worktree {worktree} is not clean; `git status --porcelain` lists:
+{status}
+Commit each change that is an item's work as a new commit with that item's `Closes: sd:N` trailer, and
+delete each file that is no work (a scratch file, a log, a build output). Stash nothing and never push.
+Leave the worktree clean. Your final message is your report: each file and what you did with it.
+"""
+TIDIED = "tidied"
+#: The most status lines the tidy brief lists.
+TIDY_LINES = 40
+
 RESUME = """Your run was interrupted. Continue the brief in {worktree}: finish the items, commit, write the
 title to {title} and the body to {body}, and leave the worktree clean. Your final message is your report.
 {denied}"""
