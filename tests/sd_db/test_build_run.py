@@ -7586,9 +7586,10 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
-    def lead_capped(self, drop_item):
+    def lead_capped(self, drop_item, end=build.end):
         """A two-item run past the cap on its lead alone (two lane rounds of the lead's), then the dispatch
-        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113)."""
+        tick's round-cap split, handed to `drop_item`, before and after the reap releases the run (sd:15113).
+        `end` stands in for `build.end`, the run's last write."""
         self.runs_before(1, members=2)
         record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
             "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
@@ -7596,7 +7597,8 @@ class ItemCap(Case):
         drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
         drop.drop_item.side_effect = drop_item(drop)
         hosts = build.lane_hosts(self.db)
-        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop), \
+                mock.patch.object(build, "end", end):
             ended = self.supervisor().run()
             self.assertEqual(ended["outcome"], "blocked", ended)
             self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "the run holds its lease")
@@ -7621,6 +7623,37 @@ class ItemCap(Case):
                                (self.items[0],)).fetchone()["body"]
         self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
         self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
+
+    def test_a_tick_before_the_run_ends_leaves_its_split_for_later(self):
+        """sd:15193, advisory 1: `capped_end` records the split before `finish` ends the run, so a tick in that
+        window read a run with no outcome, resolved the record and dropped nothing, ever."""
+        hosts = build.lane_hosts(self.db)
+        real = build.end
+
+        def end(*args, **kwargs):
+            self.assertEqual(build_run_dispatch.split_capped(self.db, hosts), [], "a live run splits nothing")
+            return real(*args, **kwargs)
+
+        drop = self.lead_capped(lambda drop: None, end)
+        [question] = self.questions()
+        drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
+                                               who=f"build run {self.bundle['id']}")
+
+    def test_a_split_refused_by_an_answer_says_the_answer_rules_the_bundle(self):
+        """sd:15193, advisory 2: an answer given before the tick refuses the split, and the note said the
+        answered question still held the bundle."""
+        def answered(drop):
+            def refuse(*args, asked, **kwargs):
+                add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: 1: fix - an input")
+                raise drop.DropRefused(f"Drop refused: note #{asked} is no open round-cap question")
+            return refuse
+
+        self.lead_capped(answered)
+        [question] = self.questions()
+        said = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE '%round-cap split%'",
+                               (self.items[0],)).fetchone()["body"]
+        self.assertNotIn("holds the whole bundle", said)
+        self.assertIn(f"Question note #{question['id']} is answered: its ruling covers the whole bundle", said)
 
     def test_all_capped_drops_nothing(self):
         """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
@@ -10274,6 +10307,92 @@ class Tick(Case):
                                      self.items)
                     self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
                     self.assertIn(told, self.supervisor(again["id"]).brief()["findings"])
+
+    def cancelled_entry_bundle(self, skipped):
+        """A three-item bundle whose run skipped lead 1 (`skipped`, built anew while the entry waited) or delivered
+        it, and delivered 2 and 3 on one entry led by 2; the entry failed, then was cancelled."""
+        self.setUp()
+        self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo),
+                                  status="ready") for _ in range(3)]
+        build.queue(self.db, self.items, who="operator")
+        self.tick()
+        run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")
+        if skipped:
+            self.answer(self.ask(self.items[0]))
+        build.write(self.db, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, run["id"], self.items[1:] if skipped else None))
+        if skipped:
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        entry = {"id": "e1", "item": self.items[1], "closes": self.items[2:], "reason": "merge conflict"}
+        self.entries[self.items[1]] = {**entry, "status": "failed"}
+        self.tick()
+        self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+        self.store({**entry, "status": "cancelled"}, run["branch"])
+
+    def test_a_press_after_a_cancelled_entry_builds_every_member_it_carried(self):
+        """sd:15144: the run skipped lead 1 and delivered 2 and 3 on one entry; lead 1 built anew while the entry
+        waited, the entry failed and was cancelled. A press of 2 rebuilt 2 alone, and 3 stayed in_progress with
+        neither a build nor an entry. The press builds every member the entry carried, a delivered lead's too;
+        a member parked by hand keeps its park."""
+        for skipped, finding, parked in itertools.product((True, False), ("merge origin/main", ""), (False, True)):
+            with self.subTest(skipped_lead=skipped, finding=finding, parked=parked):
+                self.cancelled_entry_bundle(skipped)
+                if parked:
+                    workflow.edit_item(self.db, self.items[2], {"parked": True}, who="operator",
+                                       park_reason="hold")
+                if not finding:  # a plain press takes a ready item: set ready by hand first
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                if parked and not skipped:  # Fix's own check names the park first, as before
+                    with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[2]} is parked"):
+                        build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                    self.assertEqual(self.builds(), [0, 0, 0])
+                    continue
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0 if parked else 1])
+                self.assertEqual(self.builds()[0], 0 if skipped else 1)
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress" if parked else "ready"])
+                if finding and not parked:
+                    self.assertTrue(any(finding in note for note in self.notes(self.items[2])))
+
+    def test_a_carried_member_that_waits_on_the_pressed_item_stays_out(self):
+        """Review of build/sd-4686: member 3 waits on 2, so its own press refuses until 2 is done. Carried with the
+        press of 2, it refused the whole press, and 2, its prerequisite, never built. It stays out, as it was,
+        with a note that says why, and 2 builds."""
+        for finding in ("merge origin/main", ""):
+            with self.subTest(finding=finding):
+                self.cancelled_entry_bundle(True)
+                self.wait_on(2, 1)
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0])
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
+                self.assertTrue(any(f"waits on sd:{self.items[1]}" in note for note in self.notes(self.items[2])),
+                                self.notes(self.items[2]))
+
+    def test_a_carried_member_builds_with_the_design_it_waits_on_when_that_rides_the_press(self):
+        """Review of build/sd-4686: the bundle carried written design 1 and code 3, which waits on it. A press
+        takes code with the design that rides it (`_pressed_rides`), but the carry check read 3 alone, so it left
+        3 out as waiting. Each carried member is read as the press reads it, the rest pressed with it. A member
+        marked design since, with no design yet, stays out, as Retry leaves it (`lane_failed_beside`): its design
+        run reads no finding, which refused the whole press; so does the code that waits on it."""
+        for finding, written in itertools.product(("merge origin/main", ""), (True, False)):
+            with self.subTest(finding=finding, written=written):
+                self.cancelled_entry_bundle(False)
+                with self.db:
+                    self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                    (json.dumps({"work_kind": "design"}), self.items[0]))
+                    if written:
+                        self.db.execute("INSERT INTO build (item, role, scope, status, run_count) "
+                                        "VALUES (?, 'author', ?, 'done', 1)", (self.items[0], draft.SCOPE))
+                if written:
+                    add_note(self.db, self.items[0], "comment", "Design:\n\nProblem: x", session="draft:fixture")
+                self.wait_on(2, 0)
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds(), [1, 1, 1] if written else [0, 1, 0], self.notes(self.items[2]))
+                self.assertEqual(self.statuses(), ["ready"] * 3 if written else ["in_progress", "ready", "in_progress"])
 
     def test_the_question_refusal_names_retry_only_where_retry_takes_the_bundle(self):
         """Class pass of build/sd-3798: each other state a press of the member reaches. A lead delivered and blocked
