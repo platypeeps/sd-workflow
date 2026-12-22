@@ -7,9 +7,9 @@ server opens a connection, and `answer` runs in three steps:
 2. The context: `PROMPT`, the page, the scope, the selected row as the page put it and, when that row has an item, the
    item as the adversarial review reads it, read here and not taken from the page. The run's directory is
    `checkout`'s: the item's repo, else the scope's checkout, else this one.
-3. `claude -p` answers on stdout. The line is `email_draft.command` with the read tools only (`TOOLS`) and its runner
-   is `email_draft._model`, so the prompt goes on stdin, the token comes from `~/.config/shell/env.sh`, and the
-   process group is killed past `email_draft.MODEL_TIMEOUT`. The line carries its own alarm (`GRACE` past that bound), so a run the
+3. `claude -p` answers on stdout. The line is `claude_env.command` with the read tools only (`TOOLS`) and its runner
+   is `claude_env.model`, so the prompt goes on stdin, the token comes from `~/.config/shell/env.sh`, and the
+   process group is killed past `claude_env.MODEL_TIMEOUT`. The line carries its own alarm (`GRACE` past that bound), so a run the
    dashboard stopped watching, after a restart, still ends.
 
 The run reads files in one checkout and does nothing else: `--restricted` drops the user, project and local settings
@@ -26,7 +26,7 @@ from pathlib import Path
 from sd_db import paths, workflow
 from sd_db.config import system_checkout
 
-from . import email_draft
+from . import claude_env
 
 __all__ = ["ANSWER_MAX", "GRACE", "PROMPT", "TEXT_MAX", "TOOLS", "answer", "checkout", "line", "request"]
 
@@ -51,7 +51,7 @@ PROMPT = ("You answer one question the operator typed in the chat pane of their 
 
 def line() -> str:
     """The run's `sh -c` line; its alarm is `GRACE` seconds past the runner's bound as it is now."""
-    return email_draft.command(TOOLS, bound=email_draft.MODEL_TIMEOUT + GRACE)
+    return claude_env.command(TOOLS, bound=claude_env.MODEL_TIMEOUT + GRACE)
 
 
 def _short(value, name: str, limit: int) -> str:
@@ -160,7 +160,7 @@ def answer(connection, text: str, *, scope: str, page: str, selected: dict | Non
             return 503, {"error": f"No answer: {problem}."}
         prompt = _context(state, scope=scope, page=page, selected=selected, where=where, text=text)
         try:
-            said = email_draft._model(prompt, line(), cwd=where).strip()
+            said = claude_env.model(prompt, line(), cwd=where).strip()
         except TimeoutError as error:
             return 504, {"error": f"No answer: {error}."}
         except (OSError, RuntimeError) as error:

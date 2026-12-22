@@ -31,6 +31,7 @@
 - Watches, at `/sdw/watches` from the sdw plugin: the company and product watches.
 - Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
 - Home, at `/home` from the home plugin: the house tiles, the property Map and the Koi pond.
+- Mail has no page of its own: the mail plugin (`sd plugin add <its folder>`) serves Draft email and Run sweep on Tasks, Draft nudge on Decide, and the mail threads on Today. Without it those controls say the plugin is not registered, and Today shows a mail row only when a repository names a mail alias.
 - HOA, at `/hoa` from the hoa plugin: the HOA assets and items, with Overview, Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
@@ -972,7 +973,7 @@ months ago, for reasons the file does not record.
 - A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824). Here that includes the house-rule tests: vocabulary, file ceilings, skill shape, hub-only marks, suite shape and help text (sd:15149).
 - At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
-- After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
+- After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why. A live session on this machine keeps a tree it works in or writes to; one it only named to read, for 2 hours after the last naming.
 
 ![The lane: builder, lead review, enqueue, gate, merge](/ui/help/lane-gates.svg)
 
@@ -1326,6 +1327,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - `adv` Advisory: a review advisory filed for a later fix.
   - `sug` Suggested: ready, due or planned, with no build yet.
   - `prk` Parked: set aside by hand or by the nightly prune.
+- The `prk` column shows only while the Parked filter is on.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. M's pull request is its PR wait's, else its build run's or lane entry's. A rider an old lane entry of its own still holds rides too. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 
 ![The Queue's states: suggested, working, building, next and merging in the flow; blocked and review wait; parked and advisory are set aside; a merged item leaves](/ui/help/queue-states.svg)

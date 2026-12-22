@@ -4765,14 +4765,29 @@ class PluginPayloadTests(InstallerHarness):
         (root / "bin" / "sd-example-kit").chmod(0o755)
         self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
         receipt = self.receipt
-        (root / "sd-plugin.json").write_text("{", encoding="utf-8")
-        out = io.StringIO()
-        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
-        self.assertIn(f"plugin {root}: ", out.getvalue())
-        self.assertTrue((self.home / ".claude" / "skills" / "sd-example" / sd_install.SKILL_FILE).is_file())
-        self.assertTrue((self.home / ".claude" / "agents" / "sd-example-agent.md").is_file())
-        self.assertTrue((self.home / ".local" / "bin" / "sd-example-kit").is_symlink())
-        self.assertEqual(self.receipt, receipt)
+        installed = [self.home / ".claude" / "skills" / "sd-example" / sd_install.SKILL_FILE,
+                     self.home / ".claude" / "agents" / "sd-example-agent.md",
+                     self.home / ".local" / "bin" / "sd-example-kit"]
+        manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
+        broken = {"cut off": ("{", "not valid JSON")}
+        for key, typo in (("skills", "skils"), ("agents", "agent"), ("bin", "bins")):
+            rest = {name: value for name, value in manifest.items() if name != key}
+            broken[f"null {key}"] = (json.dumps({**rest, key: None}), f"`{key}` is not a non-empty list")
+            broken[f"misspelled {key}"] = (json.dumps({**rest, typo: manifest[key]}), f"closed vocabulary: {typo} ")
+        for case, (text, why) in broken.items():
+            with self.subTest(case):
+                (root / "sd-plugin.json").write_text(text, encoding="utf-8")
+                out = io.StringIO()
+                self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 1)
+                self.assertIn(f"plugin {root}: ", out.getvalue())
+                self.assertIn(why, out.getvalue())
+                self.assertEqual([path for path in installed if not path.exists()], [])
+                self.assertEqual(self.receipt, receipt)
+
+        # A key left out is no error: the plugin stopped shipping those files, so they leave.
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}), encoding="utf-8")
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        self.assertEqual([path for path in installed if path.exists() or path.is_symlink()], [])
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ committed, so the page says the outcome is unknown and reads the values
 again. A failed list names its reason and draws no row.
 
 Sweeps (sd:5109) follows: the `sweep.<realm>.*` settings the Work and
-Personal Run sweep on Tasks reads (`realm_sweep.SETTINGS`), such as its Gmail
+Personal Run sweep on Tasks reads (`realm_sweep.SETTINGS`; the mail plugin runs it), such as its Gmail
 search, the shared Drives it skips and the Jira, GitHub and Notion scopes.
 They are workflow database rows (`sd_db.writes.set_setting`), never a config
 file. `GET /api/settings` reads them on the page's connection. A change posts

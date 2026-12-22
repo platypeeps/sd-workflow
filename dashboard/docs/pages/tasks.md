@@ -58,8 +58,8 @@ Today's and Metrics' drilldowns count every realm and link `?realm=all`: the lis
 current, and the head says All realms. A filter keeps `?realm=all`; picking a tab leaves it.
 
 Personal and Work carry Run sweep (sd:5096, sd:5097) in their subhead, with the realm's last run.
-It posts `/api/tasks/sweep {"realm"}`, which starts `realm_sweep run <realm>` in the background, one run per realm
-(`sd_dashboard/sweep.py`); a second start of a running realm is a 409. The run reads that realm's Google account, mail and Drive,
+It posts `/api/tasks/sweep {"realm"}`, which has the mail plugin start the sweep in the background, one run per realm
+(`sd_mail_sweep`, sd:13652; with no `mail` plugin registered the subhead says so and Run sweep is off); a second start of a running realm is a 409. The run reads that realm's Google account, mail and Drive,
 and for Work also Notion, Jira and GitHub; it files a `<day> - Work sweep` or `<day> - Personal sweep` brief and sd
 followups, and saves Gmail drafts. It sends nothing and commits nothing. Its filters are the
 `sweep.<realm>.*` settings in the workflow database, which Settings edits under Sweeps (sd:5109); `/api/tasks`' `sweeps` and `GET /api/tasks/sweep/status` read each realm's last run.

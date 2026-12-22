@@ -93,7 +93,7 @@ addEventListener('DOMContentLoaded', () => {
   let PLACE = asked === 'all' ? 'all' : window.shell.view.current() || window.PAGE_VIEWS[0].id, REALMS = null;
   const place = () => PLACE;
   document.addEventListener('shell:view', e => { if (e.detail.id === PLACE) return; PLACE = e.detail.id; L.page = 1; if (READ) { subhead(); render(); } });
-  // sd:5096, sd:5097: the Personal and Work sweeps, as /api/tasks' `sweeps` reads them (sweep.status): running, the last run.
+  // sd:5096, sd:5097: the Personal and Work sweeps, as /api/tasks' `sweeps` reads them (the mail plugin's status): running, the last run.
   let SWEEPS = null, sweepTimer = 0;
   const SWEEP_NAME = { personal: 'Personal', work: 'Work' }, SWEEP_POLL = 15000;
   const sweepOf = o => SWEEPS?.[String(o.id).slice(6)] || null;
@@ -710,13 +710,13 @@ addEventListener('DOMContentLoaded', () => {
   // Read again (sd:5638): the shell's head button reads the tasks again. The decision queues are Today's (sd:8013).
   window.PAGE_AGAIN = { title: 'Read the tasks again', run: load };
   // ---------- Run sweep (sd:5096, sd:5097) ----------
-  // POST /api/tasks/sweep {realm} starts that realm's sweep in the background (sd_dashboard/sweep.py); a 409 names the run going. It asks
+  // POST /api/tasks/sweep {realm} starts that realm's sweep in the background (the mail plugin's sd_mail_sweep); a 409 names the run going. It asks
   // first: the run files a brief and followups and saves drafts, and takes up to an hour.
   C.register({ id: 'realm-sweep.run', on: 'sweep', label: 'Run sweep', does: 'Reads this realm\'s mail and changes; writes a brief, follow-ups and drafts. Sends nothing.',
     icon: 'play', risk: 'safe', askFirst: true, executes: true, primary: () => true,
     when: o => { const w = sweepOf(o); return !w ? 'the sweep was not read' : w.error || (w.running ? 'a sweep is running now' : true); },
     consequence: o => `Reads the ${o.id === 'sweep:work' ? 'work mail, Drive, Notion, Jira and GitHub' : 'personal mail and My Drive'} since the last run, files a dated brief and sd followups, and saves Gmail drafts. Nothing is sent or committed. Up to 60 min.`,
-    cli: o => sweepOf(o)?.command || `python3 -m sd_dashboard.realm_sweep run ${String(o.id).slice(6)}`,
+    cli: o => sweepOf(o)?.command || 'no CLI: the mail plugin did not answer (sd plugin add)',
     sends: o => `POST /api/tasks/sweep {"realm": "${String(o.id).slice(6)}"}`,
     run: o => window.shell.post('/api/tasks/sweep', { realm: String(o.id).slice(6) }).then(
       out => reread().then(() => `${SWEEP_NAME[String(o.id).slice(6)]} sweep started ${String(out.started).slice(11, 16)} UTC · Tasks reads again until it ends`),

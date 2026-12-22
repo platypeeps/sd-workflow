@@ -2217,6 +2217,29 @@ class ThePhases(Fixture):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 
+class ThePhaseLook(unittest.TestCase):
+    """sd:15135: every phase `metrics_screen.PHASES` names has a fill, a legend swatch and a table column; the
+    tripped phase had none, so its rect drew in the SVG default, black."""
+
+    CSS = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
+    HTML = (V2 / "metrics.html").read_text(encoding="utf-8")
+
+    def test_each_phase_has_a_token_fill_and_a_legend_swatch(self):
+        for phase in (*metrics_screen.PHASES, "gated"):
+            with self.subTest(phase=phase):
+                self.assertTrue(re.search(rf"(?<![-\w])\.ph-{phase}\s*\{{[^}}]*fill:\s*var\(--", self.CSS))
+                self.assertTrue(re.search(rf"\.ph-legend i\.ph-{phase}\s*\{{[^}}]*background:\s*var\(--", self.CSS))
+
+    def test_the_table_has_a_column_and_a_cell_per_phase(self):
+        head = re.search(r'id="ph-table".*?</thead>', self.HTML, re.S)
+        assert head is not None
+        self.assertIn(">Breaker hold</th>", head.group(0))
+        for phase in metrics_screen.PHASES:
+            with self.subTest(phase=phase):
+                self.assertIn(f"cell(M.{phase}", METRICS_JS)
+                self.assertIn(f"cell(r.phases.{phase}", METRICS_JS)
+
+
 class TheWaste(Fixture):
     """sd:12594: the waste view, each reading from fixture rows with a known answer. NOW is 2026-09-06T12:00Z, so
     the 30 days start 2026-08-07T12:00Z."""

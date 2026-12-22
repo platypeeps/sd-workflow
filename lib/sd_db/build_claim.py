@@ -1376,7 +1376,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                                   model=_model(connection, [row["item"] for row in bundle]),
                                   work=worktree(repo, lead, root=root), stamp=stamp,
                                   session_id=last["session_id"] if limited else None,
-                                  review_round=last["review_round"] if limited else None)
+                                  review_round=last["review_round"] if limited else None, builds=ids)
                 for row in bundle:
                     transition(connection, row["item"], "in_progress", who="build",
                                reason=f"build run {ident} claimed build {row['id']}")
