@@ -1,6 +1,6 @@
 -- Clean break, step 1 (pack sd:12175, parent sd:11238): rewrite the old
 -- stored shapes in place, so steps 2 to 4 can delete their readers.
--- `old_shapes.counts` counts each shape; `sd-db status` prints it, before
+-- `old_shapes.counts` counts each shape; `sd db status` prints it, before
 -- and after this file runs on a copy of the hub store.
 --
 -- No row is added or removed: a restore of an older snapshot migrates it

@@ -1364,6 +1364,16 @@ class PluginModules(unittest.TestCase):
         with self.assertRaisesRegex(ImportError, f"the example plugin at {root} ships no lib/sd_example.py"):
             pack_module("sd_example")
 
+    def test_a_plugin_module_that_breaks_is_an_import_error_that_names_it(self):
+        from sd_dashboard import pack_module
+
+        root = self.plugin()
+        self.register(root)
+        for source in ("def broken(:\n", "1 / 0\n"):
+            (root / "lib" / "sd_example.py").write_text(source)
+            with self.subTest(source=source), self.assertRaisesRegex(ImportError, "sd_example did not load from the example plugin"):
+                pack_module("sd_example")
+
     def test_core_answers_first_and_a_name_no_plugin_spells_refuses(self):
         from sd_dashboard import pack_folders, pack_module
 
@@ -1659,7 +1669,7 @@ class DetachedRunners(unittest.TestCase):
     line on stderr means the module imported; a missing `sd_db` stops it before then."""
 
     FILES = ("issue_filing", "adversarial", "publish_drain")
-    MODULES = ("realm_sweep",)
+    MODULES = ()
 
     def clean(self, home):
         from sd_dashboard import runner_environment

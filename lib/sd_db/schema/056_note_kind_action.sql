@@ -18,7 +18,7 @@
 -- every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
--- stopped, after `bin/sd-db backup`. Every `action` note was a `followup`
+-- stopped, after `sd db backup`. Every `action` note was a `followup`
 -- note before or was written as one after, so the reverse renames them all.
 --
 --   BEGIN;

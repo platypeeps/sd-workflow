@@ -105,4 +105,10 @@ def plugin_module(name: str):
     match = PLUGIN_MODULE.fullmatch(name)
     if match is None:
         raise ImportError(f"{name} is not one of the pack modules the build digest covers, nor a plugin's sd_<prefix>_*")
-    return importlib.import_module("sd_main_plugin").module(match.group(1), name)
+    prefix = match.group(1)
+    try:
+        return importlib.import_module("sd_main_plugin").module(prefix, name)
+    except ImportError:
+        raise
+    except Exception as error:  # noqa: BLE001 - a plugin's module that breaks is named, never a page that fails to read
+        raise ImportError(f"{name} did not load from the {prefix} plugin: {type(error).__name__}: {error}") from error

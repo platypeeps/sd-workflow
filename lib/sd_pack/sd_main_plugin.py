@@ -310,7 +310,6 @@ def describe(root: str) -> dict[str, object]:
     if isinstance(prefix, str):
         entry["prefix"] = prefix
     try:
-        validate_manifest_keys(manifest)
         pages = validate_pages(manifest, pathlib.Path(root))
         actions = validate_actions(manifest)
     except Refusal as refusal:
@@ -334,7 +333,6 @@ def describe(root: str) -> dict[str, object]:
         settings = validate_config(manifest)
         issues = validate_issues(manifest)
         vendor = validate_vendor(manifest, pathlib.Path(root))
-        payload = validate_payload(manifest, pathlib.Path(root))
         store = validate_store(manifest, kinds)
         workflow = validate_workflow(manifest, kinds, store)
     except Refusal as refusal:
@@ -353,12 +351,18 @@ def describe(root: str) -> dict[str, object]:
         entry["issues"] = issues
     if vendor:
         entry["vendor"] = sorted(vendor)
-    # What `sd_install.py --user` copies into ~/.claude (sd:15129).
-    entry.update(payload)
     if store is not None:
         entry["store"] = store
     if workflow:
         entry["workflow"] = workflow
+    try:
+        # A misspelled `skills` reads as one left out, and `sd_install.py --user` would prune its files: it
+        # refuses on `manifestError`. Last, so the kinds and settings above are still listed.
+        validate_manifest_keys(manifest)
+        # What `sd_install.py --user` copies into ~/.claude (sd:15129).
+        entry.update(validate_payload(manifest, pathlib.Path(root)))
+    except Refusal as refusal:
+        entry["manifestError"] = str(refusal)
     return entry
 
 

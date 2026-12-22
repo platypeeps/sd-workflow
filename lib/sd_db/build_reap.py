@@ -543,7 +543,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
                 step = row["step"] or "claimed"
                 retry = _open_run(connection, lead, repo=row["repo"], owner=row["owner"], step=RESUME.get(step, step),
                                   model=row["model"] or OPUS, work=Path(row["work_path"]), stamp=stamp,
-                                  session_id=row["session_id"], review_round=row["review_round"])
+                                  session_id=row["session_id"], review_round=row["review_round"],
+                                  builds=_built(connection, row, members))
                 for member in members:
                     add_note(connection, member["item"], "comment",
                              f"Build run {ident} lost at step {row['step']}; retried as run {retry}")
@@ -566,6 +567,16 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
         return {"run": ident, "outcome": row["outcome"], "retry": retry, "blocked": block}
 
 
+def _built(connection, row, members: list[dict]) -> list[int]:
+    """The rows of `members` lost run `row` built, which its retry builds (`_open_run`). Before a lane step a
+    member runs only in the run that claimed it; at one, each done row of the bundle reads as a member, and
+    only those whose count reached the run rode it: not a done row a Fix left out (sd:14930)."""
+    if row["step"] not in LANE_STEPS:
+        return [member["id"] for member in members]
+    return [member["id"] for member in members if connection.execute(
+        "SELECT run_count FROM build WHERE id = ?", (member["id"],)).fetchone()[0] >= row["run"]]
+
+
 def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
     """A second loss at `checking`: the merge's health is unknown, so auto-pickup goes off first, an item is filed,
     and a fresh row goes on to `cleaning` (design, "Run ownership by step"); the fresh row's id."""
@@ -579,7 +590,8 @@ def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
              f"then turn it on again. Log {row['log_path'] or 'none'}.")
     retry = _open_run(connection, row["build"], repo=row["repo"], owner=row["owner"], step="cleaning",
                       model=row["model"] or OPUS, work=Path(row["work_path"]), stamp=stamp,
-                      session_id=row["session_id"], review_round=row["review_round"])
+                      session_id=row["session_id"], review_round=row["review_round"],
+                      builds=_built(connection, row, members))
     for member in members:
         add_note(connection, member["item"], "comment",
                  f"Build run {row['id']} lost at checking a second time; auto-pickup is off, item {filed} filed, "

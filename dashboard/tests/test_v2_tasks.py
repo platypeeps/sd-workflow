@@ -3281,7 +3281,7 @@ shellRun(cmd('item.email'), C.get('{plan}')); await flush();""", answer)
 
     def test_a_draft_email_past_the_item_write_bound_still_lands_its_answer(self):
         # sd:8033 review: the 30 s bound is for the item's status and field writes. Draft email runs a model and Gmail
-        # (email_draft: 120 s plus 30 s), so its post keeps the browser's wait: a 40 s draft still lands its answer.
+        # (the mail plugin's: 120 s plus 30 s), so its post keeps the browser's wait: a 40 s draft still lands its answer.
         plan = self.ids["plan"]
         answer = f"""(path, body) => [200, {{ item: {{ id: {plan}, status: 'planning', priority: 2, due: '2026-09-09', recurrence: null }},
   notes: [], revision: 'd'.repeat(64), draft: {{ subject: 'The plan is ready', id: 'r-1', link: 'https://mail.google.com/mail/#drafts' }} }}]"""
@@ -3293,7 +3293,7 @@ shellRun(cmd('item.email'), C.get('{plan}')); await flush();""", answer, prelude
         self.assertEqual(out["toasts"], [[f'Draft saved · #{plan} · "The plan is ready" · in Gmail Drafts, not sent', False]])
 
     def test_draft_email_is_on_for_a_task_and_followup_and_a_failure_reads_again(self):
-        # The kinds it refuses are `test_email_draft`'s; the seed's last `work` row became a task (sd:11977).
+        # The kinds it refuses are the mail plugin's to test; the seed's last `work` row became a task (sd:11977).
         plan, ask, port = self.ids["plan"], self.ids["ask"], self.ids["port"]
         answer = """(path, body) => [504, { error: 'Draft email failed: claude -p gave no answer in 120 s. No Gmail draft was saved.' }]"""
         out = self.run_page(f"""R.on = [{plan}, {ask}, {port}].map(i => cmd('item.email').when(C.get(String(i))));

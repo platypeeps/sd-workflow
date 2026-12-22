@@ -269,14 +269,14 @@ class TheSteps(ScreenCase):
         older = {"running": False, "error": "", "start_log": str(log),
                  "last": {"state": "done", "started": "2026-10-20T11:00:00+00:00", "exit": 0}}
         ours = {**older, "last": {"state": "failed", "started": "2026-10-20T12:00:01+00:00", "exit": 3, "reason": "no mail"}}
-        with mock.patch("sd_dashboard.sweep.status", return_value=older) as status:
-            self.assertTrue(command_journal.settle(self.connection, note))
-        status.assert_called_once_with("work")
+        plugin = mock.Mock(**{"status.side_effect": [older, ours]})  # the mail plugin's sd_mail_sweep (sd:13652)
+        self.enterContext(mock.patch("sd_dashboard.pack_module", return_value=plugin))
+        self.assertTrue(command_journal.settle(self.connection, note))
+        plugin.status.assert_called_once_with("work")
         self.assertEqual(self.connection.execute("SELECT exit_code FROM note WHERE id=?", (note,)).fetchone()[0],
                          command_journal.UNKNOWN)
         again = self.opened("/api/tasks/sweep", {"realm": "work"}, (202, {"started": started, "repo": "/x", "command": "c"}))
-        with mock.patch("sd_dashboard.sweep.status", return_value=ours):
-            self.assertTrue(command_journal.settle(self.connection, again))
+        self.assertTrue(command_journal.settle(self.connection, again))
         self.assertEqual(self.connection.execute("SELECT exit_code FROM note WHERE id=?", (again,)).fetchone()[0], 3)
         self.assertIn("work sweep failed: no mail", runner_exec.read_execution(self.connection, again)["output"])
 

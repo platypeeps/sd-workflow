@@ -152,7 +152,7 @@ Refresh all on Watches is Run now on the `market-watch` job, `/api/jobs/market-w
 Document Request and Research Run file through `/api/items`, as Capture does, and their Undo is `cancel-task`.
 Three stay copy only, each with its reason in the UI: Publish posts outside, Kickstart would end its own request, and Schedule needs a launchd agent sd does not add.
 
-Draft email on Tasks (sd:3463, `email_draft.py`) runs `claude -p` on Sonnet with no tools and no MCP servers.
+Draft email on Tasks (sd:3463) is the mail plugin's `sd_mail_email_draft` (sd:13652); with no `mail` plugin registered the request is a 400 that says so. It runs `claude -p` on Sonnet with no tools and no MCP servers.
 The item's title, description and notes go on stdin.
 It loads the token on the same line with `claude_env.SHELL_ENV`, which sources `~/.config/shell/env.sh` and maps `CUSTOM_CLAUDE_CODE_OAUTH_TOKEN` to `CLAUDE_CODE_OAUTH_TOKEN`.
 It finds claude on PATH, else at `~/.local/bin/claude`.
@@ -160,7 +160,7 @@ It saves the reply through workspace-mcp's `draft_gmail_message`, as `EMAIL_FROM
 The model has 120 seconds and the draft call 30. Every run that reaches the model adds a note to the item: the subject, draft id and Drafts link, or the failure.
 A draft call with no answer is recorded as not known, never as no draft.
 
-Chat in every page's right pane (sd:5294, `chat.py`) runs Draft email's `claude -p` line with `--tools Read,Grep,Glob` in place of none.
+Chat in every page's right pane (sd:5294, `chat.py`) runs `claude_env.command`, the `claude -p` line with `--tools Read,Grep,Glob`.
 `POST /api/chat` waits for the answer: the page, the scope, the selected row and its item go on stdin with the question.
 The run's directory is the selected item's repo, else the pack checkout for scope `pack`, the hoa repo for `hoa`, else this checkout; an item whose repo is not on disk gets no answer.
 It has 120 seconds, plus its own `perl` alarm 10 seconds later, so a run a restarted server left still ends. One run at a time: a second question is a 409.
@@ -183,9 +183,9 @@ Regenerate on Management > Deploys (sd:5405, `upload_link.py`) signs a new share
 It reads `<config>/shared-upload/.env` and runs `aws configure export-credentials` for the signing profile, bounded at 30 seconds; `aws` must be on the LaunchAgent's PATH.
 The link is the workflow database setting row `dashboard.shared_upload_link`; the request answers its expiry, and no log line holds the link.
 
-Run sweep on Tasks under Realm Personal or Work (`sd_dashboard/sweep.py`): `POST /api/tasks/sweep {"realm"}` runs `python3 -m sd_dashboard.realm_sweep run <realm>`, detached, from this folder, and answers 202 at once.
+Run sweep on Tasks under Realm Personal or Work: `POST /api/tasks/sweep {"realm"}` has the mail plugin's `sd_mail_sweep` (sd:13652) run its `sd_mail_realm_sweep.py run <realm>`, detached, from this folder, and answers 202 at once; without that plugin it is a 400, and Tasks names the plugin beside each realm.
 Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together, and a second start of one is a 409; the run keeps `last.json` and `runs/` there.
-The start adds `~/.local/bin` to the LaunchAgent's PATH, for `sd` and `claude`; the run's stdout and stderr go to `start.log` beside the lock.
+The start (`sd_dashboard/sweep.py`, `spawn`) adds `~/.local/bin` to the LaunchAgent's PATH, for `sd` and `claude`; the run's stdout and stderr go to `start.log` beside the lock.
 A plugin page starts its own sweep through the same `spawn`, as the hoa plugin's `POST /api/hoa/sweep` does with the hoa checkout's `tools/sweep.py run` (sd:14967).
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
@@ -212,7 +212,7 @@ A dropped file is staged first, raw, through `POST /api/research/intake/file` (u
 A file over 5 MB goes under `sd.bulk_storage_root` as `<root>/<checkout>/sources/`, and its row links it there; a URL's title comes from the source review's bounded fetch, so the server reaches the network here too.
 A failure before the item removes the worktree, its branch and any bulk copy; a failed enqueue keeps them and notes the item with the line that retries.
 
-File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draft with Draft email's `claude -p` line: no tools, no MCP servers, 180 seconds.
+File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draft with `claude_env.CLAUDE`, a `claude -p` line: no tools, no MCP servers, 180 seconds.
 `POST /api/items/<id>/file-issue` answers 202 with a run id; `GET /api/issue-runs/<id>` reads the draft; only `POST /api/issue-runs/<id>/confirm` with the previewed text's digest files.
 One draft or filing at a time: the runner holds `~/.local/state/system/issue-filing/lock`. A draft that `local-leak-guard/leak-guard.sh scan` refuses, or that finds no `<config>/privacy-patterns`, is blocked.
 GitHub files through `gh issue create`, on the LaunchAgent's PATH or at `/opt/homebrew/bin/gh`, signed in as the operator; Jira through `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, read from the server's environment (`<config>/project-dashboard/.env` or exported), as the Sync from GitHub reads them.
