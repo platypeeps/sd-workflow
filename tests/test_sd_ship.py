@@ -10439,6 +10439,24 @@ roles:
         self.merge_main({"caller.py": "import shared\nshared.top()\n"})
         self.assert_blocks_at_shared(**reworded)
 
+    def test_a_build_filing_holds_no_earlier_blocker_at_its_old_line(self):
+        """Lead review of build/sd-4667: a carried blocker keeps the line it had at an earlier head, where the
+        build may since have filed another defect."""
+        self.build_filed_branch()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(self.built(), [1])
+        self.assertEqual(self.built(prior_blocker="B1"), [])
+
+    def test_a_lone_surrogate_in_the_evidence_of_a_build_filed_blocker_is_noted(self):
+        """sd:15504: it does not store, and the note of the fresh evidence crashed prepare."""
+        filed = self.build_filed_branch()
+        self.reader_reports(self.directory / "provider-calls", {**self.UNMOVED, "evidence": "fresh\ud800 Traceback"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        [(body,)] = self.connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (filed,)).fetchall()
+        self.assertIn("fresh? Traceback", body)
+
     def test_overlapping_build_filings_lapse_together(self):
         """Lead review of build/sd-4667: the second filing of shared.py:1 hid the first one's place there, so a
         lapsed ruling at it left the first standing at other.py:1."""

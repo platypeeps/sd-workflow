@@ -1015,6 +1015,8 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
         raw = row["raw_finding"]
         if not isinstance(raw.get("path"), str) or type(raw.get("line")) is not int:  # a reader's answer: no place
             continue
+        if raw.get("prior_blocker"):  # its line is the one an earlier head had (`stands`)
+            continue
         standing = [filing for filing in places.get((raw["path"], raw["line"]), []) if filing[0] not in lapsed]
         if not standing:
             continue
@@ -1040,10 +1042,11 @@ def note_build_filed(operation: Any, head: str, rows: list[dict]) -> None:
         raw, match = row["raw_finding"], FILED.match(row["reason"])
         if match is None:  # `build_filed` wrote the reason: never
             continue
-        add_note(operation.connection, int(match[1]), "comment",
-                 f"The lane's review{f' of sd:{item}' if item is not None else ''} at {head[:12]} raised this filed "
-                 f"blocker again; it lands without it (pack sd:15146): {raw.get('severity')} {place(raw)} "
-                 f"{raw.get('summary')} (evidence: {raw.get('evidence') or 'none'})")
+        text = (f"The lane's review{f' of sd:{item}' if item is not None else ''} at {head[:12]} raised this filed "
+                f"blocker again; it lands without it (pack sd:15146): {raw.get('severity')} {place(raw)} "
+                f"{raw.get('summary')} (evidence: {raw.get('evidence') or 'none'})")
+        # A lone surrogate a reader wrote does not store.
+        add_note(operation.connection, int(match[1]), "comment", text.encode("utf-8", "replace").decode())
 
 
 def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
