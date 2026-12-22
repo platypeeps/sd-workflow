@@ -3924,6 +3924,17 @@ class Reap(Case):
         self.assertEqual(retry["run"], 2)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE scope = 'build' AND run_count = 2"), 2)
 
+    def test_a_lane_step_retry_moves_no_count_of_a_member_its_run_left_out(self):
+        """sd:14930: a lost run at a lane step retries with its bundle's done rows, and a done member a Fix left
+        out of that run is one: its count moved to the retry, so it rode the Fix's runs (`rides`) and took
+        their questions and rulings. The retry moves the count of the rows its lost run built alone."""
+        lead, member = (row["id"] for row in build.run(self.db, self.bundle["id"])["members"])
+        self.at_lane_step("checking")
+        self.db.execute("UPDATE build SET run_count = 0 WHERE id = ?", (member,))  # the Fix left it out
+        self.assertIsNotNone(self.lose()["retry"])
+        counts = dict(self.db.execute("SELECT id, run_count FROM build WHERE id IN (?, ?)", (lead, member)))
+        self.assertEqual(counts, {lead: 2, member: 0})
+
     def test_cancel_dead_supervisor(self):
         """Failure table, Cancel: the supervisor is dead at cancel; the reap ends the bundle cancelled, not retried."""
         lead = self.bundle["build"]

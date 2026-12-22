@@ -794,10 +794,10 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         # Fix (sd:3456): Tasks, Reports and Today post it, so it is no one page's `Api` write.
         return fix_session.request(number, values, revision)
     if entity == "items" and suffix == "/draft-email":
-        from . import email_draft
+        from . import tasks_screen
 
-        # Draft email (sd:3463): claude writes it, workspace-mcp saves it as a Gmail draft; nothing sends it.
-        return email_draft.request(number, values, revision)
+        # Draft email (sd:3463), the mail plugin's: claude writes it, workspace-mcp saves a Gmail draft; nothing sends it.
+        return tasks_screen.mail_module("sd_mail_email_draft").request(number, values, revision)
     if entity == "items" and suffix == "/file-issue":
         from . import issue_filing
 

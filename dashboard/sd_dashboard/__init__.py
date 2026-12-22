@@ -124,4 +124,8 @@ def plugin_module(name: str):
                           f"{library.parent} ships no lib/{name}.py")
     if str(library) not in sys.path:
         sys.path.append(str(library))
-    return importlib.import_module(name)
+    try:
+        return importlib.import_module(name)
+    except Exception as error:  # noqa: BLE001 - a plugin's module that breaks is named, never a page that fails to read
+        raise ImportError(f"{name} did not load from the {prefix} plugin at {library.parent}: "
+                          f"{type(error).__name__}: {error}") from error

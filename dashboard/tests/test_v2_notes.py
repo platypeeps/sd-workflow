@@ -7,7 +7,7 @@ reached done, and the count opened. A source that raises is named and adds no
 rows, so a failed read never looks like a quiet day. Each day carries its daily
 note from a vault of the test's own (sd:3426), or a named state. The page
 reads no mail and no runs (sd:5289); `notes_screen.workspace` stays for Draft
-email (`test_email_draft`) and Today's mail tile (`test_today_mail`).
+email and Today's mail tile, which the mail plugin serves (sd:13652).
 
 Quick notes (sd:2549) are `sdw.quick-note` store items: `/api/notes/quick`
 lists them through `sd store list`, and `/api/notes/quick/add` keeps one

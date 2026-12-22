@@ -322,12 +322,11 @@ class TheSweepSettings(BrowserSession):
         self.assertEqual(held["sweep.work.jira_scope"], ("project in (ABC)", "database"))
         self.assertEqual(held["sweep.personal.mail_query"], (None, "unset"))
 
-    def test_a_set_writes_the_row_and_the_runner_reads_it(self):
+    def test_a_set_writes_the_row_and_an_empty_value_unsets_it(self):
         status, _, answer = self.post("/api/settings/row", {"key": "sweep.work.mail_query", "value": " in:inbox ", "before": None})
         self.assertEqual((status, answer), (200, {"key": "sweep.work.mail_query", "value": "in:inbox", "was": None}))
         rows = writes.read_settings(self.connection, ["sweep.work.mail_query"])
         self.assertEqual(rows, {"sweep.work.mail_query": "in:inbox"})
-        self.assertEqual(realm_sweep.filters("work", {**rows, "sweep.work.followups_repo": "/r"})[0]["mail_query"], "in:inbox")
         status, _, answer = self.post("/api/settings/row", {"key": "sweep.work.mail_query", "value": "", "before": "in:inbox"})
         self.assertEqual((status, answer["value"], answer["was"]), (200, None, "in:inbox"))
         self.assertEqual(writes.read_settings(self.connection, ["sweep.work.mail_query"]), {"sweep.work.mail_query": None})
