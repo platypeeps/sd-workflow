@@ -157,6 +157,8 @@ class NeverPostsTests(unittest.TestCase):
             "sd_db",
             "sd_db.errors",
             "sd_lib",
+            # sd:14565: which local SQLite store this run reads, its `--database`; no network.
+            "sd_store",
             "sd_route",
             # The registry reader, and since #754 a network client as well.
             # `lib/sd_pack/sd_registry.py` holds the `url` client -- a stdlib-HTTP POST

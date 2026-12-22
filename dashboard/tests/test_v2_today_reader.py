@@ -846,6 +846,20 @@ REG.find(c => c.id === 'today.group.open').run({ group: 'group:pr-attention' });
         self.assertEqual(r["type"], "item group")
         self.assertEqual(r["href"], "/reports?job=pr-attention")
 
+    def test_a_refresh_keeps_the_selected_report_of_an_open_group(self):
+        """sd:14715: newer reports pushed the selected one past the five an open group draws, so the refresh dropped
+        its row and selected the first of the list, though the report was still open."""
+        chosen = f"report:{self.items[0]}"
+        out = self.run_page(TheList.CLICK + f"""click('rows', 'toggle', 'group:pr-attention');
+window.PAGE_LIST.select({json.dumps(chosen)}); R.before = [selected(), location.search];
+const g = DOC0.needs.find(r => r.id === 'group:pr-attention'), one = g.members.find(m => m.id === {json.dumps(chosen)});
+g.members = [...[1, 2, 3, 4, 5].map(n => ({{ ...one, id: 'report:9' + n }})), ...g.members.filter(m => m !== one), one];
+refresh(); await flush(); R.after = [selected(), location.search]; R.rows = ELS.rows.html;""")
+        wanted = [[chosen], "?row=" + chosen.replace(":", "%3A")]
+        self.assertEqual(out["R"]["before"], wanted)
+        self.assertEqual(out["R"]["after"], wanted)
+        self.assertIn('data-toggle="group:pr-attention" aria-expanded="true"', out["R"]["rows"])
+
 
 class TheSnooze(ReaderCase):
     """sd:1896: Snooze on every Today row, the snoozed rows apart with Unsnooze, and the fixed times."""

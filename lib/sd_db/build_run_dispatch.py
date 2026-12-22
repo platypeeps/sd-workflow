@@ -33,7 +33,7 @@ from .build_run_judge import (
 )
 from .database import transaction
 from .workflow import WorkflowError
-from .writes import add_note, record_state
+from .writes import add_note, record_state, resolve_state
 
 #: The pack checkout this module runs from: its `dashboard/dashboard.sh` is the health check.
 PACK = Path(__file__).resolve().parents[2]
@@ -292,6 +292,9 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     moved = watch(connection, lane=lane, probe=probe, hosts=hosts)
     swept = sweep(connection, hosts=hosts)
     stopped = build.stop_on_blocks(connection) if hub else None
+    # After the reap, which releases a capped run (sd:15113), and after the stop rule: the split cancels its
+    # bundle's blocked rows, which hid a second blocked auto-pickup bundle from it (review of build/sd-4600).
+    split = split_capped(connection, hosts)
     # A claim no build holds goes back to ready, for pickup or a press to take again (sd:11251).
     released = build.release_stale_claims(connection) if hub else []
     picked: list[int] = []
@@ -321,7 +324,7 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
         if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued":
             spawn(row["id"])
             spawned.append(row["id"])
-    return {"reaped": reaped, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
+    return {"reaped": reaped, "split": split, "moved": moved, "swept": swept, "stopped": stopped, "released": released,
             "picked": picked, "claimed": claimed, "drafted": drafted, "spawned": spawned, "why": why}
 
 
@@ -636,6 +639,71 @@ def builder_environment(env: dict) -> dict[str, str]:
     """`env` cut to what a builder's child needs, by the filter each reviewer's child passes through (sd:15148)."""
     registry = _pack_module("sd_registry")
     return registry.provider_environment(registry.Provider("claude", "", "", env=tuple(BUILDER_ENV)), env)
+
+
+#: The checkpoint key prefix of a round-cap split a run left for the dispatch tick, by run (sd:15113): its body
+#: names the run's round-cap question and the members the cap does not name.
+CAP_SPLIT = "build-cap-split:"
+
+
+def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
+    """Each round-cap split a released run of this machine left (`FixSteps.capped_end`, sd:15113): the members
+    the cap does not name leave the bundle in one drop and each builds alone, the capped ones on a new lead. The
+    run's lease holds until the reap reads its supervisor gone, and a drop refuses a held run, so the tick runs it
+    after the reap. Its record is resolved before the drop, so a stop or a second tick drops nothing twice; a
+    refused drop leaves the question for the whole bundle, as before, and says why on the lead. The runs split."""
+    split = []
+    for row in connection.execute("SELECT id, key, body FROM state WHERE kind = 'checkpoint' AND resolved_at IS NULL "
+                                  "AND substr(key, 1, ?) = ? ORDER BY id", (len(CAP_SPLIT), CAP_SPLIT)).fetchall():
+        ident = row["key"][len(CAP_SPLIT):]
+        ran = connection.execute("SELECT owner, outcome, released_at FROM runner_run WHERE id = ?",
+                                 (ident,)).fetchone()
+        if ran is not None and not build.mine(ran, hosts):
+            continue  # its own host's tick drops it, where its worktree is
+        if ran is not None and (ran["outcome"] is None or (ran["outcome"] == "blocked" and ran["released_at"] is None)):
+            continue  # live, or held: `capped_end` records it before `finish` ends the run (sd:15193)
+        try:
+            body = json.loads(row["body"])
+        except (TypeError, ValueError):
+            body = None
+        question, items = (body.get("question"), body.get("items")) if isinstance(body, dict) else (None, None)
+        resolve_state(connection, row["id"])
+        if ran is None or ran["outcome"] != "blocked" or not isinstance(question, int) \
+                or not isinstance(items, list) or not items \
+                or not all(isinstance(item, int) and not isinstance(item, bool) for item in items):
+            continue
+        # A member whose own question waits on the operator builds no fresh build: the queue refuses it, which
+        # refused the whole split (lane review of build/sd-4589). The split's own question passes: the drop
+        # resolves it. `drop_plan` sets aside one asked since the run's claim.
+        held = build.own_asked(connection, items, "", question)
+        items = [item for item in items if item not in held]
+        if not items:
+            continue
+        on = connection.execute("SELECT item FROM note WHERE id = ?", (question,)).fetchone()
+        drop = bundle_drop()
+        try:
+            drop.drop_item(connection, build, items[0], also=tuple(items[1:]), asked=question,
+                           who=f"build run {ident}")
+        except (drop.DropRefused, build.BuildRefused) as refused:
+            if on is not None:
+                names = ", ".join(f"sd:{item}" for item in items)
+                # An answer given before the tick refuses the split too: then its ruling, not the question, holds.
+                holds = ("holds the whole bundle" if build.cap_question(connection, question, on["item"], ident)
+                         else "is answered: its ruling covers the whole bundle")
+                add_note(connection, on["item"], "comment",
+                         f"Build run {ident}: the round-cap split of {names} refused: {refused}. Question note "
+                         f"#{question} {holds}"[:build.FINDING_MAX])
+            continue
+        split.append(ident)
+    return split
+
+
+@functools.cache
+def bundle_drop():
+    """`lib/sd_pack/sd_bundle_drop.py`, the bundle drop a round-cap split runs (sd:15113); beside `sd_ship_body`."""
+    import importlib  # noqa: PLC0415 - only a round-cap split needs it
+    _ship_body()  # puts `bin/` and `lib/sd_pack/` on the path
+    return importlib.import_module("sd_bundle_drop")
 
 
 def with_refs(body: str, items: Collection[int]) -> str | None:

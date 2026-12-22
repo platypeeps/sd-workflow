@@ -214,16 +214,17 @@ class TheAssets(BrowserSession):
         """sd:9316: Why · next step is one plain line; a row's `cli` is a Details fact."""
         self.assertIn("if (r.cli) f.Command = r.cli;", TODAY_JS)
 
-    def test_the_queue_table_carries_its_caption(self):
-        """pack sd:6975: a table says in one line what it holds; pack sd:7234: the Queue view has one table."""
+    def test_the_queue_view_has_one_table_no_caption_and_no_pickup_line(self):
+        """pack sd:7234: the Queue view has one table. sd:15448 (operator 2026-12-22): it keeps aria-labelledby, its
+        caption and the #queue-pickup line are gone; Auto-pickup is a button in the filter row."""
         section = re.search(r'<section id="view-queue" aria-labelledby="queue-h" hidden>(.*?)</section>',
                             (V2 / "today.html").read_text(encoding="utf-8"), re.S).group(1)
         tables = re.findall(r"<table\b.*?</table>", section, re.S)
         self.assertEqual(len(tables), 1)
-        captions = [" ".join(Parsed(m.group(1)).text) if (m := re.search(r"<caption>(.*?)</caption>", t, re.S)) else None
-                    for t in tables]
-        self.assertEqual(captions, [
-            "One row per repo; open one for its working, merging, next, blocked, suggested, open and ended rows."])
+        self.assertIn('aria-labelledby="queue-h"', tables[0])
+        self.assertNotIn("<caption", tables[0])
+        self.assertNotIn('id="queue-pickup"', section)
+        self.assertNotIn("queue-pickup", TODAY_JS)
 
     def test_a_repo_whose_lane_is_empty_still_names_its_lane_host(self):
         """pack sd:11952: a repo whose lane lists no entry gets its group later, from a suggested or open row; the

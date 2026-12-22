@@ -476,6 +476,7 @@ window.TODAY_PINNED = [];
   // A row handed back to its builder names why and offers no Re-queue: `lane retry` refuses it (pack sd:8601).
   const back = r => !QV.lanes.requeue || r.reason ? '' : html`<div class="ctl" role="group" aria-label="Cancel of sd:${String(r.item)}">${sb('requeue', r, 'Re-queue', `Re-queue sd:${r.item} at head ${r.head}`, html` data-head="${r.expected_head}"`)}</div>`;
   const free = r => !r.claim ? '' : html`<div class="ctl" role="group" aria-label="Claim of sd:${String(r.item)}">${sb('reclaim', r, 'Release…', `Release sd:${r.item} from ${r.host || 'its holder'}`, html` data-claim="${r.claim}"`)}</div>`;
+  const stopped = r => r.waits ? 'waits on PR' : `${r.status}${r.step ? ` at ${r.step}` : ''}`;
   // Each lane state's glyph, type and fact line. A cancelled or landed entry is an ended row.
   const ENTRY = {
     merging: r => [r.lease_passed ? 'caution' : 'ok', 'merging', html`<b>${r.step || 'step not recorded'}</b> on <b>${r.host || 'host not recorded'}</b> · claimed ${r.claim_age == null ? 'at a time not recorded' : `${dur(r.claim_age)} ago`} · ${r.lease_until ? `lease ${r.lease_passed ? 'passed' : 'to'} ${at(r.lease_until)}` : 'lease not recorded'} · head ${r.head || 'not recorded'}`],
@@ -483,7 +484,8 @@ window.TODAY_PINNED = [];
     tripped: r => ['caution', 'blocked', ENTRY.next(r)[2]],
     next: r => [r.held ? 'caution' : 'queued', 'next', html`${r.tripped ? 'tripped, no place' : `${r.held ? 'held' : 'position'} ${r.position}`} · gate <b>${r.gate}</b>${r.gate_summary ? ` (${r.gate_summary})` : ''}${r.review ? html` · early review <b>${r.review}</b>${r.review_summary ? ` (${r.review_summary})` : ''}` : ''} · head ${r.head || 'not recorded'}${r.tripped ? ` · ${r.tripped}` : r.held ? ' · skipped until released' : ''}`],
     building: r => [{ running: 'ok', pass: 'ok', fail: 'warning' }[r.gate] || 'unknown', 'working', html`gate <b>${r.gate}</b>${r.summary ? ` · ${r.summary}` : ''}${r.head ? ` · head ${r.head}` : ''} · log changed ${at(new Date(r.changed * 1000).toISOString())}`],
-    blocked: r => ['warning', 'blocked', html`<b>${r.who} acts</b> · ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason} · head ${r.head || 'not recorded'}${moved(r)}${answered(r.failure)}`],
+    // sd:15119: a merge its pull request holds (an approval, a running check) waits; it did not fail.
+    blocked: r => [r.waits ? 'queued' : 'warning', 'blocked', html`<b>${r.who} acts</b> · ${stopped(r)} · ${r.reason} · head ${r.head || 'not recorded'}${r.waits ? '' : moved(r)}${answered(r.failure)}`],
     cancelled: r => ['queued', 'ended', html`cancelled at ${at(r.finished)} · head ${r.head || 'not recorded'}${r.reason ? ` · ${r.reason}` : QV.lanes.requeue ? '' : ` · Re-queue off: ${QV.lanes.requeue_off || 'not known whether the pack takes it'}`}`],
     landed: r => ['ok', 'ended', html`landed · ${r.pr ? `PR #${r.pr}` : 'PR not named'} · merge ${r.commit || 'not recorded'} · ${at(r.finished)}`],
   };
@@ -558,7 +560,7 @@ window.TODAY_PINNED = [];
     const s = p ? (p.on === 'you' ? 'warning' : 'queued') : s0;
     // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
     // with or without a PR wait read: it counts in review, never blocked.
-    const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
+    const review = r.state === 'blocked' && (r.status === 'prepared' || (r.waits && r.who !== 'checks')) ? (p ? p.on : /^reviewers/.test(r.who) ? 'reviewers' : 'you') : p && p.on;
     const ctl = html`${['next', 'tripped'].includes(r.state) ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
@@ -793,9 +795,9 @@ window.TODAY_PINNED = [];
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
     const drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
-      const p = r.state === 'blocked' && r.status === 'prepared' && r.item != null ? waitsOf([r.item])[0] : undefined;
+      const p = r.state === 'blocked' && (r.status === 'prepared' || r.waits) && r.item != null ? waitsOf([r.item])[0] : undefined;
       if (p) drawn.add(p);
-      if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
+      if (r.state === 'blocked' && !p && aside(r.item, `lane ${stopped(r)} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
       const current = !['cancelled', 'landed'].includes(r.state);
       if (current) own([r.item]);
       add(l.key, entryRow(l, r, p, current && r.item != null ? waitsOf([r.item]) : []), current ? [r.item] : []); }); });
@@ -863,13 +865,11 @@ window.TODAY_PINNED = [];
     // counts /api/tasks' advisory tasks, so it says the same; and a lane read that failed keeps both boxes, as their
     // rows come from /api/tasks, not the lane.
     const unread = !QV.tasks, notRead = (box, what) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="false" aria-label="${`${what} not read`}" disabled><span class="pip" title="${`${box}: tasks not read: ${QV.tasksErr || 'no answer yet'}`}">${GLYPH.unknown}</span></button>`;
-    // sd:12211: a box whose filter is off counts nothing and cannot be pressed; its title names the filter.
-    const off = (box, label) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="false" aria-label="${`${label} off`}" disabled><span class="pip" title="${`${box}: Show ${label} is off`}">–</span></button>`;
     const said = (box, n) => qOn(box) ? `${n} ${box}` : `${box} off`;
-    // sd:15299 (operator 2026-12-21): Parked off draws no box; today.css then hides its head label.
+    // sd:15299, sd:15386 (operator 2026-12-21): a Show filter that is off draws no box; today.css hides its label.
     const parkedPip = () => !qOn('parked') ? '' : unread ? notRead('parked', 'Parked tasks') : pip('parked', g.n.parked, ' on');
-    const advPip = () => !qOn('advisory') ? off('advisory', 'Advisories') : unread ? notRead('advisory', 'Advisory items') : pip('advisory', g.n.advisory, ' on');
-    const sugPip = s => !qOn('suggested') ? off('suggested', 'Suggested') : pip('suggested', s, ' on');
+    const advPip = () => !qOn('advisory') ? '' : unread ? notRead('advisory', 'Advisory items') : pip('advisory', g.n.advisory, ' on');
+    const sugPip = s => !qOn('suggested') ? '' : pip('suggested', s, ' on');
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
       // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
       return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}</td>`;
@@ -933,8 +933,17 @@ window.TODAY_PINNED = [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
     const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
       ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    // Auto-pickup (pack sd:6097): On or Off, bound to the value this read saw. On has no end (pack sd:8930).
+    const pk = QV.built && QV.built.pickup;
+    // sd:12628: who last turned it, and why; a row from before the two were kept says so.
+    // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
+    const lift = pk && (pk.lifted || [])[0];
+    const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
+    // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
+    const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
+      : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup ${pk.on ? 'on' : 'off'}</button>`;
     // sd:12211: Parked comes after Advisories; sd:13784: External last.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}`);
+    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
@@ -945,15 +954,6 @@ window.TODAY_PINNED = [];
     // apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
     const word = t => box(t) ? html`<span>${String(box(t))} ${t}</span>` : '';
     put($('queue-tally'), html`${word('merging')}${prs ? html`<span>${prs}</span>` : ''}${['next', 'building', 'working', 'blocked'].map(word)}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
-    // Auto-pickup (pack sd:6097): its state, and On or Off, bound to the value this read saw. On has no end (pack sd:8930).
-    const pk = QV.built && QV.built.pickup;
-    // sd:12628: who last turned it, and why; a row from before the two were kept says so.
-    // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
-    const lift = pk && (pk.lifted || [])[0];
-    const pkBy = html`${pk && pk.since ? html` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? html` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
-    put($('queue-pickup'), !pk ? html`` : pk.error ? html`Auto-pickup not read: ${pk.error}`
-      : pk.on ? html`Auto-pickup is on: each tick queues ready items into free builder room.${pkBy} <button class="btn quiet sm" type="button" data-pickup="off"${QV.busy ? html` disabled` : ''}>Turn off</button>`
-      : html`Auto-pickup is off.${pkBy} <button class="btn quiet sm" type="button" data-pickup="on" aria-label="Turn auto-pickup on"${QV.busy ? html` disabled` : ''}>Turn on</button>`);
     const said = $('queue-said'); said.hidden = !qSaid; said.textContent = qSaid ? qSaid.text : ''; said.setAttribute('role', qSaid && !qSaid.ok ? 'alert' : 'status');
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
@@ -1653,36 +1653,45 @@ window.TODAY_PINNED = [];
       const p = e.target.closest('tr.repo'); if (p && !e.target.closest('a, [data-copy]')) { qOpen = qOpen === p.dataset.repo ? null : p.dataset.repo; return queueView(); }
       pickRow('tr[data-id]')(e);
     });
-    // sd:10915: Advisories posts its setting row with the value this read saw, so a change made elsewhere since is a 409;
-    // either way the page reads Today again, and the line above the table says what happened.
+    // sd:10915: Advisories posts its setting row with the value this read saw, then the page reads Today again.
+    // sd:15448: busy holds until that read lands; a press while it was out posted the old row and met a 409. A 409
+    // left (another writer moved the row) reads again and posts once more, unless the row read already holds the
+    // press. The pressed button says the outcome; only an error that is not stale writes a line.
     async function advToggle() {
       const a = DOC && DOC.advisories; if (!a || a.error || QV.busy) return;
-      QV.busy = true; queueView();
+      const show = !a.show, again = () => Promise.resolve(reading.reread()).catch(() => {});
+      const send = r => shell.post('/api/settings/row', { key: r.key, value: show ? 'on' : '', before: r.row ?? null });
+      QV.busy = true; qSaid = null; queueView();
       try {
-        await shell.post('/api/settings/row', { key: a.key, value: a.show ? '' : 'on', before: a.row ?? null });
-        qSaid = { ok: true, text: a.show ? 'Advisory items are hidden.' : 'Advisory items show.' };
+        await send(a).catch(async err => {
+          if (!err.stale) throw err;
+          await again();
+          const b = DOC && DOC.advisories;
+          if (b && !b.error && b.show !== show) await send(b);
+        });
       } catch (err) {
-        qSaid = { ok: false, text: `Advisory items not ${a.show ? 'hidden' : 'shown'}: ${err.message}` };
+        if (!err.stale) qSaid = { ok: false, text: `Advisory items not ${show ? 'shown' : 'hidden'}: ${err.message}` };
       }
+      await again();
       QV.busy = false;
-      await Promise.resolve(reading.reread()).catch(() => {});
       queueView();
     }
     $('queue').addEventListener('change', e => { const h = e.target.closest('select[data-hot-item]'); if (h && !h.disabled) hotAct(h); });
-    $('queue-pickup').addEventListener('click', async e => {
-      const b = e.target.closest('button[data-pickup]'); if (!b || b.disabled || !QV.built) return;
+    // sd:15448: Auto-pickup's button sits in the filter row; its pressed state says the outcome, an error a line.
+    async function pickupAct(b) {
+      if (!QV.built || !QV.built.pickup) return;
       const on = b.dataset.pickup === 'on';
-      QV.busy = true; queueView();
+      QV.busy = true; qSaid = null; queueView();
       try {
-        const out = await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.value });
-        qSaid = { ok: true, text: out.on ? 'Auto-pickup is on.' : 'Auto-pickup is off.' };
+        await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.value });
       } catch (err) {
         qSaid = { ok: false, text: `Auto-pickup not turned ${on ? 'on' : 'off'}: ${err.message}` };
       }
       QV.busy = false;
       await loadQueue();
-    });
+    }
     $('queue-filters').addEventListener('click', e => {
+      const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
       const h = e.target.closest('button[data-f="qhost"]');
       if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
@@ -1759,12 +1768,13 @@ window.TODAY_PINNED = [];
       source: '/api/now', what: 'the Today rows', adopt, clear, draw,
       current: row,
       first: () => $('rows').querySelector('tr[data-id]')?.dataset.id,
-      // ?row= on a group member opens its group, so the selection is a row on screen.
+      // ?row= on a group member opens its group, past its first five too (sd:14715), so the selection is a row on screen.
       select: id => {
         if (OTHER.has(id) || QOTHER.has(id) || isItem(id)) return select(id, false);
         const g = NEEDS.find(r => (r.members || []).some(m => m.id === id));
-        if (g && !OPEN.has(g.id)) { OPEN.add(g.id); FULL.add(g.id); needsTable(); }
-        return [...$('rows').querySelectorAll('tr[data-id]')].some(tr => tr.dataset.id === id) ? select(id, false) : reconcile();
+        const drawn = () => [...$('rows').querySelectorAll('tr[data-id]')].some(tr => tr.dataset.id === id);
+        if (g && !drawn()) { OPEN.add(g.id); FULL.add(g.id); needsTable(); }
+        return drawn() ? select(id, false) : reconcile();
       },
       unselect,
     });

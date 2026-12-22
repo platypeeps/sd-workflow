@@ -1246,11 +1246,11 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     except ValueError as error:
         stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
         slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
-    slot = acquire(slots, environ, stream=stream, label=label, rule=rule, timeout=HAND_RUN_WAIT_SECONDS,
-                   mirrored=False)
+    slot = acquire(slots, {PLACE_VARIABLE: os.path.realpath(os.getcwd()), **environ}, stream=stream, label=label,
+                   rule=rule, timeout=HAND_RUN_WAIT_SECONDS, mirrored=False)  # keyed by its checkout (sd:15445)
     if slot is None:
-        stream.write(f"error: no gate slot came free within {HAND_RUN_WAIT_SECONDS}s, so no test ran; run again "
-                     "when `sd gate status --json` shows a free slot (sd:13887)\n")
+        stream.write(f"error: no gate slot came free within {HAND_RUN_WAIT_SECONDS}s, so no test ran; a run again from "
+                     "this checkout within 30 minutes takes back its place in the queue (sd:13887, sd:15445)\n")
         raise SystemExit(RUN_NO_SLOT)
     environ.update(holder_environment(environ, slots))
     return slot
@@ -1482,11 +1482,11 @@ def slot_command(argv: list[str] | None = None) -> int:
     gate_gone = launcher_watch(args.pid, args.ppid)
     shell = os.getppid()
     where = pathlib.Path(args.dir)
-    try:
+    try:  # sd:15445: keyed as a hand test run is
         taken = wait_for_slot(args.fds, where, poll=poll_seconds(os.environ), stream=sys.stderr,
+                              key=os.environ.get(PLACE_VARIABLE) or os.path.realpath(os.getcwd()),
                               stop=lambda: os.getppid() != shell or gate_gone(), rule=rule,
-                              label=f"run-tests.sh pid {args.pid}",
-                              deadline=time.monotonic() + HAND_RUN_WAIT_SECONDS)  # sd:13887
+                              label=f"run-tests.sh pid {args.pid}", deadline=time.monotonic() + HAND_RUN_WAIT_SECONDS)
     except LauncherExited:
         return LAUNCHER_EXITED
     if taken is None:
