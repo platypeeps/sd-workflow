@@ -332,15 +332,16 @@ class PrepareSteps(ShipState):
                     pull.get("head", {}).get("sha") == head for pull in matching("closed")):
                 raise Refusal("the PR an earlier create made at this head is closed; reopen it or push a new head")
             self.save(create_dispatched=True, phase="create_dispatch")
-            try:
+            try:  # a create GitHub failed goes out again once no open one shows here (sd:15344)
                 pull = self.api.api(f"{self.api.prefix}/pulls", method="POST",
+                                    landed=lambda: next(iter(matching("open")), None),
                                     body={"title": title, "body": body, "base": base,
                                           "head": self.branch if fork == self.repository
                                           else f"{fork.split('/')[0]}:{self.branch}",
                                           "draft": False})
-            except Refusal:
+            except Refusal as refused:
                 # A refused retry (422) or a lost answer: the one GitHub holds, if any.
-                candidates = matching("open") if retry else []
+                candidates = matching("open") if retry or "(HTTP 422)" in str(refused) else []
                 if len(candidates) != 1:
                     raise
                 pull = candidates[0]

@@ -1589,23 +1589,23 @@ def train_pull(api: Any, branch: str, base: str, title: str) -> int:
     is refused, since the gate ran against `base` alone (review of sd:9923).
     """
     import sd_ship_remote  # noqa: PLC0415
-    owner = api.repository.split("/")[0]
+    def ours(pull: Any) -> bool:
+        return isinstance(pull, dict) and isinstance(pull.get("number"), int) and \
+            (pull.get("head") or {}).get("ref") == branch and (pull.get("base") or {}).get("ref") == base
+    def open_train_pull() -> dict[str, Any] | None:
+        found = api.api(f"{api.prefix}/pulls?head={api.repository.split('/')[0]}:{branch}&state=open")
+        pulls = [pull for pull in found if ours(pull)] if isinstance(found, list) else []
+        return pulls[0] if len(pulls) == 1 else None
     try:
-        made = api.api(f"{api.prefix}/pulls", method="POST", body={
+        made = api.api(f"{api.prefix}/pulls", method="POST", landed=open_train_pull, body={
             "title": title, "head": branch, "base": base,
             "body": "The lane lands these members together. Each member's own pull request holds its review."})
     except sd_ship_remote.Refusal:  # one exists, or the answer was lost: read it
         made = None
-    def ours(pull: Any) -> bool:
-        return isinstance(pull, dict) and isinstance(pull.get("number"), int) and \
-            (pull.get("head") or {}).get("ref") == branch and (pull.get("base") or {}).get("ref") == base
-    if ours(made):
-        return made["number"]
-    found = api.api(f"{api.prefix}/pulls?head={owner}:{branch}&state=open")
-    numbers = [pull["number"] for pull in found if ours(pull)] if isinstance(found, list) else []
-    if len(numbers) != 1:
+    pull = made if ours(made) else open_train_pull()
+    if pull is None:
         raise sd_ship_remote.Refusal(f"no single open train pull request from {branch} onto {base}")
-    return numbers[0]
+    return pull["number"]
 
 
 def hub_fault_of(error: BaseException | None) -> BaseException | None:

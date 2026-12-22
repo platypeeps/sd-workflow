@@ -15506,6 +15506,10 @@ class FailureNotes(SharedQueue):
                  True),
                 (answer("review_threads_unread", "the review threads on #7 could not be read: gh: Bad Gateway (HTTP 502)"),
                  True),
+                (answer("command_failed", "http2: Transport: cannot retry err [stream error: stream ID 1; "
+                                          "REFUSED_STREAM] after Request.Body was written"), True),  # sd:15344
+                (answer("command_failed", "fatal: unable to access 'https://example.test/pack.git/': "
+                                          "Could not resolve host: example.test"), True),
                 # A pull request numbered like a status is no fault of GitHub's.
                 (answer("review_threads_unread", "the review threads on #502 could not be read: GitHub answered "
                                                  "without them"), False),

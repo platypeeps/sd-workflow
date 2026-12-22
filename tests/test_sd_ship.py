@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
 import sd_ship_cli as ship  # noqa: E402
+import sd_ship_remote  # noqa: E402
 import sd_workflow_files  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
@@ -695,6 +696,10 @@ roles:
         door = patch.object(subprocess, "run", run)
         door.start()
         self.addCleanup(door.stop)
+        # A fault the double answers is one the in-place retries did not pass (sd:15344); `retrying` turns them on.
+        once = patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", ())
+        once.start()
+        self.addCleanup(once.stop)
         # And each prepare's `sd-review` runs in this process, not as a child (pack sd:14249).
         real_review = self.real_review = ship.review_process
 
@@ -5159,6 +5164,25 @@ roles:
         self.assertEqual(self.merge()["phase"], "merged")
         self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 3)
 
+    def test_an_ownership_read_github_failed_is_retryable_and_notes_no_demotion(self):
+        """sd:15344: a 503 on the ownership read refused as `ownership_refused`, a policy block, so the lane's
+        in-place retry never ran, and the item carried a note that the repository was demoted to guest."""
+        import sd_ship_workflow
+        self.prepare()
+        route = self.double._route
+
+        def failing(method, path, body):
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                raise RemoteRefusal(503, "No server is currently available")
+            return route(method, path, body)
+        with patch.object(self.double, "_route", failing), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertTrue(sd_ship_workflow.transient_github(
+            {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}), caught.exception)
+        self.assertEqual(self.connection.execute(
+            "SELECT count(*) FROM note WHERE item=? AND body LIKE 'Mode demoted%'", (self.item,)).fetchone()[0], 0)
+        self.assertEqual(self.merge()["phase"], "merged")
+
     def test_a_merge_put_github_refused_outright_is_not_transient(self):
         """A 4xx is GitHub's word that it merged nothing: the refusal stays as it was, and the lane fails at once."""
         import sd_ship_workflow
@@ -6426,6 +6450,47 @@ roles:
         self.assertEqual(len(self.remote.pull_requests), 1)
         self.assertEqual(len([call for call in self.remote.calls
                               if call.method == "POST" and call.path.endswith("/pulls")]), 2)
+
+    def failing_create(self, *, lands, lagging=False):
+        """The first create answers 503, after it made the pull request when `lands`; `lagging` hides that one from
+        the next list, and GitHub refuses a second open one (422). The retries run, without their pauses."""
+        original, hidden = self.double._route, []
+
+        def route(method, path, body):
+            if urlsplit(path).path.endswith("/pulls"):
+                if method == "POST" and self.remote.pull_requests:
+                    raise RemoteRefusal(422, "A pull request already exists")
+                if method == "POST" and not hidden:
+                    hidden.append(lagging)
+                    if lands:
+                        original(method, path, body)
+                    raise RemoteRefusal(503, "create failed")
+                if method == "GET" and hidden == [True]:
+                    hidden.append(False)
+                    return 200, []
+            return original(method, path, body)
+        for patcher in (patch.object(self.double, "_route", route),
+                        patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0, 0))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def creates(self):
+        return len([call for call in self.remote.calls if call.method == "POST" and call.path.endswith("/pulls")])
+
+    def test_a_create_github_failed_is_sent_again_in_the_same_prepare(self):
+        """sd:15344: a 503 on the create failed the entry; the open pull requests are read, then it goes again."""
+        self.failing_create(lands=False)
+        self.assertEqual(self.prepare()["pull_request"]["number"], 1)
+        self.assertEqual(len(self.remote.pull_requests), 1)
+
+    def test_a_create_whose_answer_was_lost_binds_the_one_it_made(self):
+        for lagging in (False, True):
+            with self.subTest(lagging=lagging):
+                self.failing_create(lands=True, lagging=lagging)
+                self.assertEqual(self.prepare()["pull_request"]["number"], 1)
+                self.assertEqual(len(self.remote.pull_requests), 1)
+            self.doCleanups()
+            self.setUp()
 
     def test_a_create_whose_pr_was_closed_since_still_refuses(self):
         # The uncertain create did make one, and someone closed it: that is
