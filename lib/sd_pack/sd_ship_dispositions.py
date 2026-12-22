@@ -919,6 +919,74 @@ def filed_since_lead(operation: Any, head: str, rows: list[dict]) -> dict | None
     return {"item": item, "repo": repo[0], "reviewed": reviewed}
 
 
+#: The build's filings on its branch (`ReviewSteps.file_follow_up`, a ruling round's FILE), by repository and branch.
+BUILD_FILINGS = (
+    "SELECT body FROM state WHERE kind = 'checkpoint' AND substr(key, 1, 28) = 'ship-adjudication:build-run:' AND "
+    "lower(json_extract(CASE WHEN json_valid(body) THEN body END, '$.proposal.bindings.repository')) = ? AND "
+    "json_extract(CASE WHEN json_valid(body) THEN body END, '$.proposal.bindings.branch') = ? ORDER BY id")
+
+
+def build_filings(operation: Any, head: str) -> dict[tuple[str, int], tuple[int, str]]:
+    """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: its item and that
+    head. A filing another branch of the same name recorded, or one git cannot place, cites nothing."""
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    places: dict[tuple[str, int], tuple[int, str]] = {}
+    for (body,) in operation.connection.execute(BUILD_FILINGS, (operation.repository.lower(), operation.branch)):
+        value = json.loads(body)  # valid JSON: the query read it
+        found = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
+        proposal: dict = found if isinstance(found, dict) else {}
+        bindings = proposal.get("bindings")
+        filed_at = bindings.get("head") if isinstance(bindings, dict) else None
+        try:  # a git that cannot answer is no evidence the filing is this branch's
+            if not (isinstance(filed_at, str) and COMMIT_ID.fullmatch(filed_at)
+                    and sd_ship_review.is_ancestor(operation.root, filed_at, head)):
+                continue
+        except Refusal:
+            continue
+        for row in proposal["findings"] if isinstance(proposal.get("findings"), list) else []:
+            match = FILED.match(row["reason"]) if isinstance(row, dict) and isinstance(row.get("reason"), str) else None
+            cited = cited_places(row["raw_finding"]) if match and isinstance(row.get("raw_finding"), dict) else None
+            places.update({(path, line): (int(match[1]), filed_at) for path, line in cited or [] if match and line is not None})
+    return places
+
+
+def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
+    """sd:15146. Each of `rows` a build of this branch already filed as a follow-up item still open, rebutted
+    again by `index`, that item named first in its reason, so `carried_row` and `file_rows` read it as a filing.
+
+    The build files a blocker past the item's round cap (operator ruling, fleet sd:14514); the lane's review
+    raised it again, reworded and with fresh evidence, and failed prepare, so neither item could land. A
+    repeat matches by its own `path:line` among the places the filing cited (`build_filings`). A trigger that
+    may not be filed (`may_file`: data loss, a secret leak, a trust boundary, none) still blocks."""
+    places = build_filings(operation, head) if rows else {}
+    found = {}
+    for row in rows:
+        raw = row["raw_finding"]
+        filed, filed_at = places.get((raw.get("path"), raw.get("line")), (None, ""))
+        if filed is not None and type(raw.get("line")) is int and may_file(raw.get("trigger")) and \
+                operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
+            found[row["index"]] = dict(row, response_disposition="rebutted", test=[], reason=(
+                f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} (pack sd:15146)"))
+    return found
+
+
+def note_build_filed(operation: Any, head: str, rows: list[dict]) -> None:
+    """The fresh evidence of each repeat `build_filed` answered, on its open item, in the caller's transaction."""
+    sd_lib.import_sd_db()
+    from sd_db.writes import add_note  # noqa: PLC0415
+
+    item = getattr(operation.identity, "item", None)
+    for row in rows:
+        raw, match = row["raw_finding"], FILED.match(row["reason"])
+        if match is None:  # `build_filed` wrote the reason: never
+            continue
+        add_note(operation.connection, int(match[1]), "comment",
+                 f"The lane's review{f' of sd:{item}' if item is not None else ''} at {head[:12]} raised this filed "
+                 f"blocker again; it lands without it (pack sd:15146): {raw.get('severity')} {place(raw)} "
+                 f"{raw.get('summary')} (evidence: {raw.get('evidence') or 'none'})")
+
+
 def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
     """File each of `rows` as a follow-up item and name it in the row's reason, in the caller's transaction.
 
@@ -957,7 +1025,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
     cost a lane round. When every blocking finding carries (`carried_rows`),
-    or is one to file since the lead's pass (`filed_since_lead`, sd:15149),
+    repeats one the build filed (`build_filed`, sd:15146), or is one to file
+    since the lead's pass (`filed_since_lead`, sd:15149),
     the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
@@ -970,6 +1039,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     except Refusal:
         return False, frozenset()
     carried = carried_rows(operation, head, bindings, rows)
+    built = build_filed(operation, head, [row for row in rows if row["index"] not in carried])
+    carried = {**carried, **built}
     digests = frozenset(row["finding_digest"] for row in carried.values())
     filed = [dict(row, response_disposition="rebutted", reason="filed as follow-up", test=[])
              for row in rows if row["index"] not in carried]
@@ -984,14 +1055,15 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
         with transaction(operation.connection):  # the items and the ruling that clears them, or neither
             if filed:
                 file_rows(operation, head, filed, where)
+            note_build_filed(operation, head, list(built.values()))
             record_accepted(operation, proposal, digest(proposal))
     except Refusal as refusal:
         print(f"sd-ship: the rebuttals carried to {head[:12]} do not hold there ({refusal.args[0]}); "
               "nothing is recorded and the review blocks", file=sys.stderr)
         return False, frozenset()
-    if carried:
-        print(f"sd-ship: {len(carried)} blocking finding(s) at {head[:12]} repeat one rebutted earlier on an unchanged "
-              "file; the rebuttals carry forward", file=sys.stderr)
-    for row in filed:
+    if len(carried) > len(built):
+        print(f"sd-ship: {len(carried) - len(built)} blocking finding(s) at {head[:12]} repeat one rebutted earlier on "
+              "an unchanged file; the rebuttals carry forward", file=sys.stderr)
+    for row in [*built.values(), *filed]:
         print(f"sd-ship: {row['raw_finding']['path']}:{row['raw_finding'].get('line')} {row['reason']}", file=sys.stderr)
     return True, digests

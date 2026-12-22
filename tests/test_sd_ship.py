@@ -10159,6 +10159,61 @@ roles:
                     [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason}])
                 self.assertEqual(row is not None, holds)
 
+    def build_filed_branch(self, *, status: str = "planning", branch: str = "tiered") -> int:
+        """sd:15146. A branch whose build filed `UNMOVED` past the item's round cap, as
+        `ReviewSteps.file_follow_up` records it, in its own words and evidence; the lane's
+        reader then reports it again, reworded, with fresh evidence. No lead pass."""
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        filed = create_item(self.connection, kind="task", status=status, repo=str(self.operator),
+                            title="Review follow-up from build tiered: shared.py:1 top breaks a caller")
+        raw = {**self.UNMOVED, "summary": "top breaks a caller", "evidence": "the build's own repro"}
+        record_state(self.connection, "checkpoint", key=f"ship-adjudication:build-run:{'a' * 32}:{filed}", body={
+            "decision": "accepted", "proposal": {
+                "bindings": {"repository": "fixture/repo", "branch": branch,
+                             "head": _git(self.root, "rev-parse", "HEAD")},
+                "findings": [{"raw_finding": raw, "response_disposition": "rebutted", "ruled": True,
+                              "reason": f"filed as follow-up sd:{filed}: it is past the item's 3 blocking "
+                                        "review rounds and on no data-loss or secret-leak path"}]}})
+        self.reader_reports(calls, {**self.UNMOVED, "evidence": "python3 shared.py: a fresh Traceback"})
+        return filed
+
+    def test_a_blocker_the_build_filed_does_not_block_the_lane(self):
+        """sd:15146: the build filed its blocker past the round cap; the lane's review raised it
+        again, reworded and with fresh evidence, and failed prepare, so neither item could land."""
+        filed = self.build_filed_branch()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"filed as follow-up sd:{filed}", said.getvalue())
+        self.assertEqual([row["id"] for row in self.follow_ups()], [filed], "the lane filed it a second time")
+        notes = [body for (body,) in self.connection.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'comment'", (filed,))]
+        self.assertEqual(["a fresh Traceback" in body for body in notes], [True], notes)
+        self.assertEqual(self.operation().state["adjudicated_gate"]["status"], "pass", "the gate did not run")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'",
+                                                 (filed,)).fetchone()[0], 1, "a second prepare noted it again")
+
+    def assert_build_filing_blocks(self, *, status: str = "planning", branch: str = "tiered",
+                                   trigger: str = "caller") -> None:
+        """sd:15146: a repeat of a build's filing that must still block."""
+        self.build_filed_branch(status=status, branch=branch)
+        self.reader_reports(self.directory / "provider-calls", {**self.UNMOVED, "trigger": trigger, "evidence": "fresh"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+
+    def test_a_build_filing_holds_no_data_loss(self):
+        self.assert_build_filing_blocks(trigger="loss_or_leak")
+
+    def test_a_build_filing_whose_item_is_done_holds_nothing(self):
+        self.assert_build_filing_blocks(status="done")
+
+    def test_a_build_filing_of_another_branch_holds_nothing(self):
+        self.assert_build_filing_blocks(branch="other")
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}
