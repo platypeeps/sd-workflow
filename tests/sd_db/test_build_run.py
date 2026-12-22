@@ -7591,6 +7591,22 @@ class ItemCap(Case):
         self.assertIn(f"split of sd:{self.items[1]} refused: a commit cites no item", said)
         self.assertIn(f"Question note #{question['id']} holds the whole bundle", said)
 
+    def test_all_capped_drops_nothing(self):
+        """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
+        the tick, so its released run drops nothing and the question holds the whole bundle."""
+        drop = mock.Mock(DropRefused=type("DropRefused", (Exception,), {}))
+        with mock.patch.object(build_run_dispatch, "bundle_drop", return_value=drop):
+            ended = self.capped_run(members=2)
+            self.assertEqual(ended["outcome"], "blocked", ended)
+            self.release()
+            self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [])
+        drop.drop_item.assert_not_called()
+        self.assertIn(f"sd:{self.items[1]} 4", self.latest()["detail"], "both members are past the cap")
+        [question] = self.questions()
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM state WHERE kind = 'checkpoint' AND key = ?",
+                                          (f"{build_run_dispatch.CAP_SPLIT}{self.bundle['id']}",)).fetchone())
+
     def test_one_run_fixes_twice_rules_at_round_3_then_asks(self):
         """Within one run, round 2 takes a plain fix and round 3 the ruling round (sd:14520: no class pass);
         a data-loss or secret-leak blocker at the 4th blocking round is past the cap, and asks the lead."""

@@ -88,12 +88,13 @@ class Repo(Case):
         git(work, "add", "-A")
         git(work, "commit", "-q", "-m", message)
 
-    def bundle(self, cite_second=True, asks=False, release=True):
+    def bundle(self, cite_second=True, asks=False, release=True, who="operator"):
         """Three items built on one branch, ended blocked: the lead's commit, the second's, a review fix citing the
         lead, the third's. (items, build ids, run). `cite_second` False: the second's commit is an
-        uncited edit of the lead's file instead. `asks`: the run ends with a question of its own, on the lead."""
+        uncited edit of the lead's file instead. `asks`: the run ends with a question of its own, on the lead.
+        `who` queues it."""
         items = [self.item(repo=str(self.repo)) for _ in range(3)]
-        build.queue(self.db, items, who="operator")
+        build.queue(self.db, items, who=who)
         run = self.claim()
         work = Path(run["work_path"])
         git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
@@ -2165,28 +2166,38 @@ class RoundCapSplit(Repo):
         self.assertTrue(any(body.startswith(f"Round-cap split: question note #{asked} resolved") for body in notes))
         self.assertFalse(any(build.picked(self.db, self.latest(item)["id"]) for item in items), "pressed by hand")
 
-    def test_a_split_of_auto_pickups_bundle_stays_auto_pickups(self):
-        """Lane review of build/sd-4600: the split's own name on the new builds lost auto-pickup's, so their merges
-        skipped the health check."""
-        items, ids, run = self.bundle()
-        add_note(self.db, items[0], "comment", f"Build {ids[0]} queued by {build.PICKUP}")
-        self.cap_question(run, items[0])
-        self.assertEqual(self.split(run, items, [items[0]]), [run["id"]])
-        self.assertEqual([build.picked(self.db, self.latest(item)["id"]) for item in items], [True] * 3)
-
-    def test_a_split_bundle_still_counts_as_blocked_for_the_stop_rule(self):
-        """Lane review of build/sd-4600: the split cancels its bundle's rows, so the next blocked auto-pickup bundle
-        read as the first, and auto-pickup stayed on."""
+    def picked_split(self):
+        """An auto-pickup bundle, on since before it, split at the round cap by the tick, its lead capped:
+        (items, the new builds by item)."""
         build.set_pickup(self.db, True, who="operator", reason="fixture")
-        items, ids, run = self.bundle()
-        add_note(self.db, items[0], "comment", f"Build {ids[0]} queued by {build.PICKUP}")
+        items, ids, run = self.bundle(who=build.PICKUP)
         self.cap_question(run, items[0])
-        self.split(run, items, [items[0]])
         self.assertIsNone(build.stop_on_blocks(self.db), "one blocked bundle stops nothing")
-        last = self.latest(items[1])["id"]  # a second auto-pickup bundle, which ends blocked
-        self.db.execute("UPDATE build SET status = 'blocked', started = ?1, ended = ?1 WHERE id = ?2",
-                        (build.clock(), last))
+        self.assertEqual(self.split(run, items, [items[0]]), [run["id"]])
+        return items, {item: self.latest(item)["id"] for item in items}
+
+    def test_a_cap_split_between_two_blocked_auto_pickup_bundles_still_stops_it(self):
+        """sd:15139, lane review of build/sd-4600: the split cancels the first bundle's blocked rows, so when a
+        second auto-pickup bundle blocked, the stop rule read it as the first and auto-pickup stayed on."""
+        items, new = self.picked_split()
+        second = self.claim()  # the second auto-pickup bundle: one the split queued, claimed and ended blocked
+        self.assertIn(second["build"], new.values())
+        build.end(self.db, second["id"], "blocked", "1 review round left blockers: a.txt:1 lead")
         self.assertIn("ended blocked in a row", build.stop_on_blocks(self.db) or "")
+        self.assertFalse(build.pickup_state(self.db)["on"])
+
+    def test_each_build_of_an_auto_pickup_split_merges_into_the_health_check(self):
+        """sd:15140, lane review of build/sd-4600: the new lead and each member built alone were queued in the
+        split's name, so `picked` read them as pressed and their merges skipped the health check."""
+        items, new = self.picked_split()
+        steps = []
+        for _ in items:
+            bundle = self.claim()
+            build.write(self.db, bundle["id"], step="enqueuing")
+            build.enqueued(self.db, bundle["id"])
+            self.assertTrue(build.merged(self.db, build.run(self.db, bundle["id"])))
+            steps.append((bundle["build"], build.run(self.db, bundle["id"])["step"]))
+        self.assertEqual(sorted(steps), sorted((ident, "checking") for ident in new.values()))
 
     def test_an_uncapped_lead_builds_alone_and_a_capped_member_leads(self):
         items, ids, run = self.bundle()
@@ -2198,13 +2209,6 @@ class RoundCapSplit(Repo):
         self.assertEqual(self.files(Path(run["work_path"]).parent / f"repo-build-{lead_id}"), ["README", "b.txt"])
         for item in (items[0], items[2]):
             self.assertEqual(self.latest(item)["status"], "queued", "the open question holds no dropped item")
-
-    def test_all_capped_drops_nothing(self):
-        items, ids, run = self.bundle()
-        asked = self.cap_question(run, items[0])
-        self.assertEqual(self.split(run, items, items), [])
-        self.assertFalse(self.resolved(asked))
-        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
 
     def test_the_split_passes_over_only_its_own_question(self):
         items, ids, run = self.bundle(asks=True)
