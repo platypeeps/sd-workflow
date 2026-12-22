@@ -422,6 +422,52 @@ class ThePluginLifecycle(BrowserSession):
         self.assertEqual(status, 200, answer)
         self.assertEqual([p["root"] for p in self.read()["installed"]], [str(self.tmp / "alpha"), str(self.tmp / "beta")])
 
+    def test_a_plugin_folder_that_hangs_past_its_bound_is_one_unreadable_row(self):
+        """Lead review of build/sd-4697: one plugin on a stalled volume ran the whole list past its 5 s, which emptied
+        every row and failed Restart. A FIFO manifest stands in for the stalled open(): sd reads each folder on its own
+        bound and lists alpha unreadable; beta's row, a Remove and the Restart it needs still work."""
+        self.plugins.LOADED[0]["head"] = "0" * 40  # loaded from git: a head now unknown is no update
+        manifest = self.tmp / "alpha" / "sd-plugin.json"
+        manifest.unlink()
+        os.mkfifo(manifest)
+        doc = self.read()
+        rows = {Path(p["root"]).name: p for p in doc["installed"] or []}
+        self.assertEqual(sorted(rows), ["alpha", "beta"], doc["plugins_reason"])
+        self.assertIn("did not answer within", rows["alpha"]["problem"])
+        self.assertEqual((rows["beta"]["prefix"], rows["beta"]["problem"]), ("bb", ""))
+        self.assertEqual(doc["restart"], [])
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": str(self.tmp / "beta")})
+        self.assertEqual(status, 200, answer)
+        self.plugins.RELAUNCH = True
+        status, _, answer = self.post("/api/settings/restart", {})
+        self.assertEqual(status, 202, answer)
+        self.assertEqual(answer["changes"], [{"name": "bb", "root": str(self.tmp / "beta"), "change": "removed"}])
+
+    def test_a_checkout_that_hangs_past_its_bound_is_one_row_and_the_others_list(self):
+        """The Install list reads each checkout on its own bound: a stalled one is a row that says so, the rest list."""
+        top = self.checkout(("demo", {"prefix": "dm"}))
+        stalled = self.tmp / "home" / "repos" / "stalled"
+        (stalled / "late").mkdir(parents=True)
+        (stalled / "late" / "sd-plugin.json").write_text('{"prefix": "lt"}', encoding="utf-8")
+        self.repo("~/repos/stalled")
+        self.connection.commit()
+        release, glob = __import__("threading").Event(), Path.glob
+
+        def hung(path, pattern):
+            if path == stalled:
+                release.wait(20)
+            return glob(path, pattern)
+
+        self.addCleanup(release.set)
+        self.enterContext(mock.patch.object(settings_screen, "CHECKOUT_SECONDS", 0.5, create=True))
+        with mock.patch.object(Path, "glob", hung):
+            started = time.monotonic()
+            offered = {a["root"]: a for a in self.read()["available"]}
+            self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(sorted(offered), [str(top / "demo"), str(stalled)])
+        self.assertEqual(offered[str(stalled)]["why"], "Not installable: its checkout did not answer within 0.5s")
+        self.assertEqual(offered[str(top / "demo")]["why"], "")
+
     def test_another_verb_or_a_name_that_is_not_a_folder_is_refused_before_sd_runs(self):
         for payload in ({"verb": "lock", "name": "aa"}, {"verb": "add", "name": "aa"}, {"verb": "add", "name": "-h"},
                         {"verb": "update", "name": "aa"}, {"verb": "remove", "name": "bb"},

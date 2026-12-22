@@ -43,6 +43,7 @@ import json
 import re
 import sqlite3
 import subprocess
+import threading
 
 __all__ = ["FLEET", "available", "document", "pending", "request", "request_list", "request_plugin", "request_plugins",
            "request_restart", "request_row", "rows"]
@@ -56,6 +57,14 @@ VERB_SECONDS = 300.0
 
 #: The plugin verbs Settings runs (sd:15418).
 VERBS = ("add", "update", "remove")
+
+#: How long the Install list waits on one checkout (`available`): its files on a stalled volume are one row, not a
+#: stalled page (lead review of build/sd-4697).
+CHECKOUT_SECONDS = 5.0
+
+#: Each checkout read still running, by checkout, with its answer box (`_bounded`).
+_READING: dict[str, tuple] = {}
+_READING_LOCK = threading.Lock()
 
 #: The manifest's name, as `sd_main_base.MANIFEST_NAME` has it.
 MANIFEST = "sd-plugin.json"
@@ -99,13 +108,14 @@ def _said(done: subprocess.CompletedProcess) -> str:
     return (done.stderr.strip().splitlines() or [""])[0]
 
 
-def _listed(*args: str, shape: type = dict):
-    """One `sd ... --json` read, its JSON of `shape`, or `ValueError` naming why not."""
-    what = f"sd {' '.join(args)}"
+def _listed(*args: str, shape: type = dict, seconds: float | None = None):
+    """One `sd ... --json` read within `seconds`, by default `SD_SECONDS`, its JSON of `shape`, or `ValueError` naming
+    why not."""
+    what, seconds = f"sd {' '.join(args)}", seconds or SD_SECONDS
     try:
-        done = _sd(*args, "--json")
+        done = _sd(*args, "--json", seconds=seconds)
     except subprocess.TimeoutExpired:
-        raise ValueError(f"{what} ran past its {SD_SECONDS:g} seconds") from None
+        raise ValueError(f"{what} ran past its {seconds:g} seconds") from None
     if done.returncode:
         raise ValueError(f"{what} exited {done.returncode}" + (f": {_said(done)}" if _said(done) else ""))
     try:
@@ -125,7 +135,12 @@ def _row(key: str, spec: dict) -> dict:
 
 
 def _entries() -> list[dict]:
-    return [e for e in _listed("plugin", "list", shape=list) if isinstance(e, dict)]
+    """`sd plugin list --json`. sd reads each plugin's folder on its own bound, up to 15 s under load, and lists one
+    still silent as unreadable, so this read waits as long as the server's start does (`plugins.LIST_SECONDS`): at
+    `SD_SECONDS` one stalled volume emptied every row and failed Restart (lead review of build/sd-4697)."""
+    from .v2 import plugins
+
+    return [e for e in _listed("plugin", "list", shape=list, seconds=plugins.LIST_SECONDS) if isinstance(e, dict)]
 
 
 def _text(value) -> str | None:
@@ -152,15 +167,18 @@ def installed(entries: list[dict]) -> list[dict]:
 
 def pending(entries: list[dict]) -> list[dict]:
     """What a restart would change (sd:15418): each plugin registered since the start (`added`), dropped since
-    (`removed`), or whose checkout left the commit it was loaded at (`updated`), by folder."""
+    (`removed`), or whose checkout left the commit it was loaded at (`updated`), by folder. A folder sd could not read
+    now (a stalled volume: unreadable, with no checkout) has no head to compare, so it is no update."""
     from .v2 import plugins
 
     was = {entry["root"]: entry.get("head") for entry in (*plugins.LOADED, *plugins.SKIPPED) if entry.get("root")}
     now = {str(entry["root"]): entry.get("head") for entry in entries if entry.get("root")}
+    unknown = {str(entry["root"]) for entry in entries if entry.get("root") and not entry.get("readable")
+               and "checkout" not in entry}
     names = {str(entry["root"]): entry["prefix"] for entry in (*plugins.LOADED, *plugins.SKIPPED, *entries)
              if entry.get("root") and _text(entry.get("prefix"))}
     changes = [(root, "added") for root in now if root not in was] + [(root, "removed") for root in was if root not in now]
-    changes += [(root, "updated") for root in now if root in was and now[root] != was[root]]
+    changes += [(root, "updated") for root in now if root in was and root not in unknown and now[root] != was[root]]
     return [{"name": names.get(root, root), "root": root, "change": change} for root, change in sorted(changes)]
 
 
@@ -189,49 +207,107 @@ def _offer(manifest, root, held: dict) -> dict:
     return offer
 
 
+def _in_checkout(path, held: dict, registered: set) -> dict[str, dict]:
+    """The offers at one checkout or one folder below it, by folder; the only part that reads the checkout's files."""
+    top = path.resolve()
+    if not top.is_dir():
+        return {}  # a repository with no checkout on this machine
+    found: dict[str, dict] = {}
+    for manifest in (top / MANIFEST, *sorted(top.glob(f"*/{MANIFEST}"))):
+        root = manifest.parent.resolve()
+        if (root != top and top not in root.parents) or str(root) in registered:
+            continue
+        if manifest.is_file():
+            found[str(root)] = _offer(manifest, root, held)
+    return found
+
+
+def _keep(read, box: list) -> None:
+    try:
+        box.append(read())
+    except Exception as error:  # noqa: BLE001 - answered to the caller, who names it
+        box.append(error)
+
+
+def _bounded(reads: dict, seconds: float) -> dict:
+    """Each `reads[key]()`'s answer or the exception it raised, by key, or None for one still silent after `seconds`;
+    each in its own daemon thread.
+
+    A read stalled on a volume (an ejected or hung disk) blocks its thread, not the page. While that thread lives, the
+    key answers None at once, with no second thread beside it: a stalled volume holds one thread, and an answer read
+    against an older state is never used."""
+    import time
+
+    started = {}
+    with _READING_LOCK:
+        for key, read in reads.items():
+            if key in _READING and _READING[key][0].is_alive():
+                continue
+            box: list = []
+            _READING[key] = (threading.Thread(target=_keep, args=(read, box), daemon=True, name=f"settings read {key}"),
+                             box)
+            _READING[key][0].start()
+            started[key] = _READING[key]
+    deadline = time.monotonic() + seconds
+    for thread, _ in started.values():
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return {key: started[key][1][0] if key in started and started[key][1] else None for key in reads}
+
+
 def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]:
     """The Install list (sd:15418): each `sd-plugin.json` at a repository row's checkout or one folder below it that no
     registration names, by folder. No store of its own: the manifests the checkouts hold. A folder that resolves
-    outside its checkout, a link out, is left out."""
+    outside its checkout, a link out, is left out. Each checkout reads on its own bound (`CHECKOUT_SECONDS`): one on a
+    stalled volume is one row that says so, and the rest still list (lead review of build/sd-4697)."""
     from sd_db import paths, repos
 
     held = {entry["prefix"]: str(entry.get("root")) for entry in entries if _text(entry.get("prefix"))}
     registered = {str(entry.get("root")) for entry in entries}
-    found: dict[str, dict] = {}
+    tops = {}
     for row in repos.registered(connection):
         try:
-            top = paths.expand(row["path"]).resolve()
-        except (OSError, ValueError, paths.PathRefused):
+            tops[str(paths.expand(row["path"]))] = paths.expand(row["path"])
+        except (ValueError, paths.PathRefused):
             continue
-        if not top.is_dir():
-            continue  # a repository with no checkout on this machine
-        for manifest in (top / MANIFEST, *sorted(top.glob(f"*/{MANIFEST}"))):
-            root = manifest.parent.resolve()
-            if (root != top and top not in root.parents) or str(root) in registered or str(root) in found:
-                continue
-            if manifest.is_file():
-                found[str(root)] = _offer(manifest, root, held)
+    read = _bounded({key: (lambda top=top: _in_checkout(top, held, registered)) for key, top in tops.items()},
+                    CHECKOUT_SECONDS)
+    found: dict[str, dict] = {}
+    for key, answer in sorted(read.items()):
+        if isinstance(answer, dict):
+            for root, offer in answer.items():
+                found.setdefault(root, offer)
+            continue
+        why = f"did not answer within {CHECKOUT_SECONDS:g}s" if answer is None else f"does not read: {answer}"
+        found.setdefault(key, {"root": key, "prefix": None, "description": None, "pages": False, "kinds": [],
+                               "config": [], "why": f"Not installable: its checkout {why}"})
     return [found[root] for root in sorted(found)]
 
 
+def _keys(prefix: str) -> tuple[list[dict], str]:
+    """One plugin's declared keys, each named `<prefix>.<key>`, or why they were not read."""
+    try:
+        listed = _listed("config", "list", prefix)
+        found = []
+        for key, spec in sorted(listed.items()):
+            if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
+                raise ValueError(f"sd config list {prefix} --json gives no {prefix}.{key} with its source")
+            found.append({**_row(f"{prefix}.{key}", spec), "prefix": prefix})
+    except ValueError as error:
+        return [], f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`"
+    return found, ""
+
+
 def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
-    """Each registered plugin's declared keys, by prefix then key, each named `<prefix>.<key>` (sd:12087), and why
-    any plugin's keys were not read: one plugin's unreadable list (a stored value its new manifest refuses) leaves
-    the others' controls, as a bad one blanked every plugin's (sd:12211 lead review)."""
-    rows, failed = [], []
-    for prefix in sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")}):
-        try:
-            listed = _listed("config", "list", prefix)
-            found = []
-            for key, spec in sorted(listed.items()):
-                if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
-                    raise ValueError(f"sd config list {prefix} --json gives no {prefix}.{key} with its source")
-                found.append({**_row(f"{prefix}.{key}", spec), "prefix": prefix})
-        except ValueError as error:
-            failed.append(f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`")
-            continue
-        rows += found
-    return rows, "; ".join(failed)
+    """Each registered plugin's declared keys, by prefix then key (sd:12087), and why any plugin's keys were not read:
+    one plugin's unreadable list (a stored value its new manifest refuses) leaves the others' controls, as a bad one
+    blanked every plugin's (sd:12211 lead review). The prefixes read at once: while one plugin's folder stalls, sd
+    holds each prefix registered after it for its bound, and one after another that was a bound per plugin."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    prefixes = sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")})
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(prefixes)))) as pool:
+        read = list(pool.map(_keys, prefixes))
+    return [row for rows, _ in read for row in rows], "; ".join(why for _, why in read if why)
 
 
 def _fleet() -> list[dict]:
