@@ -10112,9 +10112,11 @@ roles:
         self.reader_reports(calls, *findings)
         return calls
 
-    def reader_reports(self, calls: pathlib.Path, *findings: dict) -> None:
+    def reader_reports(self, calls: pathlib.Path, *findings: dict, fixed: bool = False) -> None:
+        """`fixed`: the reader also calls every blocker of the pass before fixed, so none is kept beside `findings`."""
+        verdicts = [{"id": f"B{at}", "verdict": "fixed", "evidence": "src.py:1 fixed"} for at in range(1, 9 if fixed else 1)]
         found = {"type": "result", "subtype": "success",
-                 "structured_output": {"findings": list(findings), "verdicts": []}}
+                 "structured_output": {"findings": list(findings), "verdicts": verdicts}}
         (self.programs / "review-fixture").write_text(
             "#!/usr/bin/env python3\nimport pathlib\n"
             f"pathlib.Path({str(calls)!r}).open('a').write('call\\n')\nprint({json.dumps(found)!r})\n")
@@ -10331,6 +10333,46 @@ roles:
         self.merge_main({"far/away.py": "value = 1\n"})
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+
+    def ruled_filing_whose_caller_changed(self) -> None:
+        """The build filed shared.py:1. The lane's first review of it also cites caller.py:1 and is ruled on; main
+        then changes caller.py and merges into the branch."""
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human",
+                              files={"caller.py": "import shared\n", "other.py": "value = 1\n"})
+        self.build_filed_branch()
+        self.reader_reports(self.directory / "provider-calls", {
+            **self.UNMOVED, "instances": ["shared.py:1", "caller.py:1"]})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.merge_main({"caller.py": "import shared\nshared.top()\n"})
+
+    def test_a_build_filing_holds_nothing_once_a_ruling_of_its_finding_lapsed(self):
+        """Lead review of build/sd-4667: the ruling lapsed with caller.py, which the reworded repeat drops, and
+        the older build filing, which never cited caller.py, cleared the blocker instead."""
+        self.ruled_filing_whose_caller_changed()
+        self.reader_reports(self.directory / "provider-calls", {**self.UNMOVED, "summary": "top fails where it is used"},
+                            fixed=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("top fails where it is used", str(caught.exception))
+
+    def test_a_build_filing_holds_nothing_once_a_ruling_before_the_last_named_its_finding(self):
+        """The same, with a later ruling of another finding alone between the two: the newest one names no
+        shared.py:1, and the one that does is still recorded."""
+        calls = self.directory / "provider-calls"
+        self.ruled_filing_whose_caller_changed()
+        self.reader_reports(calls, {**self.UNMOVED, "path": "other.py", "instances": ["other.py:1"],
+                                    "summary": "value is wrong"}, fixed=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        [other] = caught.exception.details["finding_digests"]
+        ruled = self.cli("adjudicate", "--reject", other, "value is read nowhere")
+        self.assertEqual(ruled.returncode, 0, ruled.stdout + ruled.stderr)
+        self.merge_main({"other.py": "value = 2\n"})
+        self.reader_reports(calls, self.UNMOVED, fixed=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("shared.py:1 top breaks its caller", str(caught.exception))
 
     def test_a_blocker_whose_place_is_no_path_and_line_matches_no_build_filing(self):
         """Lead review of build/sd-4667: a reader's `line` or `path` of another type crashed the lookup."""

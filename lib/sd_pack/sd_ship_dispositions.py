@@ -962,6 +962,18 @@ def filing_places(row: Any) -> tuple[int, list[tuple[str, int | None]]]:
     return (int(match[1]), cited or []) if match else (0, [])
 
 
+def ruled_places(operation: Any) -> list[tuple[Any, Any]]:
+    """Every place a blocker cites that a recorded ruling of this subject answered, the lane's or the lead's
+    (`recorded_key`), at any head. The store appends, so a ruling the newest one replaced counts too."""
+    where = (key(operation), recorded_key(operation, {"source": sd_lib.LEAD_REVIEW_SOURCE}))
+    places: list[tuple[Any, Any]] = []
+    for (body,) in operation.connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key IN (?, ?)", where):
+        for row in json.loads(body)["proposal"]["findings"]:  # `record_accepted` wrote it, validated
+            raw = row["raw_finding"]
+            places += cited_places(raw) or [(raw.get("path"), raw.get("line"))]
+    return places
+
+
 def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     """sd:15146. Each of `rows` a build of this branch already filed as a follow-up item still open, rebutted
     again by `index`, that item named first in its reason, so `carried_row` and `file_rows` read it as a filing.
@@ -975,13 +987,20 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     such code. Each row keeps in `cited` the files the filing cited, as `carried_row` does: the repeat may
     drop one, and the next carry reads only what this row records.
 
+    A filing answers a place only until a ruling of it is recorded (`ruled_places`): that ruling may rest on a
+    file the filing never cited, so once it lapses the older filing does not stand in for it. It matches by
+    place, not summary, as the filing does.
+
     ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
     goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
     places = build_filings(operation, head) if rows else {}
+    ruled = ruled_places(operation) if places else []
     found = {}
     for row in rows:
         raw = row["raw_finding"]
         if not isinstance(raw.get("path"), str) or type(raw.get("line")) is not int:  # a reader's answer: no place
+            continue
+        if (raw["path"], raw["line"]) in ruled:
             continue
         filed, filed_at, files = places.get((raw.get("path"), raw.get("line")), (None, "", []))
         cited = cited_places(raw) if filed is not None else None
