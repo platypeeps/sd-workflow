@@ -63,6 +63,8 @@ CHECK_FILES = (
     "sd_gate_fix.py",
     # sd:13645: the flock pool's mirror and re-exports; `sd_gate_slots` and `sd_review_slots` reach it.
     "sd_slot_pool.py",
+    # sd:14565: which store every declaration read asks.
+    "sd_store.py",
 )
 #: The `verdict` files that parse reviewer output or dispose findings
 #: (`parse_findings`, `dispose` and `finish_review` in `sd-review`,

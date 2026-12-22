@@ -40,7 +40,7 @@ correct, not a gap. `--only lint` still runs one on demand.
 | `--timeout SECONDS` | per-check timeout, default 900; a timeout is a `fail` |
 | `--base REF` | scope the run to the change since the merge base with `REF`; see Docs-only scope |
 | `--record-receipt` | Explicitly record eligible full-check evidence in the shared database. |
-| `--database PATH` | Select the receipt database; valid only with `--record-receipt`. |
+| `--database PATH` | Read declarations from, and record a receipt in, this workflow database instead of the machine's. |
 
 ## Docs-only scope
 

@@ -1149,7 +1149,7 @@ class SharedReview:
             if (report.get("check") or {}).get("status") == GATE_NOT_RUN:
                 self.adjudicated_gate(head, run=run_gate)
             if not refresh_adjudication and self.state.get("review_clearance") != clearance:
-                raise Refusal("accepted dispositions changed; prepare again before publishing or merging")
+                raise Refusal("accepted dispositions changed; prepare again before publishing or merging", code="prepare_required")
             return clearance
         return None
 

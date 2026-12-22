@@ -1750,7 +1750,7 @@ class TheMachines(Collectors, ScreenCase):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):
             body = health_collectors.record_reading(self.connection, interval=900, disk=DISK,
                                                     services=SERVICES)
-        stamp, stored = health_screen.read_machine(self.connection, "sat-a")
+        stamp, stored = health_screen.read_machine(self.connection, "sat-a")  # type: ignore[misc]
         self.assertEqual((stored, body["interval_seconds"]), (body, 900))
         self.assertEqual([volume["mount"] for volume in stored["disk"]["volumes"]],
                          [volume["mount"] for volume in DISK["volumes"]])
@@ -1785,7 +1785,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.now = NOW
-        patcher = patch.object(checkouts, "clock", lambda connection: self.now)
+        patcher = patch.object(checkouts, "clock", lambda connection: self.now)  # type: ignore[arg-type, misc]
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1973,7 +1973,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
                 patch.object(checkouts, "clock", DATABASE_CLOCK), \
                 patch.object(health_collectors, "this_host", lambda: "sat-a"):
             health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
-        stamp, _ = health_screen.read_machine(self.connection, "sat-a")
+        stamp, _ = health_screen.read_machine(self.connection, "sat-a")  # type: ignore[misc]
         late = (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
         self.assertTrue(0 <= late < 60, stamp)
 
