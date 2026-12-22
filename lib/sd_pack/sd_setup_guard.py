@@ -57,12 +57,13 @@ ACTION_SLUGS = ("platypeeps/sd-workflow", "platypeeps/sd-ai-command-pack")
 ACTIONS_PREFIX = f"{ACTION_SLUGS[0]}/actions"
 _PREFIXES = "|".join(re.escape(f"{slug}/actions") for slug in ACTION_SLUGS)
 
-#: Every action the pack ships, in the order a reader meets them. Enumerated
+#: Every action a consumer may pin, in the order a reader meets them. Enumerated
 #: here rather than assumed to be one: `actions/docs-gate` had a consumer, a
 #: correct hand-written guard and no entry in this module, so `guard_state()`
-#: called that guard `absent` and a fleet census miscounted it.
-#: `tests/test_sd_review_setup_github.py` enumerates `actions/` from the
-#: filesystem and fails when a third action lands without guard text here.
+#: called that guard `absent` and a fleet census miscounted it. It ran the
+#: research kit and left the pack with it (sd:13594); its pins name an older
+#: commit, so its guard still reads. `tests/test_sd_review_setup_github.py`
+#: enumerates `actions/` and fails when an action lands without guard text here.
 ACTIONS = ("review-route", "docs-gate")
 
 #: The action `sd-review setup-github` installs, and the one a file with no

@@ -58,19 +58,10 @@ mypy_path = ".github/scripts"
 # second extensionless tool added to the lint target would be unlintable.
 scripts_are_modules = true
 
-# `markdown` is the research renderer's one third-party import, and it ships no
-# stubs. Declared here rather than as an inline `# type: ignore`, because
-# `warn_unused_ignores` above turns an inline one into a failure the day
-# types-Markdown appears in the dev requirements -- a correction that would then
-# be made in whichever pull request happened to add the stubs.
-[[tool.mypy.overrides]]
-module = ["markdown"]
-ignore_missing_imports = true
-
 # `sd_db` is the one database's library. It lives in `lib/`, outside mypy's
 # path, and `make setup` builds a copy from it into this virtualenv, so
 # whether mypy can see it depends on whether that ran. Declared
-# here for the same reason `markdown` is -- an inline ignore in lib/sd_pack/sd_restore.py
+# here, as an inline ignore in lib/sd_pack/sd_restore.py
 # was correct on a machine without the library and, with `warn_unused_ignores`
 # above, a lint failure on every machine with it.
 [[tool.mypy.overrides]]

@@ -113,8 +113,8 @@ DIAGRAM_BUILDS = (
 )
 DIAGRAM_SCRIPTS = tuple(dict.fromkeys(digest for build in DIAGRAM_BUILDS for digest in build))
 
-#: The foundation's theme control script (`THEME_JS` in the pack's
-#: `sd_research_tokens.py`), inline in the head of every research and design
+#: The foundation's theme control script (`THEME_JS` in the
+#: research plugin's `sd_research_tokens.py`), inline in the head of every research and design
 #: page. One text for every page, so it is pinned like the two above. Unpinned,
 #: the policy blocked it and the page hid its Dark / Light / System control.
 #: Re-pin when the pack adopts a new foundation `theme.js`.
