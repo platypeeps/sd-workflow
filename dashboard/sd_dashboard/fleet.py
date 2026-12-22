@@ -41,7 +41,7 @@ loses the race to the outer kill leaves the page with "python ran past its
 budget" and nothing about which checkout.
 
 The page passes its start as `<since>`, a `CLOCK_MONOTONIC` reading, the
-one clock both processes share. `sd_tile.main` and `research_screen.main`
+one clock both processes share. `sd_tile.main` and the research plugin's reader
 take the same reading since sd:2501, and this child counted from its own
 start until sd:2244: an interpreter that took a second to start under load
 spent that second of the margin before its deadline began, and the page's

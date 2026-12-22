@@ -141,7 +141,7 @@ SERVE_SKIP = $(if $(filter undefined,$(origin SERVE)),$(shell \
     || { printf '%s' "git cannot tell whether $(CURDIR) is a linked worktree"; exit 0; }; \
   [ "$$dir" = "$$common" ] || printf '%s' "$(CURDIR) is a linked worktree"))
 
-.PHONY: setup hooks fonts test lint precheck audit docs-lint check gate-env post-merge
+.PHONY: setup hooks test lint precheck audit docs-lint check gate-env post-merge
 
 # `.github/scripts/prepare-venv.py` holds setup's guards and its first
 # mutations: the marker before the record goes, the link detach, the wipe of an
@@ -309,11 +309,7 @@ test:
 # a conflict ruff and mypy would each be handed the same file three times.
 # Both dedupe internally, so this one is waste rather than a wrong answer --
 # but every `ls-files` in this repository now says what it means (item 481).
-# `:(exclude)bin/fonts`: that directory holds vendored woff2 files, and ruff
-# reads every path it is handed as UTF-8 source -- a binary there fails the
-# lane with E902 rather than being skipped. Excluded by directory and not by
-# extension, so a second binary asset lands in the same place or not at all.
-LINT_BIN := $(shell git ls-files --deduplicate -- bin ':(exclude)bin/fonts')
+LINT_BIN := $(shell git ls-files --deduplicate -- bin)
 # The helper modules `bin/` imports moved to `lib/sd_pack/` (sd:11310): mypy
 # holds them to bin's budget, clean, and bandit audits them with bin/.
 LINT_PACK := $(shell git ls-files --deduplicate -- lib/sd_pack)
@@ -415,14 +411,6 @@ audit:
 # and the gate's verdict would hang on both (sd:2606).
 docs-lint:
 	"$(VENV_PYTHON)" bin/sd-docs-lint --no-history
-
-# Re-vendor the research renderer's Latin woff2 faces and rewrite
-# lib/sd_pack/sd_research_fonts.py from them. Needs network; not part of `check`,
-# because a check that reaches Google fails on a plane. Run it after
-# changing FAMILIES in lib/sd_pack/sd_research_fonts_build.py, and commit both the
-# files under bin/fonts/ and the regenerated module.
-fonts:
-	"$(VENV_PYTHON)" lib/sd_pack/sd_research_fonts_build.py
 
 # `full-check` is gone with step 3e: it ran a shipped script that no longer
 # exists, and every lane it wrapped that still has a subject is already a target

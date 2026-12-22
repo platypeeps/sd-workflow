@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -973,7 +974,34 @@ LEDGER = """# Sources
 | C | [Closed](http://127.0.0.1:{closed}/closed) | nothing answers |
 | U | Notes kept by hand | a date |
 """
+
+
+def ledger_reader():
+    """The research plugin's bounded reader (sd:13594) as a source review calls it: this ledger's rows and their claims."""
+    from sd_dashboard import source_intake
+
+    def sources(target, *, now):
+        checkout = source_intake.research_checkout(source_intake.repo_root(), target)
+        if checkout is None:
+            return None
+        rows, claims = [], []
+        for line in (checkout / "SOURCES.md").read_text().splitlines()[4:]:
+            cells = source_intake._row(line)
+            url = source_intake._url(cells)
+            rows.append({"id": cells[0], "title": source_intake._cell(cells[1]), "f": "SOURCES.md", "sec": "Sources",
+                         "h": ["Grade", "Source", "Used for", ""], "c3": cells[2], "url": url, "key": url})
+        for number, line in enumerate((checkout / "30-brief" / "BRIEF.md").read_text().splitlines(), 1):
+            claims += [{"doc": "30-brief/BRIEF.md", "line": number, "s": "supported", "text": source_intake._cell(text) + ".",
+                        "keys": [match[1] for match in source_intake.LINK.findall(text)]} for text in line.split(". ")]
+        return {"error": "", "checkout": str(checkout), "rows": rows,
+                "claims": {"rows": claims, "dirs": ["20-map", "30-brief", "40-docs"]}}
+
+    return types.SimpleNamespace(KEY=source_intake.KEY, GRADES=frozenset("ABCUM"), sources=sources,
+                                 is_id=lambda value: len(value) > 1)
+
+
 CLAIMS = "The limit is 10 requests ([spec](http://127.0.0.1:{port}/spec)). It always holds ([s](http://127.0.0.1:{port}/spec)).\n"
+READER = "sd_plugin_pages_research.lib.research_screen"
 PAGE = b"<html><head><title>The spec</title><script>ignore()</script></head><body><p>The limit is 10 requests per minute.</p></body></html>"
 
 
@@ -1042,6 +1070,14 @@ class TheSourceReview(AdversarialCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.spec = f"http://127.0.0.1:{self.port}/spec"
+        self.enterContext(patch.dict(sys.modules, {READER: ledger_reader()}))
+
+    def test_without_the_plugin_a_source_review_is_refused_and_says_how_to_get_it(self):
+        del sys.modules[READER]
+        status, _, answer = self.source(self.spec)
+        self.assertEqual(status, 400, answer)
+        self.assertIn("through the research plugin, which is not loaded here: register it with sd plugin add", answer["error"])
+        self.assertFalse(self.argv.exists())
 
     def write_ledger(self, text=LEDGER):
         (self.notes / "SOURCES.md").write_text(text.format(port=getattr(self, "port", 0), closed=getattr(self, "closed", 0)))
@@ -1133,16 +1169,6 @@ class TheSourceReview(AdversarialCase):
                 self.assertEqual(status, 400, answer)
                 self.assertIn(said, answer["error"])
         self.assertFalse(self.argv.exists())
-
-    def test_the_ledger_document_carries_each_row_s_reviews(self):
-        done = self.settled(self.source(self.spec)[2]["id"])
-        status, _, body = self.request("/api/research/research/notes", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200, body)
-        found = json.loads(body)
-        self.assertEqual(found["reviews_error"], "")
-        self.assertEqual(found["reviews"][self.spec], [{"item": done["brief_item"], "stem": done["brief"],
-                                                       "filed": found["reviews"][self.spec][0]["filed"],
-                                                       "verdict": "Does the central conclusion survive hostile reading? NO."}])
 
 
 class ThePieceReview(AdversarialCase):

@@ -8,8 +8,8 @@ record leaves its reason there.
 `_judged` reads a run back from its record and the lock. A start newer than the record's own start, with the lock free,
 means the run ended without a record of its own: that reads `failed`, naming `start.log`, never the older run's outcome.
 
-`state_dir`, `spawn`, `_held` and `_judged` name no realm: `place_tiles`, `research_experiments` and the hoa, research
-and mail plugins run through them (sd:14967). The mail plugin runs the two `REALMS` of Tasks' Run sweep (sd:13652).
+`state_dir`, `spawn`, `_held` and `_judged` name no realm: `place_tiles` and the hoa, research and mail plugins run
+through them (sd:14967). The mail plugin runs the two `REALMS` of Tasks' Run sweep (sd:13652).
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _environment() -> dict:
 def spawn(state: Path, place: Path, argv: list[str], command: str, what: str, prepare=None):
     """Any headless run: `state`'s lock without waiting, then `argv` in `place`, in its own session,
     holding the lock. `prepare()` runs under the lock before the start, so a refused start writes nothing of its own.
-    `what` names the run in the 409 (`A work sweep`); `research_experiments` starts its runs here too (sd:5296)."""
+    `what` names the run in the 409 (`A work sweep`); the research plugin starts its runs here too (sd:5296)."""
     state.mkdir(parents=True, exist_ok=True)
     handle = open(state / "lock", "a+", encoding="utf-8")
     try:
