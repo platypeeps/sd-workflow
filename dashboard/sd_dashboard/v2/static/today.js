@@ -863,13 +863,11 @@ window.TODAY_PINNED = [];
     // counts /api/tasks' advisory tasks, so it says the same; and a lane read that failed keeps both boxes, as their
     // rows come from /api/tasks, not the lane.
     const unread = !QV.tasks, notRead = (box, what) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="false" aria-label="${`${what} not read`}" disabled><span class="pip" title="${`${box}: tasks not read: ${QV.tasksErr || 'no answer yet'}`}">${GLYPH.unknown}</span></button>`;
-    // sd:12211: a box whose filter is off counts nothing and cannot be pressed; its title names the filter.
-    const off = (box, label) => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="${box}" aria-pressed="false" aria-label="${`${label} off`}" disabled><span class="pip" title="${`${box}: Show ${label} is off`}">–</span></button>`;
     const said = (box, n) => qOn(box) ? `${n} ${box}` : `${box} off`;
-    // sd:15299 (operator 2026-12-21): Parked off draws no box; today.css then hides its head label.
+    // sd:15299, sd:15386 (operator 2026-12-21): a Show filter that is off draws no box; today.css hides its label.
     const parkedPip = () => !qOn('parked') ? '' : unread ? notRead('parked', 'Parked tasks') : pip('parked', g.n.parked, ' on');
-    const advPip = () => !qOn('advisory') ? off('advisory', 'Advisories') : unread ? notRead('advisory', 'Advisory items') : pip('advisory', g.n.advisory, ' on');
-    const sugPip = s => !qOn('suggested') ? off('suggested', 'Suggested') : pip('suggested', s, ' on');
+    const advPip = () => !qOn('advisory') ? '' : unread ? notRead('advisory', 'Advisory items') : pip('advisory', g.n.advisory, ' on');
+    const sugPip = s => !qOn('suggested') ? '' : pip('suggested', s, ' on');
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
       // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
       return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}</td>`;
