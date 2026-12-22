@@ -3923,14 +3923,12 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn("parked", out["R"]["kids"])
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
         self.assertTrue(attrs.endswith(', advisory off, suggested off, parked off"'), attrs)
-        for box, label in (("suggested", "Suggested"), ("advisory", "Advisories")):
-            self.assertRegex(body, rf'data-tile="{box}" aria-pressed="false" aria-label="{label} off" disabled>'
-                                   rf'<span class="pip" title="{box}: Show {label} is off">–</span>')
-        # sd:15299 (operator 2026-12-21): Parked off hides its column, box and head label alike; it is the last one.
-        self.assertNotIn('data-tile="parked"', out["R"]["html"])
+        # sd:15299, sd:15386 (operator 2026-12-21): a Show filter that is off hides its column, box and head label.
+        for box in ("suggested", "advisory", "parked"):
+            self.assertNotIn(f'data-tile="{box}"', out["R"]["html"])
         self.assertEqual(re.findall(r'data-tile="(\w+)"', out["R"]["html2"])[-1], "parked")
         css = (v2.HERE / "static" / "today.css").read_text(encoding="utf-8")
-        self.assertIn('.queue:not(:has([data-tile="parked"])) .keys > abbr:last-child { display: none; }', css)
+        self.assertIn('.queue:not(:has([data-tile="advisory"])) .keys > abbr[title^="Advisory:"],\n.queue:not(:has([data-tile="suggested"])) .keys > abbr[title^="Suggested:"],\n.queue:not(:has([data-tile="parked"])) .keys > abbr[title^="Parked:"] { display: none; }', css)
         self.assertEqual(out["R"]["after"].count("parked"), 1)
         self.assertEqual(out["urls"][-1], {"show": "parked"})
         _, attrs, body = self.repo_detail(out["R"]["html2"], "system")
@@ -4667,7 +4665,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view(self.TILE + " R.before = pressed('system'); tile('system', 'working'); R.working = pressed('system');"
                             " tile('system', 'next'); R.next = pressed('system'); open('system'); R.closed = pressed('system');"
                             " open('system'); R.reopened = kids();")
-        boxes = ["merging", "review", "next", "building", "working", "blocked", "advisory", "suggested"]  # Parked is off: no box (sd:15299)
+        # Advisories, Suggested and Parked are off: no box (sd:15299, sd:15386).
+        boxes = ["merging", "review", "next", "building", "working", "blocked"]
         self.assertEqual(out["R"]["before"], [f"{b}:false" for b in boxes])
         self.assertEqual(out["R"]["working"], [f"{b}:{str(b == 'working').lower()}" for b in boxes])
         self.assertEqual(out["R"]["next"], [f"{b}:{str(b == 'next').lower()}" for b in boxes], "another tile switches")
@@ -4683,11 +4682,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotRegex(out["R"]["before"], r'data-repo="/repos/alpha" data-tile="building" aria-pressed="false"[^>]* disabled>')
 
     def test_the_suggested_tile_is_off_with_the_suggested_filter_off(self):
-        # sd:12211: the box follows its filter: off, it counts nothing and cannot be pressed.
+        # sd:12211, sd:15386: the box follows its filter: off, it is not drawn.
         out = self.run_view("R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;")
         self.assertIn('data-v="suggested" aria-pressed="false"', out["R"]["filters"])
         body = self.repo_detail(out["R"]["html"], "system")[2]
-        self.assertRegex(body, r'data-tile="suggested" aria-pressed="false" aria-label="Suggested off" disabled>')
+        self.assertNotIn('data-tile="suggested"', body)
         on = self.run_view(self.TILE + " tile('system', 'suggested'); R.kids = kids();", search="?show=suggested")
         self.assertEqual(on["R"]["kids"], ["suggested"] * 4)
 

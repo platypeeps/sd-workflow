@@ -14076,6 +14076,35 @@ class HostedOrder(Lane):
         self.assertTrue(pack["stopped"].startswith(f"yielded: {later} waits with an entry enqueued "
                                                    "2026-12-13T20:05:00Z"), pack["stopped"])
 
+    def test_a_runner_yields_to_a_lane_that_waited_through_a_whole_entry(self) -> None:
+        """sd:15281. The pack lane's entries were older, so its runner never yielded (sd:14064): it held
+        every gate slot until its budget ended, and each tick deferred the other lane 'no room beside
+        runners'. A lane that waited, runner-less, through one whole entry now makes the runner yield."""
+        later = self.second_lane("2026-12-13T20:25:00Z")
+        self.three_entries()
+        ran: list[object] = []
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            if checkout != later:
+                before = len(self.merged_items())
+                answer = sd_lane.run_lane(checkout, self.environ, self.ship, deadline=sd_lane.clock() + budget)
+                ran.extend(self.merged_items()[before:])
+                return sd_lane.StartedLane(lambda: answer)
+
+            def merge(entries: list[dict]) -> None:
+                for entry in entries:
+                    if sd_lane.runnable(entry):
+                        ran.append("zeta")
+                        entry["status"] = "merged"
+            sd_lane.update(sd_lane.queue_for(later, self.environ), merge)
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        first = sd_lane.run_hosted(self.environ, self.ship, start=start)
+        sd_lane.run_hosted(self.environ, self.ship, start=start)
+        self.assertEqual(ran, [1, 2, "zeta", 3])
+        [pack] = [row for row in first["lanes"] if row["path"] == str(self.repo)]
+        self.assertTrue(pack["stopped"].startswith(f"yielded: {later} waited with entry e90 through this "
+                                                   "lane's last entry"), pack["stopped"])
+
     def test_a_runner_drains_its_queue_while_no_other_lane_waits(self) -> None:
         """sd:14064 control: with no other lane waiting, one runner drains all three entries."""
         self.second_lane()
