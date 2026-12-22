@@ -89,8 +89,6 @@ SPLIT_MODULES = {
     "tests.sd_db.test_build_run": 0,
 }
 
-#: The first line of a narrowed run's log: `make test` skips the coverage gates on it.
-FAST_PATH_MARK = "test selection: changed files"
 #: How many rows each `slowest` block holds.
 SLOWEST = 10
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -386,16 +384,16 @@ class Runner:
             say("warning: TEST_CHANGED_FILES is ignored under CI; running the full suite")
             return modules, ""
         # Whole lines, never a substring: a longer name must not pull in a shorter one. Any doubt, such as a
-        # selector that fails, says `full` or names no module here, runs everything.
+        # selector that fails, says `full` (which is no module) or names no module here, runs everything.
         named = output([self.python, str(SELECTOR), "--", *changed.split()], env=self.unmeasured()) or b""
         lines = set(named.decode(errors="replace").split("\n"))
-        chosen = [] if lines - {""} == {"full"} else [name for name in modules if name in lines]
+        chosen = [name for name in modules if name in lines]
         if not chosen:
             say("changed-files fast path: running the full suite")
             return modules, ""
         count = f"{len(chosen)} of {len(modules)} modules"
         say(f"changed-files fast path: {count}; not the full suite")
-        return chosen, f"{FAST_PATH_MARK}, {count}\n"
+        return chosen, f"test selection: changed files, {count}\n"  # `make test` skips the coverage gates on it
 
     def unmeasured(self) -> dict[str, str]:
         """The shards' environment without the coverage hook's switch, for this run's own Python children."""
