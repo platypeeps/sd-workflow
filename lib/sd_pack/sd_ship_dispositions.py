@@ -968,13 +968,20 @@ def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
     The build files a blocker past the item's round cap (operator ruling, fleet sd:14514); the lane's review
     raised it again, reworded and with fresh evidence, and failed prepare, so neither item could land. A
     repeat matches by its own `path:line` among the places the filing cited (`build_filings`). A trigger that
-    may not be filed (`may_file`: data loss, a secret leak, a trust boundary, none) still blocks."""
+    may not be filed (`may_file`: data loss, a secret leak, a trust boundary, none) still blocks. So does a
+    repeat that cites a file changed since the filing's head, or a place that does not read: the filing
+    judged no such code (second review of this change).
+
+    ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
+    goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
     places = build_filings(operation, head) if rows else {}
     found = {}
     for row in rows:
         raw = row["raw_finding"]
         filed, filed_at = places.get((raw.get("path"), raw.get("line")), (None, ""))
-        if filed is not None and type(raw.get("line")) is int and may_file(raw.get("trigger")) and \
+        cited = cited_places(raw) if filed is not None else None
+        if cited and type(raw.get("line")) is int and may_file(raw.get("trigger")) and all(
+                same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
                 operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
             found[row["index"]] = dict(row, response_disposition="rebutted", test=[], reason=(
                 f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} (pack sd:15146)"))

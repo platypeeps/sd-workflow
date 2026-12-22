@@ -10223,6 +10223,17 @@ roles:
             self.prepare()
         self.assertIn("findings", caught.exception.details, str(caught.exception))
 
+    def test_a_build_filing_holds_no_blocker_that_cites_a_file_changed_since(self):
+        """Second review of build/sd-4667: the filing's own file stands, and the lane's blocker at its line
+        also cites a caller a later commit added. The filing judged no such caller."""
+        self.build_filed_branch()
+        self.commit_files({"caller.py": "import shared\n"})
+        self.reader_reports(self.directory / "provider-calls", {
+            **self.UNMOVED, "instances": ["shared.py:1", "caller.py:1"], "evidence": "python3 caller.py: Traceback"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details, str(caught.exception))
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}
