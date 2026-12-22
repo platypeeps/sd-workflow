@@ -28,16 +28,13 @@ def present_here(connection: sqlite3.Connection, rows: list[sqlite3.Row] | None 
             if str(row["path"]).startswith(("~", "/")) and Path(os.path.expanduser(row["path"])).is_dir()]
 
 
-def watermark(rows: list[sqlite3.Row]) -> dict[str, list]:
-    """The registry a reading checked, `{repo key: [rowid, created_at, updated_at]}`: a registration or
-    re-registration after it changes a repo's entry, so the reading answers for none it did not read."""
-    return {row["path"]: [row["rowid"], row["created_at"], row["updated_at"]] for row in rows}
-
-
 def listing(connection: sqlite3.Connection) -> tuple[list[str], dict[str, list]]:
-    """`(checkouts, registry)`: the checkouts on this disk and the registry watermark, from one read of it."""
+    """`(checkouts, registry)`: the checkouts on this disk and the registry they were read against, from one read,
+    `{repo key: [rowid, created_at, updated_at]}`: a registration or re-registration after it changes a repo's
+    entry, so the reading answers for none it did not read."""
     rows = list(connection.execute("SELECT rowid, * FROM repo ORDER BY path"))
-    return present_here(connection, rows), watermark(rows)
+    return present_here(connection, rows), {row["path"]: [row["rowid"], row["created_at"], row["updated_at"]]
+                                            for row in rows}
 
 
 def uncovered(connection: sqlite3.Connection, reading: Any) -> set[str]:
