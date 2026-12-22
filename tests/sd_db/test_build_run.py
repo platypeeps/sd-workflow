@@ -10236,6 +10236,47 @@ class Tick(Case):
                     self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
                     self.assertIn(told, self.supervisor(again["id"]).brief()["findings"])
 
+    def test_a_press_after_a_cancelled_entry_builds_every_member_it_carried(self):
+        """sd:15144: the run skipped lead 1 and delivered 2 and 3 on one entry; lead 1 built anew while the entry
+        waited, the entry failed and was cancelled. A press of 2 rebuilt 2 alone, and 3 stayed in_progress with
+        neither a build nor an entry. The press builds every member the entry carried, a delivered lead's too;
+        a member parked by hand keeps its park."""
+        for skipped, finding, parked in itertools.product((True, False), ("merge origin/main", ""), (False, True)):
+            with self.subTest(skipped_lead=skipped, finding=finding, parked=parked):
+                self.setUp()
+                self.items = [create_item(self.db, kind="task", title="Built", repo=str(self.repo),
+                                          status="ready") for _ in range(3)]
+                build.queue(self.db, self.items, who="operator")
+                self.tick()
+                run = next(row for row in build.open_runs(self.db) if row["step"] != "enqueued")
+                if skipped:
+                    self.answer(self.ask(self.items[0]))
+                build.write(self.db, run["id"], step="enqueuing")
+                self.assertTrue(build.enqueued(self.db, run["id"], self.items[1:] if skipped else None))
+                if skipped:  # the skipped lead builds anew while the entry waits
+                    build.queue_again(self.db, [self.items[0]], who="operator")
+                entry = {"id": "e1", "item": self.items[1], "closes": self.items[2:], "reason": "merge conflict"}
+                self.entries[self.items[1]] = {**entry, "status": "failed"}
+                self.tick()
+                self.assertEqual(build.run(self.db, run["id"])["outcome"], "lane_failed")
+                self.store({**entry, "status": "cancelled"}, run["branch"])
+                if parked:
+                    workflow.edit_item(self.db, self.items[2], {"parked": True}, who="operator",
+                                       park_reason="hold")
+                if not finding:  # a plain press takes a ready item: set ready by hand first
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                if parked and not skipped:  # Fix's own check names the park first, as before
+                    with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[2]} is parked"):
+                        build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                    self.assertEqual(self.builds(), [0, 0, 0])
+                    continue
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0 if parked else 1])
+                self.assertEqual(self.builds()[0], 0 if skipped else 1)
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress" if parked else "ready"])
+                if finding and not parked:
+                    self.assertTrue(any(finding in note for note in self.notes(self.items[2])))
+
     def test_the_question_refusal_names_retry_only_where_retry_takes_the_bundle(self):
         """Class pass of build/sd-3798: each other state a press of the member reaches. A lead delivered and blocked
         by hand has no Retry; an entry the lane holds again, or merged, is the lane's, and its own step is named."""
