@@ -1240,16 +1240,20 @@ class DashboardServer(Listener):
         self.probing.start()
 
     def _probe(self, build):
+        self.probed = (build, self.probe_reason())
+
+    def probe_reason(self) -> str:
+        """Why a new start of this checkout fails, "" when it starts: the changed build's check, which the Settings
+        restart runs too (sd:15418), so neither exits into a start launchd would loop."""
         try:
             probe = subprocess.run(self.restart_probe, stdin=subprocess.DEVNULL, capture_output=True,
                                    text=True, timeout=self.probe_seconds, check=False)
-            reason = "" if probe.returncode == 0 else (
+            return "" if probe.returncode == 0 else (
                 probe.stderr.strip().splitlines() or [f"exit {probe.returncode}"])[-1]
         except (OSError, subprocess.SubprocessError) as error:
-            reason = str(error) or type(error).__name__
+            return str(error) or type(error).__name__
         except BaseException as error:  # noqa: BLE001 - an answer is owed, or the probe never ends
-            reason = f"the probe failed: {type(error).__name__}: {error}"
-        self.probed = (build, reason)
+            return f"the probe failed: {type(error).__name__}: {error}"
 
     def direct_listener_healthy(self):
         return self.direct_server is None or (
@@ -1301,7 +1305,7 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
           frontdoor: auth.FrontDoor | None = None, frontdoor_check=None,
           services_backend=None, ports_backend=None,
           peer_lookup=None, fleet_backend=None, metrics_backend=None, usage_backend=None, jev=None,
-          bind=True) -> ThreadingHTTPServer:
+          bind=True) -> DashboardServer:
     """Build the loopback server and optional, separately authenticated IP socket.
 
     `bind=False` builds both without binding: the restart probe's check, while the old server holds the ports.
@@ -1382,7 +1386,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
     options["fleet_backend"] = Fleet()
     options["metrics_backend"] = _metrics_kept(arguments.database)
     options["usage_backend"] = _usage_kept(arguments.database)
-    plugins.install(relaunch=bool(arguments.config))  # sd:12087: each plugin's pages, read once; Health names a skip
+    plugins.install()  # sd:12087: each plugin's pages, read once; Health names a skip
     server = build(arguments.database, port=arguments.port, bind=serve, **options)
     if not serve:
         server.server_close()
@@ -1404,6 +1408,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
         server.restart_probe = ["sh", "-c", '"$1" preflight --config "$2" >/dev/null && shift 2 && exec "$@"', "sh",
                                 str(runtime.HERE / "dashboard.sh"), str(arguments.config),
                                 sys.executable, "-I", "-c", probe, str(runtime.pack_library()), str(runtime.HERE), *argv]
+        plugins.PROBE = server.probe_reason
     host, port = server.server_address[:2]
     print(f"sd-dashboard on http://{host}:{port}", flush=True)
     try:

@@ -116,6 +116,7 @@ function sections(S) {
     if (!await S.confirm({ title: 'Restart the dashboard?', ok: 'Restart',
       body: 'Open pages lose the dashboard for a few seconds while it starts again with the plugins registered now.' })) return;
     let was;
+    out.textContent = 'Checking that the dashboard can start again…';
     try { was = await S.post('/api/settings/restart', {}); } catch (err) { out.textContent = `Not restarted: ${err.message}`; return; }
     out.textContent = 'Restarting the dashboard…';
     for (let i = 0; i < 90; i++) {

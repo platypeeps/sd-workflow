@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -44,9 +45,10 @@ LOADED: list[dict] = []
 #: Each plugin whose pages were skipped: `{prefix, root, head, why}`.
 SKIPPED: list[dict] = []
 
-#: Whether launchd starts this server again once it exits: `install` takes it, true for the LaunchAgent's `--config`
-#: start. The Settings restart (sd:15418) refuses without it, as nothing would bring the dashboard back.
-RELAUNCH = False
+#: The start check a replacement must pass, as for a changed build: it answers why the new start fails, "" when it
+#: starts. `main` sets it for the LaunchAgent's `--config` start only. The Settings restart (sd:15418) refuses without
+#: it, as nothing would bring the dashboard back, and on its reason, as launchd would loop a start that fails.
+PROBE: Callable[[], str] | None = None
 #: When the Settings restart stops the server (`time.monotonic()`), or None. The server's tick reads it and exits as
 #: for a changed build; the delay lets the restart's own answer reach the page first.
 RESTART_AFTER: float | None = None
@@ -316,13 +318,10 @@ def plugin_kinds(entries: list[dict]) -> dict[str, str]:
     return found
 
 
-def install(entries: list[dict] | None = None, *, relaunch: bool = False) -> None:
-    """Read the plugins and add their pages to the running registry; a list that was not read is one skipped row.
-    `relaunch` says launchd starts the server again when it exits (`RELAUNCH`)."""
-    global RELAUNCH
+def install(entries: list[dict] | None = None) -> None:
+    """Read the plugins and add their pages to the running registry; a list that was not read is one skipped row."""
     from .. import places, v2
 
-    RELAUNCH = relaunch
     LOADED.clear()
     SKIPPED.clear()
     places.PLUGIN_KINDS.clear()

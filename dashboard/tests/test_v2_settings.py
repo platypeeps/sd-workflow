@@ -33,11 +33,10 @@ from sd_dashboard import (
     v2,
 )
 from sd_db import upsert_repo, writes
-from support import ScreenCase
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import FETCH_JS, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
-from test_workflow_actions import BrowserSession
+from test_workflow_actions import BrowserSession, ScreenCase
 
 V2 = Path(v2.__file__).resolve().parent
 HTML = (V2 / "settings.html").read_text(encoding="utf-8") if (V2 / "settings.html").exists() else ""
@@ -330,7 +329,7 @@ class ThePluginLifecycle(BrowserSession):
             {"prefix": "aa", "root": str(self.tmp / "alpha"), "head": None, "routes": []},
             {"prefix": "bb", "root": str(self.tmp / "beta"), "head": None, "routes": []}]))
         self.enterContext(mock.patch.object(plugins, "SKIPPED", []))
-        self.enterContext(mock.patch.object(plugins, "RELAUNCH", False))
+        self.enterContext(mock.patch.object(plugins, "PROBE", None))
         self.enterContext(mock.patch.object(plugins, "RESTART_AFTER", None))
         self.enterContext(mock.patch.object(plugins, "RESTART_SECONDS", 3600.0))
 
@@ -386,11 +385,24 @@ class ThePluginLifecycle(BrowserSession):
         status, _, answer = self.post("/api/settings/restart", {})
         self.assertEqual(status, 409, answer)
         self.assertIn("LaunchAgent", answer["error"])
-        self.plugins.RELAUNCH = True
+        self.enterContext(mock.patch.object(self.plugins, "PROBE", lambda: ""))
         status, _, answer = self.post("/api/settings/restart", {})
         self.assertEqual(status, 202, answer)
         self.assertEqual((answer["restarting"], answer["pid"]), (True, os.getpid()))
         self.assertIsNotNone(self.plugins.RESTART_AFTER)
+
+    def test_a_pending_change_with_a_failed_start_probe_keeps_serving_and_says_why(self):
+        """Lead review of build/sd-4700: Restart exited without the start probe a changed build runs, so a merge that
+        left the installed sd_db behind started a replacement that could not start, and launchd looped it."""
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": str(self.tmp / "beta")})
+        self.assertEqual(status, 200, answer)
+        behind = "sd_db 9.1 is installed; this build needs 9.2"
+        self.enterContext(mock.patch.object(self.plugins, "PROBE", lambda: behind))
+        status, _, answer = self.post("/api/settings/restart", {})
+        self.assertEqual(status, 409, answer)
+        self.assertIn(behind, answer["error"])
+        self.assertIsNone(self.plugins.RESTART_AFTER)
+        self.assertEqual(self.read()["restart"], [{"name": "bb", "root": str(self.tmp / "beta"), "change": "removed"}])
 
     def test_remove_names_the_change_and_a_refused_update_answers_sds_reason(self):
         status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": str(self.tmp / "beta")})
@@ -438,7 +450,7 @@ class ThePluginLifecycle(BrowserSession):
         self.assertEqual(doc["restart"], [])
         status, _, answer = self.post("/api/settings/plugins", {"verb": "remove", "name": str(self.tmp / "beta")})
         self.assertEqual(status, 200, answer)
-        self.plugins.RELAUNCH = True
+        self.enterContext(mock.patch.object(self.plugins, "PROBE", lambda: ""))
         status, _, answer = self.post("/api/settings/restart", {})
         self.assertEqual(status, 202, answer)
         self.assertEqual(answer["changes"], [{"name": "bb", "root": str(self.tmp / "beta"), "change": "removed"}])

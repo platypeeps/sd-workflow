@@ -184,7 +184,7 @@ def pending(entries: list[dict]) -> list[dict]:
 
 def _offer(manifest, root, held: dict) -> dict:
     """One manifest the Install list offers: what it declares, and why it cannot be installed ("" when it can)."""
-    offer = {"root": str(root), "prefix": None, "description": None, "pages": False, "kinds": [], "config": [], "why": ""}
+    offer: dict = {"root": str(root), "prefix": None, "description": None, "pages": False, "kinds": [], "config": [], "why": ""}
     try:
         with manifest.open("rb") as handle:
             raw = handle.read(MANIFEST_BYTES + 1)
@@ -397,7 +397,8 @@ def _verb(verb: str, name: str):
 
 def request_restart(payload) -> object:
     """`POST /api/settings/restart {}` (sd:15418): stop the server for launchd to start again, once a plugin verb
-    changed what is registered. 409 while nothing waits for it or when launchd would not start it again."""
+    changed what is registered. 409 while nothing waits for it, when launchd would not start it again, or when the
+    start check fails."""
     if payload:
         raise ValueError("Expected {}.")
     return lambda connection: _restart()
@@ -412,9 +413,14 @@ def _restart():
     changes = pending(_entries())
     if not changes:
         return 409, {"error": "Nothing to restart for: the dashboard serves the plugins registered now."}
-    if not plugins.RELAUNCH:
+    if plugins.PROBE is None:
         return 409, {"error": "This dashboard did not start from its LaunchAgent, so nothing would start it again; "
                               "restart it where it runs."}
+    # The changed build's start check first: a replacement that cannot start, as one ahead of the installed sd_db,
+    # would exit and start again under launchd in a loop, so this one keeps serving and says why.
+    reason = plugins.PROBE()
+    if reason:
+        return 409, {"error": f"The new start would fail, so this one keeps serving: {reason}"}
     plugins.RESTART_AFTER = time.monotonic() + plugins.RESTART_SECONDS
     return 202, {"restarting": True, "pid": os.getpid(), "changes": changes}
 
