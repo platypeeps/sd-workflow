@@ -29,6 +29,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, NamedTuple
 
+import sd_store  # at import, not per call: a caller may drop lib/sd_pack from sys.path after importing this module
+
 if TYPE_CHECKING:  # `sd_review_slots` imports this module; see `review_slot`.
     import threading  # the group helpers import it where they run
 
@@ -1088,7 +1090,6 @@ def review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathli
     because `sd_review_slots` imports this module.
     """
     import sd_review_slots
-
     return sd_review_slots.hold_review_slot(result, environ, root, bound_seconds)
 
 
@@ -1108,7 +1109,6 @@ def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = 
     failure -- no library, no hub, a refused or too-new schema -- is a
     `ConfigError` naming it, never "no row": a failed read is unknown.
     """
-    import sd_store  # noqa: PLC0415 - a command's `--database`, in place of the machine's store (sd:14565)
     env = os.environ if environ is None else environ
     imported = import_sd_db()
     if imported.module is None:
