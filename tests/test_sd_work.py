@@ -24,6 +24,7 @@ import sd_db  # noqa: E402
 import sd_db.repos  # noqa: E402
 import sd_db.today  # noqa: E402
 import sd_db.workflow as workflow  # noqa: E402
+import sd_handoff_rows  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_work  # noqa: E402
 from sd_db.workflow import NOTE_KINDS  # noqa: E402
@@ -474,6 +475,40 @@ class TaskCLI(unittest.TestCase):
         with database(sd_db.default_path(self.home), write=False) as connection:
             self.assertEqual(sd_db.reads.open_followups(connection), [])
         self.assertNotIn("advisory", self.call("task", "note", item, "--body", "Again").stderr)
+
+    def test_a_note_waits_out_a_lock_held_past_the_busy_timeout(self):
+        """sd:15239: `sd task note` gave up after one busy timeout (5 s) on a locked database; sd-ship and the
+        shadow sync wait about a minute (`sd_db.database.Patient`). Another writer holds the lock for 7 s."""
+        import sqlite3
+        import time
+
+        item = json.loads(self.call("task", "add", "--priority", "3", "Locked", "--json").stdout)["item"]["id"]
+        holder = sqlite3.connect(sd_db.default_path(self.home), isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN IMMEDIATE")
+        note = subprocess.Popen([sys.executable, str(ROOT / "bin" / "sd"), "task", "note", str(item), "--body",
+                                 "Written once the lock is free"], cwd=str(self.home),
+                                env=clean_environment(HOME=str(self.home)),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(7)
+        holder.execute("COMMIT")
+        out, err = note.communicate(timeout=120)
+        self.assertEqual(note.returncode, 0, out + err)
+        with database(sd_db.default_path(self.home), write=False) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body = ?",
+                                                (item, "Written once the lock is free")).fetchone()[0], 1)
+
+    def test_a_patient_connection_keeps_transaction_savepoints(self):
+        """sd:15239: `transaction` through `Patient` nests as a savepoint; an inner failure rolls back alone."""
+        connection = sd_handoff_rows.patient(sd_db, write=True)
+        self.addCleanup(connection.close)
+        with workflow.transaction(connection):
+            connection.execute("CREATE TABLE fixture (x)")
+            with self.assertRaises(ValueError), workflow.transaction(connection):
+                connection.execute("INSERT INTO fixture VALUES (1)")
+                raise ValueError
+            connection.execute("INSERT INTO fixture VALUES (2)")
+        self.assertEqual([row[0] for row in connection.execute("SELECT x FROM fixture")], [2])
 
     def harness(self, session: str | None = None, agent: str | None = None,
                 mark: str | None = None) -> dict[str, str]:
