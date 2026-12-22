@@ -2838,6 +2838,20 @@ class Reap(Case):
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked")
 
+    def test_setting_ready_does_not_make_the_press_fresh(self):
+        """sd:15204: an item whose cancelled build ran is set planning, then ready; its press still resumes
+        that build and its worktree, and a --finding goes to that build's builder, as the triage reference says."""
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        transition(self.db, self.items[1], "ready", who="operator")
+        newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
+        build.end(self.db, self.claim()["id"], "cancelled", "the operator cancelled it")
+        for status in ("planning", "ready"):
+            transition(self.db, self.items[1], status, who="operator")
+        queued = build.queue_again(self.db, [self.items[1]], who="operator", finding="drop the old work")
+        self.assertEqual([entry["id"] for entry in queued], [newer], "Retry of the cancelled build, not fresh")
+
     def test_build_by_item_resumes_the_newest_bundle_that_ran_past_a_cancel_that_never_ran(self):
         """Review round 3 of sd:9788: bundle A ends blocked; item X builds as bundle B, cancelled after it ran; a
         third build C of X is cancelled before it ran. Build of X skips C and resumes B, whose worktree is the
