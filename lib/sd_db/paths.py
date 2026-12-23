@@ -29,6 +29,7 @@ registers two string functions on the connection `migrate` uses.
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -212,6 +213,14 @@ def repo_stamp(connection: sqlite3.Connection, now: str, *keys: str) -> str:
     if held is None or now > held:
         return now
     return (datetime.fromisoformat(held) + timedelta(microseconds=1)).isoformat()
+
+
+def sd_command() -> str:
+    """The word that runs this pack's `sd` from any directory: `sd` where that resolves here, as `--user` links it,
+    else the checkout's `bin/sd` in full. `sd` too in a packaged copy, which has no `bin/`."""
+    entry = Path(__file__).resolve().parents[2] / "bin" / "sd"
+    found = shutil.which("sd")
+    return str(entry) if entry.is_file() and not (found and Path(found).resolve() == entry) else "sd"
 
 
 def same_key(stored: str | None, column: str | None) -> bool:

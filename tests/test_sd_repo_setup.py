@@ -202,7 +202,10 @@ class RepoSetup(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertEqual((self.rows(), self.row_settings()), before)
         self.assertIn("names another repository", output)
-        self.assertIn(f"`sd db repo remove {self.repo} --who", output)
+        remove = f"db repo remove {self.repo} --who"
+        self.assertIn(f"`{ROOT / 'bin/sd'} {remove}", output, "no `sd` is installed here, so the line names the clone's")
+        (self.bin / "sd").symlink_to(ROOT / "bin/sd")
+        self.assertIn(f"`sd {remove}", self.run_setup()[1])
 
     def assert_mismatch_hides_credentials(self, host: str, old: str, new: str) -> None:
         """A remote URL can carry a token; the refusal names each side by host/owner/repo alone."""

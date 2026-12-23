@@ -939,8 +939,7 @@ class TheRemoveVerbs(RemoveCase):
         self.assertEqual(lines[left + 1], f"sd-db:   file {self.leftover}")
         self.assertEqual(self.counts()["runner_run"], 2)
         parts = shlex.split(lines[-1])
-        # sd:15509: `bin/sd` answers only in the pack checkout; the installed `sd` answers from any directory.
-        self.assertEqual(parts[:5], ["sd", "db", "repo", "remove", self.source])
+        self.assertEqual(parts[1:5], ["db", "repo", "remove", self.source])
         self.assertEqual(parts[-2:], ["--if-fingerprint", fingerprint])
         applied = self.sd_db(*parts[2:])
         self.assertIn("record item", applied.stdout)
@@ -956,6 +955,31 @@ class TheRemoveVerbs(RemoveCase):
         for path in self.pairs[0] + self.pairs[1]:
             self.assertIn(f"sd-db: moved {path}", applied.stdout)
             self.assertFalse(path.exists())
+
+    def test_the_apply_line_runs_from_any_directory_installed_or_not(self):
+        """sd:15509: `bin/sd` answers only in the pack checkout, and `sd` only where `--user` linked this pack's."""
+        folder = self.home / "a bin"
+        folder.mkdir()
+        (folder / "python3").symlink_to(sys.executable)
+        path = f"{folder}:/usr/bin:/bin"
+
+        def line() -> str:
+            return self.sd_db("repo", "remove", self.source, "--with-items", "--who", "alex", "--reason", "r",
+                              PATH=path).stdout.splitlines()[-1]
+
+        entry = str(ENTRYPOINT.resolve())
+        self.assertEqual(shlex.split(line())[0], entry)
+        (folder / "sd").write_text("#!/bin/sh\n")  # another program of that name
+        (folder / "sd").chmod(0o755)
+        self.assertEqual(shlex.split(line())[0], entry)
+        applied = subprocess.run(["/bin/sh", "-c", line()], cwd=self.home, capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "HOME": str(self.home), "PATH": path}, check=False)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn("record item", applied.stdout)
+        (folder / "sd").unlink()
+        (folder / "sd").symlink_to(ENTRYPOINT)
+        installed = self.sd_db("item", "remove", str(self.probe), "--who", "alex", "--reason", "r", PATH=path, expect=3)
+        self.assertEqual(shlex.split(installed.stdout.splitlines()[-1])[:3], ["sd", "db", "item"])
 
     def test_a_preview_with_a_refusal_exits_3_and_removes_nothing(self):
         from sd_db.writes import add_note
