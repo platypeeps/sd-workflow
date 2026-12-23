@@ -10215,6 +10215,19 @@ roles:
                 {"item": self.item, "repo": str(self.operator), "why": "a test"})
         self.assertEqual(len(self.follow_ups()), before + 1)
 
+    def test_a_follow_up_this_merge_closes_takes_no_blocker(self):
+        """Lead review of build/sd-4667: a bundle that delivers the build's own follow-up closes it at the merge,
+        and a blocker filed on it was lost."""
+        self.reviewed_past_the_cap(self.UNMOVED)
+        closing = create_item(self.connection, kind="task", status="in_progress", repo=str(self.operator),
+                              title="Review follow-up from build tiered: shared.py:1 the build's own words")
+        operation = self.operation()
+        with patch.object(operation, "co_delivered", return_value=(closing,)):
+            ship.sd_ship_dispositions.file_rows(
+                operation, "a" * 40, [{"raw_finding": {**self.UNMOVED, "disposition": "blocking"}}],
+                {"item": self.item, "repo": str(self.operator), "why": "a test"})
+        self.assertEqual(len(self.follow_ups()), 2, "the blocker went on the item this merge closes")
+
     def test_the_round_that_reaches_the_cap_still_blocks(self):
         """sd:15146: the third blocking round goes to the builder, as the build's own third does."""
         self.reviewed_past_the_cap(self.UNMOVED, rounds=2)

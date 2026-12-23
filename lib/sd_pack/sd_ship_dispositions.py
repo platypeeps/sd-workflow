@@ -989,20 +989,22 @@ def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
     """File each of `rows` as a follow-up item and name it in the row's reason, in the caller's transaction.
 
     A finding at a place this branch's build or an earlier pass filed goes on that item while it is open, found
-    by its title (`follow_up_item`): each merge of the base is reviewed again, and a reader repeats itself."""
+    by its title (`follow_up_item`): each merge of the base is reviewed again, and a reader repeats itself. An item
+    this merge closes takes none: the blocker would close with it."""
     sd_lib.import_sd_db()
     from sd_db.build_run_review import follow_up_item  # noqa: PLC0415
     from sd_db.writes import add_note  # noqa: PLC0415
 
     db, item = operation.connection, where["item"]
+    closes = {item, *operation.co_delivered()}
     for row in rows:
         [raw] = blocking_findings({"findings": [row["raw_finding"]]})
         # A lone surrogate a reader wrote does not store.
         raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"))
         start = f"Review follow-up from build {operation.branch}: {raw.get('path')}:{raw.get('line')} "[:200]
         found = db.execute("SELECT id FROM item WHERE repo = ? AND status != 'done' AND substr(title, 1, ?) = ? ORDER BY id",
-                           (where["repo"], len(start), start)).fetchone()
-        filed = found[0] if found else follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
+                           (where["repo"], len(start), start))
+        filed = next((row_id for row_id, in found if row_id not in closes), None) or follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
         add_note(db, filed, "comment",
                  f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: {where['why']}. "
                  f"sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
