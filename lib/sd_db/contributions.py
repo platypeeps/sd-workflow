@@ -1383,8 +1383,8 @@ def _seconds(start, end) -> int:
 def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[dict]:
     """Each item's pull-request wait, from its lane notes (sd:7859), newest-noted first.
 
-    `on_you` and `on_reviewers` are seconds: the span after each note of an open pull request goes to its lane
-    (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`; a span after the pull request closed or merged is no
+    `on_you`, `on_reviewers` and `on_checks` are seconds: the span after each note of an open pull request goes to its lane
+    (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`, on `checks` from `since`; a span after the pull request closed or merged is no
     wait, whatever attention its lane still shows. `to_merge` is the first `open` note to the first `merged` one
     after it, or None: a pull request first seen merged has no time to merge (sd:7908). `open` is a pull request still
     open in a waiting lane, `on` who it waits on (`you`, `reviewers`, `checks`, sd:15449), `since` when that lane began,
@@ -1409,7 +1409,7 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
         cap = _reading_end(observation or {}, last["at"]) if stale else end
         checks = contribution_attention.gate_checks(observation or {}) if current and not stale and last["lane"] in ON_REVIEWERS else []
         since = contribution_attention.gate_since(observation or {}, last["at"]) if checks else last["at"]
-        spans = {"you": 0, "reviewers": 0}
+        spans = {"you": 0, "reviewers": 0, "checks": _seconds(since, end) if checks else 0}
         for note, after in zip(notes, [*notes[1:], None], strict=True):
             who = "you" if note["lane"] in ON_YOU else "reviewers" if note["lane"] in ON_REVIEWERS else None
             if who and note["state"] == "open":  # a closed or merged pull request waits on no one
@@ -1421,7 +1421,7 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
                       "url": url, "lane": last["lane"], "state": last["state"], "open": waiting,
                       "on": ("you" if last["lane"] in ON_YOU else "checks" if checks else "reviewers") if waiting else None,
                       "checks": checks, "since": since, "waited": _seconds(since, end) if waiting else None,
-                      "on_you": spans["you"], "on_reviewers": spans["reviewers"], "mine": operator_pull(observation),
+                      **{f"on_{who}": span for who, span in spans.items()}, "mine": operator_pull(observation),
                       "to_merge": _seconds(notes[opened]["at"], merged["at"]) if merged else None, "approximate": False,
                       "draft": last["state"] == "open" and _drafted(observation or {}), "stale": stale})
     return sorted(found, key=lambda value: (value["since"], value["item"]), reverse=True)
@@ -1493,7 +1493,7 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
                       "status": None, "state": "open", "url": url, "lane": "awaiting_you" if on == "you" else "awaiting_them",
                       "open": not stale, "on": None if stale else on, "since": stamp(since), "waited": None if stale else span,
                       "checks": checks if on == "checks" else [], "to_merge": None,
-                      "on_you": span if on == "you" else 0, "on_reviewers": span if on == "reviewers" else 0,
+                      **{f"on_{who}": span if on == who else 0 for who in ("you", "reviewers", "checks")},
                       "mine": operator_pull(observation), "approximate": True, "draft": _drafted(observation), "stale": stale})
     return sorted(found, key=lambda value: (value["since"], value["url"]), reverse=True)
 
