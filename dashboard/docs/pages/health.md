@@ -25,7 +25,9 @@ registered repo no host holds: this Mac read live, each other host from the
 every host the database names: a repo's lane host, and a host with a machine
 reading, a build dispatcher's beat or a slot mirror. One with no reading, or
 whose reading lists none or is older than its interval, makes the area
-unknown. Its row's
+unknown. A checkout is a path with a `.git`. One that only a host whose
+reading did not read the repo's current registration may hold is listed as
+not confirmed on that host. A missing row's
 Prune registration copies `sd db repo remove ... --who --reason`, which
 previews first and refuses an open item (P3) and a host that holds the
 checkout or has no fresh reading (P8); an open item withholds the line. Protection and Security moved to the
