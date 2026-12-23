@@ -371,7 +371,7 @@ def _gate(client, owner, repo, number, head):
                          else node["state"] not in ("PENDING", "EXPECTED"))}
     except (KeyError, IndexError, TypeError, AttributeError):
         return None
-    return {"review_required": found["reviewDecision"] == "REVIEW_REQUIRED",
+    return {"review_required": found["reviewDecision"] not in (None, "APPROVED"),
             "checks": [name for name in dict.fromkeys(required) if name not in finished]}
 
 

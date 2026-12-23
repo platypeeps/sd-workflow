@@ -68,7 +68,9 @@ class Api:
 
 class PullCollection(unittest.TestCase):
     def test_the_merge_gate_names_a_required_check_the_head_has_not_reported(self):
-        """sd:15449: a pull whose branch needs no approval and waits on a required status no one posted yet."""
+        """sd:15449: a pull whose branch needs no approval and waits on a required status no one posted yet. Changes
+        requested still want that reviewer's approval, so a re-requested review stays on them."""
+        decision: str | None = None
         api = Api()
         timeline = api.rows["graphql"]
 
@@ -77,14 +79,16 @@ class PullCollection(unittest.TestCase):
             if "timelineItems" in query:
                 return timeline
             return {"data": {"repository": {"pullRequest": {
-                "reviewDecision": None, "baseRef": {"branchProtectionRule": {
+                "reviewDecision": decision, "baseRef": {"branchProtectionRule": {
                     "requiredStatusCheckContexts": ["sd/local-gate", "build"]}},
                 "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"contexts": {
                     "pageInfo": {"hasNextPage": False},
                     "nodes": [{"__typename": "CheckRun", "name": "build", "conclusion": "SUCCESS"}]}}}}]}}}}}
 
         api.rows["graphql"] = graphql
-        self.assertEqual(api.observation()["merge_gate"], {"review_required": False, "checks": ["sd/local-gate"]})
+        for decision, needed in ((None, False), ("APPROVED", False), ("CHANGES_REQUESTED", True), ("REVIEW_REQUIRED", True)):
+            with self.subTest(decision=decision):
+                self.assertEqual(api.observation()["merge_gate"], {"review_required": needed, "checks": ["sd/local-gate"]})
 
     def test_a_merge_gate_answer_that_does_not_say_is_unknown_and_the_read_stands(self):
         api = Api()  # the canned GraphQL answer holds a timeline, not the gate
