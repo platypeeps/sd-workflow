@@ -579,11 +579,16 @@ def skills_that_run_a_review(root: pathlib.Path = REPO_ROOT) -> list[str]:
     as the lane that holds the verdict, or as what runs `sd-check`, and run
     nothing. `REVIEW_INVOCATION` states the shapes. The reviewer's own page is
     in the set by name, so it stays there even if its last example is edited
-    away.
+    away. A skill whose procedure lives in `references/procedure.md` behind
+    a thin `SKILL.md` (sd:13637) is that page.
     """
-    names = [n for n in tracked_files("skills", root) if n.count("/") == 2 and n.endswith("/SKILL.md")]
+    def page(name: str) -> str:
+        procedure = name.removesuffix("SKILL.md") + "references/procedure.md"
+        return procedure if (root / procedure).is_file() else name
+
+    names = [page(n) for n in tracked_files("skills", root) if n.count("/") == 2 and n.endswith("/SKILL.md")]
     found = {n for n in names if REVIEW_INVOCATION.search((root / n).read_text(encoding="utf-8"))}
-    return sorted(found | ({"skills/sd-review/SKILL.md"} & set(names)))
+    return sorted(found | ({page("skills/sd-review/SKILL.md")} & set(names)))
 
 
 def table_points(path: pathlib.Path = RULE) -> list[str]:
@@ -609,7 +614,8 @@ class SkillsThatRunAReview(unittest.TestCase):
         stay in, so an invocation edited into a mention shape is a failure
         here and not a page that quietly stops being checked."""
         skills = skills_that_run_a_review()
-        self.assertLessEqual({"skills/sd-review/SKILL.md", "skills/sd-ship/SKILL.md"},
+        self.assertLessEqual({"skills/sd-review/references/procedure.md",
+                              "skills/sd-ship/references/procedure.md"},
                              set(skills), "a page that runs a review left the enumeration")
 
     def test_the_enumeration_takes_every_invocation_shape_and_no_mention(self):
@@ -694,8 +700,8 @@ class StandingAuthorizationInventory(unittest.TestCase):
         self.assertIn("WORKFLOW.md § Standing authorization](WORKFLOW.md#standing-authorization)",
                       (REPO_ROOT / "README.md").read_text())
         self.assertIn("WORKFLOW.md` § Standing authorization", (REPO_ROOT / "AGENTS.md").read_text())
-        ship = (REPO_ROOT / "skills/sd-ship/SKILL.md").read_text()
-        review = (REPO_ROOT / "skills/sd-review/SKILL.md").read_text()
+        ship = (REPO_ROOT / "skills/sd-ship/references/procedure.md").read_text()
+        review = (REPO_ROOT / "skills/sd-review/references/procedure.md").read_text()
         self.assertIn("explicitly says wait", ship)
         self.assertNotIn("sd config get sd.assistant_merge", ship)  # sd:3014: the key is retired
         self.assertIn("sd.external_reviews", review)

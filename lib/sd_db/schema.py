@@ -16,7 +16,7 @@ SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 #: The version this build of the library was written against. Bumped in the
 #: same commit that adds a migration file, and nowhere else.
-SCHEMA_VERSION = 66
+SCHEMA_VERSION = 67
 
 #: The storage tables. `report` is an `item.kind`
 #: value. The tuple is the document requirement 1 points at: a record kind
@@ -28,7 +28,6 @@ TABLES = (
     "shadow",
     "build",
     "skill_use",
-    "trial",
     "cost",
     "provider",
     "bill",
@@ -114,6 +113,27 @@ def renamed_values(after: int = 0) -> dict[str, dict[str, dict[str, str]]]:
 #: A migration's rename statement, alone on its line: a commented reverse
 #: (`--   ALTER ...`) does not match, so only the forward rename counts.
 RENAMED = re.compile(r"ALTER TABLE (\w+) RENAME (?:COLUMN (\w+) )?TO (\w+);")
+
+
+#: A migration's drop of a table, alone on its line, as `renames` reads a rename.
+DROPPED = re.compile(r"DROP TABLE (\w+);")
+
+
+@lru_cache(maxsize=None)
+def dropped(after: int = 0) -> frozenset[str]:
+    """The storage tables the migrations newer than `after` dropped (sd:13637).
+
+    A store or a snapshot below that version still holds one, and its backup
+    manifest counts it, so `backup._counts` counts it while it is there and a
+    restore's upgrade does not compare it. A migration's scratch table
+    (`migration_NNN_guard`) and a table a rebuild swaps back in are left out.
+    """
+    found: set[str] = set()
+    for version, path in migrations():
+        if version > after:
+            found.update(match[1] for line in path.read_text(encoding="utf-8").splitlines()
+                         if (match := DROPPED.fullmatch(line.strip())))
+    return frozenset(name for name in found if name not in TABLES and not name.startswith("migration_"))
 
 
 @lru_cache(maxsize=None)

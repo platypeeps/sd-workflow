@@ -1,9 +1,8 @@
 """The `skill_use` hook, which is the pack finding out what is actually used.
 
-`bin/sd_install.py:1323` already asks `sd_db.writes.skill_use_since` whether a
-skill has been used before it keeps one an operator did not choose. Until this
-hook existed nothing answered: the table, its writer and its reader were all
-built, and the only rows anywhere came from `tests/test_sd_skill.py`.
+`sd skill list --usage` and the dashboard's catalog count these rows. Until
+this hook existed nothing wrote them: the table, its writer and its reader
+were all built, and the only rows anywhere came from the tests.
 
 Every test here writes to a real `sd_db` under a `HOME` nothing else shares,
 because the claim being asserted is that a row landed with the right values in
@@ -103,8 +102,7 @@ class WhatCountsAsAUse(Fixture):
     def test_reading_a_skill_file_is_a_path_use(self) -> None:
         """The distinction the whole table exists for.
 
-        A skill read because a path lists it is a skill nobody chose, and
-        `sd skill try`'s verdict turns on which of the two a use was.
+        A skill read because a path lists it is a skill nobody chose.
         """
 
         connection = self.database()

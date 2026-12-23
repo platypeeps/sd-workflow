@@ -386,11 +386,6 @@ class TheScanHoldsNoLock(SkillFixture):
             call()
         return held
 
-    def test_a_trial_scans_the_catalog_before_its_transaction(self):
-        held = self.locked_reads(lambda: skills_catalog.trial(self.db, "sd-candidate", root=self.repo, home=self.root))
-        self.assertTrue(held)
-        self.assertNotIn(True, held)
-
     def test_a_request_scans_and_reads_git_before_its_transaction(self):
         for name, action, path in (("sd-kept", "review", None), ("sd-candidate", "promote", "development"),
                                    ("sd-kept", "demote", None)):

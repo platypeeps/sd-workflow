@@ -35,6 +35,7 @@ sys.path.insert(0, str(REPO_ROOT / "bin"))
 sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lane  # noqa: E402
+from sd_db.retention import LANE_LOG  # noqa: E402
 from sd_db.testing.family import patch_family  # noqa: E402
 
 #: The real writer, before a fixture replaces it: the round trip below runs it.
@@ -2142,6 +2143,28 @@ class Runner(Lane):
                 self.assertEqual(self.entries()[-1]["status"], "merged")
             self.doCleanups()
             self.setUp()
+
+    def test_a_resumed_merge_that_needs_a_prepare_keeps_its_refusal_log(self) -> None:
+        """sd:15392: the merge after the prepare took the resumed merge's log name and wrote over its refusal, a
+        transient fault's `-retry1` log too. Each log keeps a name the retention prune reads as the item's."""
+        self.held_at_merge()
+        behind = {"ok": False, "phase": "merging", "error": "no", "workflow": {"blocker": {"code": "base_moved"}}}
+        fault = {"ok": False, "phase": "merging", "error": "gh: HTTP 502",
+                 "workflow": {"blocker": {"code": "command_failed", "retryable": True}}}
+        answers = [fault, behind, fault, {"ok": True, "phase": "merged", "merge_commit": "m1"}]
+        logs = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            logs.append(log)
+            answer = self.ship(argv, log)
+            return answers.pop(0) if argv[2] == "merge" else answer
+        sd_lane.retry(self.repo, 1, self.environ)
+        with patch_family(sd_lane, "MERGE_RETRY_PAUSES", (0,)):
+            sd_lane.run_lane(self.repo, self.environ, ship)
+        self.assertEqual((len(logs), answers), (5, []))
+        self.assertEqual(len(set(logs)), 5, [log.name for log in logs])
+        self.assertEqual([log.name for log in logs if not LANE_LOG.fullmatch(log.name)], [])
+        self.assertEqual(self.entries()[-1]["merge_log"], str(logs[-1]))
 
     def test_a_retry_that_inherits_manual_authority_asks_who_owns_the_repository(self) -> None:
         """sd:14073. A retry without --manual kept the last entry's manual grant and skipped the
