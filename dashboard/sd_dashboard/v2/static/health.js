@@ -80,6 +80,7 @@ function human(schedule) {
     doc: ['shield-check', '<b>The machine\'s own self-check.</b> Each warning and failure, one row each, and the checks that pass. A result stays good for ten minutes; a check still running, stopped at its deadline or failed is unknown, never clean.'],
     ctr: ['box', '<b>Running containers.</b> Each running Docker container, read with Ports: its image, status, project and folder, and the repo folders it mounts. A Docker that was not read is unknown, never empty. Start and stop them from the terminal.'],
     svc: ['activity', '<b>Background services that stay running.</b> Restart, Start and Stop act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
+    gone: ['folder-x', '<b>Registered, on no host.</b> A registered repo with no checkout on this machine or in any other machine\'s fresh reading. Its line previews <code>sd db repo remove</code>; the preview\'s last line applies it. A repo an open item names keeps its row, and a host with no fresh reading leaves the area unknown.'],
     stat: ['siren', '<b>The services you depend on.</b> One row per line of Settings\' status services list, read every 5 minutes: degraded is caution, an outage a warning. A status read over 15 minutes ago, or not read, is unknown. Each service\'s providers flag their row in the Usage dropdown beside Read again.'],
   };
   // The annunciator holds 2 to 8 lamps (the design's rule). Services (sd:3707) and Containers (sd:5840) are further areas past a full strip: no lamp, their chip and section only
@@ -91,7 +92,7 @@ function human(schedule) {
   // The views, for the shell's view switch: each panel is #view-<id> in health.html. `areas` is the page's own: the view
   // an area's lamp or an ?area= value opens. health_screen.VIEWS is the same list.
   window.PAGE_VIEWS = [
-    { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br'] },
+    { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
     { id: 'machine', label: 'Machine', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
     { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred'] },
     { id: 'status', label: 'Service status', api: '/api/health/status', areas: ['stat'] },
@@ -745,10 +746,13 @@ function human(schedule) {
       { id: 'service status.open', on: 'service status', label: 'Open status page', does: 'Opens the open incident, or the service\'s status page, in a new tab.', key: 'o', icon: 'arrow-up-right', risk: 'safe', primary: () => true,
         executes: false, when: o => !!statusHref(o) || 'the reading names no status page', cli: o => `open ${statusHref(o) ? shell.shq(statusHref(o)) : '<url>'}`,
         run: o => { window.open(statusHref(o), '_blank', 'noopener'); return 'Opened in a new tab'; } },
+      // sd:13614: the prune is a preview the operator reads first, so the page runs none; an open item withholds it.
+      { id: 'missing checkout.prune', on: 'missing checkout', label: 'Prune registration', does: 'Gives the line that previews removing this repo\'s registration; its last line applies it.', key: 'p', icon: 'folder-x', risk: 'safe', executes: false,
+        primary: () => true, when: o => o.disabled || true, cli: o => o.cli, run: copyOnly },
     );
     // Snooze (sd:1896) and Ignore (sd:5470) on every row type; an ok row wants nothing, so it has nothing to snooze.
     window.snooze.register(C, { page: 'health', ignore: true, reread: () => load(), off: o => o.state === 'ok' && 'an ok row has nothing to snooze',
-      types: ['check', 'doctor check', 'storage folder', 'build output', 'volume', 'worktree registrations', 'unread registrations', 'merged branches', 'merged worktrees', 'port',
+      types: ['check', 'doctor check', 'storage folder', 'build output', 'volume', 'worktree registrations', 'unread registrations', 'merged branches', 'merged worktrees', 'missing checkout', 'port',
         'credential', 'service', 'dashboard service', 'launch agent', 'service status'] });
 
     const u = new URLSearchParams(location.search);

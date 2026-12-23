@@ -175,11 +175,14 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
     left = left_stop(entry, queue, "prepare")
     if left is not None:
         return left
-    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    began = time.time()
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(began))
     if entry.get("resume") == "merge":
         resumed = resumed_merge(entry, worktree, ship, advance, logs / f"merge-{item}-{stamp}.log", renewed, deadline)
         if resumed is not None:
             return resumed
+        # A later second, or the merge below writes over the refusal's log (sd:15392).
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(max(time.time(), began + 1)))
     shot = draw_shots(worktree, logs / f"shots-{item}-{stamp}")
     if shot.get("shots"):
         entry = {**entry, "body": with_shots(str(entry.get("body") or ""), shot["shots"])}

@@ -3272,7 +3272,7 @@ class LowYieldProducerTests(InventoryFixture):
         """Both roots, or the class reports health over a tree it never read.
 
         `_tool_rows` used to glob `skills/` alone. `contrib/` is where every
-        skill `sd skill try` can still reach lives, and two of them disclose a
+        skill `sd skill promote` can still reach lives, and two of them disclose a
         `bin/` command that is not built, so the class printed a count that
         described one half of the surface and read as the whole of it.
 

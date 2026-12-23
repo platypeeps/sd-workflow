@@ -48,10 +48,9 @@ MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 NOW = "2026-09-23T12:00:00+00:00"
 
 #: The design's Skills commands (design source products/system/designs/pages/skills.js): id, object type, label, key, risk.
-#: Try is `confirm` here, not the design's `undo`: no verb ends a trial early. Review and Demote file an item in Tasks
+#: The design's Try left with the skill trial (sd:13637). Review and Demote file an item in Tasks
 #: (system sd:5477), which closes there like any other, so they are `safe` and ask first.
 COMMANDS = [
-    ["skill.try", "skill", "Try", "t", "confirm"],
     ["skill.review", "skill", "Review", "v", "safe"],
     ["skill.promote", "skill", "Promote", "p", "safe"],
     ["skill.demote", "skill", "Demote", "d", "safe"],
@@ -215,12 +214,14 @@ class ThePage(Pack, BrowserSession):
         self.assertEqual(status, 503)
         self.assertIn("paths.json", json.loads(body)["error"])
 
-    def test_a_skill_the_page_reads_is_one_the_try_route_accepts(self):
+    def test_the_try_route_is_gone(self):
+        """sd:13637: no route starts a trial, and a contrib skill stays contrib."""
         cookie = {"Cookie": self.cookie}
         skill = next(s for s in json.loads(self.request("/api/skills", headers=cookie)[2])["skills"] if s["name"] == "sd-extra")
-        self.assertEqual(self.post("/api/skills/sd-extra/try", {"revision": skill["revision"]})[0], 200)
+        self.assertEqual(self.post("/api/skills/sd-extra/try", {"revision": skill["revision"]})[0], 404)
         again = next(s for s in json.loads(self.request("/api/skills", headers=cookie)[2])["skills"] if s["name"] == "sd-extra")
-        self.assertEqual(again["status"], "trial")
+        self.assertEqual(again["status"], "contrib")
+        self.assertNotIn("trial", again)
 
 
 URL = "https://github.com/example/skills/tree/main/sd-example"
@@ -634,15 +635,7 @@ class TheScript(Pack, ScreenCase):
     def test_the_design_commands_are_registered_with_their_ids_labels_keys_and_risks(self):
         out = self.run_page("R.reg = REG.map(c => [c.id, c.on, c.label, c.key, c.risk]); R.bulk = REG.filter(c => c.bulk).map(c => c.id);")
         self.assertEqual(out["R"]["reg"], COMMANDS)
-        self.assertEqual(out["R"]["bulk"], ["skill.try", "skill.review"])
-
-    def test_try_asks_first_posts_the_skills_revision_and_rereads(self):
-        revision = next(s["revision"] for s in self.doc["skills"] if s["name"] == "sd-extra")
-        out = self.run_page("shellRun(cmd('skill.try'), C.get('sd-extra')); await flush();")
-        self.assertEqual(out["confirms"], ["skill.try"])
-        self.assertEqual(out["posts"], [["/api/skills/sd-extra/try", {"revision": revision}, 64]])
-        self.assertEqual(out["gets"], ["/api/skills", "/api/skills"], "the page did not reread after the write")
-        self.assertEqual(out["toasts"][-1], ["Trial of sd-extra starts at the next install", False])
+        self.assertEqual(out["R"]["bulk"], ["skill.review"])
 
     def test_review_and_demote_ask_post_their_routes_and_name_the_filed_item(self):
         out = self.run_page("shellRun(cmd('skill.review'), C.get('sd-used')); await flush(); shellRun(cmd('skill.demote'), C.get('sd-idle')); await flush();")
@@ -670,16 +663,16 @@ class TheScript(Pack, ScreenCase):
 
     def test_a_refused_write_says_why_and_reads_again(self):
         answer = "(path) => path === '/api/skills' ? [200, DOC] : [409, { error: 'The skill changed', reload: true }]"
-        out = self.run_page("shellRun(cmd('skill.try'), C.get('sd-extra')); await flush();", answer=answer)
-        self.assertEqual(out["toasts"][-1], ["sd-extra not changed: The skill changed", False])
+        out = self.run_page("shellRun(cmd('skill.review'), C.get('sd-used')); await flush();", answer=answer)
+        self.assertEqual(out["toasts"][-1], ["sd-used not changed: The skill changed", False])
         self.assertEqual(len(out["gets"]), 2)
         self.assertEqual(out["states"][-2]["kind"], "loading", "a refused write reads again with load()")
 
     def test_off_commands_name_their_reason(self):
         out = self.run_page("""const w = (id, key) => cmd(id).when(C.get(key));
-R.off = [w('skill.try', 'sd-used'), w('skill.promote', 'sd-used'), w('skill.demote', 'sd-extra'), w('skill.apply', 'sd-used'), w('skill.try', 'sd-extra')];""")
-        self.assertEqual(out["R"]["off"], ["already installed · path", "on build already", "not on a path",
-                                           "apply review notes from the review task, where the notes are", True])
+R.off = [w('skill.promote', 'sd-used'), w('skill.demote', 'sd-extra'), w('skill.apply', 'sd-used')];""")
+        self.assertEqual(out["R"]["off"], ["on build already", "not on a path",
+                                           "apply review notes from the review task, where the notes are"])
 
     def test_schedule_stays_copy_only_and_scan_runs_on_the_server(self):
         """sd:5886: Scan posts /api/actions/run and shows its report in Details; Schedule posts nothing: sd adds no launchd job."""
@@ -695,7 +688,7 @@ shellRun(cmd('skill.schedule'), C.get('sd-used')); shellRun(cmd('skill.scan'), C
         out = self.run_page("""const was = ANSWER; ANSWER = (p, b) => p === '/api/actions/run' ? [200, { action: b.action, label: 'Run skill', line: 'the line', exit: 0, output: 'Started claude', cut: false }] : was(p, b);
 R.off = cmd('skill.run').when(C.get('sd-extra')); R.cli = cmd('skill.run').cli(C.get('sd-used'), { repo: '/repos/widget' });
 shellRun(cmd('skill.run'), C.get('sd-used')); FIELD_VALUES.repo = '/repos/widget'; shellRun(cmd('skill.run'), C.get('sd-used')); await flush();""")
-        self.assertEqual((out["R"]["off"], out["R"]["cli"]), ("not installed · try it first", "cd '/repos/widget' && claude '/sd-used'"))
+        self.assertEqual((out["R"]["off"], out["R"]["cli"]), ("not installed · promote it first", "cd '/repos/widget' && claude '/sd-used'"))
         self.assertEqual(out["toasts"][0][0], "not run: OK is off until Repo is typed")
         self.assertEqual(([p[:2] for p in out["posts"]], out["confirms"]),
                          ([["/api/actions/run", {"action": "skill.run", "skill": "sd-used", "repo": "/repos/widget"}]], ["skill.run", "skill.run"]))
@@ -721,9 +714,9 @@ R.err = ELS['ad-err'].textContent;""")
         self.assertEqual(re.findall(r'data-facet="(\w+)" data-state="(\w+)"', lamps), [("path", "ok"), ("contrib", "ok"), ("unused", "caution")])
         self.assertIn('data-open="hygiene" data-state="caution"', lamps)
         self.assertIn('data-open="surfaces" data-state="ok"', lamps)
-        self.assertEqual([tag for tag, _ in cell_grammar(self, lamps)], ["button", "div", "button", "div", "button", "a", "a"])
-        self.assertEqual([tag for tag, _ in cell_grammar(self, lamps)], ["button", "div", "button", "div", "button", "a", "a"])
-        self.assertEqual(out["R"]["sub"], "The sd pack catalog: 3 skills. 2 on paths, 0 on trial, 1 in contrib.")
+        self.assertEqual([tag for tag, _ in cell_grammar(self, lamps)], ["button", "button", "div", "button", "a", "a"])
+        self.assertEqual([tag for tag, _ in cell_grammar(self, lamps)], ["button", "button", "div", "button", "a", "a"])
+        self.assertEqual(out["R"]["sub"], "The sd pack catalog: 3 skills. 2 on paths, 1 in contrib.")
         self.assertEqual(out["R"]["tally"], "3 uses this week · 1 catalog skills used")
         self.assertEqual(out["attention"], {"state": "caution", "n": 2, "what": "unused path skills and use-record faults"})
         self.assertIn("outside-skill (2)", out["html"]["foot"])
@@ -906,10 +899,10 @@ R.err = ELS['ad-err'].textContent;""")
                            " cmd('skill.promote').run(C.get('sd-extra'));"
                            " parts['#pro-form'].listeners.submit[0]({ preventDefault() {} });")
                 out = self.run_page(f"const N = {json.dumps(name)};"
-                                    " R.lines = ['skill.try', 'skill.review', 'skill.promote', 'skill.demote'].map(id => cmd(id).cli({ id: N }));"
+                                    " R.lines = ['skill.review', 'skill.promote', 'skill.demote'].map(id => cmd(id).cli({ id: N }));"
                                     + promote)
                 self.assertEqual([shell_argv(self, line, folder) for line in out["R"]["lines"]],
-                                 [["skill", "try", name], ["skill", "review", name], ["skill", "promote", name, "--path", "PATH"],
+                                 [["skill", "review", name], ["skill", "promote", name, "--path", "PATH"],
                                   ["skill", "demote", name]])
                 self.assertEqual(shell_argv(self, out["R"]["promote"], folder), ["skill", "promote", name, "--path", name])
 

@@ -739,6 +739,23 @@ class TaskCLI(unittest.TestCase):
         self.call("task", "note", other, "Build it again", "--kind", "decision", "--answers", self.question(other, body))
         self.assertEqual(self.status(other), "planning")
 
+    def test_a_park_it_option_marked_in_front_parks_the_item(self):
+        """sd:15507: a question may mark its pick in front (`writes.MARKED`), and the dashboard posts the option as
+        written; `picks` read a trailing mark only, so the answer resolved the question and parked nothing."""
+        for option in ("(Recommended) Park it", "Recommended: Park it", "recommended:park it"):
+            for words in ((option,), ("Standing item", "--option", option)):
+                with self.subTest(words=words):
+                    item = json.loads(self.call("task", "add", "--priority", "3", "Standing", "--json").stdout)["item"]["id"]
+                    asked = self.question(item, f"Keep it out?\nOption: Build it again\nOption: {option}")
+                    self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
+                    self.assertEqual(self.status(item), "parked")
+        for words in ("Recommended: Build it again", "Recommended: Park its twin", "Not recommended: Park it"):
+            with self.subTest(words=words):
+                item = json.loads(self.call("task", "add", "--priority", "3", "Builds", "--json").stdout)["item"]["id"]
+                asked = self.question(item, "Keep it out?\nOption: Recommended: Build it again\nOption: Park it")
+                self.call("task", "note", item, words, "--kind", "decision", "--answers", asked)
+                self.assertEqual(self.status(item), "planning")
+
     def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
         item, asked = self.sweep_wait()
         self.call("task", "note", item, "Keep waiting", "--kind", "decision", "--answers", asked)

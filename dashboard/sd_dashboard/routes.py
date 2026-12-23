@@ -161,8 +161,6 @@ def _post_skill(post, match, values):
 
     if set(values) - {"revision", "path_name"} or "revision" not in values:
         raise ValueError("Provide the current skill revision and optional workflow path.")
-    if match[2] == "try":
-        return lambda connection: skills_catalog.trial(connection, match[1], expected_revision=values["revision"])
     return lambda connection: skills_catalog.request(connection, match[1], match[2],
         expected_revision=values["revision"], path_name=values.get("path_name"), who="dashboard")
 
@@ -665,7 +663,7 @@ ROUTES: dict[str, tuple[Route, ...]] = {
         Route("POST", r"/api/bills/([^/]+)/cap", "/api/bills/claude/cap", _post_bill_cap),
     ),
     "intake": (
-        Route("POST", r"/api/skills/(sd-[a-z0-9-]+)/(try|review|promote|demote)", "/api/skills/sd-review/try",
+        Route("POST", r"/api/skills/(sd-[a-z0-9-]+)/(review|promote|demote)", "/api/skills/sd-review/review",
               _post_skill),
     ),
     "reports": (

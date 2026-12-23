@@ -1,6 +1,7 @@
 """The README's one-machine quick start runs as written (sd:11286).
 
-No page said to run `sd db init`, so a newcomer's first `sd task add` failed.
+No page said to make the database, so a newcomer's first `sd task add` failed;
+`--repo` makes it now (sd:15151).
 This test reads the quick start's command block out of `README.md` and runs it
 in a fresh `HOME`, so the page cannot name a step the pack does not take.
 The one substitution is the clone: the test links this checkout instead of
@@ -69,7 +70,7 @@ class QuickStartTests(unittest.TestCase):
 
     def test_it_lists_every_prerequisite(self) -> None:
         section = quick_start()
-        for needed in ("Python 3.15", "Git 2.31", "`gh`", "Codex CLI", "OPENAI_API_KEY", "macOS",
+        for needed in ("Python 3.15", "Git 2.31", "`gh`", "Codex CLI", "`codex login`", "macOS",
                        "Tailscale", "`make check`"):
             with self.subTest(prerequisite=needed):
                 self.assertIn(needed, section)
@@ -84,7 +85,7 @@ class QuickStartTests(unittest.TestCase):
             project.mkdir(parents=True)
             (project / "Makefile").write_text("check:\n\t@echo checked\n", encoding="utf-8")
             git = ["git", "-C", str(project), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
-            env = clean_environment(HOME=str(home), XDG_CONFIG_HOME="", XDG_DATA_HOME="", XDG_STATE_HOME="",
+            env = clean_environment(HOME=str(home), XDG_CONFIG_HOME="", XDG_DATA_HOME="", XDG_STATE_HOME="", SYSTEM_TOOLS_CONFIG="",
                                     SD_GATE_SLOTS="0")
             for step in (["init", "-q", "-b", "main"], ["add", "Makefile"], ["commit", "-q", "-m", "seed"]):
                 subprocess.run([*git, *step], check=True, env=env)
@@ -97,6 +98,8 @@ class QuickStartTests(unittest.TestCase):
                                   stdin=subprocess.DEVNULL, env=env, timeout=300, check=False)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("sd-check: pass", done.stdout)
+            self.assertIn("still missing", done.stdout, "`--repo` lists what review and ship lack (sd:15151)")
+            self.assertTrue((home / ".config/system/privacy-patterns").is_file())
             store = sqlite3.connect(home / ".local" / "share" / "sd" / "sd.db")
             self.addCleanup(store.close)
             rows = store.execute("SELECT title, repo FROM item").fetchall()
@@ -118,11 +121,11 @@ def ship_commands() -> list[str]:
 
 
 def write_patterns(home: Path, **env: str) -> None:
-    """Run the quick start's second `bash` block, the operator's step that starts the pattern file, in `home`."""
-    block = re.findall(r"```bash\n(.*?)```", quick_start(), re.S)[1]
-    assert "privacy-patterns" in block, block
-    subprocess.run(["bash", "-euo", "pipefail", "-c", block], check=True, capture_output=True, timeout=30,
-                   env={"HOME": str(home), "PATH": os.environ["PATH"], **env})
+    """Run the step of `sd_install.py --repo` that starts the pattern file, in `home` (sd:15151)."""
+    ship_parser()  # puts `lib/sd_pack` on the path
+    setup = importlib.import_module("sd_repo_setup")
+    with setup.process_environment({"HOME": str(home), "PATH": os.environ["PATH"], **env}):
+        setup.start_privacy(io.StringIO(), False)
 
 
 def screened(patterns: Path, body: str) -> int:
@@ -134,8 +137,8 @@ def screened(patterns: Path, body: str) -> int:
     return int(done.stdout.strip())
 
 
-class PatternBlockTests(unittest.TestCase):
-    """The quick start's pattern block screens the home directory it runs in, whatever its name holds."""
+class PatternStepTests(unittest.TestCase):
+    """The pattern file `--repo` starts screens the home directory it runs in, whatever its name holds."""
 
     def test_a_home_with_regex_characters_is_still_screened(self) -> None:
         """Review of sd:11407: the block wrote `$HOME` raw, so `/Users/ops+dev` became a rule that
@@ -149,19 +152,7 @@ class PatternBlockTests(unittest.TestCase):
                 self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
                 self.assertEqual(screened(patterns, "see docs/x and bin/sd\n"), 0)
 
-    def test_an_existing_rule_with_no_final_newline_still_screens(self) -> None:
-        """Review of sd:11407: the block appended the home to a last rule with no final newline,
-        so both rules became one that matched neither. Each stays its own line."""
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory) / "operator"
-            patterns = home / ".config/system/privacy-patterns"
-            patterns.parent.mkdir(parents=True)
-            patterns.write_text("private-host\\.example", encoding="utf-8")
-            write_patterns(home)
-            self.assertEqual(screened(patterns, f"see {home}/repos/project\n"), 1, patterns.read_text())
-            self.assertEqual(screened(patterns, "see private-host.example\n"), 1, patterns.read_text())
-
-    def test_the_block_writes_where_prepare_reads(self) -> None:
+    def test_the_step_writes_where_prepare_reads(self) -> None:
         """Review of bundle 2573 (README.md:54): the block wrote `~/.config/system` while prepare
         reads `$SYSTEM_TOOLS_CONFIG`, else `$XDG_CONFIG_HOME/system`."""
         for name, env, where in (("system", "SYSTEM_TOOLS_CONFIG", "tools"), ("xdg", "XDG_CONFIG_HOME", "xdg/system")):
@@ -233,8 +224,7 @@ class ShipRunTests(unittest.TestCase):
 
         self.fixture = fixture
         fixture.ShipCase.setUp(self)  # the fixture's setUp, not its hundreds of tests
-        # A fresh home has no privacy-pattern file, and setup writes none (sd:11407 and its review): the
-        # operator writes it, with the block the quick start gives, before the first ship.
+        # A fresh home has no privacy-pattern file until `sd_install.py --repo` starts it (sd:15151).
         (self.home / ".config/system/privacy-patterns").unlink()
         from sd_db.jobs import cli
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}), contextlib.redirect_stdout(io.StringIO()):
@@ -258,7 +248,7 @@ class ShipRunTests(unittest.TestCase):
     def test_the_documented_commands_ship_a_two_commit_branch(self) -> None:
         commands = ship_commands()
         self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
-        # Setup alone publishes nothing: prepare refuses until the operator's own step wrote the patterns.
+        # Without the pattern file prepare publishes nothing.
         patterns = self.home / ".config/system/privacy-patterns"
         self.assertFalse(patterns.exists(), "`sd db init` writes no pattern file")
         with self.assertRaises(self.fixture.ship.Refusal) as refused:

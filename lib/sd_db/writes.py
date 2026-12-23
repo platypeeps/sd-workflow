@@ -128,8 +128,7 @@ def stamp(value: str, *, timespec: str = "seconds") -> str:
     `+00:00`; `2026-09-06T19:11:39Z` is the same moment and sorts *after* it,
     because `Z` is 0x5A and `+` is 0x2B. Mixed shapes therefore order
     correctly everywhere except at a tie on the same second -- which is
-    exactly where `skill_use_since` and `active_trials` are asked their
-    question, and exactly the boundary the `timestamp` parameter was added to
+    exactly where a reader asks its question, and exactly the boundary the `timestamp` parameter was added to
     make answerable.
 
     So the shape is enforced at the write rather than expected of the caller.
@@ -238,7 +237,7 @@ def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | N
     empty goes with it, as `set_github_issues` does. `github` is written as
     itself: a declared remote ci is the opt-in that skips the local gate at
     prepare, and a row with no ci, which still reads `github`, runs it
-    (sd:13474). Refuses
+    (sd:13474), so an empty `ci` takes the declared one out. Refuses
     (`SdDbError`) `auto` on an org or external policy (note #34749), a `ci`
     over a declared `jenkins`, and a declaration that does not read.
     """
@@ -266,7 +265,7 @@ def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | N
         if block.get("provider") == "jenkins":
             raise SdDbError("the policy declares jenkins checks; change them with `sd db repo declare PATH policy`")
         block = {key: value for key, value in block.items() if key != "provider"}
-        block["provider"] = ci
+        block |= {"provider": ci} if ci else {}
         policy = {**{k: v for k, v in policy.items() if k != "ci"}, **({"ci": block} if block else {})}
     held = {**{k: v for k, v in held.items() if k != "policy"}, **({"policy": policy} if policy else {})}
     return declarations_text(held) if held else None
@@ -310,7 +309,7 @@ def upsert_repo(
             "mode": mode,
             "runner_merge": runner_merge,
             "managed": managed,
-            "ci": ci,
+            "ci": "github" if ci == "" else ci,  # empty undeclares it: the column keeps its default
         }
         given: dict[str, Any] = {key: value for key, value in updates.items() if value is not None}
         if runner_merge is not None or ci is not None:
@@ -1746,7 +1745,7 @@ def record_cost(
     return int(cursor.lastrowid)
 
 
-# ----------------------------------------------------- skills and trials
+# ------------------------------------------------------------------ skills
 
 
 def record_skill_use(
@@ -1774,81 +1773,6 @@ def record_skill_use(
             (now() if timestamp is None else stamp(timestamp), skill, surface, mode, cwd),
         )
     return int(cursor.lastrowid)
-
-
-def start_trial(connection: sqlite3.Connection, skill: str, expires: str) -> None:
-    with transaction(connection):
-        connection.execute(
-            "INSERT INTO trial (skill, started, expires) VALUES (?, ?, ?) "
-            "ON CONFLICT(skill) DO UPDATE SET started = excluded.started, "
-            "expires = excluded.expires",
-            (skill, now(), stamp(expires)),
-        )
-
-
-def end_trial(connection: sqlite3.Connection, skill: str) -> bool:
-    """Remove a trial row. True when there was one, so a caller can say so.
-
-    The installer removes an expired trial that earned no use, and the
-    sentence it prints is the reason the boolean is returned rather than
-    discarded: "removed, no use in thirty days" is a different report from
-    "nothing to remove", and a caller that cannot tell them apart prints the
-    first one when the second is true.
-    """
-    with transaction(connection):
-        cursor = connection.execute("DELETE FROM trial WHERE skill = ?", (skill,))
-    return cursor.rowcount > 0
-
-
-def trials(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Every trial row, in skill order. The installer's second input.
-
-    Unfiltered on purpose. The installer needs the expired ones too -- an
-    expired trial with no use is what it removes -- so a reader that returned
-    only the active ones would make the removal invisible to the one caller
-    that has to perform it. `active_trials` is the filtered view, and it is
-    built from this one rather than from a second query.
-    """
-    return list(connection.execute("SELECT * FROM trial ORDER BY skill"))
-
-
-def active_trials(
-    connection: sqlite3.Connection, moment: str | None = None
-) -> list[sqlite3.Row]:
-    """The trials that have not expired, at `moment` or now.
-
-    Criterion 24's "the union of the paths plus active trials" is exactly
-    this list. The comparison is a string comparison over ISO-8601 UTC
-    stamps, which orders correctly because every stamp reaching a row went
-    through `stamp()` and comes back out in one shape. It used to say the
-    caller was *expected* to use that shape, which is not a property a
-    reader can rely on; `start_trial` normalizes now, and so does the
-    `moment` a caller passes here.
-    """
-    when = now() if moment is None else stamp(moment)
-    return [row for row in trials(connection) if row["expires"] > when]
-
-
-def skill_use_since(
-    connection: sqlite3.Connection, skill: str, since: str
-) -> int:
-    """How many times a skill was used at or after `since`.
-
-    Criterion 25 removes an expired trial "with no `skill_use` rows", and the
-    window that matters is the trial's own: a row from before the trial
-    started is not evidence the trial earned anything. So the caller passes
-    the trial's `started`, never a bare zero, and the count answers a
-    question about the trial rather than about the skill's whole history.
-
-    `since` is normalized for the same reason the writes are: a `...Z` stamp
-    and a `...+00:00` stamp of the same second compare differently, and this
-    comparison is the one that lives on that boundary.
-    """
-    row = connection.execute(
-        "SELECT count(*) AS uses FROM skill_use WHERE skill = ? AND timestamp >= ?",
-        (skill, stamp(since)),
-    ).fetchone()
-    return int(row["uses"])
 
 
 # --------------------------------------------------- providers and bills

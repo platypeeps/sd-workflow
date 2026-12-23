@@ -53,7 +53,7 @@ from sd_gate_run import (
     check_in_worktree,
     gate_inputs,
 )
-from sd_ship_remote import GitHub, Refusal, git, slug
+from sd_ship_remote import GitHub, Refusal, origin_slug
 from sd_ship_review import FAILING_TAIL_CHARS, failing_check_tails
 
 CONTEXT = sd_lib.LOCAL_GATE_CONTEXT
@@ -144,7 +144,7 @@ def post_head(root: pathlib.Path, head: str, *, base: str | None = None, api: An
                       code="invalid_input", boundary="input", state="retryable_failure",
                       next_action="Fetch origin or name another --base, then retry.")
     if api is None:
-        api = GitHub(root, slug(git(root, "config", "--get", "remote.origin.url")))
+        api = GitHub(root, origin_slug(root))
     return local_gate(api, root, commit, base=base, slot_timeout=slot_timeout)
 
 
