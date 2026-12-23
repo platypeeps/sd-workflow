@@ -282,11 +282,12 @@ def newest(entries: list[dict]) -> dict:
 
 
 def revision(entries: list[dict]) -> str:
-    """The page's revision: the lane revision and the head of each item's newest entry when it is blocked.
+    """The page's revision: the lane revision and the heads of each item's newest entry when it is blocked.
 
-    A run that ends blocked at another head leaves the pending order alone; this still changes (sd:3012 review).
+    A run that ends blocked at another head leaves the pending order alone; this still changes (sd:3012 review), also
+    when only the head its retry merges is another (sd:15387).
     """
-    heads = [[item, row.get("expected_head")] for item, row in newest(entries).items()
+    heads = [[item, row.get("expected_head"), lane_rows.merge_head(row)] for item, row in newest(entries).items()
              if row.get("status") in (*BLOCKED, "cancelled")]
     return hashlib.sha256(json.dumps([lane_revision(entries), heads]).encode()).hexdigest()[:16]
 
@@ -630,6 +631,9 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
     latest = newest(entries)
     for entry in entries:
         status, item = entry.get("status"), entry.get("item")
+        # `shown`: the head a retry runs. `expected_head` stays the queued one: a retry names it (sd:15387).
+        head = str(entry.get("expected_head") or "")
+        shown = lane_rows.merge_head(entry) or head
         # The worktree `lane enqueue` recorded: an adversarial review of the change reads it (sd:5064).
         base = {"item": item, "title": entry.get("title") or "", "worktree": entry.get("worktree") or None,
                 # The items the entry's merge closes beside its own: a bundle's members, which a hotfix note names.
@@ -646,7 +650,7 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                             "host": holder.get("host") or None, "claim_age": int(now - started) if started else None,
                             "lease_until": entry.get("lease_until") or None,
                             "lease_passed": (_when(entry.get("lease_until")) or now) < now,
-                            "head": str(entry.get("expected_head") or "")[:12]})
+                            "head": head[:12]})
         elif status in ("pending", reads.LANE_TRIPPED):
             gate = entry.get("speculation") or {}
             # A tripped entry shows held, with Release, which makes it pending once (pack sd:13602).
@@ -656,8 +660,7 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
             following.append({**base, "state": "tripped" if tripped else "next",
                               "position": None if tripped else sum(not row["tripped"] for row in following) + 1,
                               "held": bool(entry.get("held") or tripped), "tripped": tripped,
-                              "head": str(entry.get("expected_head") or "")[:12],
-                              "expected_head": str(entry.get("expected_head") or ""),
+                              "head": head[:12], "expected_head": head,
                               "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
                               **_early(gate)})
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
@@ -667,25 +670,24 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                 who = reads.lane_reviewers(entry) or ("checks" if waits else None) or \
                     WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")  # sd:12011, sd:12463
                 reason = (str(entry.get("reason") or "").strip().splitlines() or [status])[0]
-                head = str(entry.get("expected_head") or "")
                 # The log of the step that failed: a merge failure's prepare log is of a prepare that passed (sd:8601).
                 log = entry.get("merge_log" if entry.get("step") == "merge" else "prepare_log")
-                failed = {"branch": entry.get("branch"), "unchanged": _unchanged(entry), "failure": _failure(entry, lane),
+                failed = {"branch": entry.get("branch"), "unchanged": _unchanged({**entry, "expected_head": shown}),
+                          "failure": _failure(entry, lane),
                           "log": str(log or "") or None, **_review_fields(entry, lane, reviews)
                           } if status == "failed" else {}
                 blocked.append({**base, "state": "blocked", "status": status, "step": entry.get("step"),
                                 "reason": reason, "who": who, "waits": waits, "finished": entry.get("finished_at"),
-                                "head": head[:12], "expected_head": head, **failed})
+                                "head": shown[:12], "expected_head": head, **failed})
         elif status == "cancelled" and latest.get(item) is entry:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
-                head = str(entry.get("expected_head") or "")
                 # A hand-back to a builder names why, and `lane retry` refuses it (pack sd:8584, sd:8601); its first
                 # line, as a blocked row's (pack sd:8615).
                 why = ((str(entry.get("reason") or "").strip().splitlines() or ["handed back to its builder"])[0]
                        if entry.get("handed_back") else None)
                 cancelled.append({**base, "state": "cancelled", "finished": entry.get("finished_at"),
-                                  "head": head[:12], "expected_head": head, "reason": why})
+                                  "head": shown[:12], "expected_head": head, "reason": why})
         elif status == "merged":
             finished = _when(entry.get("finished_at"))
             if finished and time.strftime("%Y-%m-%d", time.localtime(finished)) == today:

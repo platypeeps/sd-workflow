@@ -416,6 +416,16 @@ class WorkflowReferenceTests(unittest.TestCase):
                             self.assertTrue(target.is_file(), relative)
                             self.assertGreater(len(target.read_text(encoding="utf-8")), 100)
 
+    def test_the_lane_skills_are_thin_pointers(self) -> None:
+        """sd:13637: SKILL.md names the CLI and the procedure; the procedure is a reference."""
+        for name in ("sd-check", "sd-review", "sd-ship"):
+            with self.subTest(skill=name):
+                text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+                self.assertLessEqual(len(text.splitlines()), 25)
+                self.assertIn(f"`{name} --help`", text)
+                self.assertIn(f"`skills/{name}/references/procedure.md`", text)
+                self.assertIn(f"\nname: {name}\n", text)
+
     def test_every_extracted_procedure_has_an_entrypoint_reference(self) -> None:
         for name in ("sd-check", "sd-review", "sd-ship"):
             directory = REPO_ROOT / "skills" / name

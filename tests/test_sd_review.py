@@ -1837,11 +1837,14 @@ class NoRegistryOnThisMachineTests(ReviewFixture):
         for step in (["rm", "--quiet", "CLAUDE.local.md"], ["commit", "--quiet", "-m", "no consent"]):
             subprocess.run(["git", *step], cwd=str(root), check=True, capture_output=True, env=clean_environment())
         if consent:
+            stub = self.tool_bin / "gh"  # `--repo` asks `gh` for its login (sd:15151): never the real one
+            stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            stub.chmod(0o700)
             done = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "bin/sd_install.py"), "--repo", str(root),
                  "--reviewers", "codex", "--home", str(self.home)],
                 capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
-                env=clean_environment(HOME=str(self.home)))
+                env=clean_environment(HOME=str(self.home), PATH=f"{self.tool_bin}{os.pathsep}{os.environ['PATH']}"))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         (root / "src.py").write_text("x = 1\n", encoding="utf-8")
         return root
@@ -1857,7 +1860,7 @@ class NoRegistryOnThisMachineTests(ReviewFixture):
         result = self.run_bare(root, runner)
         self.assertEqual(result["status"], "clean", result["registry_refusal"])
         self.assertEqual(len(codex_sessions(runner)), 1)
-        self.assert_nothing_installed()
+        self.assertFalse(self.machine.exists(), "the installer or the review wrote the machine registry")
 
     def test_the_order_line_names_the_shipped_file(self) -> None:
         result = self.run_bare(self.make_repo(), explain=True)

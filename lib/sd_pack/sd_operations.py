@@ -529,13 +529,12 @@ def build_modules() -> tuple[Any, Any, Any]:
     return sd_db, build, build_run
 
 
-def log_root() -> Path | None:
-    """`sd.bulk_storage_root`, where an ended run's logs go as `<root>/<repository>/build/`; None when unset.
-
-    A live run writes them under `build_run.local_root()` (pack sd:8246)."""
+def log_root(build_run: Any) -> Path:
+    """`sd.bulk_storage_root`, where an ended run's logs go as `<root>/<repository>/build/`; when unset, the
+    state folder a live run writes them to, `build_run.local_root()` (pack sd:8246), where they stay (sd:15151)."""
     import sd_lib
     value = sd_lib.core_setting("bulk_storage_root")
-    return Path(os.path.expanduser(value)) if value else None
+    return Path(os.path.expanduser(value)) if value else build_run.local_root()
 
 
 def writable(root: Path) -> bool | None:
@@ -839,13 +838,13 @@ def dispatch_builds(args: argparse.Namespace) -> int:
     from sd_db import hub  # noqa: PLC0415 - the copy build_modules imported
     hub.on_mismatch = None
     why = skip = ""
+    root: Path | None = None
     try:
-        root = log_root()
+        root = log_root(build_run)
     except sd_lib.ConfigError as error:  # a malformed setting is unread: no claim, but the reap and watch run
-        root, why = None, f"{error}, so a build run has no log folder"
-    if root is None and not why:
-        why = "sd.bulk_storage_root is unset, so a build run has no log folder"
-    elif root is not None and (ready := writable(root)) is not True:
+        why = f"{error}, so a build run has no log folder"
+    # The state folder needs no probe: it is on the system disk, and a run's first log makes it.
+    if root not in (None, build_run.local_root()) and (ready := writable(root)) is not True:
         # A live run logs locally (pack sd:8246): a bulk root that takes no write holds the archive, not the
         # claim; the ended runs' files wait locally for a tick whose bulk root answers (pack sd:8845).
         skip = (f"the bulk root {root} is not writable" if ready is False
@@ -923,7 +922,8 @@ def tick(sd_db: Any, build: Any, build_run: Any, root: Path | None, why: str, un
         result = build_run.dispatch(connection, owner="build-dispatch", load=load, load_cap=load_cap,
                                     interactive=interactive, spawn=spawn, lane=lane, why=refusal)
         result["pushed"] = push_failures(connection)
-        if root is not None and not why and archive:  # the bulk root answered the probe
+        # The bulk root answered the probe. The state folder is no archive: a move onto itself deletes the file.
+        if root not in (None, build_run.local_root()) and not why and archive:
             result["logs_moved"] = build_run.archive(connection, build_run.local_root(), root)
     except outages:
         raise
@@ -942,11 +942,9 @@ def supervise_build(args: argparse.Namespace) -> int:
     import sd_lib
     sd_db, _, build_run = build_modules()
     try:
-        root = log_root()
+        root = log_root(build_run)
     except sd_lib.ConfigError as error:
         raise WorkRefusal(str(error)) from error
-    if root is None:
-        raise WorkRefusal("sd.bulk_storage_root is unset, so a build run has no log folder")
     local = build_run.resume_root(args.run, root)  # a resumed image keeps its child's files
 
     def start() -> tuple[Any, Any]:

@@ -44,7 +44,7 @@ class TheTables(SchemaCase):
         connection = connect(self.path)
         self.addCleanup(connection.close)
         self.assertEqual(sorted(tables(connection)), sorted(TABLES))
-        self.assertEqual(len(TABLES), 20)
+        self.assertEqual(len(TABLES), 19)
 
     def test_report_is_an_item_kind_not_a_table_and_dep_is_neither(self):
         initialise(self.path)
@@ -1098,6 +1098,75 @@ class TheDroppedPiecesSource(SchemaCase):
         with self.assertRaises(sqlite3.IntegrityError):
             raw.execute("UPDATE repo SET pieces_source = 'other'")
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+class TheDroppedTrial(SchemaCase):
+    """Migration 67 (sd:13637). The skill trial's `trial` table leaves;
+    a store or snapshot from before still counts it while it holds it."""
+
+    VERSION = 67
+
+    def _body(self):
+        return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+
+    def _before(self, *skills):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for skill in skills:
+            raw.execute("INSERT INTO trial (skill, started, expires) VALUES (?, 't1', 't2')", (skill,))
+        raw.commit()
+        raw.close()
+
+    def _tables(self, connection):
+        return {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+
+    def test_the_table_and_its_index_leave(self):
+        self._before("sd-example")
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertFalse({"trial", "trial_by_skill"} & self._tables(raw))
+        self.assertNotIn("trial", schema_module.TABLES)
+        self.assertEqual(schema_module.dropped(self.VERSION - 1), frozenset({"trial"}))
+        self.assertEqual(schema_module.dropped(self.VERSION), frozenset())
+
+    def test_an_older_store_counts_the_table_it_still_holds(self):
+        """Its backup manifest counts `trial`, so a verify of it agrees."""
+        from sd_db.backup import _counts
+
+        self._before("sd-example")
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(_counts(raw)["trial"], 1)
+
+    def test_a_restore_of_an_older_snapshot_with_a_trial_row_installs(self):
+        from sd_db.backup import _counts, _upgrade_restore_candidate
+
+        self._before("sd-example", "sd-other")
+        _upgrade_restore_candidate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+        self.assertNotIn("trial", self._tables(raw))
+        self.assertNotIn("trial", _counts(raw))
+
+    def test_the_reverse_brings_the_empty_table_back(self):
+        self._before("sd-example")
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in self._body().splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for version, path in schema_module.migrations():
+            if version < self.VERSION:
+                reference.executescript(path.read_text(encoding="utf-8"))
+        self.assertEqual(raw.execute("PRAGMA table_info(trial)").fetchall(),
+                         reference.execute("PRAGMA table_info(trial)").fetchall())
+        self.assertIsNone(raw.execute("SELECT * FROM trial").fetchone())
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
 
 class TheConnection(SchemaCase):
     def test_wal_and_foreign_keys_are_on(self):

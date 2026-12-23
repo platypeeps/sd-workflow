@@ -7,6 +7,7 @@ mark's edit reads and writes the lane as `sd_lane` does.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
 
@@ -21,6 +22,16 @@ PR_WAIT_CODES = ("approval_required", "ci_pending")
 def waits_on_pr(entry: dict[str, Any]) -> bool:
     """Whether `entry` stopped at the merge on what its pull request waits for, not on a failure (sd:15119)."""
     return (entry.get("status"), entry.get("step")) == ("failed", "merge") and entry.get("code") in PR_WAIT_CODES
+
+
+def merge_head(entry: dict[str, Any]) -> str | None:
+    """The pull request's head, which a retry of `entry` merges when it stopped at the merge step (sd:15119); None for
+    an entry that stopped elsewhere or kept no full head, whose retry starts from `expected_head`."""
+    head = entry.get("head")
+    if entry.get("step") != "merge" or entry.get("status") not in ("failed", "cancelled") \
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        return None
+    return head
 
 
 def lane_stored(connection: sqlite3.Connection, repository: str, item: int | None = None) -> list[dict[str, Any]]:

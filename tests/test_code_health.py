@@ -1392,7 +1392,7 @@ FILE_CEILING = 1_500
 #: ceiling waits for the full run.
 OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_568,
-    "bin/sd_install.py": 2_853,
+    "bin/sd_install.py": 2_768,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,
@@ -1402,7 +1402,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/reads.py": 2_628,
     "lib/sd_db/repos.py": 1_673,
     "lib/sd_db/workflow.py": 1_905,
-    "lib/sd_db/writes.py": 1_890,
+    "lib/sd_db/writes.py": 1_814,
     "lib/sd_db/writing.py": 1_599,
     "lib/sd_pack/sd_lane_checks.py": 1_540,
     "lib/sd_pack/sd_lane_train.py": 1_691,
@@ -1771,7 +1771,6 @@ UNSHIELDED = {
     "test_sd_ship_no_item.py": 1,
     "test_sd_ship_squash.py": 2,
     "test_sd_size_report.py": 5,
-    "test_sd_skill.py": 1,
     "test_sd_skill_adopt.py": 1,
     "test_sd_skill_promotion.py": 1,
     "test_sd_skill_use.py": 2,

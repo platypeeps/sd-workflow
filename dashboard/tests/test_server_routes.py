@@ -39,7 +39,7 @@ LISTED = {
     ("POST", "/api/research/intake", "research"),
     ("POST", "/api/providers/configure", "metrics"),
     ("POST", r"/api/bills/([^/]+)/cap", "metrics"),
-    ("POST", r"/api/skills/(sd-[a-z0-9-]+)/(try|review|promote|demote)", "intake"),
+    ("POST", r"/api/skills/(sd-[a-z0-9-]+)/(review|promote|demote)", "intake"),
     ("POST", r"/api/reports/([1-9][0-9]*)/(acknowledge|reopen)", "reports"),
     ("POST", r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/(start|stop|restart)", "health"),
     ("POST", "/api/repos/refresh", "management"),

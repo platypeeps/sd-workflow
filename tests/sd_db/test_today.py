@@ -441,6 +441,52 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(vendor, "Waits on the vendor"), (bare, ""), (waiting, "Waiting on Alex for the keys")])
 
+    def test_blocked_names_no_blocker_that_is_done(self):
+        """sd:15362: an item showed `Waits on sd:N` hours after sd:N closed, and a session called it ready. A
+        done blocker leaves the recorded set line, with no sweep between the close and the read; a line that names
+        only done blockers keeps a blocked item, said so, and drops an item that waits on nothing else."""
+        first, second = self.item("First blocker"), self.item("Second blocker")
+        waiting = self.item("Waits on both")
+        workflow.edit_item(self.connection, waiting, {"blocked_by": [first, second]}, who="operator")
+        freed = self.item("Waits on the first")
+        workflow.edit_item(self.connection, freed, {"blocked_by": [first]}, who="operator")
+        held = self.item("Blocked on the first", status="blocked")
+        workflow.edit_item(self.connection, held, {"blocked_by": [first]}, who="operator")
+        loose = self.item("Waits on no item")
+        add_note(self.connection, loose, "comment", f"Waiting on Alex; sd:{first} only mentioned")
+        workflow.change_status(self.connection, first, "done", who="operator", reason="shipped")
+        self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
+                         [(waiting, f"Waits on sd:{second}; set by operator"),
+                          (held, f"Blocker done: sd:{first}"),
+                          (loose, f"Waiting on Alex; sd:{first} (done) only mentioned")])
+
+    def test_a_done_blocker_hides_no_other_wait_a_handwritten_reason_names(self):
+        """Review of sd:15362: `Waits on sd:1 and sd:2` lost its row, or its reason, once sd:1 closed, with sd:2
+        still open. Only the recorded set line is a whole list; a handwritten reason keeps every word, on Blocked
+        and on a prepared lane row, and marks the done item."""
+        done, still = self.item("Done blocker"), self.item("Open blocker")
+        reasons = {f"Waits on sd:{done} and sd:{still}": f"Waits on sd:{done} (done) and sd:{still}",
+                   f"waits on sd:{done}, the vendor": f"waits on sd:{done} (done), the vendor",
+                   f"Waiting for sd:{done}; then sd:{still}": f"Waiting for sd:{done} (done); then sd:{still}",
+                   f"Waits on sd:{done}\nand on Alex": f"Waits on sd:{done} (done)",
+                   f"Waits on sd:{done}; set by operator, and sd:{still}":
+                       f"Waits on sd:{done} (done); set by operator, and sd:{still}",
+                   f"Waits on sd:{done} (done) and sd:{still}": f"Waits on sd:{done} (done) and sd:{still}",
+                   f"Waits on sd:{'9' * 30}": f"Waits on sd:{'9' * 30}"}
+        expected = {}
+        for reason, shown in reasons.items():
+            noted = self.item("Noted", repo=APP, status="in_progress")
+            add_note(self.connection, noted, "comment", reason)
+            moved = self.item("Moved", repo=APP)
+            transition(self.connection, moved, "blocked", who="operator", reason=reason)
+            expected[noted] = expected[moved] = shown
+        workflow.change_status(self.connection, done, "done", who="operator", reason="shipped")
+        self.assertEqual({row["id"]: row["why"] for row in today.blocked(self.connection)}, expected)
+        for number in expected:
+            self.lane("example-owner/app", f"e-{number}", item=number, status="prepared", step="prepare")
+        entries = today.sections(self.connection, now=NOW)["landing"]["entries"]
+        self.assertEqual({row["id"]: row["why"] for row in entries}, expected)
+
     def test_a_prepared_entry_waiting_on_a_person_lands_once_with_its_reason(self):
         """sd:12275: a manual-merge repo's prepared entry, its PR waiting on a review, was one item in three
         sections. The lane holds it (sd:12339), so Blocked leaves it out; its lane row keeps `prepared` and
