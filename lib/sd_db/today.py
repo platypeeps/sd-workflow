@@ -45,8 +45,8 @@ from .workflow import BUILD_FOLLOWUP, is_item_id
 
 #: `sd_lane.KEY_PREFIX`: a lane entry is the newest `checkpoint` row of its key.
 LANE_KEY_PREFIX = "lane:v1:"
-#: Lane states in the order `landing` lists them; the queue holds the first two.
-LANE_ORDER = ("running", "pending", "prepared", WAITS_ON_PR, "tripped", "handed_back", "failed", "skipped")
+#: Lane states in the order `landing` lists them; the queue holds the first three. A held entry waits on a person.
+LANE_ORDER = ("running", "held", "pending", "prepared", WAITS_ON_PR, "tripped", "handed_back", "failed", "skipped")
 #: The section keys of `sections`, in the order every renderer prints them.
 ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered", "planned", "blocked", "unscheduled", "actions", "work")
 #: A choice line of a decision, as the dashboard's Decisions reads one (sd:3012).
@@ -491,9 +491,10 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     and `gate`, the machine's gate slots.
 
     An entry carries `entry` (its lane id), `repository` (GitHub `owner/name`),
-    `status` (`waits on PR` for a merge its pull request holds, `lane_rows.waits_on_pr`),
+    `status` (`waits on PR` for a merge its pull request holds, `lane_rows.waits_on_pr`; `held` for a
+    pending entry the runner skips until its release, sd:15382),
     `step`, `place`, `since` and `why`: what a prepared entry's item
-    waits on (`_wait_reason`), written after the entry's enqueue, else "". Newest is by the order the hub took
+    waits on (`_wait_reason`), written after the entry's enqueue, a held entry's release command, else "". Newest is by the order the hub took
     the entries in, as `sd_lane.newest_entry` reads it; an entry of a done
     item shows only while it is still queued. `place` counts the
     repository's running and pending entries by position. `since` is when
@@ -549,7 +550,10 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     items = {row["id"]: row for row in connection.execute(
         f"SELECT item.id, item.title, item.status, {_WAIT_COLUMNS} FROM item "
         f"WHERE item.id IN ({', '.join('?' for _ in live)})", [entry.get("item") for entry in live]).fetchall()}
-    queued = LANE_ORDER[:2]
+    queued = LANE_ORDER[:3]
+    for entry in live:
+        if entry.get("status") == "pending" and entry.get("held"):
+            entry["status"] = "held"
     # A tripped entry shows whatever its item's status: it waits on the lead's release or cancel (pack sd:13602).
     live = [entry for entry in live
             if entry.get("status") in (*queued, LANE_TRIPPED) or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
@@ -572,6 +576,7 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
                       # row (sd:12275). A moving entry's older wait is stale.
                       "why": (_wait_reason(row, after=entry["queued_at"]) or "")
                       if row is not None and entry.get("status") == "prepared"
+                      else f"sd-ship lane release {entry['item']}" if entry.get("status") == "held"
                       else breaker_hold(entry) or ""})  # a tripped entry waits on the lead (pack sd:13602)
     rank = {status: index for index, status in enumerate(LANE_ORDER)}
     found.sort(key=lambda entry: rank.get(str(entry["status"]), len(rank)))

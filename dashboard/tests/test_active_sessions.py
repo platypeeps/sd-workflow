@@ -26,9 +26,9 @@ def ARABIC(number):
 
 
 def lane(connection, item, *, worktree, status="running", started="2026-09-06T11:00:00Z",
-         enqueued="2026-09-06T10:30:00Z", step="prepare", host="hub", entry=None):
+         enqueued="2026-09-06T10:30:00Z", step="prepare", host="hub", entry=None, held=False):
     body = {"id": entry or f"e{item}", "item": item, "worktree": worktree, "branch": f"b{item}", "status": status,
-            "enqueued_at": enqueued, "repository": "example/project"}
+            "enqueued_at": enqueued, "repository": "example/project", "held": held}
     if status == "running":
         body.update(started_at=started, step=step, holder={"host": host, "pid": 1, "token": "t"})
     connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
@@ -260,6 +260,12 @@ class Join(ScreenCase):
         self.assertEqual("fleet collection was stopped at its budget", found["sources"]["fleet"])
         self.assertEqual([(item, "lane", "Lane queue (pending)", "2026-09-06T10:30:00Z")],
                          [(row["item"], row["kind"], row["session"], row["started"]) for row in found["rows"]])
+
+    def test_a_held_lane_entry_reads_held_not_pending(self):
+        """sd:15382: the runner skips a held entry until its release, so Working now does not call it pending."""
+        item = self.item("held")
+        lane(self.connection, item, worktree=f"{self.wt}/h", status="pending", held=True)
+        self.assertEqual(["Lane queue (held)"], [row["session"] for row in self.read()["rows"]])
 
     def test_a_lane_entry_of_the_wrong_shape_marks_the_lane_unread(self):
         item = self.item("beside a bad entry")

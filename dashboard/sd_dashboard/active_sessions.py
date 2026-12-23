@@ -172,6 +172,7 @@ def _lane(connection) -> list[dict]:
                 and isinstance(entry.get("holder"), (dict, type(None))), f"lane entry {key} is not a lane entry")
         holder = entry.get("holder") or {}
         entries.append({"id": entry.get("id"), "item": entry["item"], "status": entry.get("status"),
+                        "held": bool(entry.get("held")),
                         "real": _real(entry.get("worktree")), "enqueued": str(entry.get("enqueued_at") or ""),
                         "session": f"Lane {entry.get('step') or 'run'} on {holder.get('host') or 'an unnamed host'}",
                         "started": _when(entry.get("started_at")), "queued": _when(entry.get("enqueued_at"))})
@@ -346,7 +347,7 @@ def _sessions(entries, launches, trees, procs, agents, now: datetime) -> list[di
         if entry["status"] == "running":
             add(entry["item"], "lane", entry["session"], entry["started"], f"lane entry {entry['id']}")
         elif entry["status"] == "pending":
-            add(entry["item"], "lane", "Lane queue (pending)", entry["queued"], f"lane entry {entry['id']}")
+            add(entry["item"], "lane", f"Lane queue ({'held' if entry['held'] else 'pending'})", entry["queued"], f"lane entry {entry['id']}")
     for proc in procs:
         tree = _inside(proc["real"], joined)
         if proc["item"] is not None:
