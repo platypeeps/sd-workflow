@@ -939,7 +939,8 @@ class TheRemoveVerbs(RemoveCase):
         self.assertEqual(lines[left + 1], f"sd-db:   file {self.leftover}")
         self.assertEqual(self.counts()["runner_run"], 2)
         parts = shlex.split(lines[-1])
-        self.assertEqual(parts[:5], ["bin/sd", "db", "repo", "remove", self.source])
+        # sd:15509: `bin/sd` answers only in the pack checkout; the installed `sd` answers from any directory.
+        self.assertEqual(parts[:5], ["sd", "db", "repo", "remove", self.source])
         self.assertEqual(parts[-2:], ["--if-fingerprint", fingerprint])
         applied = self.sd_db(*parts[2:])
         self.assertIn("record item", applied.stdout)

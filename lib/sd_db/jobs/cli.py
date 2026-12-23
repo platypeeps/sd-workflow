@@ -1207,7 +1207,7 @@ def _remove_options(kind: str, argv: list[str]) -> dict:
 
 
 def _apply_command(kind: str, target, options: dict, fingerprint: str) -> str:
-    words = ["bin/sd", "db", kind, "remove", str(target)]
+    words = ["sd", "db", kind, "remove", str(target)]
     if options["with_items"]:
         words.append("--with-items")
     words += ["--who", options["who"], "--reason", options["reason"], "--apply", "--if-fingerprint", fingerprint]
