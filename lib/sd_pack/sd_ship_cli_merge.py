@@ -295,22 +295,24 @@ class MergeSteps(ShipState):
     def watch_checks(self, number: int, head: str) -> None:
         """Wait on the pull request's checks; a wait that ran out is `ci_pending`: they still run (sd:15119).
 
-        Every merge waits, a retry too. A watch that ends on a failed check refuses once at `head`: from then on
-        readiness judges the checks, so a red one that protection does not require holds no retry.
+        Every merge waits, a retry too. A watch that fails or runs out refuses once at `head`: from then on readiness
+        judges the checks, so a red or stalled one that protection does not require holds no retry, and a required
+        one that still runs is `ci_pending` there.
         """
         try:
             run(self.root, ["gh", "pr", "checks", str(number), "--repo", self.repository, "--watch", "--fail-fast"],
                 timeout=self.args.wait_seconds)
         except Refusal as refusal:
-            if not isinstance(refusal.__context__, subprocess.TimeoutExpired):
-                if transient_github({"error": str(refusal), "workflow": refusal.workflow}):
-                    raise  # GitHub gave no answer on the checks
-                if self.state.get("watch_failed") != head:
-                    self.save(watch_failed=head)
-                    raise
-                print(f"sd-ship: the watch of #{number} failed again at {head[:12]}; readiness decides: {refusal}",
+            ran_out = isinstance(refusal.__context__, subprocess.TimeoutExpired)
+            if not ran_out and transient_github({"error": str(refusal), "workflow": refusal.workflow}):
+                raise  # GitHub gave no answer on the checks
+            if self.state.get("watch_refused") == head:
+                print(f"sd-ship: the watch of #{number} did not pass again at {head[:12]}; readiness decides: {refusal}",
                       file=sys.stderr)
                 return
+            self.save(watch_refused=head)
+            if not ran_out:
+                raise
             raise Refusal(f"the checks of pull request #{number} still run after {self.args.wait_seconds}s",
                           code="ci_pending", boundary="ci", state="retryable_failure",
                           next_action="Wait for the pull request's checks, then retry merge.") from None

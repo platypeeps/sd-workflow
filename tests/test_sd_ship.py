@@ -8788,11 +8788,11 @@ roles:
 
     def test_a_retried_merge_watches_the_checks_again(self):
         """Advisory 2026-12-21: `watch_started` was saved before the watch, so a retry never waited on checks that
-        still ran. Only a watch that ended on a failed check is passed at that head: readiness judges the check."""
+        still ran. A watch that failed or ran out refuses once at a head: at the next, readiness judges the checks."""
         real = ship.run
         ran_out, fault, red = ["sleep", "5"], ["sh", "-c", "echo HTTP 502 >&2; exit 1"], ["false"]
-        for first, second, readiness in ((ran_out, ["true"], True), (ran_out, ran_out, False), (fault, red, False),
-                                         (red, ran_out, False), (red, red, True)):
+        for first, second, readiness in ((ran_out, ["true"], True), (ran_out, ran_out, True), (fault, red, False),
+                                         (red, ran_out, True), (red, red, True)):
             self.doCleanups()
             self.setUp()
             self.prepare()
@@ -8810,6 +8810,31 @@ roles:
                     self.merge("--watch")
                 self.assertEqual(str(caught.exception) == "stopped at readiness", readiness, str(caught.exception))
                 self.assertIsNone(next(answers, None), "the retry watched")
+
+    def test_a_stalled_optional_check_holds_no_merge_retry(self):
+        """Review of build/sd-4736: every retry watched, so an optional check that never ends ran each watch out
+        and the merge never landed. A required check that still runs is a wait at every try."""
+        real = ship.run
+        def stalled(root, argv, **options):
+            watching = argv[:3] == ["gh", "pr", "checks"]
+            return real(root, ["sleep", "5"], timeout=0.2) if watching else real(root, argv, **options)
+        for name, lands in (("optional", True), ("check", False)):
+            self.doCleanups()
+            self.setUp()
+            self.prepare()
+            pull = self.remote.pull(1)
+            passed = pull.checks[0]
+            pull.checks = [*([passed] if lands else []), {**passed, "name": name, "status": "in_progress", "conclusion": None}]
+            pull.merge_state_status = "UNSTABLE" if lands else "BLOCKED"
+            with self.subTest(running=name), patch.object(ship.sd_lib, "repo_ci", return_value="github"), \
+                    patch_family(ship, "run", stalled):
+                for _attempt in range(1 if lands else 3):
+                    with self.assertRaises(ship.Refusal) as caught:
+                        self.merge("--watch")
+                    self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_pending")
+                if lands:
+                    self.merge("--watch")
+                self.assertEqual(any(call.method == "PUT" for call in self.remote.calls), lands)
 
     def test_forged_delivery_trailer_cannot_turn_a_slice_into_completion(self):
         """sd:2999: the body's `Delivers:` line is stripped, so only `--deliver` delivers."""
