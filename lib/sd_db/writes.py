@@ -237,7 +237,7 @@ def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | N
     empty goes with it, as `set_github_issues` does. `github` is written as
     itself: a declared remote ci is the opt-in that skips the local gate at
     prepare, and a row with no ci, which still reads `github`, runs it
-    (sd:13474). Refuses
+    (sd:13474), so an empty `ci` takes the declared one out. Refuses
     (`SdDbError`) `auto` on an org or external policy (note #34749), a `ci`
     over a declared `jenkins`, and a declaration that does not read.
     """
@@ -265,7 +265,7 @@ def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | N
         if block.get("provider") == "jenkins":
             raise SdDbError("the policy declares jenkins checks; change them with `sd db repo declare PATH policy`")
         block = {key: value for key, value in block.items() if key != "provider"}
-        block["provider"] = ci
+        block |= {"provider": ci} if ci else {}
         policy = {**{k: v for k, v in policy.items() if k != "ci"}, **({"ci": block} if block else {})}
     held = {**{k: v for k, v in held.items() if k != "policy"}, **({"policy": policy} if policy else {})}
     return declarations_text(held) if held else None
@@ -309,7 +309,7 @@ def upsert_repo(
             "mode": mode,
             "runner_merge": runner_merge,
             "managed": managed,
-            "ci": ci,
+            "ci": "github" if ci == "" else ci,  # empty undeclares it: the column keeps its default
         }
         given: dict[str, Any] = {key: value for key, value in updates.items() if value is not None}
         if runner_merge is not None or ci is not None:

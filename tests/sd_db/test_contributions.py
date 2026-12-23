@@ -1406,6 +1406,34 @@ class UnlinkedWaits(ContributionCase):
         url = self.pull(48, observed_at=T3, events=[self.event("pushed", id="p", at=T2, actor_id="1", maintainer=None)])
         self.assertEqual(self.waits()[url]["since"], T2)
 
+    def test_a_pull_blocked_only_by_a_missing_required_check_waits_on_that_check_not_reviewers(self):
+        """sd:15449: a BLOCKED pull, no review, its branch needing no approval and one required check that never
+        posted: it is not on reviewers, and its wait names the check."""
+        url = self.pull(50, observed_at=T3, ci="pending", ci_ids=[],
+                        merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        wait = self.waits()[url]
+        self.assertEqual((wait["on"], wait["checks"], wait["on_reviewers"]), ("checks", ["sd/local-gate"], 0))
+        needs = self.pull(51, observed_at=T3, merge_gate={"review_required": True, "checks": ["sd/local-gate"]})
+        unknown = self.pull(52, observed_at=T3, merge_gate=None)
+        self.assertEqual((self.waits()[needs]["on"], self.waits()[unknown]["on"]), ("reviewers", "reviewers"))
+
+    def test_a_stale_reading_names_no_check_and_its_span_stays_on_reviewers(self):
+        """sd:15449: as a linked pull (`test_a_linked_pull_held_by_a_required_check_...`): a gate read over a day ago
+        is no current wait, so it names no check and its last span counts as before."""
+        url = self.pull(54, observed_at=T3, events=[self.event("pushed", id="p", at=T2, actor_id="1", maintainer=None)],
+                        merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        wait = self.waits(now="2026-09-20T00:00:00+00:00")[url]
+        self.assertEqual((wait["on"], wait["checks"], wait["stale"]), (None, [], True))
+        self.assertEqual(wait["on_reviewers"], c._seconds(T2, T3))
+
+    def test_a_merge_gate_of_the_wrong_shape_is_refused(self):
+        gates: tuple[object, ...] = ({"review_required": "no", "checks": []}, {"review_required": False, "checks": "sd/local-gate"},
+                                     {"review_required": False, "checks": [""]}, {"checks": []}, ["sd/local-gate"],
+                                     {"review_required": False, "checks": [], "since": T0})
+        for gate in gates:
+            with self.subTest(gate=gate), self.assertRaises(WorkflowError):
+                self.pull(53, observed_at=T3, merge_gate=gate)
+
     def test_an_unlinked_operator_draft_waits_on_you_marked_draft(self):
         url = self.pull(46, observed_at=T3, draft=True)
         wait = self.waits()[url]
@@ -1628,6 +1656,62 @@ class LaneNoteTests(ContributionCase):
         self.assertEqual([(w["item"], w["on"]) for w in c.pr_waits(self.db, now=T3)], [(made["task"], "reviewers")])
         self.assertEqual(c.link_shipped(self.db), ([], []), "a rerun links nothing")
         self.assertEqual(set(c.KINDS), set(delivering), "contributions take what the lane delivers")
+
+    def test_a_linked_pull_held_by_a_required_check_waits_on_it_from_its_current_reading(self):
+        """sd:15449: an item's pull, its lane on reviewers, now reads as waiting on the gate status alone."""
+        self.observe(merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
+        self.shipped(task, url=URL)
+        c.link_shipped(self.db)
+        [wait] = c.pr_waits(self.db, now=T3)
+        self.assertEqual((wait["on"], wait["checks"], wait["on_reviewers"]), ("checks", ["sd/local-gate"], 0))
+        [stale] = c.pr_waits(self.db, now="2026-09-20T00:00:00+00:00")  # read over a day before: no current wait
+        self.assertEqual((stale["on"], stale["checks"], stale["stale"]), (None, [], True))
+
+    def check_wait(self, needed_review: bool):
+        """An item's pull whose lane began at T1, first read needing a review or not. The reader it gives reads it
+        again at T3 with `reviews`, held by the gate status alone, and says its wait."""
+        task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
+        c.configure(self.db, task, {"pull_url": URL}, who="operator")
+        self.observe(merge_gate={"review_required": needed_review, "checks": ["sd/local-gate"]})
+        [note] = c.lane_notes(self.db, task, URL)
+        self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (T1, note["id"]))
+
+        def wait(*reviews):
+            self.observe(observed_at=T3, merge_gate={"review_required": False, "checks": ["sd/local-gate"]}, reviews=[
+                {"id": f"review:{at}", "actor_id": "2", "state": state, "at": at} for state, at in reviews])
+            [found] = c.pr_waits(self.db, now=T3)
+            return found["on"], found["on_reviewers"], found["since"], found["waited"]
+        return wait
+
+    def test_the_approval_a_branch_needed_ends_the_reviewers_span_and_a_later_one_moves_nothing(self):
+        """sd:15449: an approval changes no lane, so the reading that first finds only checks left keeps when."""
+        wait = self.check_wait(needed_review=True)
+        self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("COMMENTED", T3)), ("checks", 60, T2, 60))
+        self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("APPROVED", T3)), ("checks", 60, T2, 60))
+
+    def test_a_check_run_again_after_the_approval_keeps_the_reviewers_span(self):
+        """Lead review of build/sd-4750: the approval came with every check green, so no reading kept when, and the
+        rerun took the reviewers' whole span."""
+        wait = self.check_wait(needed_review=True)
+        self.observe(observed_at=T3, merge_gate={"review_required": False, "checks": []},
+                     reviews=[{"id": "review:1", "actor_id": "2", "state": "APPROVED", "at": T2}])
+        self.assertEqual(wait(("APPROVED", T2)), ("checks", 60, T2, 60))
+
+    def test_a_gate_read_that_fails_loses_neither_wait(self):
+        """sd:15512: a failed read says nothing, so the last gate read stands, before the approval was seen or after."""
+        wait = self.check_wait(needed_review=True)
+        for _ in range(2):
+            self.observe(observed_at=T3, merge_gate=None)
+            self.observe(observed_at=T3, merge_gate=None)
+            self.assertEqual(wait(("APPROVED", T2)), ("checks", 60, T2, 60))
+
+    def test_an_approval_no_branch_asked_for_gives_the_reviewers_no_time(self):
+        wait = self.check_wait(needed_review=False)
+        self.assertEqual(wait(("APPROVED", T2)), ("checks", 0, T1, 120))
+
+    def test_an_approval_from_before_the_lane_began_takes_nothing_from_it(self):
+        self.assertEqual(self.check_wait(needed_review=True)(("APPROVED", T0)), ("checks", 0, T1, 120))
 
     def test_the_operator_can_name_a_work_items_pull_request(self):
         work = create_item(self.db, kind="task", title="Slice", status="in_progress", priority=3)
