@@ -248,8 +248,9 @@ class ActivityTests(ContributionCase):
     def test_label_removal_ready_and_reopen_clear_condition_attention(self):
         events = [self.event("label_added", id="label", label="blocked"),
                   self.event("converted_to_draft", id="draft"), self.event("closed", id="closed")]
-        before = self.observe(events=events, draft=True, state="closed", blocking_labels=["blocked"])
-        self.assertEqual(len(before["attention"]), 3)
+        # sd:14395: a closed pull request owes only its close, so the label and the draft are read open.
+        before = self.observe(events=events, draft=True, state="open", blocking_labels=["blocked"])
+        self.assertEqual(len(before["attention"]), 2)
         after = self.observe(observed_at=T1, events=events, labels=[], draft=False, state="open")
         self.assertEqual(after["attention"], [])
         self.assertEqual(after["notifications"], before["notifications"])
@@ -634,6 +635,22 @@ class ProjectionTests(ContributionCase):
         # A reopen is live work again.
         self.observe(observed_at=T1, state="open", events=[self.event("reopened", actor_id="1", at=T1)])
         self.assertEqual({row["url"]: row["lane"] for row in c.projection(self.db)}, {URL: "awaiting_them", filed: "closed"})
+
+    def test_a_closed_pull_leaves_awaiting_you_despite_a_maintainer_comment(self):
+        """sd:14395: three of four rows under Awaiting you were pull requests closed days before, held there by
+        an unanswered Maintainer comment. A closed pull request owes only what its close says."""
+        comment = self.event(id="event:comment", maintainer=True)
+        label = self.event("label_added", id="event:label", label="blocked")
+        closed = self.observe(state="closed", blocking_labels=["blocked"],
+                              events=[comment, label, self.event("closed", id="event:closed", actor_id="1")])
+        self.assertEqual(closed["attention"], [])
+        [observed] = c.projection(self.db)
+        self.assertEqual((observed["lane"], observed["needs_you"]), ("closed", False))
+        other = URL.replace("12", "14")
+        by_them = c.observe_pull(self.db, other, self.observation(state="closed", events=[
+            comment, self.event("closed", id="event:closed", actor_id="2")]),
+            expected_revision=c.snapshot(self.db, "github:" + other)["revision"])
+        self.assertEqual([e["reason"] for e in by_them["attention"]], ["Closed without merge"])
 
     def test_each_row_carries_when_github_settled_it(self):
         """sd:5303. The shadow collector's merge and close dates reach the row, matched in any url spelling;

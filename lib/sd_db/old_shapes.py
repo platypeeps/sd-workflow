@@ -50,7 +50,8 @@ SHAPES: tuple[tuple[str, str, str], ...] = (
      " '$.blocked_by') AS named JOIN item AS done ON done.id = named.value WHERE done.status = 'done'"
      " AND named.type = 'integer')"),
     ("cost run row with no provider or bill (sd:12595, 065)", "rewritten",
-     "SELECT COUNT(*) FROM cost WHERE provider IS NULL AND bill IS NULL AND source = 'run'"),
+     "SELECT COUNT(*) FROM cost WHERE provider IS NULL AND bill IS NULL AND source = 'run'"
+     " AND EXISTS (SELECT 1 FROM bill WHERE name = 'anthropic')"),  # 065's own test (sd:15138)
     ("unmerged ship receipt bound before manifest schema 2", "counted",
      "SELECT COUNT(*) " + _NEWEST_RECEIPT
      + " AND json_extract(receipt.body, '$.phase') IS NOT 'merged'"

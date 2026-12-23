@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import hub, paths, reads, remote, writes
+from . import hub, hygiene, paths, reads, remote, writes
 from .database import served_by, transaction
 from .errors import SdDbError
 from .needs_sweep import standing_ruling
@@ -622,16 +622,16 @@ def waiting_on(connection, row, *, riding: Collection[int] = ()) -> str:
         named = item_blocked_by(row)
     except ValueError as error:
         return f"may wait on an item: its {error}"
-    if not named:
+    if not (every := [*dict.fromkeys([*named, *hygiene.cleared_waits(row)])]):  # a removed done wait holds as a gone one (sd:15023)
         return ""
-    marks = ", ".join("?" for _ in named)
+    marks = ", ".join("?" for _ in every)
     found = {other["id"]: other["status"] for other in connection.execute(
-        f"SELECT id, status FROM item WHERE id IN ({marks})", named)}
-    gone = [other for other in named if other not in found]
+        f"SELECT id, status FROM item WHERE id IN ({marks})", every)}
+    gone = [other for other in every if other not in found]
     if gone:
-        # `--blocked-by` replaces the set, so the fix names exactly the items that still exist: a bare
-        # `--clear-blocked-by` would drop live ones too and let the item build before them (pack sd:10691).
-        kept = [other for other in named if other in found]
+        # `--blocked-by` replaces the set, the cleared waits too, so the fix names exactly the items that still exist:
+        # a bare `--clear-blocked-by` drops live ones (pack sd:10691) and done ones a reopen would restore.
+        kept = [other for other in every if other in found]
         fix = " ".join(f"--blocked-by {other}" for other in kept) if kept else "--clear-blocked-by"
         return f"waits on sd:{gone[0]}, which no longer exists; drop it with sd task edit {row['id']} {fix}"
     held = [other for other in named if found[other] != "done" and other not in riding]

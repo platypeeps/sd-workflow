@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import config, paths
+from . import config, paths, remote_url
 from .database import transaction
 from .errors import SdDbError
 from .writes import declarations_text as _declarations_text
@@ -229,12 +229,12 @@ def detect(path: Path | str) -> tuple[str | None, str | None]:
     that one lives in the repository's `CLAUDE.local.md` and the table does
     not copy it (sd:1666).
 
-    `remote` is stored as the checkout wrote it: it is the transport the
-    runner's `ls-remote` and clone use, so an ssh origin stays ssh. Rows
+    `remote` is the checkout's spelling less its credentials (sd:15360):
+    the runner's `ls-remote` and clone read the checkout's own origin. Rows
     are compared through `remote_identity`, never by spelling (sd:1666).
     """
     target = paths.expand(path) if str(path).startswith("~") else Path(path)
-    remote = _git(target, "remote", "get-url", "origin") or None
+    remote = remote_url.without_credentials(_git(target, "remote", "get-url", "origin")) or None
     bare = _git(target, "rev-parse", "--is-bare-repository")
     mode = {"true": "bare", "false": "work"}.get(bare)
     return remote, mode
@@ -268,7 +268,7 @@ def add(
     return upsert_repo(
         connection,
         paths.key(str(target)),
-        remote=remote or found_remote,
+        remote=remote_url.without_credentials(remote) or found_remote,
         mode=mode or found_mode,
     )
 
@@ -486,7 +486,7 @@ def parse_remote(remote: str | None) -> RemoteIdentity:
     It is never `other`, so a manual merge cannot skip it as unrelated, and
     never `github`, so delivery cannot take it for a repository.
     """
-    value = (remote or "").strip()
+    value = remote_url.without_credentials((remote or "").strip()) or ""  # credentials are no identity (sd:15360)
     if not value:
         return _UNKNOWN
     found = _URL_REMOTE.match(value) or _SCP_REMOTE.match(value)

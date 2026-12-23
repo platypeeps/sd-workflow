@@ -2589,7 +2589,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
         self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
         self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pickup="off" aria-pressed="true"'))
-        self.assertTrue(bar.endswith(">Auto-pickup on</button>"))
+        self.assertTrue(bar.endswith(">Auto-pickup: on</button>"))
 
     def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
