@@ -1339,7 +1339,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 
 - Each state, in the order an item passes them:
   - Suggested: the item is ready, due or planned, and no build holds it. It waits for a Build.
-  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane.
+  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane. The worktree a cancelled build left does not.
   - Building: a builder holds a slot and writes the code in its own worktree.
   - Next: the branch is built and reviewed. Its lane entry waits its turn, and the row shows its position.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.

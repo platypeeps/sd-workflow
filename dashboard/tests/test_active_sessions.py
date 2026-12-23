@@ -226,6 +226,33 @@ class Join(ScreenCase):
         found = self.read(fleet_doc=sessions([tree(f"{self.wt}/m", f"sd{landed}-a"), tree(f"{self.wt}/n", f"sd{dirty}-b")]))
         self.assertEqual([(dirty, "worktree")], [(row["item"], row["kind"]) for row in found["rows"]])
 
+    def test_a_cancelled_builds_worktree_does_not_keep_its_item_in_working(self):
+        """sd:15365: the worktree a cancelled build left is cleanup, not work; a blocked build's, one an open run
+        still holds, and a process at work in a left one keep their rows."""
+        left, stuck, stopping, used = (self.item(name, status="in_progress") for name in ("left", "stuck", "stopping", "used"))
+        builds = {item: self.build(item, status="blocked" if item == stuck else "cancelled")
+                  for item in (left, stuck, stopping, used)}
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
+            " updated_at, step) VALUES ('run1', ?, 1, ?, ?, 'fixture', ?, ?, ?, ?, 'building')",
+            (builds[stopping], self.repo("/repos/project"), f"build/sd-{builds[stopping]}", f"{self.wt}/{stopping}",
+             f"{self.wt}/{stopping}", NOW, NOW))
+        self.connection.execute("UPDATE build SET scope = 'build'")
+        self.connection.commit()
+        found = self.read(fleet_doc=sessions(
+            [tree(f"{self.wt}/{item}", f"build/sd-{build}") for item, build in builds.items()],
+            [{"pid": "5", "elapsed": "01:00", "command": f"/pack/bin/sd-check -C {self.wt}/{used} tree"}]))
+        self.assertEqual({key: "" for key in found["sources"]}, found["sources"])
+        self.assertEqual({(stuck, "worktree"), (stopping, "worktree"), (used, "process")},
+                         {(row["item"], row["kind"]) for row in found["rows"]})
+
+    def test_a_cancelled_builds_worktree_another_items_lane_entry_took_is_that_items(self):
+        """sd:15365: a bundle that dropped its lead goes on in the lead's worktree; the lane entry names its item."""
+        dropped, kept = self.item("dropped", status="in_progress"), self.item("kept", status="in_progress")
+        lane(self.connection, kept, worktree=f"{self.wt}/b", status="failed")
+        found = self.read(fleet_doc=sessions([tree(f"{self.wt}/b", f"build/sd-{self.build(dropped, status='cancelled')}")]))
+        self.assertEqual([(kept, "worktree")], [(row["item"], row["kind"]) for row in found["rows"]])
+
     def test_a_fleet_that_could_not_be_read_is_a_reason_and_the_lane_still_answers(self):
         item = self.item("lane only")
         lane(self.connection, item, worktree=f"{self.wt}/f", status="pending")
