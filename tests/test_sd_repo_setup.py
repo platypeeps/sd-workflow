@@ -28,7 +28,7 @@ import sd_install  # noqa: E402
 import sd_lib  # noqa: E402
 
 SLUG = "operator/project"
-MISSING = ("codex login", "a reviewer allowed to see this code", "a check entrypoint", "gh login", "a github.com origin",
+MISSING = ("a reviewer that can run", "a reviewer allowed to see this code", "a check entrypoint", "gh login", "a github.com origin",
            "admin rights", "branch protection", "a managed repository row")
 #: The part of GitHub the setup reads: the login, one repository, each branch's classic protection and no ruleset.
 GH = '''#!{python}
@@ -52,7 +52,7 @@ if path == "user":
 elif path.startswith(base + "/collaborators"):
     status, body = 200, [{{"login": login, "permissions": {{"push": True}}}} for login in ["operator", *state["others"]]]
 elif path == base:
-    status, body = 200, {{"full_name": state["full_name"], "default_branch": "main", "fork": state["fork"], "permissions": {{"admin": state["admin"], "push": True}}}}
+    status, body = 200, {{"full_name": state["full_name"], "default_branch": "main", "fork": state["fork"], "permissions": {{"admin": state["admin"], "push": state["push"]}}}}
 elif path.startswith(base + "/branches/") and path.endswith("/protection"):
     branch = path.split("/")[-2]
     if method == "PUT" and (state["put_lands"] or not state["refuse_put"]):
@@ -62,10 +62,14 @@ elif path.startswith(base + "/branches/") and path.endswith("/protection"):
                                "required_pull_request_reviews": asked["required_pull_request_reviews"]}}
     if method == "PUT" and state["refuse_put"]:
         status, body = state["refuse_put"], {{"message": "refused by the fixture"}}
-    elif state["protection"].get(branch):
+    elif state["protection"].get(branch) and state["admin"]:  # hidden from a login that only pushes
         status, body = 200, state["protection"][branch]
     else:
         body = {{"message": "Branch not protected"}}
+elif path.startswith(base + "/branches/"):
+    ruled = bool(state["protection"].get(path.split("/")[-1]))
+    checks = {{"enforcement_level": "everyone" if ruled else "off", "contexts": ["sd/local-gate"] if ruled else []}}
+    status, body = 200, {{"protected": ruled, "protection": {{"enabled": ruled, "required_status_checks": checks}}}}
 elif path.startswith(base + "/rules/branches/"):
     status, body = 200, []
 state_file.write_text(json.dumps(state))
@@ -91,13 +95,14 @@ class RepoSetup(unittest.TestCase):
         self.patterns = self.home / ".config/system/privacy-patterns"
         self.state = self.base / "github.json"
         self.answers: Any = []  # the lines typed, or a function that types one
+        self.enterContext(mock.patch.object(sys, "stdin", io.StringIO()))  # a question never waits for a real terminal
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=clean_environment(), capture_output=True)
 
     def github(self, protection: object = None, **state: object) -> None:
         """GitHub as `state` says; `protection` is what guards main."""
-        self.state.write_text(json.dumps({"login": True, "admin": True, "fork": False, "protection": {"main": protection},
+        self.state.write_text(json.dumps({"login": True, "admin": True, "push": True, "fork": False, "protection": {"main": protection},
                                           "refuse_put": 0, "put_lands": False, "writes": [], "full_name": SLUG, "others": [], **state}))
         shim = self.bin / "gh"
         shim.write_text(GH.format(python=sys.executable, state=str(self.state)))
@@ -186,7 +191,7 @@ class RepoSetup(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertEqual((self.rows(), self.row_settings()), before)
         self.assertIn("names another repository", output)
-        self.assertIn(f"bin/sd db repo remove {self.repo} --who", output)
+        self.assertIn(f"`sd db repo remove {self.repo} --who", output)
 
     def assert_mismatch_hides_credentials(self, host: str, old: str, new: str) -> None:
         """A remote URL can carry a token; the refusal names each side by host/owner/repo alone."""
@@ -424,6 +429,35 @@ class RepoSetup(unittest.TestCase):
         self.assertEqual((code, self.writes()), (0, []), output)
         self.assertEqual(self.missing(output), ["admin rights", "branch protection", "a managed repository row"], output)
 
+    def test_a_login_that_only_pushes_ships_where_the_row_merges(self) -> None:
+        """sd:15539: `sd-ship merge` takes push for admin on an `auto` row (`merge_ownership`), so setup asks no more."""
+        self.ready()
+        self.github(admin=False, protection={"required_status_checks": {"contexts": ["sd/local-gate"]}})
+        _, output = self.run_setup("--reviewers", "codex")
+        self.assertEqual(self.missing(output), ["admin rights", "branch protection", "a managed repository row"], output)
+        self.assertIn(f"sd db repo runner-merge {self.repo} auto", output)
+        self.declare({"policy": {"merge": "auto"}})
+        code, output = self.run_setup(terminal=True)
+        self.assertEqual((code, self.missing(output)), (0, ["a managed repository row"]), output)
+
+    def test_a_login_that_only_pushes_is_offered_no_protection_it_cannot_write(self) -> None:
+        self.ready()
+        self.github(admin=False)
+        self.run_setup("--reviewers", "codex")
+        self.declare({"policy": {"merge": "auto"}})
+        code, output = self.run_setup(terminal=True)  # a question would raise: no answer is typed
+        self.assertEqual((code, self.writes()), (0, []), output)
+        self.assertEqual(self.missing(output), ["branch protection", "a managed repository row"], output)
+
+    def test_a_login_that_only_reads_needs_admin(self) -> None:
+        self.ready()
+        self.github(admin=False, push=False)
+        self.run_setup("--reviewers", "codex")
+        self.declare({"policy": {"merge": "auto"}})
+        _, output = self.run_setup()
+        self.assertIn("ask an owner for the admin role, or ship from a repository you own", output)
+        self.assertNotIn("runner-merge", output)
+
     def refused_ownership(self, **state: object) -> str:
         """Setup with a yes ready, on a repository `sd-ship merge` refuses: no question, no write, the row as it was."""
         self.ready()
@@ -474,6 +508,26 @@ class RepoSetup(unittest.TestCase):
 
     def test_a_consented_reviewer_outside_the_order_is_named(self) -> None:
         self.assertIn("codex is not in the reviewer order", self.consented("reviewer: [codex, agy, claude]", "reviewer: [agy, claude]"))
+
+    def without_codex(self) -> None:
+        """A machine with claude and no codex."""
+        self.ready()
+        self.github()
+        (self.bin / "codex").rename(self.bin / "claude")
+        (self.home / ".codex/auth.json").unlink()
+
+    def test_a_reviewer_that_runs_needs_no_codex_beside_it(self) -> None:
+        """sd:15539: one allowed reviewer that runs is enough, so the login of another is not missing."""
+        self.without_codex()
+        _, output = self.run_setup("--reviewers", "codex claude")
+        self.assertNotIn("codex login", output)
+        self.assertNotIn("a reviewer that can run", output)
+
+    def test_with_none_allowed_yet_the_fix_names_a_reviewer_that_runs(self) -> None:
+        self.without_codex()
+        _, output = self.run_setup()
+        self.assertNotIn("codex", output.split("still missing", 1)[1])
+        self.assertIn(f"--repo {self.repo} --reviewers claude`", output)
 
     def test_a_consented_reviewer_that_is_not_installed_is_named(self) -> None:
         self.ready()

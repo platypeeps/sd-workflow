@@ -34,6 +34,9 @@ class Gap(NamedTuple):
     fix: str
 
 
+Issues = Mapping[str, list[dict[str, Any]]]  # what stops each reviewer on the order, by name; none is ready
+
+
 @contextlib.contextmanager
 def process_environment(environ: Mapping[str, str]) -> Iterator[None]:
     """Run under `environ`: the database, `gh` and Codex readers all resolve `HOME` from the process."""
@@ -153,9 +156,14 @@ def start_privacy(out: TextIO, dry_run: bool) -> None:
 # --- what review lacks -----------------------------------------------------------
 
 
-def consent_gap(repo: pathlib.Path, line: str | None, refusal: str, registry: Any, **eligibility: Any) -> Gap:
-    """No reviewer on the order may see this code: which entries review passes over and why, or that none was allowed."""
+def consent_gap(repo: pathlib.Path, line: str | None, refusal: str, registry: Any, issues: Issues,
+                **eligibility: Any) -> Gap:
+    """No reviewer on the order may see this code: which entries review passes over and why, or that none was allowed.
+
+    The fix offers to allow the first on the order that runs, else the first."""
     import sd_registry  # noqa: PLC0415
+
+    name = next((name for name, found in issues.items() if not found), next(iter(issues), "NAME"))
 
     def passed_over(name: str) -> str:
         try:
@@ -167,31 +175,32 @@ def consent_gap(repo: pathlib.Path, line: str | None, refusal: str, registry: An
     what, again = "a reviewer allowed to see this code", f"python3 bin/sd_install.py --repo {shlex.quote(str(repo))}"
     drop = f"delete the `reviewers` line in {sd_lib.LOCAL_FILE_NAME}, then run `{again}"
     if line == "":
-        return Gap("review", what, f"{drop} --reviewers codex`")
+        return Gap("review", what, f"{drop} --reviewers {name}`")
     if line is None and refusal:
-        return Gap("review", what, f"run `{again} --reviewers codex`")
+        return Gap("review", what, f"run `{again} --reviewers {name}`")
     why = "; ".join(map(passed_over, eligibility["consent"])) or refusal or "the registry enables none"
     return Gap("review", f"{what} ({why})", f"correct {registry.path}" + (f", or {drop}`" if line else ""))
 
 
-def reader_gaps(repo: pathlib.Path, eligible: list[Any], codex: bool, login: dict[str, Any]) -> list[Gap]:
-    """What keeps the reviewers from running: `login`, where `codex` reads, else what all of `eligible` lack."""
-    import sd_review_readiness  # noqa: PLC0415
-
-    if codex:
+def reader_gaps(issues: Issues, eligible: list[Any], allowed: dict[str, Any], login: dict[str, Any]) -> list[Gap]:
+    """What keeps every reviewer that review would use from running: one that runs is enough."""
+    # with none allowed yet, any on the order would do; an allowed one that is not on it is `consent_gap`'s to name
+    readers = [entry.name for entry in eligible] or [name for name in issues if not allowed or name in allowed]
+    stopped = {name: issues[name] for name in readers}
+    if not stopped or not all(stopped.values()):
+        return []
+    if list(stopped) == ["codex"]:
         if shutil.which("codex") is None:
             return [Gap("review", "codex login", "install the Codex CLI, then run `codex login`")]
-        return [] if login["ok"] else [Gap("review", f"codex login ({login['reason']})", "run `codex login` with a ChatGPT plan")]
-    stopped = [sd_review_readiness.provider_issues(entry, login, os.environ, str(repo), {}) for entry in eligible]
-    if not stopped or not all(stopped):
-        return []
-    said = " ".join(issue["next_action"] for issues in stopped for issue in issues)
+        return [Gap("review", f"codex login ({login['reason']})", "run `codex login` with a ChatGPT plan")]
+    said = " ".join(issue["next_action"] for issues in stopped.values() for issue in issues)
     return [Gap("review", f"a reviewer that can run ({said})", "supply what one of them names")]
 
 
 def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
-    """Codex signed in, a reviewer allowed to see the code, and a check entrypoint; no credential is printed."""
+    """A reviewer that can run, one allowed to see the code, and a check entrypoint; no credential is printed."""
     import sd_registry  # noqa: PLC0415
+    import sd_review_readiness  # noqa: PLC0415
     import sd_status_cli  # noqa: PLC0415
 
     gaps = []
@@ -209,14 +218,16 @@ def review_gaps(repo: pathlib.Path, consent: str | None) -> list[Gap]:
         refusal = str(error)
     eligibility = {"consent": allowed, "readers": review.READERS}
     eligible = sd_registry.select_reviewers(registry, **eligibility)
-    gaps += reader_gaps(repo, eligible, bool(unread) or "codex" in [entry.name for entry in eligible or registry.order("reviewer")],
-                        review.codex_preflight_state())
+    login = review.codex_preflight_state()
+    issues = {entry.name: sd_review_readiness.provider_issues(entry, login, os.environ, str(repo), {})
+              for entry in registry.order("reviewer")}
+    gaps += reader_gaps(issues, eligible, allowed, login)
     if policy == "deny":  # `sd-review` reads it before any `reviewers` line, so no consent here lifts it
         gaps.append(Gap("review", "a reviewer allowed to see this code (this machine's sd.external_reviews denies every one)",
                         "run `sd config set sd.external_reviews configured`, which allows every enabled reviewer in each "
                         "repository without a `reviewers` line"))
     if not eligible and (consent == "" or refusal or not unread):
-        gaps.append(consent_gap(repo, consent, refusal, registry, **eligibility))
+        gaps.append(consent_gap(repo, consent, refusal, registry, issues, **eligibility))
     try:
         unchecked = "" if sd_lib.detect_entrypoints(repo).commands else "none found"
     except sd_lib.ConfigError as error:
@@ -242,7 +253,8 @@ def merge_right_gaps(repo: pathlib.Path, slug: str, found: dict[str, Any]) -> li
     if found.get("fork") is not False:  # as `GitHub.owned` reads it: merge refuses a fork, whoever administers it
         gaps.append(Gap("ship", f"an origin that is not a fork, which {slug} is",
                         "point origin at a repository of your own that is not a fork; `sd-ship merge` refuses a fork"))
-    if (found.get("permissions") or {}).get("admin") is not True:
+    rights = found.get("permissions") or {}
+    if rights.get("admin") is not True and rights.get("push") is not True:
         gaps.append(Gap("ship", f"admin rights on {slug}", "ask an owner for the admin role, or ship from a repository you own"))
     if gaps:
         return gaps
@@ -252,11 +264,16 @@ def merge_right_gaps(repo: pathlib.Path, slug: str, found: dict[str, Any]) -> li
         return []
     except sd_ship_remote.Refusal as error:
         fix = error.workflow["next_action"]
-        if sd_lib.coownership_only(github.answer) and github.metadata is not None:
+        pushes = sd_lib.push_only(github.answer)
+        if (pushes or sd_lib.coownership_only(github.answer)) and github.metadata is not None:
             with contextlib.suppress(LaneError):  # a row that does not read grants nothing
                 if sd_lane_train.default_runner_merge(repo) == "auto":
                     return []
-            fix = f"if you expect those pushers, run `sd db repo runner-merge {shlex.quote(str(repo))} auto`"
+            row = f"run `sd db repo runner-merge {shlex.quote(str(repo))} auto`"
+            if pushes:
+                return [Gap("ship", f"admin rights on {slug}, or a row that merges with your push right",
+                            f"{row}, or ask an owner for the admin role")]
+            fix = f"if you expect those pushers, {row}"
         elif (named := str(found.get("full_name") or slug)).lower() != slug:
             fix = f"run `git remote set-url origin {shlex.quote(f'https://github.com/{named}.git')}`, then run this again"
         return [Gap("ship", f"merge rights on {slug} ({error})", fix)]
@@ -310,7 +327,8 @@ def ship_gaps(repo: pathlib.Path, offer: Callable[..., str]) -> list[Gap]:
     if refusal is None:
         return []
     fix = refusal.workflow["next_action"]
-    if refusal.workflow["blocker"]["code"] == "protection_required":  # not a plan without the feature, nor a failed read
+    if refusal.workflow["blocker"]["code"] == "protection_required" and found["permissions"].get("admin") is True:
+        # not a plan without the feature, a failed read, nor a login that may only push, which cannot write the rule
         fix = offer(repo, slug, branch, origin_call)
         refusal = refusal if fix else unprotected()
     return [Gap("ship", f"branch protection on {branch} ({refusal})", fix or refusal.workflow["next_action"])] if refusal else []
