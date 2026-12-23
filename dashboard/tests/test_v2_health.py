@@ -1772,7 +1772,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         super().setUp()
         root = Path(self.tmp.name)
         self.here = str(root / "here")
-        Path(self.here).mkdir()
+        (Path(self.here) / ".git").mkdir(parents=True)
         self.sat, self.gone, self.held = (str(root / name) for name in ("on-sat", "gone", "held"))
         for key in (self.here, self.sat, self.gone, self.held):
             upsert_repo(self.connection, key)
@@ -2052,8 +2052,17 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         before = lamp()
         self.assertEqual((before["error"], before["state"], before["n"]), ("", "caution", 1))
         self.rows()
-        Path(self.gone).mkdir()
+        (Path(self.gone) / ".git").mkdir(parents=True)
         self.assertEqual((lamp()["n"], lamp()["state"]), (0, "ok"))
+
+    def test_an_ordinary_directory_is_no_checkout_and_a_git_file_is_one(self):
+        """sd:15011: a directory left at a registered path hid the missing repository; a linked worktree's `.git` is
+        a file and still counts."""
+        self.reading("sat-a", [self.sat])
+        Path(self.gone).mkdir()
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        (Path(self.gone) / ".git").write_text("gitdir: /elsewhere/.git/worktrees/gone\n")
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_the_reading_lists_this_machines_registered_checkouts(self):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):

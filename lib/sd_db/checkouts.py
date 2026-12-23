@@ -22,10 +22,11 @@ MACHINE_PREFIX = "machine-health:"
 def present_here(connection: sqlite3.Connection, rows: list[sqlite3.Row] | None = None) -> list[str]:
     """The registered repositories with a checkout on this machine, by row key: of `rows`, else of the registry.
 
-    A key that is no path (`owner/name`) names no checkout and is left out.
+    A key that is no path (`owner/name`) names no checkout and is left out, and so is a directory with no `.git`
+    (sd:15011): a folder in a checkout's place is none. A linked worktree's `.git` is a file, and counts.
     """
     return [row["path"] for row in (registered(connection) if rows is None else rows)
-            if str(row["path"]).startswith(("~", "/")) and Path(os.path.expanduser(row["path"])).is_dir()]
+            if str(row["path"]).startswith(("~", "/")) and (Path(os.path.expanduser(row["path"])) / ".git").exists()]
 
 
 def listing(connection: sqlite3.Connection) -> tuple[list[str], dict[str, list]]:
