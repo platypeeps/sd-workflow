@@ -3126,8 +3126,8 @@ def _package_json_entrypoints(root: pathlib.Path) -> Detection | None:
     scripts = loaded.get("scripts") if isinstance(loaded, dict) else None
     if not isinstance(scripts, dict):
         return None
-    commands = {name: ["npm", "run", name] for name in CHECK_NAMES if name in scripts}
-    if not commands:
+    commands = {n: ["npm", "run", n] for n in CHECK_NAMES if isinstance(run := scripts.get(n), str) and run.strip()}
+    if not commands:  # npm exits 0 on a blank script and has no null one, so neither is a check (sd:15503)
         return None
     return Detection(
         source="package.json",

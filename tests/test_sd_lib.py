@@ -753,12 +753,25 @@ class EntrypointTests(Fixture):
             "a Taskfile of its own": ({"Makefile": delegating, "package.json": scripts,
                                        "Taskfile.yml": "tasks:\n  lint:\n    cmds:\n      - echo l\n"},
                                       "package.json"),  # sd:15494
+            # sd:15503: npm exits 0 on a blank script and has no null one, so neither runs what make would.
+            **{f"a script of {script!r}": ({"Makefile": delegating,
+                                            "package.json": json.dumps({"scripts": {"test": script}})}, "makefile")
+               for script in (None, "", " \t\n", 3)},
         }
         for label, (files, source) in cases.items():
             with self.subTest(label):
                 found = sd_lib.detect_entrypoints(self.repo_with(files))
                 self.assertEqual(found.source, source)
                 self.assertEqual(found.precheck, ["make", "precheck"] if "\nprecheck:" in files["Makefile"] else None)
+
+    def test_a_package_json_script_that_runs_nothing_is_no_check(self) -> None:
+        """sd:15503: a blank aggregate `check` passed alone and hid the test beside it."""
+        for script in (None, "", " \t\n", 3):
+            with self.subTest(script=script):
+                root = self.repo_with({"package.json": json.dumps({"scripts": {"check": script, "test": "jest"}})})
+                self.assertEqual(sd_lib.entrypoints(root), {"test": ["npm", "run", "test"]})
+                (root / "package.json").write_text(json.dumps({"scripts": {"test": script}}), encoding="utf-8")
+                self.assertIsNone(sd_lib.detect_entrypoints(root).source)
 
     def test_the_local_block_wins(self) -> None:
         root = self.make_repo()
