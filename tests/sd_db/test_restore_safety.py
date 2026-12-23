@@ -74,7 +74,7 @@ class RestoreSafety(unittest.TestCase):
 
     def test_matching_version_with_missing_table_is_refused(self):
         raw = sqlite3.connect(self.snapshot / "sd.db")
-        raw.execute("DROP TABLE trial")
+        raw.execute("DROP TABLE vote")
         raw.close()
         before = self.bytes()
         with self.assertRaises(BackupError):
@@ -83,7 +83,7 @@ class RestoreSafety(unittest.TestCase):
 
     def test_matching_version_with_wrong_columns_is_refused(self):
         raw = sqlite3.connect(self.snapshot / "sd.db")
-        raw.execute("ALTER TABLE trial ADD COLUMN not_in_schema TEXT")
+        raw.execute("ALTER TABLE vote ADD COLUMN not_in_schema TEXT")
         raw.close()
         before = self.bytes()
         with self.assertRaises(BackupError):

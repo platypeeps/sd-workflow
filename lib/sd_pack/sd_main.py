@@ -401,18 +401,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     skill = groups.add_parser(
         "skill",
-        help="the trial that decides whether a contrib/ skill stays")
+        help="skills: list, promote, demote, review and intake")
     trying = skill.add_subparsers(dest="verb", required=True)
-
-    trier = trying.add_parser(
-        "try",
-        help=f"install a contrib/ skill for {sd_skill.TRIAL_DAYS} days and write its trial row")
-    trier.add_argument("name", help="a directory under contrib/")
-    trier.set_defaults(handler=sd_skill.skill_try)
 
     skill_lister = trying.add_parser(
         "list",
-        help="what each path names, what is in contrib/, and what is on trial")
+        help="what each path names and what is in contrib/")
     skill_lister.add_argument(
         "--usage", action="store_true",
         help="print each skill's recorded uses beside its status")
@@ -436,15 +430,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="file one task to move a skill back to contrib/")
     demoter.add_argument("name", help="a directory under skills/")
     demoter.set_defaults(handler=sd_skill.skill_demote)
-    for skill_parser in (trier, skill_lister, promoter, demoter):
+    for skill_parser in (skill_lister, promoter, demoter):
         skill_parser.add_argument("--json", action="store_true")
         if skill_parser is not skill_lister:
             skill_parser.add_argument("--if-revision")
     sd_skill.register_extra(trying)
 
     # The nightly. It lives under `skill` and not at the top level because
-    # what it produces is the trial's evidence, and an operator looking for
-    # where use gets counted looks where the trial is.
+    # what it produces is each skill's use count, which `sd skill list` shows.
     scanner = trying.add_parser(
         "scan",
         help="read ~/.codex/sessions and write the Codex surface's skill_use rows")

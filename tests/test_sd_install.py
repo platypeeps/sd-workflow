@@ -1865,8 +1865,7 @@ class StatusTests(InstallerHarness):
         source = checkout / "skills" / "sd-probe" / "SKILL.md"
         original = b"---\nname: sd-probe\ndisable-model-invocation: true\n---\n\nBody.\n"
         source.write_bytes(original)
-        with unittest.mock.patch.object(sd_install, "open_library", return_value=(None, "synthetic no database")):
-            self.assertEqual(sd_install.cmd_user(ctx, io.StringIO()), 0)
+        self.assertEqual(sd_install.cmd_user(ctx, io.StringIO()), 0)
         (self.home / ".claude" / "skills" / "sd-probe" / "SKILL.md").unlink()
         (self.home / ".codex" / "skills" / "sd-probe" / "SKILL.md").write_bytes(b"modified render\n")
         baseline = io.StringIO()
@@ -2899,10 +2898,8 @@ class PathsTests(InstallerHarness):
             environ={
                 "XDG_STATE_HOME": str(self.home / ".local" / "state"),
                 "XDG_CONFIG_HOME": str(self.home / ".config"),
-                # The fixture checkout has no `lib/`, so the library is absent
-                # and the trials are unavailable. That is the machine most of
-                # these tests are describing, and the installer still has to
-                # render the paths.
+                # The fixture checkout has no `lib/`: the installer renders
+                # the paths without the library.
             },
         )
 
@@ -2974,26 +2971,23 @@ class PathsTests(InstallerHarness):
             sd_install.read_paths(checkout)
         self.assertIn("names 2 paths", str(caught.exception))
 
-    def test_contrib_is_not_rendered_without_a_trial_row(self):
-        """Criterion 24's last clause, both halves in one test."""
+    def test_contrib_is_not_rendered(self):
+        """Criterion 24's last clause: a skill no path names stays in contrib/."""
         checkout = self.make_checkout("sd-kept")
-        contrib = checkout / sd_install.CONTRIB_DIR / "sd-trialled"
+        contrib = checkout / sd_install.CONTRIB_DIR / "sd-unnamed"
         contrib.mkdir(parents=True)
         (contrib / sd_install.SKILL_FILE).write_text(
-            "---\nname: sd-trialled\n---\n", encoding="utf-8"
+            "---\nname: sd-unnamed\n---\n", encoding="utf-8"
         )
-        without = [s.name for s in sd_install.discover_surfaces(checkout)]
-        self.assertEqual(without, ["sd-kept"])
-        withal = [s.name for s in sd_install.discover_surfaces(checkout, ["sd-trialled"])]
-        self.assertEqual(withal, ["sd-kept", "sd-trialled"])
+        self.assertEqual([s.name for s in sd_install.discover_surfaces(checkout)], ["sd-kept"])
 
     def test_a_skill_in_both_places_renders_from_skills(self):
-        """A stale trial row must not keep rendering a promoted skill's old copy."""
+        """A promoted skill's old contrib/ copy does not render."""
         checkout = self.make_checkout("sd-kept")
         contrib = checkout / sd_install.CONTRIB_DIR / "sd-kept"
         contrib.mkdir(parents=True)
         (contrib / sd_install.SKILL_FILE).write_text("stale copy\n", encoding="utf-8")
-        surfaces = sd_install.discover_surfaces(checkout, ["sd-kept"])
+        surfaces = sd_install.discover_surfaces(checkout)
         self.assertEqual(len(surfaces), 1)
         self.assertEqual(surfaces[0].skill.parent.parent.name, "skills")
 
@@ -3320,11 +3314,8 @@ class LinkTests(InstallerHarness):
 
         Four foreign shapes, each in its own scratch home: a regular file, a
         dangling link, a link into a second checkout's copy, and a directory. The pre-flight
-        runs before the library is opened, and the expired trial in the
-        library is the witness: `expire_trials` would have ended it.
+        runs before anything is written.
         """
-        sd_db = sd_install.sibling("sd_lib").import_sd_db().module
-        self.assertIsNotNone(sd_db, "the pack's virtualenv carries sd_db")
 
         def regular_file(path: Path, checkout: Path) -> None:
             path.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -3346,10 +3337,6 @@ class LinkTests(InstallerHarness):
             with self.subTest(shape=shape.__name__):
                 self.setUp()
                 checkout = self.checkout_with_commands("sd", "sd-handoff", "sd-review")
-                sd_db.initialise(home=self.home)
-                connection = sd_db.connect(sd_db.default_path(self.home))
-                self.addCleanup(connection.close)
-                sd_db.start_trial(connection, "sd-probe", "2001-01-01T00:00:00Z")
                 foreign = self.home / ".local" / "bin" / "sd-handoff"
                 foreign.parent.mkdir(parents=True)
                 shape(foreign, checkout)
@@ -3373,10 +3360,6 @@ class LinkTests(InstallerHarness):
                 self.assertFalse((self.home / ".local" / "bin" / "sd").exists())
                 after = foreign.lstat()
                 self.assertEqual((before.st_ino, before.st_mode), (after.st_ino, after.st_mode))
-                self.assertEqual(
-                    [row["skill"] for row in sd_db.trials(connection)], ["sd-probe"],
-                    "the expired trial was ended before the refusal",
-                )
 
     def test_uninstall_removes_the_links_and_nothing_else(self):
         """Rule 1: `--uninstall` removes the links the receipt names, if still ours.
@@ -4135,11 +4118,10 @@ class CodexMetadataTests(InstallerHarness):
         self.write_paths(self.home / "checkout", "sd-probe")
         return sd_install.Surface("sd-probe", source, extras)
 
-    def test_all_real_commands_and_trials_preserve_policy_and_other_bytes(self):
+    def test_all_real_commands_preserve_policy_and_other_bytes(self):
         import yaml
 
-        trials = [path.parent.name for path in (REPO_ROOT / "contrib").glob("*/SKILL.md")]
-        surfaces = sd_install.discover_surfaces(REPO_ROOT, trials)
+        surfaces = sd_install.discover_surfaces(REPO_ROOT)
         sd_install.render(surfaces, sd_install.platform_homes(self.home, {}))
         commands = []
         for surface in surfaces:
@@ -4157,7 +4139,6 @@ class CodexMetadataTests(InstallerHarness):
                 self.assertEqual(actual, original)
             self.assertEqual((self.home / ".claude" / "skills" / surface.name / "SKILL.md").read_bytes(), original)
         self.assertTrue(commands)
-        self.assertTrue(any(name in trials for name in commands))
 
     def test_false_crlf_and_compatible_existing_metadata(self):
         metadata = b'interface:\n  display_name: "Probe"\ndependencies:\n  tools:\n    - type: "mcp"\n'
@@ -4392,24 +4373,6 @@ class CodexMetadataTests(InstallerHarness):
         self.assertIn("render recovery failed", out.getvalue())
         self.assertEqual(original.read_bytes(), b"expected")
 
-    def test_dry_run_reports_expired_trials_without_writing(self):
-        import sd_db
-
-        rows = [{"skill": "sd-expired", "started": "2000", "expires": "2001"}]
-        with unittest.mock.patch.object(sd_db, "trials", return_value=rows), unittest.mock.patch.object(sd_db, "skill_use_since", return_value=False), unittest.mock.patch.object(sd_db, "end_trial") as end:
-            out = io.StringIO()
-            self.assertEqual(sd_install.expire_trials(None, out, dry_run=True), ["sd-expired"])
-            self.assertIn("would remove sd-expired", out.getvalue())
-            end.assert_not_called()
-
-    def test_expired_trial_cannot_remove_a_promoted_default_skill(self):
-        import sd_db
-
-        self.make_surface()
-        with unittest.mock.patch.object(sd_install, "open_library", return_value=(object(), "")), unittest.mock.patch.object(sd_db, "active_trials", return_value=[]), unittest.mock.patch.object(sd_install, "expire_trials", return_value=["sd-probe"]):
-            self.assertEqual(sd_install.cmd_user(self.context_for(self.home / "checkout"), io.StringIO()), 0)
-        self.assertTrue((self.home / ".codex" / "skills" / "sd-probe" / "SKILL.md").is_file())
-
 
 class StrictVerificationTests(InstallerHarness):
     def setUp(self):
@@ -4439,8 +4402,7 @@ class StrictVerificationTests(InstallerHarness):
 
     def test_pass_runs_only_resolved_safe_help_and_writes_nothing(self):
         before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
-        with unittest.mock.patch.object(sd_install, "open_library", side_effect=AssertionError("database call")):
-            rc, result = self.verify()
+        rc, result = self.verify()
         self.assertEqual(rc, 0)
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["smoke"]["unsmoked"], ["sd-hook"])
@@ -4528,12 +4490,21 @@ class StrictVerificationTests(InstallerHarness):
         self.assertIn("render_foreign_receipt_path", self.codes())
         self.assertIn("render_receipt_changed", self.codes())
 
-    def test_missing_source_trial_and_invalid_payload_fail(self):
+    def test_unplanned_render_and_invalid_payload_fail(self):
         receipt = self.receipt
-        receipt["owned"].append({"path": str(self.home / ".claude" / "skills" / "sd-trial" / "SKILL.md"), "kind": "skill:claude", "sha256": "x"})
-        self.assertEqual(sd_install.verify_rendered(self.ctx, receipt)[0]["code"], "source_payload_invalid")
+        extra = str(self.home / ".claude" / "skills" / "sd-unnamed" / "SKILL.md")
+        receipt["owned"].append({"path": extra, "kind": "skill:claude", "sha256": "x"})
+        self.assertIn({"component": "render", "code": "render_foreign_receipt_path", "path": extra},
+                      [{key: row.get(key) for key in ("component", "code", "path")}
+                       for row in sd_install.verify_rendered(self.ctx, receipt)])
         (self.checkout / "skills" / "sd-probe" / "SKILL.md").write_text("---\nno end")
         self.assertEqual(sd_install.verify_rendered(self.ctx, self.receipt)[0]["code"], "source_payload_invalid")
+
+    def test_a_path_naming_a_skill_with_no_source_folder_fails(self):
+        self.write_paths(self.checkout, "sd-probe", "sd-absent")
+        result = sd_install.verify_rendered(self.ctx, self.receipt)
+        self.assertEqual([(row["code"], row.get("detail")) for row in result],
+                         [("source_payload_invalid", "missing source skills: sd-absent")])
 
     def test_receipt_and_live_hook_drift_are_detected(self):
         receipt = self.receipt
